@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlBody, controlPath, newControlId, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
+import { controlBody, controlPath, controlTempName, newControlId, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
 
 const J = (o: unknown) => JSON.stringify(o);
 const START = (run_id: string, title = "見出しを直す") => J({ type: "run.started", run_id, goal_id: "1a2b3c4d-0000", title, agent: "claude", at: "2026-12-03T10:00:00Z" });
@@ -78,6 +78,14 @@ describe("受け箱（.run-control）", () => {
     expect(controlPath("D:/run-work/ffff0000", "1a2b3c4d", "x")).toBeNull();
     expect(controlPath("D:/run-work/1a2b3c4d", "../x", "x")).toBeNull();
     expect(controlPath("1a2b3c4d", "1a2b3c4d", "x")).toBeNull();
+  });
+
+  it("🚨 書いている途中の名前はランナーが読まない形（<番号>.json ではない）", () => {
+    const id = newControlId();
+    const temp = controlTempName(id)!;
+    expect(temp).not.toMatch(/^[A-Za-z0-9_-]{1,64}\.json$/);
+    expect(temp.startsWith(id)).toBe(true);
+    expect(controlTempName("../x")).toBeNull();
   });
 
   it("番号はランナーの名前の決まりに合う・重ならない", () => {

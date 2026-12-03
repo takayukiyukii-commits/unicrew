@@ -152,6 +152,15 @@ export function controlPath(goalFolder: string, key: string, id: string): string
   return `${m[1]}/.run-control/${key}/${id}.json`;
 }
 
+/**
+ * 書いている途中のファイル名（ランナーは「<番号>.json」しか読まない＝これは読まれない）。
+ * 🚨 書き終えてから「<番号>.json」に名前を付け替える。書きかけをランナーが読むと「壊れたファイル」として
+ *    読まずに消される（ランナー 0.8.4 の監査の直し）＝UNICREW には「消えた＝届いた」に見えてしまうため。
+ */
+export function controlTempName(id: string): string | null {
+  return CONTROL_ID.test(id) ? `${id}.part` : null;
+}
+
 /** 受け箱に置く中身。空の指示・長すぎる指示は作らない（null） */
 export function controlBody(req: { stop: true } | { note: string }): string | null {
   if ("stop" in req) return JSON.stringify({ stop: true });

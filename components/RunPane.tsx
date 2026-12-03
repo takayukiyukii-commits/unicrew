@@ -11,9 +11,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { controlBody, controlPath, newControlId, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { controlBody, controlPath, controlTempName, newControlId, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { openExternal } from "@/lib/preview-window";
-import { fileTail, pathExists, writeTextFile } from "@/lib/tauri";
+import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
 
 interface Sent {
@@ -84,9 +84,13 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       const id = newControlId();
       const path = controlPath(folder, goalKey, id);
       const body = controlBody(req);
-      if (!path || !body) return false;
+      const temp = controlTempName(id);
+      if (!path || !body || !temp) return false;
       try {
-        await writeTextFile(path, body);
+        // 書き切ってから名前を付け替える（書きかけをランナーに読ませない）
+        const tempPath = path.replace(/[^/]+$/, temp);
+        await writeTextFile(tempPath, body);
+        await fsRename(tempPath, `${id}.json`);
       } catch {
         showToast(t("runPane.putFailed"), "error");
         return false;
