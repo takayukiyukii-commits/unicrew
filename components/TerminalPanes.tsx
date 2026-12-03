@@ -37,6 +37,7 @@ import { useTranslation } from "@/lib/i18n";
 import { ptyWriteText, ptyIdForPane } from "@/lib/pty";
 import { WorkDetector } from "@/lib/work-detector";
 import { paneNumberOf, publishTerminal, ToolLineWatcher } from "@/lib/office/terminal-link";
+import { onResumePane } from "@/lib/office/run-resume";
 import { VoiceInputButton } from "./VoiceInputButton";
 import {
   TERMINAL_MODEL_CHOICES,
@@ -926,6 +927,33 @@ export function TerminalPanes({
     // setPages 直後の同期呼び出し。追加できなかった場合は切り替えない。
     if (added) setActivePageId(pg.id);
   }, []);
+
+  /**
+   * AIオフィスの「この仕事に入る」：RUNner の仕事の作業フォルダで、同じ会話の続きを開く。
+   * いま見ているページに空きがあればそこへ、無ければ新しいページへ足す（どちらも無理なら知らせて何もしない）。
+   * コマンドは run-resume.ts で形を確かめた物だけが届く。開いたペインは保存しない（initialInput は保存しない作り）。
+   */
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  useEffect(() => {
+    return onResumePane((req) => {
+      const pane: Pane = { ...newPane("shell"), savedCwd: req.cwd, initialInput: req.command };
+      const cur = pagesRef.current;
+      const active = cur.find((pg) => pg.id === activePageIdRef.current) ?? cur[0];
+      if (active && active.panes.length < MAX_PANES) {
+        setPages((prev) => prev.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg)));
+        setActivePageId(active.id);
+        return;
+      }
+      if (cur.length < MAX_PAGES) {
+        const pg: Page = { id: newKey("page"), panes: [pane] };
+        setPages((prev) => (prev.length >= MAX_PAGES ? prev : [...prev, pg]));
+        setActivePageId(pg.id);
+        return;
+      }
+      showToast(t("terminal.resumeFull"), "error");
+    });
+  }, [t]);
 
   /** ページを閉じる（二度押し確認）。閉じるとそのページの全 PTY が終了する。 */
   const handleClosePage = useCallback(

@@ -27,6 +27,8 @@ import type { AppSettings } from "@/lib/types";
 import { describeOfficeTool } from "@/lib/office/tool-text";
 import { nextTerminalActivity, publishTerminal, subscribeTerminal, type TerminalActivity } from "@/lib/office/terminal-link";
 import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL_BYTES, RunWatcher } from "@/lib/office/run-link";
+import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
+import { showToast } from "@/lib/toast";
 
 
 // 保存済みの表示設定を、静かな待機モーションの設定として引き継ぐ。
@@ -303,6 +305,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     if (!isTauri()) (window as unknown as { __officeTerminal?: typeof publishTerminal }).__officeTerminal = publishTerminal;
     return () => { off(); timers.forEach((id) => window.clearTimeout(id)); };
   }, []);
+  /** RUNner のゴールごとの作業フォルダ（一覧で取れた本当の場所。「~」は使わない＝ターミナルの起動場所では展開されない） */
+  const runFoldersRef = useRef(new Map<string, string>());
   // ── RUNner との連動：RUNner の作業フォルダの記録（末尾だけ）を数秒おきに読み、動いているゴールを社員の動きにする。読むだけ
   useEffect(() => {
     if (!isTauri()) return;
@@ -330,8 +334,9 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         // フォルダの一覧は30秒に1回だけ取り直す（数に上限は付けない）。あいだの回は、追っているゴールだけ見る
         const full = round++ % 6 === 0;
         if (full) {
-          known = (await listDirectory(dir)).filter((entry) => entry.is_dir && !entry.name.startsWith("_"))
-            .map((entry) => ({ name: entry.name, log: `${entry.path.replace(/[\\/]+$/, "")}/${RUN_LOG_NAME}` }));
+          const entries = (await listDirectory(dir)).filter((entry) => entry.is_dir && !entry.name.startsWith("_"));
+          known = entries.map((entry) => ({ name: entry.name, log: `${entry.path.replace(/[\\/]+$/, "")}/${RUN_LOG_NAME}` }));
+          runFoldersRef.current = new Map(entries.map((entry) => [entry.name, entry.path.replace(/[\\/]+$/, "")]));
         }
         const active = new Set(watcher.active().map((g) => g.key));
         const readings = [];
@@ -361,6 +366,24 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
   }, []);
   /** 動いている・返事を待っている RUNner の仕事の数（UNIHUB を開く入口に出す） */
   const runGoals = useMemo(() => Object.values(terminal).filter((act) => act.source === "runner" && act.status !== "done").length, [terminal]);
+  /** 人が入れる RUNner の仕事（返事待ち・終わったばかり）。AI が作業中の物は入れない（同じ会話を2か所で動かさない） */
+  const runEnterable = useMemo(() => Object.values(terminal).filter((act) => act.source === "runner" && !!act.key && isGoalKey(act.key) && canEnter(act.status)), [terminal]);
+  /** 「この仕事に入る」：記録から会話の番号を読み、その作業フォルダで同じ会話の続きをターミナルに開く */
+  const enterRun = useCallback(async (key: string) => {
+    const cwd = runFoldersRef.current.get(key);
+    if (!cwd || !isGoalKey(key)) { showToast(t("run.enterNoFolder"), "error"); return; }
+    const log = `${cwd}/${RUN_LOG_NAME}`;
+    try {
+      // 末尾に無ければ（Codex は会話の番号が最初の方にしか出ない）、もっと前まで読む
+      let found = sessionFromRunLog((await fileTail(log, RUN_TAIL_BYTES))?.text ?? "");
+      if (!found) found = sessionFromRunLog((await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
+      const command = found ? resumeCommand(found) : null;
+      if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
+      if (!requestResumePane({ cwd, command, label: key })) showToast(t("run.enterNotReady"), "error");
+    } catch {
+      showToast(t("run.enterNoFolder"), "error");
+    }
+  }, [t]);
   /** RUNner の仕事ごとの、映す社員（仕事が終わるまで同じ人） */
   const seatsRef = useRef(new Map<string, string>());
   /** 表示用の「いま」：オフィスの仕事で手が空いている社員に、ターミナルの作業を重ねる */
@@ -439,6 +462,13 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           {runGoals > 0 ? <button type="button" className="office-run-chip" onClick={() => void openExternal(RUN_SITE_URL).catch(() => {})} title={t("run.openHint")}>
             {t("run.chip", { n: runGoals })}
           </button> : null}
+          {runEnterable.length > 0 ? <div className="office-run-enter" style={{ top: runGoals > 0 ? 188 : 150 }}>
+            {runEnterable.slice(0, 3).map((act) => (
+              <button type="button" key={act.key!} onClick={() => void enterRun(act.key!)} title={t("run.enterHint")}>
+                {t(act.status === "waiting" ? "run.enterWaiting" : "run.enterDone", { title: (act.instruction ?? act.key!).slice(0, 24) })}
+              </button>
+            ))}
+          </div> : null}
           <OfficeTopBar office={office} run={viewRun ?? run} theme={theme} onEditCompany={() => { setSelected(null); setPanel("company"); }} demo={!isTauri()} />
           <OfficeBoard office={office} run={viewRun ?? run} onSelectStaff={setSelected} />
 

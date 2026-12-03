@@ -36,6 +36,7 @@ import { summarizeInstruction } from "@/lib/claude-title";
 import { useAppVersion } from "@/lib/app-version";
 import { sendLaunchPing } from "@/lib/telemetry";
 import { showToast } from "@/lib/toast";
+import { onResumePane } from "@/lib/office/run-resume";
 import { checkUnicrewUpdate, claudeStatus, defaultWorkspacePath, getApiKey, isTauri, pickWorkspace } from "@/lib/tauri";
 
 export default function Page() {
@@ -49,6 +50,8 @@ export default function Page() {
   const [mainView, setMainView] = useState<MainView>("office");
   const mainViewRef = useRef(mainView);
   mainViewRef.current = mainView;
+  // AIオフィスの「この仕事に入る」：ターミナルに続きを開いたら、ターミナルの画面へ移る
+  useEffect(() => onResumePane(() => setMainView("terminal")), []);
   const [officeWorkspace, setOfficeWorkspace] = useState<string | null>(null);
   const [hasOffice, setHasOffice] = useState(false);
   const [lastWorkspace, setLastWorkspace] = useState<string | null>(null);
