@@ -30,7 +30,7 @@ import { chooseRunDir, RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
-import { enterMark, folderId, forgetEntered, getRunBase, taskQueueUnsaved, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
+import { enterMark, folderId, forgetEntered, getRunBase, taskQueueUnsaved, hasPendingDone, loadEntered, pendingDoneBases, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
 import { readDoneResults, sendQueuedTasks, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
@@ -320,8 +320,6 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     let dir: string | null = null;
     /** いまの置き場でゴールを1つでも見たか（見た所からは動かない＝chooseRunDir） */
     let dirUsed = false;
-    /** 終了を置いた置き場（結果はその置き場の _done.log に書かれる。いまの置き場が変わっても読み続ける） */
-    const sentBases = new Set<string>();
     let watcher = new RunWatcher();
     // 依頼が始まった（run.started）のを見たら、その仕事を映すペインをターミナルに1回だけ開く（ランナー 0.8.4〜）
     const started = new RunStartSeen();
@@ -388,23 +386,18 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
             if ("error" in got) { showToast(tRef.current("run.doneUnreadable"), "error"); continue; }
             forgetEntered(key);
             const label = (got.title ?? "").slice(0, 30) || key;
-            const placedAt = runBaseOf(folder, key);
-            if (placedAt) sentBases.add(placedAt);
-            trackDone(got.id, label);
+            trackDone(got.id, label, now, runBaseOf(folder, key));
             showToast(tRef.current("run.doneSent", { title: label }));
           }
         }
         // AI オフィスで終えた仕事の送り待ちを置く（置き場が分かってから・置けるまで毎回）
         const base = getRunBase();
-        if (base) for (const sent of await sendQueuedTasks(base, now)) {
-          sentBases.add(base);
-          trackDone(sent.id, sent.title.slice(0, 30));
-        }
+        if (base) for (const sent of await sendQueuedTasks(base, now)) trackDone(sent.id, sent.title.slice(0, 30), now, base);
         // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
         if (hasPendingDone()) {
           // 置いたすべての置き場の結果を読む（読めない置き場は飛ばす＝待ちのまま。30分で「返事なし」）
           const results: Awaited<ReturnType<typeof readDoneResults>> = {};
-          for (const b of sentBases) Object.assign(results, await readDoneResults(b).catch(() => ({})));
+          for (const b of pendingDoneBases()) Object.assign(results, await readDoneResults(b).catch(() => ({})));
           for (const d of settleDone(results, now)) {
             if (!alive) break;
             if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
@@ -416,7 +409,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
               showToast(known ? tRef.current(`run.doneWhy.${known}`, { title: d.label }) : tRef.current("run.doneFailed", { title: d.label, reason: why ?? "" }), "error");
             }
           }
-        } else sentBases.clear();
+        }
         const active = new Set(watcher.active().map((g) => g.key));
         const readings = [];
         for (const folder of known) {

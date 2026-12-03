@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
+import { acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, pendingDoneBases, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -64,6 +64,10 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     trackDone("u1_a", "見出し", 0);
     trackDone("u3_c", "待ち", 0);
     trackDone("u4_d", "まだ", DONE_WAIT_MS);
+    // 🚨 置いた置き場は結果待ちと同じ寿命で残る（画面を作り直しても、前の置き場の結果を読める＝監査 r15）
+    trackDone("u5_e", "置き場つき", DONE_WAIT_MS, "E:/work/run-work");
+    trackDone("u6_f", "置き場つき2", DONE_WAIT_MS, "E:/work/run-work");
+    expect(pendingDoneBases()).toEqual(["E:/work/run-work"]);
     const got = settleDone(r, DONE_WAIT_MS + 1);
     expect(got.map((d) => [d.id, d.result?.ok ?? null])).toEqual([["u1_a", true], ["u3_c", null]]);
     // 取り出した物は二度知らせない

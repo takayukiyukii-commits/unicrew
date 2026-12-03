@@ -303,12 +303,18 @@ export function forgetEntered(key: string): void {
 
 // ── 置いた物の行方（ランナーの結果を待っている番号と、知らせに使う一言）。オフィスの見張りが _done.log を見て知らせる
 
-const pending = new Map<string, { label: string; at: number }>();
+/** base＝置いた置き場（結果はそこの _done.log に書かれる）。画面を作り直しても、この控えと同じ寿命で残る */
+const pending = new Map<string, { label: string; at: number; base: string | null }>();
 /** 結果を待つのをやめるまでの時間（ランナーが止まっていても、知らせを溜め続けない） */
 export const DONE_WAIT_MS = 30 * 60_000;
 
-export function trackDone(id: string, label: string, at = Date.now()): void {
-  if (CONTROL_ID.test(id)) pending.set(id, { label, at });
+export function trackDone(id: string, label: string, at = Date.now(), base: string | null = null): void {
+  if (CONTROL_ID.test(id)) pending.set(id, { label, at, base });
+}
+
+/** 結果を読みに行く置き場（置いた所すべて。いまの置き場が変わっても読み続ける＝監査 r14・r15） */
+export function pendingDoneBases(): string[] {
+  return [...new Set([...pending.values()].map((p) => p.base).filter((b): b is string => !!b))];
 }
 
 /** 結果が出た物・待ちすぎた物を取り出す（取り出した物は待ち一覧から消える） */
