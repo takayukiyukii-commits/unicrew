@@ -202,7 +202,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       return;
     }
     // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
-    if (howto && tailGot) markEntered(goalKey, enterMark(tailGot.text, tailGot.size));
+    if (howto && tailGot) markEntered(goalKey, enterMark(tailGot.text, tailGot.size), folder);
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;

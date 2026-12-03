@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptDoneNote, enterMark, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
+import { acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -112,9 +112,12 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
   });
 
   it("入った記録は、端末に覚えられなくてもこの起動の間は持つ（位置が作れなければ覚えない）", () => {
-    markEntered("abcdef01", { size: 1234, mark: "0a" }, 5000);
-    expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234, mark: "0a" });
-    markEntered("abcdef02", null, 5000);
+    markEntered("abcdef01", { size: 1234, mark: "0a" }, "D:\\run-work\\abcdef01\\", 5000);
+    expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234, mark: "0a", folder: "d:/run-work/abcdef01" });
+    // 🚨 フォルダの書き方が違っても同じフォルダとして比べる・別の置き場の同じ番号は別物（監査 r13）
+    expect(folderId("D:/Run-Work/abcdef01/")).toBe(folderId("d:\\run-work\\abcdef01"));
+    expect(folderId("C:/Users/a/run-work/abcdef01")).not.toBe(folderId("D:/run-work/abcdef01"));
+    markEntered("abcdef02", null, "D:/run-work/abcdef02", 5000);
     expect(loadEntered(6000)["abcdef02"]).toBeUndefined();
   });
 

@@ -209,6 +209,16 @@ export interface Entered {
   size: number;
   /** その直前のバイト（16進）。記録が作り直されていないかを照らし合わせる */
   mark: string;
+  /**
+   * 入ったゴールの作業フォルダ（sameFolder で比べる形に揃えたもの）。
+   * 🚨 ゴールの番号だけで見分けない：別の置き場の同じ番号のフォルダのメモを、入った仕事として送らない（監査 r11〜r13）
+   */
+  folder: string;
+}
+
+/** 作業フォルダを比べる形に揃える（区切りの向き・末尾の区切り・大文字小文字＝Windows） */
+export function folderId(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
 const MARK_BYTES = 64;
@@ -244,7 +254,7 @@ const enteredMemo: Record<string, Entered> = {};
 
 function isEntered(v: unknown): v is Entered {
   const o = v as Entered;
-  return !!o && typeof o === "object" && typeof o.at === "number" && Number.isFinite(o.at) && typeof o.size === "number" && Number.isFinite(o.size) && o.size >= 0 && typeof o.mark === "string" && /^[0-9a-f]*$/.test(o.mark);
+  return !!o && typeof o === "object" && typeof o.at === "number" && Number.isFinite(o.at) && typeof o.size === "number" && Number.isFinite(o.size) && o.size >= 0 && typeof o.mark === "string" && /^[0-9a-f]*$/.test(o.mark) && typeof o.folder === "string" && o.folder.length > 0;
 }
 
 export function loadEntered(now = Date.now()): Record<string, Entered> {
@@ -258,7 +268,7 @@ function readEntered(now: number): Record<string, Entered> {
     const v: unknown = raw ? JSON.parse(raw) : {};
     const out: Record<string, Entered> = {};
     if (v && typeof v === "object") {
-      for (const [k, e] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && isEntered(e) && now - e.at < ENTERED_KEEP_MS) out[k] = { at: e.at, size: e.size, mark: e.mark };
+      for (const [k, e] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && isEntered(e) && now - e.at < ENTERED_KEEP_MS) out[k] = { at: e.at, size: e.size, mark: e.mark, folder: e.folder };
     }
     return out;
   } catch {
@@ -266,10 +276,10 @@ function readEntered(now: number): Record<string, Entered> {
   }
 }
 
-/** pos＝enterMark の結果（作れなかったら覚えない＝送らない） */
-export function markEntered(key: string, pos: { size: number; mark: string } | null, at = Date.now()): void {
-  if (!GOAL_KEY.test(key) || !pos || !Number.isFinite(pos.size) || pos.size < 0) return;
-  const e: Entered = { at, size: pos.size, mark: pos.mark };
+/** pos＝enterMark の結果（作れなかったら覚えない＝送らない）。folder＝入ったゴールの作業フォルダ */
+export function markEntered(key: string, pos: { size: number; mark: string } | null, folder: string, at = Date.now()): void {
+  if (!GOAL_KEY.test(key) || !pos || !Number.isFinite(pos.size) || pos.size < 0 || !folder) return;
+  const e: Entered = { at, size: pos.size, mark: pos.mark, folder: folderId(folder) };
   enteredMemo[key.toLowerCase()] = e;
   try {
     const cur = readEntered(at);

@@ -30,7 +30,7 @@ import { chooseRunDir, RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
-import { enterMark, forgetEntered, getRunBase, taskQueueUnsaved, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
+import { enterMark, folderId, forgetEntered, getRunBase, taskQueueUnsaved, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
 import { readDoneResults, sendQueuedTasks, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
@@ -320,7 +320,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     let dir: string | null = null;
     /** いまの置き場でゴールを1つでも見たか（見た所からは動かない＝chooseRunDir） */
     let dirUsed = false;
-    const watcher = new RunWatcher();
+    let watcher = new RunWatcher();
     // 依頼が始まった（run.started）のを見たら、その仕事を映すペインをターミナルに1回だけ開く（ランナー 0.8.4〜）
     const started = new RunStartSeen();
     let reading = false;
@@ -349,11 +349,15 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
             const listed = await listDirectory(candidate).catch(() => null);
             found.push({ dir: candidate, goals: listed ? listed.filter((entry) => entry.is_dir && isGoalKey(entry.name)).length : null });
           }
-          const chosen = chooseRunDir(found, dir, dirUsed);
+          // 送った終了の結果を待っている間も動かない（結果はいまの置き場の _done.log にしか書かれない）
+          const chosen = chooseRunDir(found, dir, dirUsed || hasPendingDone());
           // 置き場が決まった・変わった回は、その場で一覧を取る（次の30秒を待たない）
           if (chosen && chosen !== dir) {
             full = true;
             dirUsed = false;
+            // 前の置き場で追っていた仕事は閉じ、控え（更新時刻など）は作り直す＝別の置き場の同じ番号と混ぜない
+            if (dir && alive) for (const ev of watcher.feed([], now, { partial: false })) publishTerminal(ev);
+            watcher = new RunWatcher();
           }
           dir = chosen;
           if (!dir) {
@@ -373,7 +377,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           const entered = loadEntered(now);
           for (const [key, e] of Object.entries(entered)) {
             const folder = runFoldersRef.current.get(key);
-            if (!folder) continue;
+            // 入ったのと同じフォルダのメモだけ（別の置き場の同じ番号のフォルダは使わない。記録も消さない）
+            if (!folder || folderId(folder) !== e.folder) continue;
             const got = await takeDoneNote(folder, key, e, latestRunOpen, RUN_LOG_NAME);
             if (!got || !alive) continue;
             // 入った後に RUNner の依頼が始まった＝入った記録は無効（人のいない依頼のメモで終了にしない）
@@ -461,7 +466,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
       if (!requestResumePane({ cwd, command, label: key })) { showToast(t("run.enterNotReady"), "error"); return; }
       // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
-      if (howto && tailGot) markEntered(key, enterMark(tailGot.text, tailGot.size));
+      if (howto && tailGot) markEntered(key, enterMark(tailGot.text, tailGot.size), cwd);
     } catch {
       showToast(t("run.enterNoFolder"), "error");
     }
