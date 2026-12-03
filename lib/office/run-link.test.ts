@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseRunLog, RUN_PANE_BASE, RUN_RECENT_MS, RUN_WAIT_MAX_MS, RUN_WORK_IDLE_MS, RunWatcher } from "./run-link";
+import { chooseRunDir } from "./run-link";
 import { nextTerminalActivity } from "./terminal-link";
 
 const claudeTool = (id: string, name: string, input: Record<string, unknown>) =>
@@ -180,5 +181,14 @@ describe("監査 2026-12-03：ランナーの依頼の区切り（run.started／
     ].join("\n");
     expect(parseRunLog(log).state).toBe("working");
     expect(parseRunLog(`${log}\n${J({ type: "run.ended", run_id: "r2", code: 0 })}`).state).toBe("done");
+  });
+});
+
+describe("RUNner の作業フォルダの選び方", () => {
+  it("🚨 先に見つかった所ではなく、ゴールのフォルダが入っている所を選ぶ（空の ~/run-work が残っている PC）", () => {
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 12 }])).toBe("D:/run-work");
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 3 }, { dir: "D:/run-work", goals: 0 }])).toBe("~/run-work");
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 0 }])).toBe("~/run-work");
+    expect(chooseRunDir([])).toBeNull();
   });
 });

@@ -266,5 +266,17 @@ export const RUN_PANE_BASE = 1000;
 /** UNIHUB の RUNner の画面（指示・承認はここで行う） */
 export const RUN_SITE_URL = "https://hub.uni-core.jp/app/run";
 
-/** RUNner の作業フォルダを探す候補（受け取り役の既定は ホーム/run-work） */
+/** RUNner の作業フォルダを探す候補（受け取り役は --dir で場所を決める。既定の場所は無い） */
 export const RUN_DIR_CANDIDATES = ["~/run-work", "D:/run-work"];
+
+/**
+ * 候補のうち、どれを RUNner の作業フォルダとして見るか。ゴールのフォルダ（8桁）がいちばん多い所。
+ * どこにも無ければ、先に見つかった所（まだ仕事が無いだけかもしれない）。候補がどれも無ければ null。
+ * 🚨 「先に見つかった所」に決め打ちしない：空の ~/run-work が残っている PC で、本物（D:/run-work）を見なくなる（2026-12-03 実機で発見）
+ */
+export function chooseRunDir(found: { dir: string; goals: number }[]): string | null {
+  if (found.length === 0) return null;
+  let best = found[0];
+  for (const f of found) if (f.goals > best.goals) best = f;
+  return best.dir;
+}

@@ -26,7 +26,7 @@ import { avatarSrc, fileTail, isTauri, listDirectory, pathExists, pickWorkspace,
 import type { AppSettings } from "@/lib/types";
 import { describeOfficeTool } from "@/lib/office/tool-text";
 import { nextTerminalActivity, publishTerminal, subscribeTerminal, type TerminalActivity } from "@/lib/office/terminal-link";
-import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL_BYTES, RunWatcher } from "@/lib/office/run-link";
+import { chooseRunDir, RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL_BYTES, RunWatcher } from "@/lib/office/run-link";
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
@@ -337,16 +337,23 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           unsavedWarned = true;
           showToast(tRef.current("run.doneUnsaved"), "error");
         } else if (!taskQueueUnsaved()) unsavedWarned = false;
-        if (!dir) {
-          for (const candidate of RUN_DIR_CANDIDATES) if (await pathExists(candidate)) { dir = candidate; break; }
+        // フォルダの一覧は30秒に1回だけ取り直す（数に上限は付けない）。あいだの回は、追っているゴールだけ見る
+        const full = round++ % 6 === 0;
+        // RUNner の作業フォルダは、ゴールのフォルダが実際に入っている候補を選ぶ（30秒ごとに選び直す）
+        if (!dir || full) {
+          const found: { dir: string; goals: number }[] = [];
+          for (const candidate of RUN_DIR_CANDIDATES) {
+            if (!(await pathExists(candidate))) continue;
+            const goals = (await listDirectory(candidate).catch(() => [])).filter((entry) => entry.is_dir && isGoalKey(entry.name)).length;
+            found.push({ dir: candidate, goals });
+          }
+          dir = chooseRunDir(found);
           if (!dir) {
             // RUNner を使っていないPC。前に追っていた仕事があれば（フォルダごと無くなった）、時間が経った物から終わりにする
             if (alive) for (const ev of watcher.expire(now)) publishTerminal(ev);
             return;
           }
         }
-        // フォルダの一覧は30秒に1回だけ取り直す（数に上限は付けない）。あいだの回は、追っているゴールだけ見る
-        const full = round++ % 6 === 0;
         if (full) {
           const entries = (await listDirectory(dir)).filter((entry) => entry.is_dir && !entry.name.startsWith("_"));
           known = entries.map((entry) => ({ name: entry.name, log: `${entry.path.replace(/[\\/]+$/, "")}/${RUN_LOG_NAME}` }));
