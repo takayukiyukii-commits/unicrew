@@ -272,15 +272,16 @@ export const RUN_DIR_CANDIDATES = ["~/run-work", "D:/run-work"];
 /**
  * 候補のうち、どれを RUNner の作業フォルダとして見るか（found＝存在した候補。goals は 8桁のフォルダの数、読めなければ null）。
  * - 🚨 「先に見つかった所」に決め打ちしない：空の ~/run-work が残っている PC で、本物（D:/run-work）を見なくなる（2026-12-03 実機で発見）
- * - 🚨 いま見ている所（current）からは動かない。動くのは、いまの所が「空だと読めた」か「無くなった」ときだけ。
- *   途中で動くと、追っている仕事・入った記録・送った終了の行方が、別の候補の同じ名前のフォルダと混ざる（2026-12-04 監査 r11）
+ * - 🚨 いま見ている所（current）からは動かない。動くのは、いまの所が「無くなった」か、
+ *   「一度もゴールを見ていない（currentUsed=false）まま空だと読めた」ときだけ。
+ *   仕事を見た所から動くと、追っている仕事・入った記録・送った終了の行方が、別の候補の同じ名前のフォルダと混ざる（2026-12-04 監査 r11・r12）
  * - 読めなかった候補（null）は 0件と見なさない（一時的に読めないだけで本物から外れない）
  * 選べる所が無ければ、先に見つかった所（まだ仕事が無いだけかもしれない）。候補がどれも無ければ null
  */
-export function chooseRunDir(found: { dir: string; goals: number | null }[], current: string | null = null): string | null {
+export function chooseRunDir(found: { dir: string; goals: number | null }[], current: string | null = null, currentUsed = false): string | null {
   if (found.length === 0) return null;
   const cur = current ? found.find((f) => f.dir === current) : undefined;
-  if (cur && cur.goals !== 0) return cur.dir;
+  if (cur && (currentUsed || cur.goals !== 0)) return cur.dir;
   let best: { dir: string; goals: number } | null = null;
   for (const f of found) if (f.goals !== null && (!best || f.goals > best.goals)) best = { dir: f.dir, goals: f.goals };
   if (cur && (!best || best.goals === 0)) return cur.dir;

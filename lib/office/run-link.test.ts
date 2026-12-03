@@ -206,5 +206,9 @@ describe("RUNner の作業フォルダの選び方", () => {
     // まだ決まっていない：読めない所より、読めて仕事がある所
     expect(chooseRunDir([{ dir: "~/run-work", goals: null }, { dir: "D:/run-work", goals: 1 }])).toBe("D:/run-work");
     expect(chooseRunDir([{ dir: "~/run-work", goals: null }, { dir: "D:/run-work", goals: null }])).toBe("~/run-work");
+    // 🚨 一度ゴールを見た所は、空になっても動かない（入った記録・送った終了が別の候補の同じ名前と混ざる＝r12）
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 3 }], "~/run-work", true)).toBe("~/run-work");
+    // 見た所でも、無くなったら残っている所へ
+    expect(chooseRunDir([{ dir: "D:/run-work", goals: 3 }], "~/run-work", true)).toBe("D:/run-work");
   });
 });

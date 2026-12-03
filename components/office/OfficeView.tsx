@@ -318,6 +318,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     if (!isTauri()) return;
     let alive = true;
     let dir: string | null = null;
+    /** いまの置き場でゴールを1つでも見たか（見た所からは動かない＝chooseRunDir） */
+    let dirUsed = false;
     const watcher = new RunWatcher();
     // 依頼が始まった（run.started）のを見たら、その仕事を映すペインをターミナルに1回だけ開く（ランナー 0.8.4〜）
     const started = new RunStartSeen();
@@ -347,9 +349,12 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
             const listed = await listDirectory(candidate).catch(() => null);
             found.push({ dir: candidate, goals: listed ? listed.filter((entry) => entry.is_dir && isGoalKey(entry.name)).length : null });
           }
-          const chosen = chooseRunDir(found, dir);
+          const chosen = chooseRunDir(found, dir, dirUsed);
           // 置き場が決まった・変わった回は、その場で一覧を取る（次の30秒を待たない）
-          if (chosen && chosen !== dir) full = true;
+          if (chosen && chosen !== dir) {
+            full = true;
+            dirUsed = false;
+          }
           dir = chosen;
           if (!dir) {
             // RUNner を使っていないPC。前に追っていた仕事があれば（フォルダごと無くなった）、時間が経った物から終わりにする
@@ -359,6 +364,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         }
         if (full) {
           const entries = (await listDirectory(dir)).filter((entry) => entry.is_dir && !entry.name.startsWith("_"));
+          if (entries.some((entry) => isGoalKey(entry.name))) dirUsed = true;
           known = entries.map((entry) => ({ name: entry.name, log: `${entry.path.replace(/[\\/]+$/, "")}/${RUN_LOG_NAME}` }));
           runFoldersRef.current = new Map(entries.map((entry) => [entry.name, entry.path.replace(/[\\/]+$/, "")]));
           // 作業の置き場（一覧で取れた本当の場所）。仕事の完了を RUNner に書き込むときに使う（run-done）
@@ -416,7 +422,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         }
       } catch {
         // 読めなかった（一時的かもしれない）：追っている仕事は忘れずに、次の回で場所から探し直す。長く動きが無い物だけ終わりにする
-        dir = null;
+        // 置き場は忘れない（忘れると、仕事が残っている所から別の候補へ移ってしまう）。一覧だけ次の回で取り直す
         known = [];
         round = 0;
         if (alive) for (const ev of watcher.expire(now)) publishTerminal(ev);
