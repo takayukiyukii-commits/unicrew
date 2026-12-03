@@ -90,16 +90,16 @@ export async function takeDoneNote(goalFolder: string, key: string, entered: Ent
       const body = parsed ? goalDoneBody(key, parsed.summary) : null;
       if (!body) {
         await fsRename(takenPath, `.unicrew-done.unreadable-${Date.now()}.json`).catch(() => {});
-        await fsDelete(idPath).catch(() => {});
+        await dropIdFile(idPath, id);
         return { error: "format" };
       }
       if (!(await doneReady(base)) || !(await placeDone(base, body, id))) return null;
       await fsRename(takenPath, `.unicrew-done.sent-${id}.json`).catch(() => {});
-      await fsDelete(idPath).catch(() => {});
+      await dropIdFile(idPath, id);
       return { id, title: titleOf() };
     }
     // 番号だけ残っている（メモの名前を変える前に止まった・送り終えた後に消せなかった）＝この番号はもう使わない
-    await fsDelete(idPath).catch(() => {});
+    await dropIdFile(idPath, id);
   }
 
   if (!(await pathExists(notePath))) return null;
@@ -117,6 +117,8 @@ export async function takeDoneNote(goalFolder: string, key: string, entered: Ent
   }
   if (!(await doneReady(base))) return null;
   const id = newControlId();
+  // ほかの窓が取っている途中なら、今回は触らない（番号ファイルを上書きしない）
+  if (await pathExists(idPath)) return null;
   try {
     await writeTextFile(idPath, id);
   } catch {
@@ -125,13 +127,19 @@ export async function takeDoneNote(goalFolder: string, key: string, entered: Ent
   try {
     await fsRename(notePath, takingName(id));
   } catch {
-    await fsDelete(idPath).catch(() => {});
+    await dropIdFile(idPath, id);
     return null; // ほかの窓が先に取った・消された
   }
   if (!(await placeDone(base, body, id))) return null; // 取ったまま残す＝次の回に同じ番号で置き直す
   await fsRename(`${folder}/${takingName(id)}`, `.unicrew-done.sent-${id}.json`).catch(() => {});
-  await fsDelete(idPath).catch(() => {});
+  await dropIdFile(idPath, id);
   return { id, title: titleOf() };
+}
+
+/** 番号ファイルを消す。中身が自分の番号のときだけ（ほかの窓が書いた番号を消さない） */
+async function dropIdFile(idPath: string, id: string): Promise<void> {
+  const cur = ((await fileTail(idPath, 256, true))?.text ?? "").trim();
+  if (cur === id) await fsDelete(idPath).catch(() => {});
 }
 
 /**

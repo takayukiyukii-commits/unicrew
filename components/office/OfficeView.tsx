@@ -332,6 +332,11 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       reading = true;
       const now = Date.now();
       try {
+        // 送り待ちを端末に覚えられなかった（容量不足など）：アプリを閉じると消えるので1回だけ知らせる（RUNner の置き場が無い PC でも）
+        if (taskQueueUnsaved() && !unsavedWarned && alive) {
+          unsavedWarned = true;
+          showToast(tRef.current("run.doneUnsaved"), "error");
+        } else if (!taskQueueUnsaved()) unsavedWarned = false;
         if (!dir) {
           for (const candidate of RUN_DIR_CANDIDATES) if (await pathExists(candidate)) { dir = candidate; break; }
           if (!dir) {
@@ -367,11 +372,6 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         // AI オフィスで終えた仕事の送り待ちを置く（置き場が分かってから・置けるまで毎回）
         const base = getRunBase();
         if (base) for (const sent of await sendQueuedTasks(base, now)) trackDone(sent.id, sent.title.slice(0, 30));
-        // 送り待ちを端末に覚えられなかった（容量不足など）：アプリを閉じると消えるので1回だけ知らせる
-        if (taskQueueUnsaved() && !unsavedWarned && alive) {
-          unsavedWarned = true;
-          showToast(tRef.current("run.doneUnsaved"), "error");
-        } else if (!taskQueueUnsaved()) unsavedWarned = false;
         // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
         if (base && hasPendingDone()) {
           for (const d of settleDone(await readDoneResults(base), now)) {
