@@ -37,6 +37,8 @@ export interface RunView {
   notes: Record<string, NoteResult>;
   /** 終わりの理由（AI を起動できなかったときなど。run.ended の reason） */
   reason: string | null;
+  /** 0 以外で終わったときの終了コード（止めたとき・理由があるときは null） */
+  code: number | null;
 }
 
 /** ペインに残す行の数 */
@@ -74,11 +76,16 @@ function toolName(name: string): string {
 /**
  * 記録の末尾から、ペインに出す行と「いま」を作る。
  * 末尾だけを読むので、最初の行は途中から始まっていることがある（読めない行は読み飛ばす）。
+ * prev（前の回の結果）を渡すと：
+ * - 始まり・終わりの行が末尾から押し出されていたら、前の回の「どの依頼か・動いているか」を引き継ぐ
+ *   （🚨 AI の出力が多いと run.started が末尾の外に出て、動いているのに［止める］が消えていた＝監査 2026-12-03）
+ * - 一度読めた pc.note の結果は忘れない（行が押し出されたあと「届けました」に戻らない）
  */
-export function runLogView(tail: string): RunView {
-  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: {}, reason: null };
+export function runLogView(tail: string, prev?: RunView | null): RunView {
+  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: { ...(prev?.notes ?? {}) }, reason: null, code: null };
   let waiting = false;
   let ended = false;
+  let marked = false;
   const push = (l: RunViewLine) => {
     view.lines.push(l);
   };
@@ -94,6 +101,8 @@ export function runLogView(tail: string): RunView {
     if (!o) continue;
     const type = s(o.type);
     if (type === "run.started") {
+      marked = true;
+      view.code = null;
       view.title = oneLine(s(o.title), 200) || null;
       view.runId = s(o.run_id) || null;
       view.running = true;
@@ -105,12 +114,15 @@ export function runLogView(tail: string): RunView {
       continue;
     }
     if (type === "run.ended") {
+      marked = true;
       view.running = false;
       ended = true;
       const stopped = o.stopped === true;
       view.reason = oneLine(s(o.reason), 300) || null;
-      view.state = stopped ? "stopped" : view.reason ? "failed" : waiting ? "waiting" : "done";
-      push({ kind: "end", text: view.state === "failed" ? view.reason! : view.state });
+      // 0 以外で終わった（AI が途中で落ちた・利用上限で止められた 等）。理由が無くても「終わりました」にしない（監査 2026-12-03）
+      view.code = !stopped && typeof o.code === "number" && o.code !== 0 ? o.code : null;
+      view.state = stopped ? "stopped" : view.reason || view.code !== null ? "failed" : waiting ? "waiting" : "done";
+      push({ kind: "end", text: view.state === "failed" ? view.reason ?? `code:${view.code}` : view.state });
       continue;
     }
     if (type === "pc.note") {
@@ -148,8 +160,38 @@ export function runLogView(tail: string): RunView {
       else if (type === "item.started" && (kind === "command_execution" || kind === "local_shell_call")) noteTool("Bash", { command: s(item?.command) });
     }
   }
+  if (!marked && prev?.runId) {
+    // 始まり・終わりの行が末尾に無い＝同じ依頼の途中。前の回の「どの依頼か・動いているか・終わり方」を引き継ぐ
+    view.title = prev.title;
+    view.runId = prev.runId;
+    view.running = prev.running;
+    view.reason = prev.reason;
+    view.code = prev.code;
+    if (!prev.running) view.state = prev.state;
+    else if (view.state === "idle") view.state = prev.state;
+  }
   if (view.lines.length > RUN_VIEW_MAX_LINES) view.lines = view.lines.slice(-RUN_VIEW_MAX_LINES);
   return view;
+}
+
+/**
+ * 記録の中で、いちばん新しい依頼が動いているか。始まり・終わりの行が無ければ null（判定できない）。
+ * 「この仕事に入る」の直前に使う（オフィスの表示だけを頼りに、動いている会話に入らない）。
+ */
+export function latestRunOpen(text: string): boolean | null {
+  let open: boolean | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line.startsWith("{") || !line.includes('"run.')) continue;
+    try {
+      const t = obj(JSON.parse(line))?.type;
+      if (t === "run.started") open = true;
+      else if (t === "run.ended") open = false;
+    } catch {
+      // 読めない行は飛ばす
+    }
+  }
+  return open;
 }
 
 // ── 受け箱（.run-control）

@@ -4598,9 +4598,12 @@ struct FileTail {
     text: String,
 }
 
+/// file_tail が1回に読む上限（「この仕事に入る」が Codex の会話の番号を探すのに 4MB さかのぼる）
+const FILE_TAIL_MAX: u64 = 4 * 1024 * 1024;
+
 /// ファイルの大きさ・更新時刻と、末尾（または先頭）だけを読む。
 /// 大きな記録（RUNner の作業の記録など）を、丸ごと読まずに「動いているか・いま何をしているか」だけ見るために使う。
-/// 読むだけ。1回に読むのは 1MB まで。
+/// 読むだけ。1回に読むのは FILE_TAIL_MAX（4MB）まで（「この仕事に入る」が Codex の会話の番号を探すのに 4MB さかのぼる）。
 #[tauri::command]
 async fn file_tail(path: String, max_bytes: u64, from_start: Option<bool>) -> Result<FileTail, String> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -4616,7 +4619,7 @@ async fn file_tail(path: String, max_bytes: u64, from_start: Option<bool>) -> Re
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let take = max_bytes.min(size).min(1_048_576);
+    let take = max_bytes.min(size).min(FILE_TAIL_MAX);
     let mut text = String::new();
     if take > 0 {
         let mut f = tokio::fs::File::open(&p).await.map_err(|e| e.to_string())?;

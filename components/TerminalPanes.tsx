@@ -72,6 +72,7 @@ import {
 } from "@/lib/task-runner";
 import { useTerminalTheme } from "@/lib/terminal-theme";
 import {
+  clearTerminalLayout,
   loadTerminalLayout,
   saveTerminalLayout,
   toSavedLayout,
@@ -553,7 +554,11 @@ export function TerminalPanes({
     const keep = pages
       .map((pg) => ({ ...pg, panes: pg.panes.filter((pn) => !pn.run) }))
       .filter((pg) => pg.panes.length > 0);
-    if (keep.length === 0) return;
+    if (keep.length === 0) {
+      // RUNner のペインだけが残った＝閉じたターミナルを次の起動で戻さない（古い並びを消す・監査 2026-12-03）
+      clearTerminalLayout();
+      return;
+    }
     saveTerminalLayout(
       toSavedLayout(keep, paneCwds, gridFr, keep.some((pg) => pg.id === resolvedActiveId) ? resolvedActiveId : keep[0].id),
     );
@@ -973,19 +978,23 @@ export function TerminalPanes({
    */
   useEffect(() => {
     return onRunPane((req) => {
+      // 🚨 見張りの同じ回で何件も届く（数百のゴールが同時に始まることもある）。決めた結果を pagesRef にその場で反映し、
+      //    次の頼みは「足したあと」の空きで決める＝上限を超えて足さない・足せなかったのに「映しました」と言わない（監査 2026-12-03）
       const cur = pagesRef.current;
       if (cur.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key))) return;
       const pane: Pane = { ...newPane("shell"), run: { key: req.key, folder: req.folder, title: req.title } };
       const active = cur.find((pg) => pg.id === activePageIdRef.current) ?? cur[0];
+      let next: Page[];
       if (active && active.panes.length < MAX_PANES) {
-        setPages((prev) => prev.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg)));
+        next = cur.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg));
       } else if (cur.length < MAX_PAGES) {
-        const pg: Page = { id: newKey("page"), panes: [pane] };
-        setPages((prev) => (prev.length >= MAX_PAGES ? prev : [...prev, pg]));
+        next = [...cur, { id: newKey("page"), panes: [pane] }];
       } else {
         showToast(t("terminal.runFull"), "error");
         return;
       }
+      pagesRef.current = next;
+      setPages(next);
       showToast(t("terminal.runOpened", { title: req.title.slice(0, 30) || req.key }));
     });
   }, [t]);

@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { controlBody, controlPath, controlTempName, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { openExternal } from "@/lib/preview-window";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
@@ -23,14 +23,27 @@ interface Sent {
   text: string;
   /** 受け箱から消えた（届いたかどうかは記録の pc.note で決める＝noteOutcome） */
   gone: boolean;
+  /** 置いたときに動いていた依頼（止めるの「止めています」は、この依頼の間だけ） */
+  runId: string | null;
+  /** 置いた時刻（受け取り役がなかなか拾わないときに知らせる） */
+  at: number;
 }
+
+/** 受け取り役は2秒ごとに受け箱を見る。これだけ待っても残っていたら「拾っていない」と知らせる */
+const SENT_SLOW_MS = 30_000;
+/** 動いているのに記録がこれだけ書き足されなければ、様子を確かめるよう知らせる */
+const STALE_MS = 10 * 60_000;
 
 export default function RunPane({ goalKey, folder, title }: { goalKey: string; folder: string; title: string }) {
   const { t } = useTranslation();
   const [view, setView] = useState<RunView | null>(null);
+  const viewRef = useRef<RunView | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const [modifiedMs, setModifiedMs] = useState(0);
   const [note, setNote] = useState("");
   const [sent, setSent] = useState<Sent[]>([]);
-  const [stopArmed, setStopArmed] = useState(false);
+  /** ［止める］を1回押した依頼（2回目で止める）。別の依頼に変わったら取り消す */
+  const [stopArmed, setStopArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sentRef = useRef(sent);
   sentRef.current = sent;
@@ -45,10 +58,16 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       if (reading) return;
       reading = true;
       try {
-        const tail = (await fileTail(log, RUN_TAIL_BYTES))?.text ?? "";
-        const v = runLogView(tail);
+        const got = await fileTail(log, RUN_TAIL_BYTES);
         if (!alive) return;
-        setView(v);
+        // 読めなかったときは、空の記録として扱わない（「終わりました」と誤って案内しない）。前の表示のまま知らせる
+        setReadFailed(!got);
+        if (got) {
+          const v = runLogView(got.text, viewRef.current);
+          viewRef.current = v;
+          setView(v);
+          setModifiedMs(got.modified_ms);
+        }
         const pending = sentRef.current.filter((s) => !s.gone);
         if (pending.length === 0) return;
         const gone = new Set<string>();
@@ -68,6 +87,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       window.clearInterval(id);
     };
   }, [log]);
+
+  // 別の依頼に変わったら、1回目の［止める］を取り消す（前の依頼への確認で次の依頼を止めない）
+  const currentRunId = view?.runId ?? null;
+  useEffect(() => {
+    setStopArmed((armed) => (armed && armed !== currentRunId ? null : armed));
+  }, [currentRunId]);
 
   // 新しい行が来たら下へ送る（読み返している最中＝下の端にいないときは動かさない）
   const lineCount = view?.lines.length ?? 0;
@@ -93,19 +118,20 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         showToast(t("runPane.putFailed"), "error");
         return false;
       }
-      setSent((prev) => [...prev.slice(-9), { id, path, kind: "stop" in req ? "stop" : "note", text: "note" in req ? req.note.trim() : "", gone: false }]);
+      setSent((prev) => [...prev.slice(-9), { id, path, kind: "stop" in req ? "stop" : "note", text: "note" in req ? req.note.trim() : "", gone: false, runId: viewRef.current?.runId ?? null, at: Date.now() }]);
       return true;
     },
     [folder, goalKey, t],
   );
 
   const stop = useCallback(async () => {
-    if (!stopArmed) {
-      setStopArmed(true);
-      window.setTimeout(() => setStopArmed(false), 4000);
+    const runId = viewRef.current?.runId ?? null;
+    if (!runId || stopArmed !== runId) {
+      setStopArmed(runId);
+      window.setTimeout(() => setStopArmed((armed) => (armed === runId ? null : armed)), 4000);
       return;
     }
-    setStopArmed(false);
+    setStopArmed(null);
     setBusy(true);
     await put({ stop: true });
     setBusy(false);
@@ -120,9 +146,19 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [busy, note, put]);
 
   const enter = useCallback(async () => {
-    const found =
-      sessionFromRunLog((await fileTail(log, RUN_TAIL_BYTES))?.text ?? "") ??
-      sessionFromRunLog((await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
+    const tail = (await fileTail(log, RUN_TAIL_BYTES))?.text ?? "";
+    // 入る直前に、記録でいちばん新しい依頼が終わっているかを確かめる（動いている会話に入らない）
+    let wide: string | null = null;
+    let open = latestRunOpen(tail);
+    if (open === null) {
+      wide = (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "";
+      open = latestRunOpen(wide);
+    }
+    if (open) {
+      showToast(t("runPane.enterBusy"), "error");
+      return;
+    }
+    const found = sessionFromRunLog(tail) ?? sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
     const command = found ? resumeCommand(found) : null;
     if (!command) {
       showToast(t("runPane.enterNoSession"), "error");
@@ -132,7 +168,10 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;
-  const stopping = running && sent.some((s) => s.kind === "stop");
+  // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
+  const stopping = running && sent.some((s) => s.kind === "stop" && s.runId === view?.runId);
+  const now = Date.now();
+  const stale = running && modifiedMs > 0 && now - modifiedMs > STALE_MS;
   const state = !view ? "loading" : stopping ? "stopping" : view.state;
   const shownTitle = view?.title || title || goalKey;
 
@@ -152,17 +191,24 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         ) : (
           view.lines.map((l, i) => (
             <p key={i} className={l.kind === "start" ? "font-sans font-semibold text-indigo-700 pt-1" : l.kind === "end" ? "font-sans text-slate-500 pb-1" : l.kind === "tool" ? "text-slate-500" : "text-slate-800 whitespace-pre-wrap"}>
-              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? (["done", "waiting", "stopped"].includes(l.text) ? t(`runPane.lineEnd.${l.text}`) : t("runPane.lineEnd.failed", { reason: l.text })) : l.kind === "tool" ? `▸ ${l.text}` : l.text}
+              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? (["done", "waiting", "stopped"].includes(l.text) ? t(`runPane.lineEnd.${l.text}`) : /^code:-?\d+$/.test(l.text) ? t("runPane.lineEnd.failedCode", { code: l.text.slice(5) }) : t("runPane.lineEnd.failed", { reason: l.text })) : l.kind === "tool" ? `▸ ${l.text}` : l.text}
             </p>
           ))
         )}
       </div>
 
+      {(readFailed || stale) && (
+        <p className="px-3 py-1.5 border-t border-amber-200 bg-amber-50 text-[12px] text-amber-900">
+          {readFailed ? t("runPane.readFailed") : t("runPane.stale", { min: String(Math.floor((now - modifiedMs) / 60_000)) })}
+        </p>
+      )}
+
       {sent.length > 0 && (
         <ul className="px-3 py-1.5 border-t border-slate-100 space-y-0.5 text-[12px]">
           {sent.slice(-3).map((s) => {
             const o = noteOutcome(s.id, s.gone, view);
-            const key = o === "missed" ? "runPane.sentMissed" : o === "stopped" ? "runPane.sentDropped" : o === "refused" ? "runPane.sentRefused" : o === "not_sent" ? "runPane.sentNotSent" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : "runPane.sentWaiting";
+            const slow = o === "waiting" && running && now - s.at > SENT_SLOW_MS;
+            const key = o === "missed" ? "runPane.sentMissed" : o === "stopped" ? "runPane.sentDropped" : o === "refused" ? "runPane.sentRefused" : o === "not_sent" ? "runPane.sentNotSent" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : slow ? "runPane.sentSlow" : "runPane.sentWaiting";
             return (
               <li key={s.id} className={o !== "delivered" && o !== "waiting" ? "text-red-600" : o === "delivered" ? "text-emerald-700" : "text-slate-500"}>
                 {t(key, { text: s.text.slice(0, 30) })}
@@ -193,14 +239,14 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
               <button type="button" onClick={() => void sendNote()} disabled={busy || !note.trim()} className="rounded bg-indigo-600 px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-40" title={t("runPane.noteHint")}>
                 {t("runPane.noteSend")}
               </button>
-              <button type="button" onClick={() => void stop()} disabled={busy || stopping} className={`rounded px-3 py-1 text-[12px] font-semibold border ${stopArmed ? "bg-red-600 border-red-600 text-white" : "bg-white border-red-300 text-red-600"} disabled:opacity-40`} title={t("runPane.stopHint")}>
-                {stopArmed ? t("runPane.stopConfirm") : t("runPane.stop")}
+              <button type="button" onClick={() => void stop()} disabled={busy || stopping} className={`rounded px-3 py-1 text-[12px] font-semibold border ${stopArmed && stopArmed === view?.runId ? "bg-red-600 border-red-600 text-white" : "bg-white border-red-300 text-red-600"} disabled:opacity-40`} title={t("runPane.stopHint")}>
+                {stopArmed && stopArmed === view?.runId ? t("runPane.stopConfirm") : t("runPane.stop")}
               </button>
             </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
-            <span className="flex-1 min-w-[12em]">{t(view?.state === "waiting" ? "runPane.afterWaiting" : "runPane.afterDone")}</span>
+            <span className="flex-1 min-w-[12em]">{t(view?.state === "waiting" ? "runPane.afterWaiting" : view?.state === "failed" ? "runPane.afterFailed" : "runPane.afterDone")}</span>
             <button type="button" onClick={() => void openExternal(RUN_SITE_URL).catch(() => {})} className="rounded border border-indigo-300 bg-white px-3 py-1 font-semibold text-indigo-700">
               {t("runPane.openRunner")}
             </button>

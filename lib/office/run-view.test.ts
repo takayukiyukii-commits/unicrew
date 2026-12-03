@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlBody, controlPath, controlTempName, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
+import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
 
 const J = (o: unknown) => JSON.stringify(o);
 const START = (run_id: string, title = "見出しを直す") => J({ type: "run.started", run_id, goal_id: "1a2b3c4d-0000", title, agent: "claude", at: "2026-12-03T10:00:00Z" });
@@ -150,5 +150,39 @@ describe("ペインを開く頼み", () => {
     expect(requestRunPane({ key: "1a2b3c4d", folder: "D:/run-work/1a2b3c4d", title: "t" })).toBe(true);
     expect(got).toEqual(["1a2b3c4d"]);
     off();
+  });
+});
+
+describe("監査 2026-12-03：末尾から押し出された行・0 以外の終わり・入る前の確かめ", () => {
+  const MANY = Array.from({ length: 70 }, () => CL_TEXT("x".repeat(1024))).join("\n");
+  it("🚨 始まりの行が末尾の外に出ても、前の回を引き継いで「動いている」のまま（［止める］が消えない）", () => {
+    const first = runLogView([START("r1"), CL_TEXT("a")].join("\n"));
+    const later = runLogView(MANY, first);
+    expect(later).toMatchObject({ runId: "r1", running: true, state: "working", title: "見出しを直す" });
+    // 引き継ぎが無ければ（前の回を渡さなければ）判定できない＝この試験が引き継ぎを見ている
+    expect(runLogView(MANY).running).toBe(false);
+    // 終わりの行が来たら、引き継がずに終わる
+    expect(runLogView(`${MANY}\n${END("r1")}`, later)).toMatchObject({ running: false, state: "done" });
+  });
+  it("🚨 一度読めた「渡さなかった」は、その行が押し出されたあとも「届けました」に戻らない", () => {
+    const seen = runLogView([START("r1"), J({ type: "pc.note", run_id: "r1", id: "u1_a", delivered: false, reason: "refused", at: "x" })].join("\n"));
+    const later = runLogView(MANY, seen);
+    expect(noteOutcome("u1_a", true, later)).toBe("refused");
+    expect(noteOutcome("u1_a", true, runLogView(MANY))).toBe("delivered");
+  });
+  it("🚨 理由が無くても 0 以外で終わったら「うまく終わらなかった」。止めたときは「止めた」", () => {
+    const v = runLogView([START("r1"), J({ type: "run.ended", run_id: "r1", stopped: false, code: 1, at: "x" })].join("\n"));
+    expect(v).toMatchObject({ state: "failed", code: 1, reason: null });
+    expect(v.lines.at(-1)).toEqual({ kind: "end", text: "code:1" });
+    expect(runLogView([START("r1"), J({ type: "run.ended", run_id: "r1", stopped: true, code: -1, at: "x" })].join("\n"))).toMatchObject({ state: "stopped", code: null });
+  });
+  it("🚨 前の依頼の終わりの理由・終了コードを、次の依頼に残さない", () => {
+    const v = runLogView([START("r1"), J({ type: "run.ended", run_id: "r1", stopped: false, code: -1, reason: "AI を起動できませんでした", at: "x" }), START("r2")].join("\n"));
+    expect(v).toMatchObject({ runId: "r2", state: "working", reason: null, code: null });
+  });
+  it("latestRunOpen：いちばん新しい依頼が動いているか（区切りの行が無ければ判定しない）", () => {
+    expect(latestRunOpen([START("r1"), END("r1")].join("\n"))).toBe(false);
+    expect(latestRunOpen([START("r1"), END("r1"), START("r2"), CL_TEXT("a")].join("\n"))).toBe(true);
+    expect(latestRunOpen(CL_TEXT("a"))).toBeNull();
   });
 });

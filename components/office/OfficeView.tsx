@@ -29,7 +29,7 @@ import { nextTerminalActivity, publishTerminal, subscribeTerminal, type Terminal
 import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL_BYTES, RunWatcher } from "@/lib/office/run-link";
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
-import { requestRunPane, RunStartSeen } from "@/lib/office/run-view";
+import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
 
 
 // 保存済みの表示設定を、静かな待機モーションの設定として引き継ぐ。
@@ -384,8 +384,14 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     const log = `${cwd}/${RUN_LOG_NAME}`;
     try {
       // 末尾に無ければ（Codex は会話の番号が最初の方にしか出ない）、もっと前まで読む
-      let found = sessionFromRunLog((await fileTail(log, RUN_TAIL_BYTES))?.text ?? "");
-      if (!found) found = sessionFromRunLog((await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
+      const tail = (await fileTail(log, RUN_TAIL_BYTES))?.text ?? "";
+      // 🚨 オフィスの表示だけを頼りにしない：入る直前に記録で「いちばん新しい依頼が終わっているか」を確かめる（動いている会話に入らない）
+      let wide: string | null = null;
+      let open = latestRunOpen(tail);
+      if (open === null) { wide = (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? ""; open = latestRunOpen(wide); }
+      if (open) { showToast(t("run.enterBusy"), "error"); return; }
+      let found = sessionFromRunLog(tail);
+      if (!found) found = sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
       const command = found ? resumeCommand(found) : null;
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
       if (!requestResumePane({ cwd, command, label: key })) showToast(t("run.enterNotReady"), "error");

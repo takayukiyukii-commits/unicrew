@@ -18,7 +18,8 @@ export interface RunSession {
   id: string;
 }
 
-/** 末尾に会話の番号が無いとき、さかのぼって読む上限（Codex は番号が最初の方にしか出ない） */
+/** 末尾に会話の番号が無いとき、さかのぼって読む上限（Codex は番号が最初の方にしか出ない）。
+ *  🚨 Rust の file_tail が1回に返す上限（src-tauri/src/lib.rs の FILE_TAIL_MAX）と同じにする */
 export const RUN_ENTER_MAX_BYTES = 4 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,6 +38,8 @@ export function isGoalKey(v: unknown): v is string {
  * - Claude Code（stream-json）：各行に `session_id` がある
  * - Codex（exec --json）：`{"type":"thread.started","thread_id":…}` の行だけにある（続きから動かしたときも出る）
  * 行の途中から始まる末尾・JSON でない行（エラー文など）は読み飛ばす。
+ * 🚨 依頼の始まり（run.started）で読み直す＝いちばん新しい依頼の会話だけを返す。
+ *    新しい依頼が続きから開けない AI（番号が出ない）だったとき、前の依頼の別の会話を開かない（監査 2026-12-03）
  */
 export function sessionFromRunLog(text: string): RunSession | null {
   let found: RunSession | null = null;
@@ -51,7 +54,8 @@ export function sessionFromRunLog(text: string): RunSession | null {
       continue;
     }
     if (!o) continue;
-    if (o.type === "thread.started" && isSessionId(o.thread_id)) found = { agent: "codex", id: o.thread_id };
+    if (o.type === "run.started") found = null;
+    else if (o.type === "thread.started" && isSessionId(o.thread_id)) found = { agent: "codex", id: o.thread_id };
     else if (isSessionId(o.session_id)) found = { agent: "claude", id: o.session_id };
   }
   return found;

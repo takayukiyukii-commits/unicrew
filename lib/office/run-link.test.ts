@@ -166,3 +166,19 @@ describe("RUNner の知らせ", () => {
     expect(w.expire(now + RUN_WAIT_MAX_MS + 1000).map((e) => e.kind)).toEqual(["stop"]);
   });
 });
+
+describe("監査 2026-12-03：ランナーの依頼の区切り（run.started／run.ended）", () => {
+  it("前の依頼の「返事待ち」を、次の依頼の始まりに持ち越さない", () => {
+    const J = (o: unknown) => JSON.stringify(o);
+    const log = [
+      J({ type: "run.started", run_id: "r1" }),
+      claudeTool("t1", "mcp__run__request_approval", { title: "公開してよいか" }),
+      result,
+      J({ type: "run.ended", run_id: "r1", stopped: false, code: 0 }),
+      J({ type: "run.started", run_id: "r2" }),
+      J({ type: "system", subtype: "init", session_id: "x" }),
+    ].join("\n");
+    expect(parseRunLog(log).state).toBe("working");
+    expect(parseRunLog(`${log}\n${J({ type: "run.ended", run_id: "r2", code: 0 })}`).state).toBe("done");
+  });
+});

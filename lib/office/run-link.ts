@@ -122,6 +122,14 @@ export function parseRunLog(tail: string): RunSnapshot {
       }
     } else if (type === "result" || type === "turn.completed" || type === "turn.failed") {
       ended = true;
+    } else if (type === "run.started") {
+      // ランナー 0.8.4〜：新しい依頼の始まり。前の依頼の「返事待ち・終わった」を持ち越さない（監査 2026-12-03）
+      ended = false;
+      waiting = false;
+      snap.state = "working";
+      snap.tool = null;
+    } else if (type === "run.ended") {
+      ended = true;
     }
   });
   if (ended) {
