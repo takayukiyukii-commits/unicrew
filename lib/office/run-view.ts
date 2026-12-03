@@ -1,0 +1,206 @@
+/**
+ * RUNner の仕事を「読むだけのペイン」に映し、ペインから［止める］［追加の指示］を出すための部品（画面に触らない）。
+ *
+ * ランナー（0.8.4〜）との約束（2026-12-03 company-8c と取り決め・unichat 1a52828）：
+ * - 記録（<作業の置き場>/<ゴール8桁>/.run-runner.log）の始まりに {"type":"run.started","run_id","goal_id","title","agent","at"}、
+ *   終わりに {"type":"run.ended","run_id","stopped","code","at"} が1行ずつ入る
+ * - 止める・追加の指示＝ <作業の置き場>/.run-control/<ゴール8桁>/<番号>.json に1件1ファイル。中身は {"stop":true} か {"note":"…"}。
+ *   番号は [A-Za-z0-9_-]{1,64}・1ファイル8KBまで。ランナーが2秒以内に拾ってサーバーに送り、送れたら消す（消えた＝届いた）
+ * - 受け箱を読むのは run.started〜run.ended の間だけ。終わったあとに置いた物は読まれず、次の依頼の始まりに消される
+ * - 追加の指示は「AI が次に RUNner の道具を呼んだとき」に渡る（すぐ割り込むわけではない）。同じ本文を同じ依頼に2回置くと2回目は捨てられる
+ */
+
+export type RunViewState = "idle" | "working" | "waiting" | "done" | "stopped";
+
+export interface RunViewLine {
+  kind: "start" | "text" | "tool" | "end";
+  text: string;
+}
+
+export interface RunView {
+  /** いちばん新しい依頼の題（run.started の title） */
+  title: string | null;
+  runId: string | null;
+  state: RunViewState;
+  /** ランナーが依頼を動かしている最中か（run.started のあと run.ended がまだ）＝受け箱を読んでいる間 */
+  running: boolean;
+  lines: RunViewLine[];
+}
+
+/** ペインに残す行の数 */
+export const RUN_VIEW_MAX_LINES = 300;
+/** 追加の指示の長さの上限（ランナーは2000字で切る） */
+export const RUN_NOTE_MAX = 2000;
+
+const WAIT_TOOLS = /request_approval|ask_member/;
+const WAIT_STATUS = /waiting|approval|blocked|needs_/i;
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+function s(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+function oneLine(t: string, max = 300): string {
+  const x = t.replace(/\s+/g, " ").trim();
+  return x.length > max ? `${x.slice(0, max)}…` : x;
+}
+function toolDetail(input: Record<string, unknown> | null): string {
+  if (!input) return "";
+  for (const k of ["file_path", "path", "command", "pattern", "query", "url", "title", "message"]) {
+    const v = input[k];
+    if (typeof v === "string" && v.trim()) return oneLine(v, 120);
+  }
+  return "";
+}
+function toolName(name: string): string {
+  return name.replace(/^mcp__run__/, "RUNner：");
+}
+
+/**
+ * 記録の末尾から、ペインに出す行と「いま」を作る。
+ * 末尾だけを読むので、最初の行は途中から始まっていることがある（読めない行は読み飛ばす）。
+ */
+export function runLogView(tail: string): RunView {
+  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [] };
+  let waiting = false;
+  let ended = false;
+  const push = (l: RunViewLine) => {
+    view.lines.push(l);
+  };
+  for (const raw of tail.split("\n")) {
+    const line = raw.trim();
+    if (!line || line[0] !== "{") continue;
+    let o: Record<string, unknown> | null = null;
+    try {
+      o = obj(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    if (!o) continue;
+    const type = s(o.type);
+    if (type === "run.started") {
+      view.title = oneLine(s(o.title), 200) || null;
+      view.runId = s(o.run_id) || null;
+      view.running = true;
+      view.state = "working";
+      waiting = false;
+      ended = false;
+      push({ kind: "start", text: view.title ?? "" });
+      continue;
+    }
+    if (type === "run.ended") {
+      view.running = false;
+      ended = true;
+      const stopped = o.stopped === true;
+      view.state = stopped ? "stopped" : waiting ? "waiting" : "done";
+      push({ kind: "end", text: stopped ? "stopped" : view.state });
+      continue;
+    }
+    const noteTool = (name: string, input: Record<string, unknown> | null) => {
+      const short = name.replace(/^mcp__run__/, "");
+      if (short === "report_run_status") waiting = WAIT_STATUS.test(s(input?.status));
+      else waiting = WAIT_TOOLS.test(short);
+      if (!ended) view.state = "working";
+      const d = toolDetail(input);
+      push({ kind: "tool", text: d ? `${toolName(name)}（${d}）` : toolName(name) });
+    };
+    if (type === "assistant") {
+      // Claude Code：文と道具の呼び出し
+      const content = obj(o.message)?.content;
+      if (Array.isArray(content)) {
+        for (const b0 of content) {
+          const b = obj(b0);
+          if (!b) continue;
+          if (b.type === "text" && s(b.text).trim()) push({ kind: "text", text: oneLine(s(b.text)) });
+          else if (b.type === "tool_use") noteTool(s(b.name), obj(b.input));
+        }
+      }
+    } else if (type === "item.completed" || type === "item.started") {
+      // Codex：文（agent_message）と道具
+      const item = obj(o.item);
+      const kind = s(item?.type);
+      if (type === "item.completed" && kind === "agent_message" && s(item?.text).trim()) push({ kind: "text", text: oneLine(s(item?.text)) });
+      else if (type === "item.started" && kind === "mcp_tool_call") noteTool(s(item?.server) === "run" ? `mcp__run__${s(item?.tool)}` : s(item?.tool), obj(item?.arguments));
+      else if (type === "item.started" && (kind === "command_execution" || kind === "local_shell_call")) noteTool("Bash", { command: s(item?.command) });
+    }
+  }
+  if (view.lines.length > RUN_VIEW_MAX_LINES) view.lines = view.lines.slice(-RUN_VIEW_MAX_LINES);
+  return view;
+}
+
+// ── 受け箱（.run-control）
+
+const CONTROL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const GOAL_KEY = /^[0-9a-f]{8}$/i;
+
+/** ファイルの番号（時刻＋乱数・ランナーの名前の決まり [A-Za-z0-9_-]{1,64} に合う形） */
+export function newControlId(now = Date.now(), rand: () => number = Math.random): string {
+  const r = Math.floor(rand() * 36 ** 6).toString(36).padStart(6, "0");
+  return `u${now.toString(36)}_${r}`;
+}
+
+/**
+ * 受け箱に置くファイルの場所。作業の置き場は、ゴールの作業フォルダ（AI が動く場所）の1つ上。
+ * 番号・ゴールの番号の形が合わなければ null（ほかの場所に書かない）。
+ */
+export function controlPath(goalFolder: string, key: string, id: string): string | null {
+  if (!GOAL_KEY.test(key) || !CONTROL_ID.test(id)) return null;
+  const folder = goalFolder.replace(/[\\/]+$/, "");
+  const m = /^(.*)[\\/]([^\\/]+)$/.exec(folder);
+  if (!m || m[2] !== key || !m[1]) return null;
+  return `${m[1]}/.run-control/${key}/${id}.json`;
+}
+
+/** 受け箱に置く中身。空の指示・長すぎる指示は作らない（null） */
+export function controlBody(req: { stop: true } | { note: string }): string | null {
+  if ("stop" in req) return JSON.stringify({ stop: true });
+  const note = req.note.trim();
+  if (!note || note.length > RUN_NOTE_MAX) return null;
+  const body = JSON.stringify({ note });
+  return new TextEncoder().encode(body).length <= 8192 ? body : null;
+}
+
+// ── ターミナルに「この RUNner の仕事を映すペインを開いて」と頼む口（オフィスの見張り → ターミナル）
+
+export interface RunPaneRequest {
+  /** ゴールの番号8桁（ペインは1ゴールに1枚） */
+  key: string;
+  /** ゴールの作業フォルダ（一覧で取れた本当の場所） */
+  folder: string;
+  title: string;
+}
+
+type RunPaneListener = (req: RunPaneRequest) => void;
+const runPaneListeners = new Set<RunPaneListener>();
+
+export function onRunPane(fn: RunPaneListener): () => void {
+  runPaneListeners.add(fn);
+  return () => {
+    runPaneListeners.delete(fn);
+  };
+}
+
+/** 受け取り手がいなければ false。ゴールの番号の形が合わなければ頼まない */
+export function requestRunPane(req: RunPaneRequest): boolean {
+  if (!GOAL_KEY.test(req.key) || !req.folder) return false;
+  if (runPaneListeners.size === 0) return false;
+  for (const fn of [...runPaneListeners]) fn(req);
+  return true;
+}
+
+/**
+ * 見張りが「新しく始まった依頼」を見分ける（同じ依頼で何度もペインを開かない）。
+ * 末尾に run.started があり、まだ run.ended が無い依頼だけを、1回だけ返す。
+ */
+export class RunStartSeen {
+  private seen = new Set<string>();
+  check(key: string, tail: string): RunView | null {
+    const v = runLogView(tail);
+    if (!v.running || !v.runId) return null;
+    const id = `${key}:${v.runId}`;
+    if (this.seen.has(id)) return null;
+    this.seen.add(id);
+    return v;
+  }
+}

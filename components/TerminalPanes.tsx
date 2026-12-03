@@ -38,6 +38,8 @@ import { ptyWriteText, ptyIdForPane } from "@/lib/pty";
 import { WorkDetector } from "@/lib/work-detector";
 import { paneNumberOf, publishTerminal, ToolLineWatcher } from "@/lib/office/terminal-link";
 import { onResumePane } from "@/lib/office/run-resume";
+import { onRunPane } from "@/lib/office/run-view";
+import RunPane from "@/components/RunPane";
 import { VoiceInputButton } from "./VoiceInputButton";
 import {
   TERMINAL_MODEL_CHOICES,
@@ -124,6 +126,11 @@ interface Pane {
    * 🚨 保存しない。保存すると次回起動で勝手に走る。
    */
   initialInput?: string;
+  /**
+   * RUNner の仕事を映す「読むだけのペイン」（PTY を開かない）。オフィスの見張りが、依頼が始まったときに開く。
+   * 🚨 保存しない（次回の起動では、もう終わった仕事なので）。
+   */
+  run?: { key: string; folder: string; title: string };
 }
 
 /** ページ = 最大6ペインの1セット。ページを切り替えても全ページの PTY は生きたまま。 */
@@ -542,8 +549,13 @@ export function TerminalPanes({
   useEffect(() => {
     // 🚨 保存してよい項目は toSavedLayout に固めてある（initialInput のような
     //    「次回に勝手に走ってしまう値」を保存しないため）。
+    // RUNner を映すペインは保存しない（空になったページごと外す）
+    const keep = pages
+      .map((pg) => ({ ...pg, panes: pg.panes.filter((pn) => !pn.run) }))
+      .filter((pg) => pg.panes.length > 0);
+    if (keep.length === 0) return;
     saveTerminalLayout(
-      toSavedLayout(pages, paneCwds, gridFr, resolvedActiveId),
+      toSavedLayout(keep, paneCwds, gridFr, keep.some((pg) => pg.id === resolvedActiveId) ? resolvedActiveId : keep[0].id),
     );
   }, [pages, paneCwds, resolvedActiveId, gridFr]);
 
@@ -648,7 +660,7 @@ export function TerminalPanes({
    */
   const broadcastTargets = (
     pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? []
-  ).filter((pn) => !broadcastOff[pn.key]);
+  ).filter((pn) => !broadcastOff[pn.key] && !pn.run);
 
   /** 選んだペインへ同じ文字列を送る（末尾に Enter を付ける）。 */
   const sendBroadcast = useCallback(async () => {
@@ -656,7 +668,7 @@ export function TerminalPanes({
     if (!text || broadcastBusy) return;
     const targets = (
       pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? []
-    ).filter((pn) => !broadcastOff[pn.key]);
+    ).filter((pn) => !broadcastOff[pn.key] && !pn.run);
     if (targets.length === 0) return;
     setBroadcastBusy(true);
     let ok = 0;
@@ -952,6 +964,29 @@ export function TerminalPanes({
         return;
       }
       showToast(t("terminal.resumeFull"), "error");
+    });
+  }, [t]);
+
+  /**
+   * RUNner が依頼を始めたら、その仕事を映すペインを開く（オフィスの見張りから届く）。
+   * 同じゴールのペインがもうあれば開き直さない。見ているページは切り替えない（作業中の手を止めない）。
+   */
+  useEffect(() => {
+    return onRunPane((req) => {
+      const cur = pagesRef.current;
+      if (cur.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key))) return;
+      const pane: Pane = { ...newPane("shell"), run: { key: req.key, folder: req.folder, title: req.title } };
+      const active = cur.find((pg) => pg.id === activePageIdRef.current) ?? cur[0];
+      if (active && active.panes.length < MAX_PANES) {
+        setPages((prev) => prev.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg)));
+      } else if (cur.length < MAX_PAGES) {
+        const pg: Page = { id: newKey("page"), panes: [pane] };
+        setPages((prev) => (prev.length >= MAX_PAGES ? prev : [...prev, pg]));
+      } else {
+        showToast(t("terminal.runFull"), "error");
+        return;
+      }
+      showToast(t("terminal.runOpened", { title: req.title.slice(0, 30) || req.key }));
     });
   }, [t]);
 
@@ -1632,6 +1667,9 @@ export function TerminalPanes({
                     {/* cwd は「PTY を開いた瞬間」の workspace で確定し、以後の workspace
                         切替では開き直さない（セッション維持・2026-08-28 修正）。
                         新しい workspace で開きたいときは新しいペインを開く。 */}
+                    {pane.run ? (
+                      <RunPane goalKey={pane.run.key} folder={pane.run.folder} title={pane.run.title} />
+                    ) : (
                     <InteractiveTerminal
                       workspace={workspace}
                       paneKey={pane.key}
@@ -1696,6 +1734,7 @@ export function TerminalPanes({
                         )
                       }
                     />
+                    )}
                   </div>
                 </div>
               );

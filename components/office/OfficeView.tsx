@@ -29,6 +29,7 @@ import { nextTerminalActivity, publishTerminal, subscribeTerminal, type Terminal
 import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL_BYTES, RunWatcher } from "@/lib/office/run-link";
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
+import { requestRunPane, RunStartSeen } from "@/lib/office/run-view";
 
 
 // 保存済みの表示設定を、静かな待機モーションの設定として引き継ぐ。
@@ -313,6 +314,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     let alive = true;
     let dir: string | null = null;
     const watcher = new RunWatcher();
+    // 依頼が始まった（run.started）のを見たら、その仕事を映すペインをターミナルに1回だけ開く（ランナー 0.8.4〜）
+    const started = new RunStartSeen();
     let reading = false;
     let round = 0;
     /** 前に調べたときの、フォルダごとの記録の場所 */
@@ -350,6 +353,12 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         }
         if (!alive) return;
         for (const ev of watcher.feed(readings, now, { partial: !full })) publishTerminal(ev);
+        for (const r of readings) {
+          if (!r.tail) continue;
+          const v = started.check(r.key, r.tail);
+          const folder = runFoldersRef.current.get(r.key);
+          if (v && folder) requestRunPane({ key: r.key, folder, title: v.title ?? "" });
+        }
       } catch {
         // 読めなかった（一時的かもしれない）：追っている仕事は忘れずに、次の回で場所から探し直す。長く動きが無い物だけ終わりにする
         dir = null;
