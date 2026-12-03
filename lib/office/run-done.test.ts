@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptDoneNote, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
+import { acceptDoneNote, enterMark, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -70,26 +70,42 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(settleDone(r, DONE_WAIT_MS + 1)).toEqual([]);
   });
 
-  it("🚨 入った後に RUNner の依頼が始まっていたら受けない。時刻ではなく、入ったときの記録の大きさから後ろで見る", () => {
+  it("🚨 入った後に RUNner の依頼が始まっていたら受けない。時刻ではなく、入ったときの位置（行の終わり）と直前のバイトで見る", () => {
+    const enc = (t: string) => new TextEncoder().encode(t).length;
     const before = JSON.stringify({ type: "run.started", run_id: "r1", at: "2099-01-01T00:00:00Z" }) + "\n" + JSON.stringify({ type: "run.ended", run_id: "r1", code: 0 }) + "\n";
-    const size0 = new TextEncoder().encode(before).length;
+    const pos = enterMark(before, enc(before))!;
+    expect(pos.size).toBe(enc(before));
     // 入った後に何も足されていない（入る前の依頼の時刻が未来でも＝時計がずれていても、無効にしない）
-    expect(runStartedSince(before, size0, size0)).toBe(false);
-    // 入った後に、依頼の始まり以外（受け取りの結果など）だけが足された
-    const note = JSON.stringify({ type: "pc.note", id: "u1_a", delivered: true }) + "\n";
-    expect(runStartedSince(before + note, size0 + new TextEncoder().encode(note).length, size0)).toBe(false);
+    expect(runStartedSince(before, enc(before), pos)).toBe(false);
+    // 入った後に、依頼の始まり以外だけが足された（CRLF でも）
+    const note = JSON.stringify({ type: "pc.note", id: "u1_a", delivered: true }) + "\r\n";
+    expect(runStartedSince(before + note, enc(before + note), pos)).toBe(false);
     // 入った後に依頼が始まった
     const next = JSON.stringify({ type: "run.started", run_id: "r2" }) + "\n" + "あ".repeat(10) + "\n";
-    expect(runStartedSince(before + next, size0 + new TextEncoder().encode(next).length, size0)).toBe(true);
-    // 入った後の分を全部は読めていない（記録が大きくなって先頭が切れた）・記録が作り直された＝確かめられないので送らない
-    expect(runStartedSince(note, size0 + 10_000_000, size0)).toBe(true);
-    expect(runStartedSince(before, size0 - 1, size0)).toBe(true);
+    expect(runStartedSince(before + next, enc(before + next), pos)).toBe(true);
+    // 入った後の分を全部は読めていない・記録が作り直された（小さくなった／同じ大きさ以上に作り直された）＝送らない
+    expect(runStartedSince(note, enc(before) + 10_000_000, pos)).toBe(true);
+    expect(runStartedSince(before.slice(1), enc(before) - 1, pos)).toBe(true);
+    const remade = JSON.stringify({ type: "run.started", run_id: "r9" }) + "\n" + "x".repeat(300) + "\n";
+    expect(runStartedSince(remade, enc(remade), pos)).toBe(true);
   });
 
-  it("入った記録は、端末に覚えられなくてもこの起動の間は持つ（大きさが分からなければ覚えない）", () => {
-    markEntered("abcdef01", 1234, 5000);
-    expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234 });
-    markEntered("abcdef02", Number.NaN, 5000);
+  it("🚨 入る直前に読んだ末尾が書きかけの行で終わっていたら、その行の頭を位置にする（書きかけの依頼の始まりを見落とさない）", () => {
+    const done = JSON.stringify({ type: "run.ended", run_id: "r1", code: 0 }) + "\n";
+    const startLine = JSON.stringify({ type: "run.started", run_id: "r2" }) + "\n";
+    const half = startLine.slice(0, 15);
+    const enc = (t: string) => new TextEncoder().encode(t).length;
+    const pos = enterMark(done + half, enc(done + half))!;
+    expect(pos.size).toBe(enc(done));
+    expect(runStartedSince(done + startLine, enc(done + startLine), pos)).toBe(true);
+    // 改行が1つも無く大きさもある＝位置を作れない（覚えない）
+    expect(enterMark("abc", 10)).toBeNull();
+  });
+
+  it("入った記録は、端末に覚えられなくてもこの起動の間は持つ（位置が作れなければ覚えない）", () => {
+    markEntered("abcdef01", { size: 1234, mark: "0a" }, 5000);
+    expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234, mark: "0a" });
+    markEntered("abcdef02", null, 5000);
     expect(loadEntered(6000)["abcdef02"]).toBeUndefined();
   });
 
@@ -101,6 +117,12 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(waiting.find((x) => x.key === "office1:1000")?.id).toBe("u1_task");
     // 送っていない物は、何日たっても残る
     expect(loadTaskQueue(10_000 + 400 * 24 * 60 * 60_000).some((x) => x.key === "office1:1000" && !x.sent)).toBe(true);
+    // 送っていない物は、件数の上限でも落ちない
+    for (let i = 0; i < 205; i++) queueTaskDone(`office2:${i}`, `u${i}_n`, `t${i}`, "d", 10_002);
+    expect(loadTaskQueue(10_002).filter((x) => !x.sent).length).toBe(206);
+    // 開き直した後に残るのは端末に覚えた分＝そこでも 206 件全部（手元の控えだけに残っていない）
+    const stored = JSON.parse(localStorage.getItem("unicrew.run.taskdone.v2") ?? "[]") as { sent?: boolean }[];
+    expect(stored.filter((x) => !x.sent).length).toBe(206);
     markTaskSent("office1:1000", 10_003);
     expect(loadTaskQueue(10_004).find((x) => x.key === "office1:1000")?.sent).toBe(true);
     // 送った後に同じ仕事の完了がもう一度来ても足さない（開き直し後の相談でも同じ）

@@ -12,7 +12,7 @@ import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
-import { markEntered } from "@/lib/office/run-done";
+import { enterMark, markEntered } from "@/lib/office/run-done";
 import { writeDoneHowto } from "@/lib/office/run-done-io";
 import { openExternal } from "@/lib/preview-window";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
@@ -78,8 +78,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             setStopArmed(null);
             const wide = await fileTail(log, RUN_ENTER_MAX_BYTES);
             if (!alive) return;
-            const notesOnly: RunView | null = viewRef.current ? { title: null, runId: null, state: "idle", running: false, lines: [], notes: viewRef.current.notes, reason: null, code: null } : null;
-            v = runLogView(wide?.text ?? got.text, notesOnly);
+            // 読み直した範囲に区切りが無ければ、前の依頼のまま（2秒で 4MB を超えて増えない限り、別の依頼は始まっていない）。
+            // 記録が作り直された・読み直せなかったときは、前の依頼は引き継がず、指示の結果だけ持ち越す
+            const prev = viewRef.current;
+            const keepRun = !!wide && grew >= 0 && grew <= RUN_ENTER_MAX_BYTES;
+            const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null };
+            v = runLogView(wide?.text ?? got.text, carry);
           } else {
             v = runLogView(got.text, viewRef.current);
           }
@@ -195,7 +199,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       return;
     }
     // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
-    if (howto && tailGot) markEntered(goalKey, tailGot.size);
+    if (howto && tailGot) markEntered(goalKey, enterMark(tailGot.text, tailGot.size));
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;

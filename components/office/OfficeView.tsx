@@ -30,7 +30,7 @@ import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
-import { forgetEntered, getRunBase, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
+import { enterMark, forgetEntered, getRunBase, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
 import { readDoneResults, sendQueuedTasks, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
@@ -439,7 +439,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
       if (!requestResumePane({ cwd, command, label: key })) { showToast(t("run.enterNotReady"), "error"); return; }
       // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
-      if (howto && tailGot) markEntered(key, tailGot.size);
+      if (howto && tailGot) markEntered(key, enterMark(tailGot.text, tailGot.size));
     } catch {
       showToast(t("run.enterNoFolder"), "error");
     }

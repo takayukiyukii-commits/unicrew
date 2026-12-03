@@ -93,22 +93,27 @@ export function acceptDoneNote(enteredAt: number | undefined, noteMs: number, ru
 
 /**
  * 入った後に RUNner の依頼が始まったか（＝入った記録は無効）。確かめられないときも true（送らない側に倒す）。
- * tail＝記録の末尾（いまの大きさ size のうち最後の部分）／enteredSize＝入ったときの大きさ
+ * tail＝記録の末尾（いまの大きさ size のうち最後の部分）／entered＝入ったときの位置と、その直前のバイト
  */
-export function runStartedSince(tail: string, size: number, enteredSize: number): boolean {
-  if (size < enteredSize) return true; // 記録が作り直された
-  const grown = size - enteredSize;
-  if (grown === 0) return false;
+export function runStartedSince(tail: string, size: number, entered: { size: number; mark: string }): boolean {
+  if (size < entered.size) return true; // 記録が作り直された
+  const grown = size - entered.size;
   const bytes = new TextEncoder().encode(tail);
-  if (grown > bytes.length) return true; // 入った後の分を全部は読めていない
-  const since = new TextDecoder().decode(bytes.slice(bytes.length - grown));
+  const markLen = entered.mark.length / 2;
+  if (grown + markLen > bytes.length) return true; // 入った後の分と照らし合わせる分を、全部は読めていない
+  const at = bytes.length - grown;
+  // 入ったときの直前のバイトが同じか（作り直された記録で、たまたま大きさが増えていた物を通さない）
+  if (hex(bytes.slice(at - markLen, at)) !== entered.mark) return true;
+  if (grown === 0) return false;
+  const since = new TextDecoder().decode(bytes.slice(at));
   for (const raw of since.split("\n")) {
     const line = raw.trim();
     if (!line.startsWith("{") || !line.includes('"run.started"')) continue;
     try {
       if ((JSON.parse(line) as Record<string, unknown>)?.type === "run.started") return true;
     } catch {
-      // 読めない行は飛ばす
+      // 書きかけ・読めない行：依頼の始まりかもしれないので、確かめられないとして扱う
+      return true;
     }
   }
   return false;
@@ -195,13 +200,32 @@ export function getRunBase(): string | null {
 //    🚨 入った後に RUNner の依頼が始まったかは、時刻ではなく「入ったときの記録の大きさ」から後ろを見て決める
 //       （時計が戻っても・記録が大きくなって先頭が切れても、取り違えない）
 
-const ENTERED_KEY = "unicrew.run.entered.v2";
+const ENTERED_KEY = "unicrew.run.entered.v3";
 const ENTERED_KEEP_MS = 14 * 24 * 60 * 60_000;
 export interface Entered {
   /** 入った時刻（メモがその後に書かれたかを見る） */
   at: number;
-  /** 入ったときの記録（run.jsonl）の大きさ（バイト） */
+  /** 入ったときの記録（run.jsonl）の、最後の行の終わりまでの大きさ（バイト） */
   size: number;
+  /** その直前のバイト（16進）。記録が作り直されていないかを照らし合わせる */
+  mark: string;
+}
+
+const MARK_BYTES = 64;
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+/**
+ * 「この仕事に入る」の直前に読んだ記録の末尾（tail）と大きさ（size）から、覚える位置を作る。
+ * 位置は最後の改行の直後（書きかけの行の途中にしない＝その行が依頼の始まりでも見落とさない）。作れなければ null（覚えない＝送らない）
+ */
+export function enterMark(tail: string, size: number): { size: number; mark: string } | null {
+  const bytes = new TextEncoder().encode(tail);
+  if (bytes.length > size) return null;
+  let end = bytes.length;
+  while (end > 0 && bytes[end - 1] !== 0x0a) end--;
+  if (end === 0) return size === 0 ? { size: 0, mark: "" } : null;
+  const cut = bytes.length - end; // 書きかけの行のバイト数
+  return { size: size - cut, mark: hex(bytes.slice(Math.max(0, end - MARK_BYTES), end)) };
 }
 
 /** 端末に覚えられなかったときの控え（この起動の間だけ） */
@@ -209,7 +233,7 @@ const enteredMemo: Record<string, Entered> = {};
 
 function isEntered(v: unknown): v is Entered {
   const o = v as Entered;
-  return !!o && typeof o === "object" && typeof o.at === "number" && Number.isFinite(o.at) && typeof o.size === "number" && Number.isFinite(o.size) && o.size >= 0;
+  return !!o && typeof o === "object" && typeof o.at === "number" && Number.isFinite(o.at) && typeof o.size === "number" && Number.isFinite(o.size) && o.size >= 0 && typeof o.mark === "string" && /^[0-9a-f]*$/.test(o.mark);
 }
 
 export function loadEntered(now = Date.now()): Record<string, Entered> {
@@ -223,7 +247,7 @@ function readEntered(now: number): Record<string, Entered> {
     const v: unknown = raw ? JSON.parse(raw) : {};
     const out: Record<string, Entered> = {};
     if (v && typeof v === "object") {
-      for (const [k, e] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && isEntered(e) && now - e.at < ENTERED_KEEP_MS) out[k] = { at: e.at, size: e.size };
+      for (const [k, e] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && isEntered(e) && now - e.at < ENTERED_KEEP_MS) out[k] = { at: e.at, size: e.size, mark: e.mark };
     }
     return out;
   } catch {
@@ -231,10 +255,10 @@ function readEntered(now: number): Record<string, Entered> {
   }
 }
 
-/** logSize＝入ったときの記録の大きさ（読めなかったら覚えない＝送らない） */
-export function markEntered(key: string, logSize: number, at = Date.now()): void {
-  if (!GOAL_KEY.test(key) || !Number.isFinite(logSize) || logSize < 0) return;
-  const e: Entered = { at, size: logSize };
+/** pos＝enterMark の結果（作れなかったら覚えない＝送らない） */
+export function markEntered(key: string, pos: { size: number; mark: string } | null, at = Date.now()): void {
+  if (!GOAL_KEY.test(key) || !pos || !Number.isFinite(pos.size) || pos.size < 0) return;
+  const e: Entered = { at, size: pos.size, mark: pos.mark };
   enteredMemo[key.toLowerCase()] = e;
   try {
     const cur = readEntered(at);
@@ -289,7 +313,7 @@ export function hasPendingDone(): boolean {
 const TASK_KEY = "unicrew.run.taskdone.v2";
 /** 送った物を覚えておく期間（同じ仕事を2回足さないため）。送っていない物は期限で消さない */
 const TASK_KEEP_MS = 30 * 24 * 60 * 60_000;
-/** 送り待ちの上限（古い物から落とす。落とすのは送った物から） */
+/** 覚えておく送った物の上限（古い物から落とす。送っていない物は落とさない） */
 const TASK_MAX = 200;
 export interface QueuedTask {
   key: string;
@@ -323,7 +347,9 @@ function readTasks(now: number): QueuedTask[] {
 }
 
 function writeTasks(list: QueuedTask[]): void {
-  const trimmed = list.length <= TASK_MAX ? list : [...list.filter((x) => !x.sent), ...list.filter((x) => x.sent)].slice(0, TASK_MAX);
+  // 落とすのは送った物だけ（送っていない物は件数で切らない）
+  const unsent = list.filter((x) => !x.sent);
+  const trimmed = [...unsent, ...list.filter((x) => x.sent).slice(-Math.max(0, TASK_MAX - unsent.length))];
   try {
     localStorage.setItem(TASK_KEY, JSON.stringify(trimmed));
   } catch {
