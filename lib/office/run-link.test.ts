@@ -191,4 +191,20 @@ describe("RUNner の作業フォルダの選び方", () => {
     expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 0 }])).toBe("~/run-work");
     expect(chooseRunDir([])).toBeNull();
   });
+
+  it("🚨 いま見ている所からは動かない（空だと読めたときだけ動く）・読めない候補は 0件と見なさない", () => {
+    // いまの所に仕事がある：ほかが多くなっても動かない（同じ名前のフォルダと混ざらない）
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 2 }, { dir: "D:/run-work", goals: 9 }], "~/run-work")).toBe("~/run-work");
+    // いまの所が読めなかった：動かない
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: null }], "D:/run-work")).toBe("D:/run-work");
+    // いまの所が空だと読めて、ほかに仕事がある：動く
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 3 }], "~/run-work")).toBe("D:/run-work");
+    // どちらも空：動かない
+    expect(chooseRunDir([{ dir: "~/run-work", goals: 0 }, { dir: "D:/run-work", goals: 0 }], "D:/run-work")).toBe("D:/run-work");
+    // いまの所が無くなった：残っている所へ
+    expect(chooseRunDir([{ dir: "D:/run-work", goals: 1 }], "~/run-work")).toBe("D:/run-work");
+    // まだ決まっていない：読めない所より、読めて仕事がある所
+    expect(chooseRunDir([{ dir: "~/run-work", goals: null }, { dir: "D:/run-work", goals: 1 }])).toBe("D:/run-work");
+    expect(chooseRunDir([{ dir: "~/run-work", goals: null }, { dir: "D:/run-work", goals: null }])).toBe("~/run-work");
+  });
 });

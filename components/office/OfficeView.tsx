@@ -338,16 +338,19 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           showToast(tRef.current("run.doneUnsaved"), "error");
         } else if (!taskQueueUnsaved()) unsavedWarned = false;
         // フォルダの一覧は30秒に1回だけ取り直す（数に上限は付けない）。あいだの回は、追っているゴールだけ見る
-        const full = round++ % 6 === 0;
-        // RUNner の作業フォルダは、ゴールのフォルダが実際に入っている候補を選ぶ（30秒ごとに選び直す）
+        let full = round++ % 6 === 0;
+        // RUNner の作業フォルダは、ゴールのフォルダが実際に入っている候補を選ぶ（30秒ごとに見直す。いま見ている所が空でない限り動かない）
         if (!dir || full) {
-          const found: { dir: string; goals: number }[] = [];
+          const found: { dir: string; goals: number | null }[] = [];
           for (const candidate of RUN_DIR_CANDIDATES) {
             if (!(await pathExists(candidate))) continue;
-            const goals = (await listDirectory(candidate).catch(() => [])).filter((entry) => entry.is_dir && isGoalKey(entry.name)).length;
-            found.push({ dir: candidate, goals });
+            const listed = await listDirectory(candidate).catch(() => null);
+            found.push({ dir: candidate, goals: listed ? listed.filter((entry) => entry.is_dir && isGoalKey(entry.name)).length : null });
           }
-          dir = chooseRunDir(found);
+          const chosen = chooseRunDir(found, dir);
+          // 置き場が決まった・変わった回は、その場で一覧を取る（次の30秒を待たない）
+          if (chosen && chosen !== dir) full = true;
+          dir = chosen;
           if (!dir) {
             // RUNner を使っていないPC。前に追っていた仕事があれば（フォルダごと無くなった）、時間が経った物から終わりにする
             if (alive) for (const ev of watcher.expire(now)) publishTerminal(ev);
