@@ -367,7 +367,13 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           for (const d of settleDone(await readDoneResults(base), now)) {
             if (!alive) break;
             if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
-            else showToast(d.result ? tRef.current("run.doneFailed", { title: d.label, reason: d.result.reason ?? "" }) : tRef.current("run.doneNoAnswer", { title: d.label }), "error");
+            else if (!d.result) showToast(tRef.current("run.doneNoAnswer", { title: d.label }), "error");
+            else {
+              // 断られた理由（ランナー 0.8.5・company-8c と取り決め）。知らない理由はそのまま添える
+              const why = d.result.reason;
+              const known = why === "running" || why === "not_yours" || why === "not_pc_key" || why === "not_found" ? why : null;
+              showToast(known ? tRef.current(`run.doneWhy.${known}`, { title: d.label }) : tRef.current("run.doneFailed", { title: d.label, reason: why ?? "" }), "error");
+            }
           }
         }
         const active = new Set(watcher.active().map((g) => g.key));
@@ -423,7 +429,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       if (!found) found = sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
       if (!found) { showToast(t("run.enterNoSession"), "error"); return; }
       // 終わったら RUNner に終了を書き込むための指示を作業フォルダに置き、会話に渡す（置けなければ指示なしで開く）
-      const howto = await writeDoneHowto(cwd);
+      const howto = await writeDoneHowto(cwd, key);
       const command = resumeCommand(found, howto);
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
       if (!requestResumePane({ cwd, command, label: key })) { showToast(t("run.enterNotReady"), "error"); return; }

@@ -8,6 +8,7 @@
  *   ＝RUNner の仕事に「この仕事に入る」で入り、UNICREW で仕上げた → そのゴールを完了にする（チェックを通さない）
  * - 中身 B：{"kind":"task_done","title":"…","summary":"…","at":"ISO時刻"}
  *   ＝RUNner を通さず AI オフィスで始めて終えた → RUNner に済んだタスクとして書く
+ * - 受け箱（_done）はランナーが作る（＝読むランナーがいる印）。UNICREW は作らない。無ければ A・B とも置かない
  * - ランナーは依頼が動いていない間も拾い、/api/run/runner/pc-done に送る（結び付けた鍵だけ）。
  *   結果は <作業の置き場>/.run-control/_done.log に {"type":"pc.done","id","ok","reason"?,"goal_id"?,"at"} の1行
  *

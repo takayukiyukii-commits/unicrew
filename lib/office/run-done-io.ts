@@ -4,7 +4,7 @@
  * - takeDoneNote：「この仕事に入る」で仕上げたゴールの作業フォルダから AI のメモを拾い、A として置く
  * - readDoneResults：ランナーの結果の記録（_done.log）を読む
  */
-import { fileTail, fsCreateDir, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
+import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { newControlId, runLogView } from "./run-view";
 import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, type DoneResult } from "./run-done";
 
@@ -12,16 +12,9 @@ import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOT
 export async function placeDone(runBase: string, body: string): Promise<string | null> {
   const dir = doneDir(runBase);
   if (!dir) return null;
-  const control = dir.slice(0, -(DONE_DIR_NAME.length + 1));
-  // .run-control はランナー（0.8.4〜）が作る。無ければランナーが RUNner につながっていない＝置かない
-  if (!(await pathExists(control))) return null;
-  if (!(await pathExists(dir))) {
-    try {
-      await fsCreateDir(control, DONE_DIR_NAME);
-    } catch {
-      if (!(await pathExists(dir))) return null;
-    }
-  }
+  // 🚨 受け箱（_done）はランナーが作る＝これを読むランナーがいる印。UNICREW からは作らない
+  //    （読むランナーがいないのに置くと、誰にも拾われず「書き込みます」が空振りする）
+  if (!(await doneReady(runBase))) return null;
   const id = newControlId();
   const path = donePath(runBase, id);
   if (!path) return null;
@@ -35,8 +28,19 @@ export async function placeDone(runBase: string, body: string): Promise<string |
   }
 }
 
-/** 「この仕事に入る」の直前：作業フォルダに終わり方の指示を置く（置けなくても入れる。そのときは A が送られないだけ） */
-export async function writeDoneHowto(goalFolder: string): Promise<boolean> {
+/** 受け箱を読むランナーがいるか（ランナーが _done を作っているか） */
+export async function doneReady(runBase: string): Promise<boolean> {
+  const dir = doneDir(runBase);
+  return !!dir && (await pathExists(dir));
+}
+
+/**
+ * 「この仕事に入る」の直前：作業フォルダに終わり方の指示を置く（置けなくても入れる。そのときは A が送られないだけ）。
+ * 受け箱を読むランナーがいなければ置かない（AI に「書き込みます」と言わせない）
+ */
+export async function writeDoneHowto(goalFolder: string, key: string): Promise<boolean> {
+  const base = runBaseOf(goalFolder.replace(/[\\/]+$/, ""), key);
+  if (!base || !(await doneReady(base))) return false;
   try {
     await writeTextFile(`${goalFolder.replace(/[\\/]+$/, "")}/${DONE_HOWTO_NAME}`, doneHowto());
     return true;

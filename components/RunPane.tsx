@@ -166,7 +166,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       return;
     }
     // 終わったら RUNner に終了を書き込むための指示を作業フォルダに置き、会話に渡す（置けなければ指示なしで開く）
-    const howto = await writeDoneHowto(folder);
+    const howto = await writeDoneHowto(folder, goalKey);
     const command = resumeCommand(found, howto);
     if (!command) {
       showToast(t("runPane.enterNoSession"), "error");
