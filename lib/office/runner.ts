@@ -21,9 +21,9 @@ import {
 } from "../tauri";
 import { cliModelFor, type AppSettings } from "../types";
 import { createDemoDriver, type DemoDriver } from "./demo";
-import { step } from "./engine";
+import { autoLevelOf, step } from "./engine";
 import { leadSystemPrompt, memberSystemPrompt } from "./protocol";
-import type { Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
+import type { AutoReply, Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
 
 const SID_PREFIX = "office.";
 
@@ -41,6 +41,14 @@ export function sessionKeyOf(provider: string, workspace: string | null): string
  * 次の送信の前に、起動し直しが要るか・伝言の頭に決まりを付けるかを決める。
  * running＝いま動いているセッションを起動したときの決まり（無ければ、このアプリを開いてからは起動していない）。
  */
+/**
+ * 完全自動の返事（社長の代わりの OK・おすすめで進めて）を、いま送ってよいか。
+ * 頼んだ時は完全自動でも、送る直前（AI の起動し直しを待つ数秒など）に切られていたら送らない。
+ */
+export function autoReplyAllowed(current: Office | null, officeId: string): boolean {
+  return !!current && current.id === officeId && autoLevelOf(current) === "full";
+}
+
 export function planSend(args: { started: boolean; running: { key: string; rules: string } | null; savedKey: string | undefined; key: string; rules: string; provider: string; hasResume: boolean }): { restart: boolean; resume: boolean; prefixRules: boolean } {
   const changed = !!args.running && (args.running.key !== args.key || args.running.rules !== args.rules);
   // 「起動済み」の印があっても、いま動いているセッションの記録が無ければ起動し直す（止めたあとに遅れて届いた印など）
@@ -158,7 +166,7 @@ export class OfficeRunner {
     switch (e.t) {
       case "send": {
         const gen = this.gens.get(officeSid(office.id, e.staffId)) ?? 0;
-        this.enqueue(e.staffId, () => this.send(office, e.staffId, e.text, gen));
+        this.enqueue(e.staffId, () => this.send(office, e.staffId, e.text, gen, e.auto));
         return;
       }
       case "stop":
@@ -203,13 +211,20 @@ export class OfficeRunner {
     void next.then(() => { if (this.chains.get(staffId) === next) this.chains.delete(staffId); });
   }
 
-  private async send(office: Office, staffId: string, text: string, gen: number): Promise<void> {
+  private async send(office: Office, staffId: string, text: string, gen: number, auto?: AutoReply): Promise<void> {
     const staff = office.staff.find((s) => s.id === staffId);
     if (!staff) return;
     const sid0 = officeSid(office.id, staffId);
     /** 頼まれたあとに止められた・別の会社に切り替わった（この送信はもう要らない） */
     const cancelled = () => (this.gens.get(sid0) ?? 0) !== gen || this.host.getOffice()?.id !== office.id;
     if (cancelled()) return;
+    /** 完全自動の返事なのに、送る前に自動が切られた：送らずに、社長の判断待ちへ戻す */
+    const revoked = () => {
+      if (!auto || autoReplyAllowed(this.host.getOffice(), office.id)) return false;
+      this.dispatch({ t: "auto_revoked", staffId, auto, at: Date.now() });
+      return true;
+    };
+    if (revoked()) return;
     if (this.demo) {
       this.demo.send(office, staff, text, this.host.getLocale());
       return;
@@ -250,6 +265,7 @@ export class OfficeRunner {
         this.dispatch({ t: "started", staffId, sessionKey: key, fresh: !plan.resume });
         if (plan.prefixRules) body = `【この会社での決まり（必ず守ってください）】\n${systemPrompt}\n\n――――\n\n${text}`;
       }
+      if (revoked()) return;
       await agentSend(sid, body);
     } catch (err) {
       if (cancelled()) return;

@@ -20,6 +20,7 @@ import {
 } from "./protocol";
 import type {
   AutoLevel,
+  AutoReply,
   Office,
   OfficeEffect,
   OfficeInput,
@@ -343,10 +344,10 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
     run = { ...run, pending: [...held, text] };
     run = pushLog(run, { kind: "system", staffId: null, text: t("engine.queued", { name: lead.name }), at });
   };
-  const sendToLead = (text: string, at: number) => {
+  const sendToLead = (text: string, at: number, auto?: AutoReply) => {
     run = setStaff(run, lead.id, { status: "working", bubble: t("engine.thinking"), draft: "", tools: {} });
     run = { ...run, busy: true, usage: openClock(run.usage, at) };
-    effects.push({ t: "send", staffId: lead.id, text });
+    effects.push(auto ? { t: "send", staffId: lead.id, text, auto } : { t: "send", staffId: lead.id, text });
   };
 
   switch (input.t) {
@@ -363,6 +364,37 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       // 入っていない AI を選んでいるときは、直し方が分かる文にする（生のエラー文だけを出さない）
       const missing = !/session/i.test(input.message) && /program not found|command not found|no such file|cannot find the (file|path)|見つかりません|os error 2\b/i.test(input.message);
       run = failStaff(run, office, input.staffId, `AI を起動できませんでした（${clip(input.message, 200)}）`, input.at, effects, locale, t(missing ? "engine.cliMissing" : "engine.startError", { message: clip(input.message, 200), name: who?.name ?? t("engine.staff") }));
+      return { run: settle(run, input.at), effects };
+    }
+
+    case "auto_revoked": {
+      // 完全自動の返事を送る直前に、自動が切られていた：送っていないので、社長の判断待ちへ戻す
+      const who = office.staff.find((s) => s.id === input.staffId);
+      if (!who || !run.staff[who.id]) return { run, effects };
+      if (input.auto.kind === "approval") {
+        const ap = input.auto.approval;
+        // もう別の確認を待っているときは、上書きしない（記録にだけ残す）
+        if (run.approval) {
+          run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedApprovalBusy", { title: ap.title }), at: input.at });
+          return { run: settle(run, input.at), effects };
+        }
+        run = { ...run, approval: { ...ap, staffId: who.id, at: input.at } };
+        run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.review") });
+        run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedApproval", { title: ap.title }), at: input.at });
+        run = pushNotice(run, who.id, t("engine.reviewNotice", { title: ap.title }), input.at);
+        effects.push({
+          t: "attention",
+          title: t("engine.reviewReady"),
+          body: clip(ap.title, 80),
+          ask: { tag: `approval:${ap.id}`, actions: [{ id: "ok", label: t("approval.ok") }, { id: "open", label: t("notify.open") }] },
+        });
+        return { run: settle(run, input.at), effects };
+      }
+      const qid = input.auto.questionId;
+      if (qid) run = { ...run, log: run.log.map((m) => (m.id === qid ? { ...m, answered: false } : m)) };
+      run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer") });
+      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedAnswer", { name: who.name }), at: input.at });
+      run = pushNotice(run, who.id, t("engine.question", { name: who.name }), input.at);
       return { run: settle(run, input.at), effects };
     }
 
@@ -447,11 +479,11 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       } else if (ap) {
         run = { ...run, approval: null, cheerAt: input.at, autoApprovals: (run.autoApprovals ?? 0) + 1 };
         run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoApproved", { title: ap.title, detail: approvalDetail(ap.body, ap.file, locale) }), at: input.at });
-        sendToLead(AUTO_OK(ap.title), input.at);
+        sendToLead(AUTO_OK(ap.title), input.at, { kind: "approval", approval: ap });
       } else if (openQ && run.staff[lead.id]?.status === "waiting" && (run.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
         run = { ...run, autoAnswers: (run.autoAnswers ?? 0) + 1, log: run.log.map((m) => (m.id === openQ.id ? { ...m, answered: true } : m)) };
         run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoAnswered"), at: input.at });
-        sendToLead(AUTO_ANSWER, input.at);
+        sendToLead(AUTO_ANSWER, input.at, { kind: "answer", questionId: openQ.id });
       }
       return { run: settle(run, input.at), effects };
     }
@@ -743,7 +775,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       run = { ...run, cheerAt: at, autoApprovals: (run.autoApprovals ?? 0) + 1 };
       run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoApproved", { title: d.approval.title, detail: approvalDetail(d.approval.body, d.approval.file, locale) }), at });
       run = setStaff(run, who.id, { status: "working", bubble: t("engine.thinking"), draft: "", tools: {} });
-      effects.push({ t: "send", staffId: who.id, text: AUTO_OK(d.approval.title) });
+      effects.push({ t: "send", staffId: who.id, text: AUTO_OK(d.approval.title), auto: { kind: "approval", approval: { id: uid("a", at), staffId: who.id, title: d.approval.title, body: d.approval.body, file: d.approval.file, at } } });
       return run;
     }
     const approvalId = uid("a", at);
@@ -763,10 +795,11 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     if (autoLevelOf(office) === "full" && (run.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
       // 最後まで自動で進める設定：質問は記録に残し、おすすめの案で進めてもらう
       run = pushLog(run, { kind: "question", staffId: who.id, text: d.question, at, answered: true });
+      const autoQid = run.log[run.log.length - 1]?.id ?? null;
       run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoAnswered"), at });
       run = { ...run, autoAnswers: (run.autoAnswers ?? 0) + 1 };
       run = setStaff(run, who.id, { status: "working", bubble: t("engine.thinking"), draft: "", tools: {} });
-      effects.push({ t: "send", staffId: who.id, text: AUTO_ANSWER });
+      effects.push({ t: "send", staffId: who.id, text: AUTO_ANSWER, auto: { kind: "answer", questionId: autoQid } });
       return run;
     }
     if (autoLevelOf(office) === "full") run = noteAutoLimit(run, "autoAnswers", MAX_AUTO_ANSWERS, at, locale);

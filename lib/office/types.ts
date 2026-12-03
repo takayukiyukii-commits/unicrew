@@ -211,7 +211,9 @@ export type OfficeInput =
   | { t: "sync"; at: number }
   /** 会社を切り替える・消すとき：動いている AI を全部止める（確認待ちの札は残す） */
   | { t: "suspend"; at: number }
-  | { t: "start_failed"; staffId: string; message: string; at: number };
+  | { t: "start_failed"; staffId: string; message: string; at: number }
+  /** 完全自動の返事を送る直前に、自動が切られていた：送らずに、社長の判断待ちへ戻す */
+  | { t: "auto_revoked"; staffId: string; auto: AutoReply; at: number };
 
 /** lib/tauri.ts の AgentEvent から session_id を外したもの（誰のものかは staffId で渡す）。 */
 export type OfficeAgentEvent =
@@ -241,8 +243,16 @@ export interface AttentionAsk {
 }
 
 /** engine.step が「外でやってほしいこと」として返すもの。 */
+/**
+ * 「完全自動」の設定で、社長の代わりに送る返事（確認の OK・質問へのおすすめ）。
+ * 送る直前にまだ完全自動かを確かめ、切られていたら送らずに社長の判断待ちへ戻すために、元の確認・質問を持たせる。
+ */
+export type AutoReply =
+  | { kind: "approval"; approval: Approval }
+  | { kind: "answer"; questionId: string | null };
+
 export type OfficeEffect =
-  | { t: "send"; staffId: string; text: string }
+  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で社長の代わりに送る返事 */ auto?: AutoReply }
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean }
   | { t: "attention"; title: string; body: string; /** 通知に付けるボタン（押されたら tag と id が戻ってくる）。無ければ知らせるだけ */ ask?: AttentionAsk }
