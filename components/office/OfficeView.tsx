@@ -328,6 +328,25 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     let unsavedWarned = false;
     /** 前に調べたときの、フォルダごとの記録の場所 */
     let known: { name: string; log: string }[] = [];
+    /** 置いた終了の行方を知らせる（置き場の候補がどれも無い回も＝30分で「返事なし」を出す。監査 r16） */
+    const settlePending = async (now: number) => {
+      if (hasPendingDone()) {
+        // 置いたすべての置き場の結果を読む（読めない置き場は飛ばす＝待ちのまま。30分で「返事なし」）
+        const results: Awaited<ReturnType<typeof readDoneResults>> = {};
+        for (const b of pendingDoneBases()) Object.assign(results, await readDoneResults(b).catch(() => ({})));
+        for (const d of settleDone(results, now)) {
+          if (!alive) break;
+          if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
+          else if (!d.result) showToast(tRef.current("run.doneNoAnswer", { title: d.label }), "error");
+          else {
+            // 断られた理由（ランナー 0.8.5 の pc.done の reason）。知らない理由はそのまま添える
+            const why = d.result.reason;
+            const known = why === "running" || why === "not_yours" || why === "not_pc_key" || why === "not_found" ? why : null;
+            showToast(known ? tRef.current(`run.doneWhy.${known}`, { title: d.label }) : tRef.current("run.doneFailed", { title: d.label, reason: why ?? "" }), "error");
+          }
+        }
+      }
+    };
     const tick = async () => {
       // 前の読み込みが終わっていなければ、今回は見送る（重なって、古い結果が新しい状態を上書きしないように）
       if (reading) return;
@@ -363,6 +382,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           if (!dir) {
             // RUNner を使っていないPC。前に追っていた仕事があれば（フォルダごと無くなった）、時間が経った物から終わりにする
             if (alive) for (const ev of watcher.expire(now)) publishTerminal(ev);
+            await settlePending(now);
             return;
           }
         }
@@ -394,22 +414,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         const base = getRunBase();
         if (base) for (const sent of await sendQueuedTasks(base, now)) trackDone(sent.id, sent.title.slice(0, 30), now, base);
         // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
-        if (hasPendingDone()) {
-          // 置いたすべての置き場の結果を読む（読めない置き場は飛ばす＝待ちのまま。30分で「返事なし」）
-          const results: Awaited<ReturnType<typeof readDoneResults>> = {};
-          for (const b of pendingDoneBases()) Object.assign(results, await readDoneResults(b).catch(() => ({})));
-          for (const d of settleDone(results, now)) {
-            if (!alive) break;
-            if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
-            else if (!d.result) showToast(tRef.current("run.doneNoAnswer", { title: d.label }), "error");
-            else {
-              // 断られた理由（ランナー 0.8.5 の pc.done の reason）。知らない理由はそのまま添える
-              const why = d.result.reason;
-              const known = why === "running" || why === "not_yours" || why === "not_pc_key" || why === "not_found" ? why : null;
-              showToast(known ? tRef.current(`run.doneWhy.${known}`, { title: d.label }) : tRef.current("run.doneFailed", { title: d.label, reason: why ?? "" }), "error");
-            }
-          }
-        }
+        await settlePending(now);
         const active = new Set(watcher.active().map((g) => g.key));
         const readings = [];
         for (const folder of known) {
