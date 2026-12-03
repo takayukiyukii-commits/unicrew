@@ -116,7 +116,7 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234, mark: "0a", folder: "d:/run-work/abcdef01" });
     // 🚨 フォルダの書き方が違っても同じフォルダとして比べる・別の置き場の同じ番号は別物（監査 r13）
     expect(folderId("D:/Run-Work/abcdef01/")).toBe(folderId("d:\\run-work\\abcdef01"));
-    expect(folderId("C:/Users/a/run-work/abcdef01")).not.toBe(folderId("D:/run-work/abcdef01"));
+    expect(folderId("E:/work/run-work/abcdef01")).not.toBe(folderId("D:/run-work/abcdef01"));
     markEntered("abcdef02", null, "D:/run-work/abcdef02", 5000);
     expect(loadEntered(6000)["abcdef02"]).toBeUndefined();
   });
