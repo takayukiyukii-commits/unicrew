@@ -31,7 +31,7 @@ import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BY
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
 import { forgetEntered, getRunBase, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
-import { readDoneResults, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
+import { readDoneResults, sendQueuedTasks, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
 // 保存済みの表示設定を、静かな待機モーションの設定として引き継ぐ。
@@ -354,6 +354,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
             if (!folder) continue;
             const got = await takeDoneNote(folder, key, at, latestRunOpen, RUN_LOG_NAME);
             if (!got || !alive) continue;
+            // 入った後に RUNner の依頼が始まった＝入った記録は無効（人のいない依頼のメモで終了にしない）
+            if ("error" in got && got.error === "stale") { forgetEntered(key); continue; }
             if ("error" in got) { showToast(tRef.current("run.doneUnreadable"), "error"); continue; }
             forgetEntered(key);
             const label = (got.title ?? "").slice(0, 30) || key;
@@ -361,15 +363,17 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
             showToast(tRef.current("run.doneSent", { title: label }));
           }
         }
-        // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
+        // AI オフィスで終えた仕事の送り待ちを置く（置き場が分かってから・置けるまで毎回）
         const base = getRunBase();
+        if (base) for (const sent of await sendQueuedTasks(base, now)) trackDone(sent.id, sent.title.slice(0, 30));
+        // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
         if (base && hasPendingDone()) {
           for (const d of settleDone(await readDoneResults(base), now)) {
             if (!alive) break;
             if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
             else if (!d.result) showToast(tRef.current("run.doneNoAnswer", { title: d.label }), "error");
             else {
-              // 断られた理由（ランナー 0.8.5・company-8c と取り決め）。知らない理由はそのまま添える
+              // 断られた理由（ランナー 0.8.5 の pc.done の reason）。知らない理由はそのまま添える
               const why = d.result.reason;
               const known = why === "running" || why === "not_yours" || why === "not_pc_key" || why === "not_found" ? why : null;
               showToast(known ? tRef.current(`run.doneWhy.${known}`, { title: d.label }) : tRef.current("run.doneFailed", { title: d.label, reason: why ?? "" }), "error");

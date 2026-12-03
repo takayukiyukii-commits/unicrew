@@ -1,7 +1,7 @@
 /**
  * RUNner の仕事を「読むだけのペイン」に映し、ペインから［止める］［追加の指示］を出すための部品（画面に触らない）。
  *
- * ランナー（0.8.4〜）との約束（2026-12-03 company-8c と取り決め・unichat 1a52828）：
+ * ランナー（0.8.4〜）との約束：
  * - 記録（<作業の置き場>/<ゴール8桁>/.run-runner.log）の始まりに {"type":"run.started","run_id","goal_id","title","agent","at"}、
  *   終わりに {"type":"run.ended","run_id","stopped","code","at"} が1行ずつ入る
  * - 止める・追加の指示＝ <作業の置き場>/.run-control/<ゴール8桁>/<番号>.json に1件1ファイル。中身は {"stop":true} か {"note":"…"}。

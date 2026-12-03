@@ -23,8 +23,7 @@ import { cliModelFor, type AppSettings } from "../types";
 import { createDemoDriver, type DemoDriver } from "./demo";
 import { autoLevelOf, step } from "./engine";
 import { leadSystemPrompt, memberSystemPrompt } from "./protocol";
-import { getRunBase, taskDoneBody, trackDone } from "./run-done";
-import { placeDone } from "./run-done-io";
+import { queueTaskDone } from "./run-done";
 import type { AutoReply, Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
 
 const SID_PREFIX = "office.";
@@ -109,8 +108,6 @@ export class OfficeRunner {
   private running = new Map<string, { key: string; rules: string }>();
   /** 社員ごとの「止めた回数」。止める前に頼まれた送信は、止めたあとに実行しない */
   private gens = new Map<string, number>();
-  /** RUNner に「済んだタスク」として書き込んだ仕事（会社:始まりの時刻） */
-  private runnerDone = new Set<string>();
   private disposed = false;
 
   constructor(private host: RunnerHost) {}
@@ -195,14 +192,8 @@ export class OfficeRunner {
         return;
       }
       case "runner_done": {
-        // 同じ仕事（始まりの時刻）で2回書かない。RUNner を使っていない PC（置き場が無い）では何もしない
-        const key = `${office.id}:${e.jobKey}`;
-        if (this.demo || this.runnerDone.has(key)) return;
-        this.runnerDone.add(key);
-        const base = getRunBase();
-        const body = base ? taskDoneBody(e.title, e.summary, Date.now()) : null;
-        if (!base || !body) return;
-        void placeDone(base, body).then((id) => { if (id) trackDone(id, e.title.slice(0, 30)); }).catch(() => {});
+        // 送り待ちに足すだけ（同じ仕事は2回足さない・開き直しても覚えている）。置くのはオフィスの見張り（置き場が分かってから・置けるまで）
+        if (!this.demo) queueTaskDone(`${office.id}:${e.jobKey}`, e.title, e.summary);
         return;
       }
       case "preview": {

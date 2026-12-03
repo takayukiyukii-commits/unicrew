@@ -6,7 +6,8 @@
  */
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { newControlId, runLogView } from "./run-view";
-import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, type DoneResult } from "./run-done";
+import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, lastRunStartMs, loadTaskQueue, markTaskSent, parseDoneNote, runBaseOf, taskDoneBody, type DoneResult } from "./run-done";
+import { RUN_ENTER_MAX_BYTES } from "./run-resume";
 
 /** 受け箱に置く。置けたら番号、置けなければ null（ランナーが 0.8.4 より古い・置き場が無い 等） */
 export async function placeDone(runBase: string, body: string): Promise<string | null> {
@@ -52,15 +53,20 @@ export async function writeDoneHowto(goalFolder: string, key: string): Promise<b
 /**
  * 仕上げたゴールの AI のメモを拾って、A（そのゴールを完了に）として置く。
  * 送った（置けた）ら番号。メモが無い・まだ受けられない・形が違う・置けないときは null。
- * 送ったメモは名前を変えて残す（同じメモで2回送らない・何を送ったか後で見られる）。
+ * 🚨 置く前にメモの名前を変えて「取った」ことにする（窓が2つあっても、同じメモで2回置かない）。置けなければ名前を戻す。
+ * 送ったメモは名前を変えて残す（何を送ったか後で見られる）。
  */
-export async function takeDoneNote(goalFolder: string, key: string, enteredAt: number | undefined, runOpen: (log: string) => boolean | null, logName: string): Promise<{ id: string; title: string | null } | { error: "format" } | null> {
+export async function takeDoneNote(goalFolder: string, key: string, enteredAt: number | undefined, runOpen: (log: string) => boolean | null, logName: string): Promise<{ id: string; title: string | null } | { error: "format" } | { error: "stale" } | null> {
   const folder = goalFolder.replace(/[\\/]+$/, "");
   const notePath = `${folder}/${DONE_NOTE_NAME}`;
+  if (!(await pathExists(notePath))) return null;
   const note = await fileTail(notePath, 16 * 1024, true);
   if (!note) return null;
-  const log = await fileTail(`${folder}/${logName}`, 64 * 1024);
-  if (!acceptDoneNote(enteredAt, note.modified_ms, runOpen(log?.text ?? ""))) return null;
+  // 入った後に始まった依頼があるかを見るので、記録は広めに読む
+  const log = (await fileTail(`${folder}/${logName}`, RUN_ENTER_MAX_BYTES))?.text ?? "";
+  const lastStart = lastRunStartMs(log);
+  if (enteredAt && lastStart !== null && lastStart >= enteredAt) return { error: "stale" };
+  if (!acceptDoneNote(enteredAt, note.modified_ms, runOpen(log), lastStart)) return null;
   const parsed = parseDoneNote(note.text);
   const base = runBaseOf(folder, key);
   const body = parsed ? goalDoneBody(key, parsed.summary) : null;
@@ -69,10 +75,40 @@ export async function takeDoneNote(goalFolder: string, key: string, enteredAt: n
     await fsRename(notePath, `.unicrew-done.unreadable-${Date.now()}.json`).catch(() => {});
     return { error: "format" };
   }
+  if (!(await doneReady(base))) return null;
+  const takenName = `.unicrew-done.taking-${Date.now()}.json`;
+  try {
+    await fsRename(notePath, takenName);
+  } catch {
+    return null; // ほかの窓が先に取った・消された
+  }
+  const takenPath = `${folder}/${takenName}`;
   const id = await placeDone(base, body);
-  if (!id) return null;
-  await fsRename(notePath, `.unicrew-done.sent-${id}.json`).catch(() => {});
-  return { id, title: runLogView(log?.text ?? "").title };
+  if (!id) {
+    await fsRename(takenPath, DONE_NOTE_NAME).catch(() => {});
+    return null;
+  }
+  await fsRename(takenPath, `.unicrew-done.sent-${id}.json`).catch(() => {});
+  return { id, title: runLogView(log.slice(-64 * 1024)).title };
+}
+
+/** B の送り待ちを置く（置き場が分かっていて、受け箱を読むランナーがいるときだけ）。置けた物を返す */
+export async function sendQueuedTasks(runBase: string, now = Date.now()): Promise<{ id: string; title: string }[]> {
+  const out: { id: string; title: string }[] = [];
+  const waiting = loadTaskQueue(now).filter((x) => !x.sent);
+  if (waiting.length === 0 || !(await doneReady(runBase))) return out;
+  for (const x of waiting) {
+    const body = taskDoneBody(x.title, x.summary, x.at);
+    if (!body) {
+      markTaskSent(x.key, "skipped", now);
+      continue;
+    }
+    const id = await placeDone(runBase, body);
+    if (!id) break; // 一時的に書けない：次の回にまとめて送り直す
+    markTaskSent(x.key, id, now);
+    out.push({ id, title: x.title });
+  }
+  return out;
 }
 
 /** ランナーの結果の記録を読む（無ければ空） */

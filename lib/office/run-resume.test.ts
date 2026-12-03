@@ -75,13 +75,22 @@ describe("フォルダと入ってよいか", () => {
 });
 
 describe("ターミナルへの頼み", () => {
-  it("受け取り手がいなければ false、いれば全員に届く", () => {
+  it("受け取り手がいなければ false、いれば全員に届く。開けたと答えた受け取り手がいるときだけ true", () => {
     expect(requestResumePane({ cwd: "D:/run-work/1a2b3c4d", command: `claude --resume ${CL}`, label: "1a2b3c4d" })).toBe(false);
     const got: string[] = [];
-    const off1 = onResumePane((r) => got.push(`a:${r.command}`));
-    const off2 = onResumePane((r) => got.push(`b:${r.cwd}`));
+    let full = false;
+    const off1 = onResumePane((r) => {
+      got.push(`a:${r.command}`);
+      return !full;
+    });
+    const off2 = onResumePane((r) => {
+      got.push(`b:${r.cwd}`);
+    });
     expect(requestResumePane({ cwd: "D:/run-work/1a2b3c4d", command: "c", label: "1a2b3c4d" })).toBe(true);
     expect(got).toEqual(["a:c", "b:D:/run-work/1a2b3c4d"]);
+    // 🚨 満杯で開けなかったら false（「入った」と覚えない）
+    full = true;
+    expect(requestResumePane({ cwd: "D:/run-work/1a2b3c4d", command: "c", label: "1a2b3c4d" })).toBe(false);
     off1();
     off2();
     expect(requestResumePane({ cwd: "x", command: "c", label: "l" })).toBe(false);

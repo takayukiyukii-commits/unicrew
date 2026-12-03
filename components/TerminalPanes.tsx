@@ -324,6 +324,22 @@ function GridResizers({
  * cwd は「ペインの PTY を開いた瞬間」のアクティブ workspace で確定する。
  * 以後 workspace が変わっても既存ペインの PTY は維持される（VS Code と同じ）。
  */
+/**
+ * ペインを1枚足した後のページ。見ているページに空きがあればそこへ、無ければ新しいページへ。どちらも無理なら null。
+ * pageId を渡すと、そのページへ（無ければ新しいページを同じ id で作る）＝状態の更新でやり直しても同じ所に置く
+ */
+function placePane(pages: Page[], pane: Pane, activeId: string | null, pageId?: string): { pages: Page[]; pageId: string } | null {
+  const already = pages.find((pg) => pg.panes.some((pn) => pn.key === pane.key));
+  if (already) return { pages, pageId: already.id };
+  const target = pageId ? pages.find((pg) => pg.id === pageId) : pages.find((pg) => pg.id === activeId) ?? pages[0];
+  if (target && target.panes.length < MAX_PANES) {
+    return { pages: pages.map((pg) => (pg.id === target.id ? { ...pg, panes: [...pg.panes, pane] } : pg)), pageId: target.id };
+  }
+  if (pages.length >= MAX_PAGES) return null;
+  const id = pageId && !target ? pageId : newKey("page");
+  return { pages: [...pages, { id, panes: [pane] }], pageId: id };
+}
+
 export function TerminalPanes({
   workspace = null,
   onSendToAi,
@@ -955,46 +971,37 @@ export function TerminalPanes({
   useEffect(() => {
     return onResumePane((req) => {
       const pane: Pane = { ...newPane("shell"), savedCwd: req.cwd, initialInput: req.command };
-      const cur = pagesRef.current;
-      const active = cur.find((pg) => pg.id === activePageIdRef.current) ?? cur[0];
-      if (active && active.panes.length < MAX_PANES) {
-        setPages((prev) => prev.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg)));
-        setActivePageId(active.id);
-        return;
+      const placed = placePane(pagesRef.current, pane, activePageIdRef.current);
+      if (!placed) {
+        showToast(t("terminal.resumeFull"), "error");
+        return false;
       }
-      if (cur.length < MAX_PAGES) {
-        const pg: Page = { id: newKey("page"), panes: [pane] };
-        setPages((prev) => (prev.length >= MAX_PAGES ? prev : [...prev, pg]));
-        setActivePageId(pg.id);
-        return;
-      }
-      showToast(t("terminal.resumeFull"), "error");
+      pagesRef.current = placed.pages;
+      // 更新は「その時点の最新」に対して同じ置き方をやり直す（同じ回に届いたほかの更新を消さない）
+      setPages((prev) => placePane(prev, pane, activePageIdRef.current, placed.pageId)?.pages ?? prev);
+      setActivePageId(placed.pageId);
+      return true;
     });
   }, [t]);
 
   /**
    * RUNner が依頼を始めたら、その仕事を映すペインを開く（オフィスの見張りから届く）。
    * 同じゴールのペインがもうあれば開き直さない。見ているページは切り替えない（作業中の手を止めない）。
+   * 🚨 見張りの同じ回で何件も届く。決めた結果を pagesRef にその場で反映し、次の頼みは「足したあと」の空きで決める
+   *    （上限を超えて足さない・足せなかったのに「映しました」と言わない）。状態の更新は最新に対して同じ置き方をやり直す
    */
   useEffect(() => {
     return onRunPane((req) => {
-      // 🚨 見張りの同じ回で何件も届く（数百のゴールが同時に始まることもある）。決めた結果を pagesRef にその場で反映し、
-      //    次の頼みは「足したあと」の空きで決める＝上限を超えて足さない・足せなかったのに「映しました」と言わない（監査 2026-12-03）
       const cur = pagesRef.current;
       if (cur.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key))) return;
       const pane: Pane = { ...newPane("shell"), run: { key: req.key, folder: req.folder, title: req.title } };
-      const active = cur.find((pg) => pg.id === activePageIdRef.current) ?? cur[0];
-      let next: Page[];
-      if (active && active.panes.length < MAX_PANES) {
-        next = cur.map((pg) => (pg.id === active.id ? { ...pg, panes: [...pg.panes, pane] } : pg));
-      } else if (cur.length < MAX_PAGES) {
-        next = [...cur, { id: newKey("page"), panes: [pane] }];
-      } else {
+      const placed = placePane(cur, pane, activePageIdRef.current);
+      if (!placed) {
         showToast(t("terminal.runFull"), "error");
         return;
       }
-      pagesRef.current = next;
-      setPages(next);
+      pagesRef.current = placed.pages;
+      setPages((prev) => (prev.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key)) ? prev : placePane(prev, pane, activePageIdRef.current, placed.pageId)?.pages ?? prev));
       showToast(t("terminal.runOpened", { title: req.title.slice(0, 30) || req.key }));
     });
   }, [t]);

@@ -1,8 +1,8 @@
 /**
  * UNICREW だけで終わった仕事を、ランナー経由で RUNner に「終了」と書き込むための部品（画面に触らない）。
  *
- * 2026-12-03 結城さん「ランナー上の決まりは気にしなくていい。UNICREWだけで仕事が終わった場合だけランナーに終了を自動的に書きこむようにしよう」
- * （対象＝両方・終わりの合図＝AI が自分で報告）。ランナー・サーバーは company-8c が作る。約束：
+ * RUNner のチェックは通さず、UNICREW で終えたことをそのまま終了として書く（終わりの合図＝AI が自分で報告）。
+ * 書き込むのはランナー（0.8.5〜）とサーバー。約束：
  * - 置き場：<作業の置き場>/.run-control/_done/<番号>.json（番号は [A-Za-z0-9_-]{1,64}・8KB まで・書き切ってから付け替える）
  * - 中身 A：{"kind":"goal_done","goal_key":"<ゴール8桁>","summary":"…"}
  *   ＝RUNner の仕事に「この仕事に入る」で入り、UNICREW で仕上げた → そのゴールを完了にする（チェックを通さない）
@@ -14,7 +14,8 @@
  *
  * A の「AI が自分で報告」：「この仕事に入る」で開く会話に指示ファイル（DONE_HOWTO_NAME）を渡し、
  * 仕上がったら作業フォルダに DONE_NOTE_NAME を書いてもらう。UNICREW が見つけて、形を確かめてから受け箱に置く。
- * 🚨 RUNner が自動で動かした AI が同じファイルを書いても送らない＝「この仕事に入る」を押した後に書かれた物だけを受ける。
+ * 🚨 RUNner が自動で動かした AI が同じファイルを書いても送らない＝「この仕事に入る」を押した後に書かれ、
+ *    そのあと RUNner の依頼が始まっていない物だけを受ける（入った後に始まった依頼があれば、入った記録は無効）。
  */
 
 /** AI が仕上がったときに作業フォルダに書くファイル */
@@ -80,13 +81,34 @@ export function parseDoneNote(text: string): { summary: string } | null {
 }
 
 /**
- * A を受けてよいか：「この仕事に入る」を押した後に書かれ、いまランナーが動かしている依頼が無いこと。
- * enteredAt＝入った時刻（覚えていなければ受けない）／noteMs＝ファイルの更新時刻／runOpen＝latestRunOpen の結果
+ * A を受けてよいか：「この仕事に入る」を押した後に書かれ、いまランナーが動かしている依頼が無く、
+ * 入った後に RUNner の依頼が始まっていないこと（人のいない依頼が書いたメモで終了にしない）。
+ * enteredAt＝入った時刻（覚えていなければ受けない）／noteMs＝ファイルの更新時刻／runOpen＝latestRunOpen の結果／
+ * lastStartMs＝記録の中でいちばん新しい run.started の時刻（無ければ null）
  */
-export function acceptDoneNote(enteredAt: number | undefined, noteMs: number, runOpen: boolean | null): boolean {
+export function acceptDoneNote(enteredAt: number | undefined, noteMs: number, runOpen: boolean | null, lastStartMs: number | null = null): boolean {
   if (!enteredAt || !noteMs) return false;
   if (noteMs < enteredAt) return false;
+  if (lastStartMs !== null && lastStartMs >= enteredAt) return false;
   return runOpen !== true;
+}
+
+/** 記録の中でいちばん新しい依頼の始まり（run.started の at）の時刻。無い・読めなければ null */
+export function lastRunStartMs(text: string): number | null {
+  let at: number | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line.startsWith("{") || !line.includes('"run.started"')) continue;
+    try {
+      const o = JSON.parse(line) as Record<string, unknown>;
+      if (o?.type !== "run.started") continue;
+      const t = typeof o.at === "string" ? Date.parse(o.at) : NaN;
+      if (Number.isFinite(t)) at = t;
+    } catch {
+      // 読めない行は飛ばす
+    }
+  }
+  return at;
 }
 
 /** 受け箱（<作業の置き場>/.run-control/_done）の場所。置き場が空なら null */
@@ -171,7 +193,15 @@ export function getRunBase(): string | null {
 const ENTERED_KEY = "unicrew.run.entered.v1";
 const ENTERED_KEEP_MS = 14 * 24 * 60 * 60_000;
 
+/** 端末に覚えられなかったときの控え（この起動の間だけ） */
+const enteredMemo: Record<string, number> = {};
+
 export function loadEntered(now = Date.now()): Record<string, number> {
+  const fromMemo = Object.fromEntries(Object.entries(enteredMemo).filter(([, t]) => now - t < ENTERED_KEEP_MS));
+  return { ...readEntered(now), ...fromMemo };
+}
+
+function readEntered(now: number): Record<string, number> {
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(ENTERED_KEY) : null;
     const v: unknown = raw ? JSON.parse(raw) : {};
@@ -187,8 +217,9 @@ export function loadEntered(now = Date.now()): Record<string, number> {
 
 export function markEntered(key: string, at = Date.now()): void {
   if (!GOAL_KEY.test(key)) return;
+  enteredMemo[key.toLowerCase()] = at;
   try {
-    const cur = loadEntered(at);
+    const cur = readEntered(at);
     cur[key.toLowerCase()] = at;
     localStorage.setItem(ENTERED_KEY, JSON.stringify(cur));
   } catch {
@@ -197,8 +228,9 @@ export function markEntered(key: string, at = Date.now()): void {
 }
 
 export function forgetEntered(key: string): void {
+  delete enteredMemo[key.toLowerCase()];
   try {
-    const cur = loadEntered();
+    const cur = readEntered(Date.now());
     delete cur[key.toLowerCase()];
     localStorage.setItem(ENTERED_KEY, JSON.stringify(cur));
   } catch {
@@ -231,4 +263,62 @@ export function settleDone(results: Record<string, DoneResult>, now = Date.now()
 
 export function hasPendingDone(): boolean {
   return pending.size > 0;
+}
+
+// ── B（AI オフィスで終えた仕事）の送り待ち。置けたときだけ「送った」にする（置き場がまだ分からない・一時的に書けないときは次の回に送る）。
+//    同じ仕事（会社:始まりの時刻）は、アプリを開き直しても2回送らない
+
+const TASK_KEY = "unicrew.run.taskdone.v1";
+const TASK_KEEP_MS = 7 * 24 * 60 * 60_000;
+export interface QueuedTask {
+  key: string;
+  title: string;
+  summary: string;
+  at: number;
+  /** 置けた番号（まだなら無し） */
+  sent?: string;
+}
+const taskMemo = new Map<string, QueuedTask>();
+
+function readTasks(now: number): QueuedTask[] {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(TASK_KEY) : null;
+    const v: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(v)) return [];
+    return v.filter((x): x is QueuedTask => !!x && typeof x.key === "string" && typeof x.title === "string" && typeof x.summary === "string" && typeof x.at === "number" && now - x.at < TASK_KEEP_MS && (x.sent === undefined || typeof x.sent === "string"));
+  } catch {
+    return [];
+  }
+}
+
+function writeTasks(list: QueuedTask[]): void {
+  try {
+    localStorage.setItem(TASK_KEY, JSON.stringify(list));
+  } catch {
+    // 覚えられなくても、この起動の間は控え（taskMemo）で送る
+  }
+}
+
+/** 送り待ちの一覧（端末に覚えた物と、この起動の控え） */
+export function loadTaskQueue(now = Date.now()): QueuedTask[] {
+  const map = new Map(readTasks(now).map((x) => [x.key, x]));
+  for (const [k, x] of taskMemo) if (now - x.at < TASK_KEEP_MS) map.set(k, { ...map.get(k), ...x, sent: x.sent ?? map.get(k)?.sent });
+  return [...map.values()];
+}
+
+/** 送り待ちに足す。同じ仕事がもうあれば足さない（false） */
+export function queueTaskDone(key: string, title: string, summary: string, at = Date.now()): boolean {
+  const list = loadTaskQueue(at);
+  if (list.some((x) => x.key === key)) return false;
+  const item: QueuedTask = { key, title, summary, at };
+  taskMemo.set(key, item);
+  writeTasks([...readTasks(at), item]);
+  return true;
+}
+
+/** 置けた（番号）ことを覚える */
+export function markTaskSent(key: string, id: string, now = Date.now()): void {
+  const memo = taskMemo.get(key);
+  if (memo) taskMemo.set(key, { ...memo, sent: id });
+  writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: id } : x)));
 }

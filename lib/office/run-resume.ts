@@ -95,7 +95,8 @@ export interface ResumePaneRequest {
   label: string;
 }
 
-type Listener = (req: ResumePaneRequest) => void;
+/** ペインを開く受け取り手は、開けたら true（満杯で開けなかったら false）。画面を切り替えるだけの受け取り手は何も返さない */
+type Listener = (req: ResumePaneRequest) => boolean | void;
 const listeners = new Set<Listener>();
 
 export function onResumePane(fn: Listener): () => void {
@@ -105,9 +106,9 @@ export function onResumePane(fn: Listener): () => void {
   };
 }
 
-/** 受け取り手がいなければ false（ターミナルの画面がまだ用意できていない） */
+/** 開けたら true。受け取り手がいない（ターミナルの画面がまだ用意できていない）・満杯で開けなかったら false */
 export function requestResumePane(req: ResumePaneRequest): boolean {
-  if (listeners.size === 0) return false;
-  for (const fn of [...listeners]) fn(req);
-  return true;
+  let opened = false;
+  for (const fn of [...listeners]) if (fn(req)) opened = true;
+  return opened;
 }

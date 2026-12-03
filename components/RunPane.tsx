@@ -40,6 +40,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   const { t } = useTranslation();
   const [view, setView] = useState<RunView | null>(null);
   const viewRef = useRef<RunView | null>(null);
+  /** 前の回に読んだときの記録の大きさ（あいだの区切りを読み逃したかを見る） */
+  const lastSizeRef = useRef(0);
   const [readFailed, setReadFailed] = useState(false);
   const [modifiedMs, setModifiedMs] = useState(0);
   const [note, setNote] = useState("");
@@ -65,7 +67,13 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         // 読めなかったときは、空の記録として扱わない（「終わりました」と誤って案内しない）。前の表示のまま知らせる
         setReadFailed(!got);
         if (got) {
-          const v = runLogView(got.text, viewRef.current);
+          // 前の回から末尾の読み幅より多く書き足された（または記録が切り詰められた）＝あいだの区切りを読み逃したかもしれない。
+          // そのときは前の依頼を引き継がない（別の依頼に変わっていたのに前の依頼として止める・映すのを防ぐ）
+          const grew = got.size - lastSizeRef.current;
+          const missed = lastSizeRef.current > 0 && (grew > RUN_TAIL_BYTES || grew < 0);
+          lastSizeRef.current = got.size;
+          if (missed) setStopArmed(null);
+          const v = runLogView(got.text, missed ? null : viewRef.current);
           viewRef.current = v;
           setView(v);
           setModifiedMs(got.modified_ms);
