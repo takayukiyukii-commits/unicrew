@@ -104,7 +104,7 @@ describe("RunStartSeen：同じ依頼でペインを2回開かない", () => {
 describe("受け箱（.run-control）", () => {
   it("場所はゴールの作業フォルダの1つ上の .run-control/<ゴール8桁>/<番号>.json（AI が動く場所の外）", () => {
     expect(controlPath("D:/run-work/1a2b3c4d", "1a2b3c4d", "u1_abc")).toBe("D:/run-work/.run-control/1a2b3c4d/u1_abc.json");
-    expect(controlPath("C:\\Users\\a\\run-work\\1a2b3c4d\\", "1a2b3c4d", "x")).toBe("C:\\Users\\a\\run-work/.run-control/1a2b3c4d/x.json");
+    expect(controlPath("E:\\work\\run-work\\1a2b3c4d\\", "1a2b3c4d", "x")).toBe("E:\\work\\run-work/.run-control/1a2b3c4d/x.json");
   });
 
   it("🚨 形の合わない番号・フォルダとゴールの食い違いには書かない（ほかの場所に書かない）", () => {
