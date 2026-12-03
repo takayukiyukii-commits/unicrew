@@ -58,7 +58,7 @@ describe("追加の指示の行き先（pc.note）と、起動できなかった
   it("記録の pc.note で、渡した／渡さなかったを見分ける。消えたこと自体は「届いた」の証拠にしない", () => {
     const v = runLogView([START("r1"), NOTE("u1_a", true), NOTE("u2_b", false), END("r1")].join("\n"));
     expect(noteOutcome("u1_a", true, v)).toBe("delivered");
-    expect(noteOutcome("u2_b", true, v)).toBe("dropped");
+    expect(noteOutcome("u2_b", true, v)).toBe("stopped");
   });
   it("行が無いまま消えた＝届いた（古いランナー・止める）。消える前に終わった＝届けられなかった。動いている間は待ち", () => {
     const running = runLogView(START("r1"));
@@ -69,7 +69,14 @@ describe("追加の指示の行き先（pc.note）と、起動できなかった
   });
   it("消えたあとで pc.note の行が読めたら、表示が「渡さなかった」に直る", () => {
     expect(noteOutcome("u4_d", true, runLogView(START("r1")))).toBe("delivered");
-    expect(noteOutcome("u4_d", true, runLogView([START("r1"), NOTE("u4_d", false)].join("\n")))).toBe("dropped");
+    expect(noteOutcome("u4_d", true, runLogView([START("r1"), NOTE("u4_d", false)].join("\n")))).toBe("stopped");
+  });
+  it("渡さなかった理由：refused／not_sent（run_id は null）を見分ける。知らない理由は「止まった・終わった」と同じ", () => {
+    const R = (id: string, reason: string, run_id: string | null = "r1") => J({ type: "pc.note", run_id, id, delivered: false, reason, at: "x" });
+    const v = runLogView([START("r1"), R("u6_a", "refused"), START("r2"), R("u7_b", "not_sent", null), R("u8_c", "something_new")].join("\n"));
+    expect(noteOutcome("u6_a", true, v)).toBe("refused");
+    expect(noteOutcome("u7_b", true, v)).toBe("not_sent");
+    expect(noteOutcome("u8_c", true, v)).toBe("stopped");
   });
   it("🚨 形の合わない番号の pc.note は読まない", () => {
     const v = runLogView([START("r1"), J({ type: "pc.note", id: "../x", delivered: true }), J({ type: "pc.note", id: "u5", delivered: "yes" })].join("\n"));

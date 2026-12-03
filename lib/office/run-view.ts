@@ -9,9 +9,14 @@
  * - 受け箱を読むのは run.started〜run.ended の間だけ。終わったあとに置いた物は読まれず、次の依頼の始まりに消される
  * - 追加の指示は「AI が次に RUNner の道具を呼んだとき」に渡る（すぐ割り込むわけではない）。同じ本文を同じ依頼に2回置くと2回目は捨てられる
  * - 🚨 受け箱から消えた＝届いた、ではない（cf8c727〜）。依頼が止まった・終わったせいで AI に渡さなかった指示も消える。
- *   見分けは記録の {"type":"pc.note","id":<ファイル名から .json を除いた物>,"delivered":true|false} の行（ランナーは消す前に書く）
+ *   見分けは記録の {"type":"pc.note","id":<ファイル名から .json を除いた物>,"delivered":true|false,"reason"?} の行（ランナーは消す前に書く）。
+ *   delivered:false の reason＝"stopped"（止まった・終わった。reason が無いときも同じ）／"refused"（この鍵では PC の画面からの指示を受けない）／
+ *   "not_sent"（前の仕事のあいだに RUNner に届けられなかった・次の仕事の始めに書く・run_id は null）
  * - AI の起動に失敗したときも run.ended が出る（"code":-1・"reason":"AI を起動できませんでした：…"）
  */
+
+/** 追加の指示の行き先：AI に渡る／止まった・終わったので渡さなかった／この鍵では受け付けない／RUNner に届けられなかった */
+export type NoteResult = "delivered" | "stopped" | "refused" | "not_sent";
 
 export type RunViewState = "idle" | "working" | "waiting" | "done" | "stopped" | "failed";
 
@@ -28,8 +33,8 @@ export interface RunView {
   /** ランナーが依頼を動かしている最中か（run.started のあと run.ended がまだ）＝受け箱を読んでいる間 */
   running: boolean;
   lines: RunViewLine[];
-  /** 追加の指示ごとの行き先（pc.note の行）。true＝AI に渡る／false＝依頼が止まった・終わったので渡さなかった */
-  notes: Record<string, boolean>;
+  /** 追加の指示ごとの行き先（pc.note の行） */
+  notes: Record<string, NoteResult>;
   /** 終わりの理由（AI を起動できなかったときなど。run.ended の reason） */
   reason: string | null;
 }
@@ -110,7 +115,9 @@ export function runLogView(tail: string): RunView {
     }
     if (type === "pc.note") {
       const id = s(o.id);
-      if (CONTROL_ID.test(id) && typeof o.delivered === "boolean") view.notes[id] = o.delivered;
+      if (!CONTROL_ID.test(id) || typeof o.delivered !== "boolean") continue;
+      // 知らない理由・理由なしの「渡さなかった」は「止まった・終わった」と同じに扱う（約束）
+      view.notes[id] = o.delivered ? "delivered" : o.reason === "refused" ? "refused" : o.reason === "not_sent" ? "not_sent" : "stopped";
       continue;
     }
     const noteTool = (name: string, input: Record<string, unknown> | null) => {
@@ -180,10 +187,9 @@ export function controlTempName(id: string): string | null {
  * - 行が無いまま受け箱から消えた＝届いた（cf8c727 より前のランナー・止める合図）
  * - 消える前に依頼が終わった＝届けられなかった
  */
-export function noteOutcome(id: string, gone: boolean, view: RunView | null): "waiting" | "delivered" | "dropped" | "missed" {
+export function noteOutcome(id: string, gone: boolean, view: RunView | null): "waiting" | "missed" | NoteResult {
   const said = view?.notes[id];
-  if (said === true) return "delivered";
-  if (said === false) return "dropped";
+  if (said) return said;
   if (gone) return "delivered";
   return view && !view.running ? "missed" : "waiting";
 }

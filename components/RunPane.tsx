@@ -162,9 +162,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         <ul className="px-3 py-1.5 border-t border-slate-100 space-y-0.5 text-[12px]">
           {sent.slice(-3).map((s) => {
             const o = noteOutcome(s.id, s.gone, view);
-            const key = o === "missed" ? "runPane.sentMissed" : o === "dropped" ? "runPane.sentDropped" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : "runPane.sentWaiting";
+            const key = o === "missed" ? "runPane.sentMissed" : o === "stopped" ? "runPane.sentDropped" : o === "refused" ? "runPane.sentRefused" : o === "not_sent" ? "runPane.sentNotSent" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : "runPane.sentWaiting";
             return (
-              <li key={s.id} className={o === "missed" || o === "dropped" ? "text-red-600" : o === "delivered" ? "text-emerald-700" : "text-slate-500"}>
+              <li key={s.id} className={o !== "delivered" && o !== "waiting" ? "text-red-600" : o === "delivered" ? "text-emerald-700" : "text-slate-500"}>
                 {t(key, { text: s.text.slice(0, 30) })}
               </li>
             );
