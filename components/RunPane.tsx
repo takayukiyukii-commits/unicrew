@@ -69,8 +69,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         if (got) {
           // 前の回から末尾の読み幅より多く書き足された（または記録が切り詰められた）＝あいだの区切りを読み逃したかもしれない。
           // そのときは前の依頼を引き継がない（別の依頼に変わっていたのに前の依頼として止める・映すのを防ぐ）
-          const grew = got.size - lastSizeRef.current;
-          const missed = lastSizeRef.current > 0 && (grew > RUN_TAIL_BYTES || grew < 0);
+          const prevSize = lastSizeRef.current;
+          const grew = got.size - prevSize;
+          const missed = prevSize > 0 && (grew > RUN_TAIL_BYTES || grew < 0);
           lastSizeRef.current = got.size;
           let v: RunView;
           if (missed) {
@@ -81,7 +82,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             // 読み直した範囲に区切りが無ければ、前の依頼のまま（2秒で 4MB を超えて増えない限り、別の依頼は始まっていない）。
             // 記録が作り直された・読み直せなかったときは、前の依頼は引き継がず、指示の結果だけ持ち越す
             const prev = viewRef.current;
-            const keepRun = !!wide && grew >= 0 && grew <= RUN_ENTER_MAX_BYTES;
+            // 🚨 判定は読み直した時点の大きさで（読み直すまでに足された分も含めて、前の回の位置から後ろを全部読めているか）
+            const keepRun = !!wide && wide.size >= prevSize && wide.size - prevSize <= new TextEncoder().encode(wide.text).length;
+            if (wide) lastSizeRef.current = wide.size;
             const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null };
             v = runLogView(wide?.text ?? got.text, carry);
           } else {

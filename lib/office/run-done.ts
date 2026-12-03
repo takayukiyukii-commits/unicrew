@@ -223,6 +223,17 @@ export function enterMark(tail: string, size: number): { size: number; mark: str
   if (bytes.length > size) return null;
   let end = bytes.length;
   while (end > 0 && bytes[end - 1] !== 0x0a) end--;
+  // 最後の行に改行が無い：全体を読めていて、その行が読める JSON（書き終わった行）なら、末尾を位置にする
+  if (end < bytes.length && bytes.length === size) {
+    const last = new TextDecoder().decode(bytes.slice(end)).trim();
+    let complete = false;
+    try {
+      complete = last.startsWith("{") && !!JSON.parse(last);
+    } catch {
+      complete = false;
+    }
+    if (complete) return { size, mark: hex(bytes.slice(Math.max(0, bytes.length - MARK_BYTES))) };
+  }
   if (end === 0) return size === 0 ? { size: 0, mark: "" } : null;
   const cut = bytes.length - end; // 書きかけの行のバイト数
   return { size: size - cut, mark: hex(bytes.slice(Math.max(0, end - MARK_BYTES), end)) };
@@ -346,15 +357,26 @@ function readTasks(now: number): QueuedTask[] {
   }
 }
 
-function writeTasks(list: QueuedTask[]): void {
+function writeTasks(list: QueuedTask[]): boolean {
+  // 端末に覚え損ねた物（控えにだけある物）も一緒に書き直す（容量が戻ったら、次に書くときに取り戻す）
+  const keys = new Set(list.map((x) => x.key));
+  for (const x of taskMemo.values()) if (!keys.has(x.key)) list = [...list, x];
   // 落とすのは送った物だけ（送っていない物は件数で切らない）
   const unsent = list.filter((x) => !x.sent);
   const trimmed = [...unsent, ...list.filter((x) => x.sent).slice(-Math.max(0, TASK_MAX - unsent.length))];
   try {
     localStorage.setItem(TASK_KEY, JSON.stringify(trimmed));
+    return true;
   } catch {
-    // 覚えられなくても、この起動の間は控え（taskMemo）で動く
+    // 覚えられなくても、この起動の間は控え（taskMemo）で動く。呼び出し側に知らせる
+    return false;
   }
+}
+
+/** 端末に覚え損ねた送り待ちがあるか（容量不足など）。アプリを閉じると消えるので知らせに使う */
+let unsaved = false;
+export function taskQueueUnsaved(): boolean {
+  return unsaved;
 }
 
 /** 送り待ちの一覧（端末に覚えた物と、この起動の控え。控えの「送った」が優先） */
@@ -371,7 +393,7 @@ export function queueTaskDone(key: string, id: string, title: string, summary: s
   const item: QueuedTask = { key, id, title, summary, at };
   if (!isTask(item)) return false;
   taskMemo.set(key, item);
-  writeTasks([...readTasks(at), item]);
+  unsaved = !writeTasks([...readTasks(at), item]);
   return true;
 }
 
@@ -379,5 +401,5 @@ export function queueTaskDone(key: string, id: string, title: string, summary: s
 export function markTaskSent(key: string, now = Date.now()): void {
   const cur = taskMemo.get(key) ?? readTasks(now).find((x) => x.key === key);
   if (cur) taskMemo.set(key, { ...cur, sent: true });
-  writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: true } : x)));
+  unsaved = !writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: true } : x)));
 }

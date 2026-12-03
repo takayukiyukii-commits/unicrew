@@ -4,7 +4,7 @@
  * - takeDoneNote：「この仕事に入る」で仕上げたゴールの作業フォルダから AI のメモを拾い、A として置く
  * - readDoneResults：ランナーの結果の記録（_done.log）を読む
  */
-import { fileTail, fsRename, listDirectory, pathExists, writeTextFile } from "@/lib/tauri";
+import { fileTail, fsDelete, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { newControlId, runLogView } from "./run-view";
 import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, loadTaskQueue, markTaskSent, parseDoneNote, runBaseOf, runStartedSince, taskDoneBody, type DoneResult, type Entered } from "./run-done";
 import { RUN_ENTER_MAX_BYTES } from "./run-resume";
@@ -56,42 +56,50 @@ export async function writeDoneHowto(goalFolder: string, key: string): Promise<b
 }
 
 /** 取ったメモ：番号を名前に入れる（番号と中身がばらばらにならない） */
-const TAKING_RE = /^\.unicrew-done\.taking-(u[a-z0-9_]{1,64})\.json$/;
+const takingName = (id: string) => `.unicrew-done.taking-${id}.json`;
+/**
+ * いま取っているメモの番号（取る前に書く）。🚨 フォルダの一覧（list_directory）は「.」で始まる名前を返さないので、
+ * 取ったメモはこの決まった名前のファイルから辿る
+ */
+const TAKING_ID_NAME = ".unicrew-done.taking";
+const ID_RE = /^u[a-z0-9_]{1,64}$/;
 
 /**
  * 仕上げたゴールの AI のメモを拾って、A（そのゴールを完了に）として置く。
  * 送った（置けた）ら番号。メモが無い・まだ受けられない・置けないときは null。形が違えば format、入った後に依頼が始まっていれば stale。
- * 🚨 置く前に、番号を名前に入れたファイル名へ変えて「取った」ことにする（窓が2つでも2回置かない・途中で落ちても同じ番号で置き直す）。
+ * 🚨 先に番号を決めて書き残し、メモをその番号の名前に変えて「取った」ことにする（窓が2つでも2回置かない・途中で落ちても同じ番号で置き直す）。
  * 送ったメモは名前を変えて残す（何を送ったか後で見られる）。
  */
 export async function takeDoneNote(goalFolder: string, key: string, entered: Entered | undefined, runOpen: (log: string) => boolean | null, logName: string): Promise<{ id: string; title: string | null } | { error: "format" } | { error: "stale" } | null> {
   const folder = goalFolder.replace(/[\\/]+$/, "");
   const notePath = `${folder}/${DONE_NOTE_NAME}`;
+  const idPath = `${folder}/${TAKING_ID_NAME}`;
   const base = runBaseOf(folder, key);
   if (!base) return null;
   const logGot = await fileTail(`${folder}/${logName}`, RUN_ENTER_MAX_BYTES);
   const log = logGot?.text ?? "";
   const titleOf = () => runLogView(log.slice(-64 * 1024)).title;
 
-  // 前の回に取ったまま終わっていない物（置く前に落ちた・置けなかった）：名前の番号で置き直す
-  let leftovers: string[] = [];
-  try {
-    leftovers = (await listDirectory(folder)).filter((e) => !e.is_dir && TAKING_RE.test(e.name)).map((e) => e.name);
-  } catch {
-    return null;
-  }
-  for (const name of leftovers) {
-    const id = TAKING_RE.exec(name)?.[1] ?? "";
-    const taken = await fileTail(`${folder}/${name}`, 16 * 1024, true);
-    const parsed = taken ? parseDoneNote(taken.text) : null;
-    const body = parsed ? goalDoneBody(key, parsed.summary) : null;
-    if (!body) {
-      await fsRename(`${folder}/${name}`, `.unicrew-done.unreadable-${Date.now()}.json`).catch(() => {});
-      return { error: "format" };
+  // 前の回に取ったまま終わっていない物（置く前に落ちた・置けなかった）：書き残した番号で置き直す
+  if (await pathExists(idPath)) {
+    const id = ((await fileTail(idPath, 256, true))?.text ?? "").trim();
+    const takenPath = `${folder}/${takingName(id)}`;
+    if (ID_RE.test(id) && (await pathExists(takenPath))) {
+      const taken = await fileTail(takenPath, 16 * 1024, true);
+      const parsed = taken ? parseDoneNote(taken.text) : null;
+      const body = parsed ? goalDoneBody(key, parsed.summary) : null;
+      if (!body) {
+        await fsRename(takenPath, `.unicrew-done.unreadable-${Date.now()}.json`).catch(() => {});
+        await fsDelete(idPath).catch(() => {});
+        return { error: "format" };
+      }
+      if (!(await doneReady(base)) || !(await placeDone(base, body, id))) return null;
+      await fsRename(takenPath, `.unicrew-done.sent-${id}.json`).catch(() => {});
+      await fsDelete(idPath).catch(() => {});
+      return { id, title: titleOf() };
     }
-    if (!(await doneReady(base)) || !(await placeDone(base, body, id))) return null;
-    await fsRename(`${folder}/${name}`, `.unicrew-done.sent-${id}.json`).catch(() => {});
-    return { id, title: titleOf() };
+    // 番号だけ残っている（メモの名前を変える前に止まった・送り終えた後に消せなかった）＝この番号はもう使わない
+    await fsDelete(idPath).catch(() => {});
   }
 
   if (!(await pathExists(notePath))) return null;
@@ -109,14 +117,20 @@ export async function takeDoneNote(goalFolder: string, key: string, entered: Ent
   }
   if (!(await doneReady(base))) return null;
   const id = newControlId();
-  const takingName = `.unicrew-done.taking-${id}.json`;
   try {
-    await fsRename(notePath, takingName);
+    await writeTextFile(idPath, id);
   } catch {
+    return null;
+  }
+  try {
+    await fsRename(notePath, takingName(id));
+  } catch {
+    await fsDelete(idPath).catch(() => {});
     return null; // ほかの窓が先に取った・消された
   }
   if (!(await placeDone(base, body, id))) return null; // 取ったまま残す＝次の回に同じ番号で置き直す
-  await fsRename(`${folder}/${takingName}`, `.unicrew-done.sent-${id}.json`).catch(() => {});
+  await fsRename(`${folder}/${takingName(id)}`, `.unicrew-done.sent-${id}.json`).catch(() => {});
+  await fsDelete(idPath).catch(() => {});
   return { id, title: titleOf() };
 }
 

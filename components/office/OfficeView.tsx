@@ -30,7 +30,7 @@ import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
-import { enterMark, forgetEntered, getRunBase, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
+import { enterMark, forgetEntered, getRunBase, taskQueueUnsaved, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
 import { readDoneResults, sendQueuedTasks, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
@@ -323,6 +323,7 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     const started = new RunStartSeen();
     let reading = false;
     let round = 0;
+    let unsavedWarned = false;
     /** 前に調べたときの、フォルダごとの記録の場所 */
     let known: { name: string; log: string }[] = [];
     const tick = async () => {
@@ -366,6 +367,11 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
         // AI オフィスで終えた仕事の送り待ちを置く（置き場が分かってから・置けるまで毎回）
         const base = getRunBase();
         if (base) for (const sent of await sendQueuedTasks(base, now)) trackDone(sent.id, sent.title.slice(0, 30));
+        // 送り待ちを端末に覚えられなかった（容量不足など）：アプリを閉じると消えるので1回だけ知らせる
+        if (taskQueueUnsaved() && !unsavedWarned && alive) {
+          unsavedWarned = true;
+          showToast(tRef.current("run.doneUnsaved"), "error");
+        } else if (!taskQueueUnsaved()) unsavedWarned = false;
         // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
         if (base && hasPendingDone()) {
           for (const d of settleDone(await readDoneResults(base), now)) {

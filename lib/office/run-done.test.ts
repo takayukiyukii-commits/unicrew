@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptDoneNote, enterMark, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
+import { acceptDoneNote, enterMark, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -100,6 +100,15 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(runStartedSince(done + startLine, enc(done + startLine), pos)).toBe(true);
     // 改行が1つも無く大きさもある＝位置を作れない（覚えない）
     expect(enterMark("abc", 10)).toBeNull();
+    // 改行の無い1行だけの記録でも、全体を読めていて書き終わった JSON なら、その終わりを位置にする
+    const only = JSON.stringify({ type: "result", session_id: "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f" });
+    const p1 = enterMark(only, enc(only))!;
+    expect(p1.size).toBe(enc(only));
+    expect(runStartedSince(only, enc(only), p1)).toBe(false);
+    const after = "\n" + JSON.stringify({ type: "run.started", run_id: "r3" }) + "\n";
+    expect(runStartedSince(only + after, enc(only + after), p1)).toBe(true);
+    // 書きかけ（JSON として閉じていない）は位置にしない
+    expect(enterMark(half, enc(half))).toBeNull();
   });
 
   it("入った記録は、端末に覚えられなくてもこの起動の間は持つ（位置が作れなければ覚えない）", () => {
@@ -123,6 +132,18 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     // 開き直した後に残るのは端末に覚えた分＝そこでも 206 件全部（手元の控えだけに残っていない）
     const stored = JSON.parse(localStorage.getItem("unicrew.run.taskdone.v2") ?? "[]") as { sent?: boolean }[];
     expect(stored.filter((x) => !x.sent).length).toBe(206);
+    // 端末に覚えられなかった物は、知らせが立ち、容量が戻った次の書き込みで取り戻す
+    const realSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      throw new Error("QuotaExceededError");
+    };
+    expect(queueTaskDone("office3:1", "u1_q", "t", "d", 10_002)).toBe(true);
+    expect(taskQueueUnsaved()).toBe(true);
+    Storage.prototype.setItem = realSet;
+    queueTaskDone("office3:2", "u2_q", "t", "d", 10_002);
+    expect(taskQueueUnsaved()).toBe(false);
+    const stored2 = JSON.parse(localStorage.getItem("unicrew.run.taskdone.v2") ?? "[]") as { key: string }[];
+    expect(stored2.some((x) => x.key === "office3:1")).toBe(true);
     markTaskSent("office1:1000", 10_003);
     expect(loadTaskQueue(10_004).find((x) => x.key === "office1:1000")?.sent).toBe(true);
     // 送った後に同じ仕事の完了がもう一度来ても足さない（開き直し後の相談でも同じ）
