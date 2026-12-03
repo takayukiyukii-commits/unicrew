@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { controlBody, controlPath, controlTempName, newControlId, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { controlBody, controlPath, controlTempName, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { openExternal } from "@/lib/preview-window";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
@@ -21,10 +21,8 @@ interface Sent {
   path: string;
   kind: "stop" | "note";
   text: string;
-  /** 受け箱から消えた＝RUNner に届いた */
-  delivered: boolean;
-  /** 届く前に依頼が終わった（受け箱はもう読まれない） */
-  missed: boolean;
+  /** 受け箱から消えた（届いたかどうかは記録の pc.note で決める＝noteOutcome） */
+  gone: boolean;
 }
 
 export default function RunPane({ goalKey, folder, title }: { goalKey: string; folder: string; title: string }) {
@@ -51,12 +49,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         const v = runLogView(tail);
         if (!alive) return;
         setView(v);
-        const pending = sentRef.current.filter((s) => !s.delivered && !s.missed);
+        const pending = sentRef.current.filter((s) => !s.gone);
         if (pending.length === 0) return;
         const gone = new Set<string>();
         for (const s of pending) if (!(await pathExists(s.path))) gone.add(s.id);
-        if (!alive) return;
-        setSent((prev) => prev.map((s) => (gone.has(s.id) ? { ...s, delivered: true } : !s.delivered && !v.running ? { ...s, missed: true } : s)));
+        if (!alive || gone.size === 0) return;
+        setSent((prev) => prev.map((s) => (gone.has(s.id) ? { ...s, gone: true } : s)));
       } catch {
         // 読めなかった：次の回でまた読む
       } finally {
@@ -95,7 +93,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         showToast(t("runPane.putFailed"), "error");
         return false;
       }
-      setSent((prev) => [...prev.slice(-9), { id, path, kind: "stop" in req ? "stop" : "note", text: "note" in req ? req.note.trim() : "", delivered: false, missed: false }]);
+      setSent((prev) => [...prev.slice(-9), { id, path, kind: "stop" in req ? "stop" : "note", text: "note" in req ? req.note.trim() : "", gone: false }]);
       return true;
     },
     [folder, goalKey, t],
@@ -143,7 +141,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       <div className="px-3 py-2 border-b border-slate-200 flex items-center gap-2 min-w-0">
         <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold bg-indigo-50 text-indigo-700">RUNner</span>
         <span className="truncate font-semibold" title={shownTitle}>{shownTitle}</span>
-        <span className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${state === "working" || state === "stopping" ? "bg-emerald-50 text-emerald-700" : state === "waiting" ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
+        <span className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${state === "working" || state === "stopping" ? "bg-emerald-50 text-emerald-700" : state === "waiting" ? "bg-amber-50 text-amber-800" : state === "failed" ? "bg-red-50 text-red-700" : "bg-slate-100 text-slate-600"}`}>
           {t(`runPane.state.${state}`)}
         </span>
       </div>
@@ -154,7 +152,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         ) : (
           view.lines.map((l, i) => (
             <p key={i} className={l.kind === "start" ? "font-sans font-semibold text-indigo-700 pt-1" : l.kind === "end" ? "font-sans text-slate-500 pb-1" : l.kind === "tool" ? "text-slate-500" : "text-slate-800 whitespace-pre-wrap"}>
-              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? t(`runPane.lineEnd.${l.text}`) : l.kind === "tool" ? `▸ ${l.text}` : l.text}
+              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? (["done", "waiting", "stopped"].includes(l.text) ? t(`runPane.lineEnd.${l.text}`) : t("runPane.lineEnd.failed", { reason: l.text })) : l.kind === "tool" ? `▸ ${l.text}` : l.text}
             </p>
           ))
         )}
@@ -162,11 +160,15 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
 
       {sent.length > 0 && (
         <ul className="px-3 py-1.5 border-t border-slate-100 space-y-0.5 text-[12px]">
-          {sent.slice(-3).map((s) => (
-            <li key={s.id} className={s.missed ? "text-red-600" : s.delivered ? "text-emerald-700" : "text-slate-500"}>
-              {t(s.missed ? "runPane.sentMissed" : s.delivered ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : "runPane.sentWaiting", { text: s.text.slice(0, 30) })}
-            </li>
-          ))}
+          {sent.slice(-3).map((s) => {
+            const o = noteOutcome(s.id, s.gone, view);
+            const key = o === "missed" ? "runPane.sentMissed" : o === "dropped" ? "runPane.sentDropped" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : "runPane.sentWaiting";
+            return (
+              <li key={s.id} className={o === "missed" || o === "dropped" ? "text-red-600" : o === "delivered" ? "text-emerald-700" : "text-slate-500"}>
+                {t(key, { text: s.text.slice(0, 30) })}
+              </li>
+            );
+          })}
         </ul>
       )}
 

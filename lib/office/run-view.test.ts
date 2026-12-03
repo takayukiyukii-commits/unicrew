@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlBody, controlPath, controlTempName, newControlId, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
+import { controlBody, controlPath, controlTempName, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
 
 const J = (o: unknown) => JSON.stringify(o);
 const START = (run_id: string, title = "見出しを直す") => J({ type: "run.started", run_id, goal_id: "1a2b3c4d-0000", title, agent: "claude", at: "2026-12-03T10:00:00Z" });
@@ -50,6 +50,35 @@ describe("runLogView：記録をペインの行と「いま」にする", () => 
   it("途中から始まる末尾・壊れた行・JSON でない行は読み飛ばす", () => {
     const v = runLogView(`tle":"x"}\n{broken\nError: x\n${START("r1")}\n`);
     expect(v.runId).toBe("r1");
+  });
+});
+
+describe("追加の指示の行き先（pc.note）と、起動できなかった終わり", () => {
+  const NOTE = (id: string, delivered: boolean) => J({ type: "pc.note", run_id: "r1", id, delivered, at: "x" });
+  it("記録の pc.note で、渡した／渡さなかったを見分ける。消えたこと自体は「届いた」の証拠にしない", () => {
+    const v = runLogView([START("r1"), NOTE("u1_a", true), NOTE("u2_b", false), END("r1")].join("\n"));
+    expect(noteOutcome("u1_a", true, v)).toBe("delivered");
+    expect(noteOutcome("u2_b", true, v)).toBe("dropped");
+  });
+  it("行が無いまま消えた＝届いた（古いランナー・止める）。消える前に終わった＝届けられなかった。動いている間は待ち", () => {
+    const running = runLogView(START("r1"));
+    const ended = runLogView([START("r1"), END("r1")].join("\n"));
+    expect(noteOutcome("u3_c", true, running)).toBe("delivered");
+    expect(noteOutcome("u3_c", false, running)).toBe("waiting");
+    expect(noteOutcome("u3_c", false, ended)).toBe("missed");
+  });
+  it("消えたあとで pc.note の行が読めたら、表示が「渡さなかった」に直る", () => {
+    expect(noteOutcome("u4_d", true, runLogView(START("r1")))).toBe("delivered");
+    expect(noteOutcome("u4_d", true, runLogView([START("r1"), NOTE("u4_d", false)].join("\n")))).toBe("dropped");
+  });
+  it("🚨 形の合わない番号の pc.note は読まない", () => {
+    const v = runLogView([START("r1"), J({ type: "pc.note", id: "../x", delivered: true }), J({ type: "pc.note", id: "u5", delivered: "yes" })].join("\n"));
+    expect(v.notes).toEqual({});
+  });
+  it("AI を起動できなかった終わり（code -1・reason）は「始められませんでした」で、作業中のまま残らない", () => {
+    const v = runLogView([START("r1"), J({ type: "run.ended", run_id: "r1", stopped: false, code: -1, reason: "AI を起動できませんでした：claude が見つかりません", at: "x" })].join("\n"));
+    expect(v).toMatchObject({ running: false, state: "failed", reason: "AI を起動できませんでした：claude が見つかりません" });
+    expect(runLogView([START("r1"), END("r1"), START("r2")].join("\n")).reason).toBeNull();
   });
 });
 

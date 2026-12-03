@@ -8,9 +8,12 @@
  *   番号は [A-Za-z0-9_-]{1,64}・1ファイル8KBまで。ランナーが2秒以内に拾ってサーバーに送り、送れたら消す（消えた＝届いた）
  * - 受け箱を読むのは run.started〜run.ended の間だけ。終わったあとに置いた物は読まれず、次の依頼の始まりに消される
  * - 追加の指示は「AI が次に RUNner の道具を呼んだとき」に渡る（すぐ割り込むわけではない）。同じ本文を同じ依頼に2回置くと2回目は捨てられる
+ * - 🚨 受け箱から消えた＝届いた、ではない（cf8c727〜）。依頼が止まった・終わったせいで AI に渡さなかった指示も消える。
+ *   見分けは記録の {"type":"pc.note","id":<ファイル名から .json を除いた物>,"delivered":true|false} の行（ランナーは消す前に書く）
+ * - AI の起動に失敗したときも run.ended が出る（"code":-1・"reason":"AI を起動できませんでした：…"）
  */
 
-export type RunViewState = "idle" | "working" | "waiting" | "done" | "stopped";
+export type RunViewState = "idle" | "working" | "waiting" | "done" | "stopped" | "failed";
 
 export interface RunViewLine {
   kind: "start" | "text" | "tool" | "end";
@@ -25,6 +28,10 @@ export interface RunView {
   /** ランナーが依頼を動かしている最中か（run.started のあと run.ended がまだ）＝受け箱を読んでいる間 */
   running: boolean;
   lines: RunViewLine[];
+  /** 追加の指示ごとの行き先（pc.note の行）。true＝AI に渡る／false＝依頼が止まった・終わったので渡さなかった */
+  notes: Record<string, boolean>;
+  /** 終わりの理由（AI を起動できなかったときなど。run.ended の reason） */
+  reason: string | null;
 }
 
 /** ペインに残す行の数 */
@@ -33,6 +40,8 @@ export const RUN_VIEW_MAX_LINES = 300;
 export const RUN_NOTE_MAX = 2000;
 
 const WAIT_TOOLS = /request_approval|ask_member/;
+const CONTROL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const GOAL_KEY = /^[0-9a-f]{8}$/i;
 const WAIT_STATUS = /waiting|approval|blocked|needs_/i;
 
 function obj(v: unknown): Record<string, unknown> | null {
@@ -62,7 +71,7 @@ function toolName(name: string): string {
  * 末尾だけを読むので、最初の行は途中から始まっていることがある（読めない行は読み飛ばす）。
  */
 export function runLogView(tail: string): RunView {
-  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [] };
+  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: {}, reason: null };
   let waiting = false;
   let ended = false;
   const push = (l: RunViewLine) => {
@@ -84,6 +93,7 @@ export function runLogView(tail: string): RunView {
       view.runId = s(o.run_id) || null;
       view.running = true;
       view.state = "working";
+      view.reason = null;
       waiting = false;
       ended = false;
       push({ kind: "start", text: view.title ?? "" });
@@ -93,8 +103,14 @@ export function runLogView(tail: string): RunView {
       view.running = false;
       ended = true;
       const stopped = o.stopped === true;
-      view.state = stopped ? "stopped" : waiting ? "waiting" : "done";
-      push({ kind: "end", text: stopped ? "stopped" : view.state });
+      view.reason = oneLine(s(o.reason), 300) || null;
+      view.state = stopped ? "stopped" : view.reason ? "failed" : waiting ? "waiting" : "done";
+      push({ kind: "end", text: view.state === "failed" ? view.reason! : view.state });
+      continue;
+    }
+    if (type === "pc.note") {
+      const id = s(o.id);
+      if (CONTROL_ID.test(id) && typeof o.delivered === "boolean") view.notes[id] = o.delivered;
       continue;
     }
     const noteTool = (name: string, input: Record<string, unknown> | null) => {
@@ -131,9 +147,6 @@ export function runLogView(tail: string): RunView {
 
 // ── 受け箱（.run-control）
 
-const CONTROL_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const GOAL_KEY = /^[0-9a-f]{8}$/i;
-
 /** ファイルの番号（時刻＋乱数・ランナーの名前の決まり [A-Za-z0-9_-]{1,64} に合う形） */
 export function newControlId(now = Date.now(), rand: () => number = Math.random): string {
   const r = Math.floor(rand() * 36 ** 6).toString(36).padStart(6, "0");
@@ -159,6 +172,20 @@ export function controlPath(goalFolder: string, key: string, id: string): string
  */
 export function controlTempName(id: string): string | null {
   return CONTROL_ID.test(id) ? `${id}.part` : null;
+}
+
+/**
+ * 置いた指示がどうなったか。表示のたびに、いまの記録から決め直す（ファイルが消えたあとで pc.note の行が読めても直る）。
+ * - pc.note があればそれに従う（false＝渡さなかった）
+ * - 行が無いまま受け箱から消えた＝届いた（cf8c727 より前のランナー・止める合図）
+ * - 消える前に依頼が終わった＝届けられなかった
+ */
+export function noteOutcome(id: string, gone: boolean, view: RunView | null): "waiting" | "delivered" | "dropped" | "missed" {
+  const said = view?.notes[id];
+  if (said === true) return "delivered";
+  if (said === false) return "dropped";
+  if (gone) return "delivered";
+  return view && !view.running ? "missed" : "waiting";
 }
 
 /** 受け箱に置く中身。空の指示・長すぎる指示は作らない（null） */
