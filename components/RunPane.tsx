@@ -72,8 +72,17 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           const grew = got.size - lastSizeRef.current;
           const missed = lastSizeRef.current > 0 && (grew > RUN_TAIL_BYTES || grew < 0);
           lastSizeRef.current = got.size;
-          if (missed) setStopArmed(null);
-          const v = runLogView(got.text, missed ? null : viewRef.current);
+          let v: RunView;
+          if (missed) {
+            // 依頼の状態は広く読み直して決める（前の依頼を引き継がない）。届いた／断られた指示の結果は持ち越す
+            setStopArmed(null);
+            const wide = await fileTail(log, RUN_ENTER_MAX_BYTES);
+            if (!alive) return;
+            const notesOnly: RunView | null = viewRef.current ? { title: null, runId: null, state: "idle", running: false, lines: [], notes: viewRef.current.notes, reason: null, code: null } : null;
+            v = runLogView(wide?.text ?? got.text, notesOnly);
+          } else {
+            v = runLogView(got.text, viewRef.current);
+          }
           viewRef.current = v;
           setView(v);
           setModifiedMs(got.modified_ms);
@@ -156,7 +165,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [busy, note, put]);
 
   const enter = useCallback(async () => {
-    const tail = (await fileTail(log, RUN_TAIL_BYTES))?.text ?? "";
+    const tailGot = await fileTail(log, RUN_TAIL_BYTES);
+    const tail = tailGot?.text ?? "";
     // 入る直前に、記録でいちばん新しい依頼が終わっているかを確かめる（動いている会話に入らない）
     let wide: string | null = null;
     let open = latestRunOpen(tail);
@@ -184,7 +194,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       showToast(t("runPane.enterNotReady"), "error");
       return;
     }
-    if (howto) markEntered(goalKey);
+    // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
+    if (howto && tailGot) markEntered(goalKey, tailGot.size);
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;

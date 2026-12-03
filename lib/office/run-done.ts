@@ -15,7 +15,7 @@
  * A の「AI が自分で報告」：「この仕事に入る」で開く会話に指示ファイル（DONE_HOWTO_NAME）を渡し、
  * 仕上がったら作業フォルダに DONE_NOTE_NAME を書いてもらう。UNICREW が見つけて、形を確かめてから受け箱に置く。
  * 🚨 RUNner が自動で動かした AI が同じファイルを書いても送らない＝「この仕事に入る」を押した後に書かれ、
- *    そのあと RUNner の依頼が始まっていない物だけを受ける（入った後に始まった依頼があれば、入った記録は無効）。
+ *    そのあと RUNner の依頼が始まっていない物だけを受ける（入ったときの記録の大きさから後ろに run.started があれば、入った記録は無効）。
  */
 
 /** AI が仕上がったときに作業フォルダに書くファイル */
@@ -81,34 +81,37 @@ export function parseDoneNote(text: string): { summary: string } | null {
 }
 
 /**
- * A を受けてよいか：「この仕事に入る」を押した後に書かれ、いまランナーが動かしている依頼が無く、
- * 入った後に RUNner の依頼が始まっていないこと（人のいない依頼が書いたメモで終了にしない）。
- * enteredAt＝入った時刻（覚えていなければ受けない）／noteMs＝ファイルの更新時刻／runOpen＝latestRunOpen の結果／
- * lastStartMs＝記録の中でいちばん新しい run.started の時刻（無ければ null）
+ * A を受けてよいか：「この仕事に入る」を押した後に書かれ、いまランナーが動かしている依頼が無いこと。
+ * enteredAt＝入った時刻（覚えていなければ受けない）／noteMs＝ファイルの更新時刻／runOpen＝latestRunOpen の結果
+ * （入った後に依頼が始まったかは runStartedSince で別に見る）
  */
-export function acceptDoneNote(enteredAt: number | undefined, noteMs: number, runOpen: boolean | null, lastStartMs: number | null = null): boolean {
+export function acceptDoneNote(enteredAt: number | undefined, noteMs: number, runOpen: boolean | null): boolean {
   if (!enteredAt || !noteMs) return false;
   if (noteMs < enteredAt) return false;
-  if (lastStartMs !== null && lastStartMs >= enteredAt) return false;
   return runOpen !== true;
 }
 
-/** 記録の中でいちばん新しい依頼の始まり（run.started の at）の時刻。無い・読めなければ null */
-export function lastRunStartMs(text: string): number | null {
-  let at: number | null = null;
-  for (const raw of text.split("\n")) {
+/**
+ * 入った後に RUNner の依頼が始まったか（＝入った記録は無効）。確かめられないときも true（送らない側に倒す）。
+ * tail＝記録の末尾（いまの大きさ size のうち最後の部分）／enteredSize＝入ったときの大きさ
+ */
+export function runStartedSince(tail: string, size: number, enteredSize: number): boolean {
+  if (size < enteredSize) return true; // 記録が作り直された
+  const grown = size - enteredSize;
+  if (grown === 0) return false;
+  const bytes = new TextEncoder().encode(tail);
+  if (grown > bytes.length) return true; // 入った後の分を全部は読めていない
+  const since = new TextDecoder().decode(bytes.slice(bytes.length - grown));
+  for (const raw of since.split("\n")) {
     const line = raw.trim();
     if (!line.startsWith("{") || !line.includes('"run.started"')) continue;
     try {
-      const o = JSON.parse(line) as Record<string, unknown>;
-      if (o?.type !== "run.started") continue;
-      const t = typeof o.at === "string" ? Date.parse(o.at) : NaN;
-      if (Number.isFinite(t)) at = t;
+      if ((JSON.parse(line) as Record<string, unknown>)?.type === "run.started") return true;
     } catch {
       // 読めない行は飛ばす
     }
   }
-  return at;
+  return false;
 }
 
 /** 受け箱（<作業の置き場>/.run-control/_done）の場所。置き場が空なら null */
@@ -188,26 +191,39 @@ export function getRunBase(): string | null {
   return runBaseDir;
 }
 
-// ── 「この仕事に入る」を押した時刻（ゴールごと）。アプリを開き直しても受けられるよう、端末に覚える
+// ── 「この仕事に入る」を押したとき（ゴールごと）。アプリを開き直しても受けられるよう、端末に覚える。
+//    🚨 入った後に RUNner の依頼が始まったかは、時刻ではなく「入ったときの記録の大きさ」から後ろを見て決める
+//       （時計が戻っても・記録が大きくなって先頭が切れても、取り違えない）
 
-const ENTERED_KEY = "unicrew.run.entered.v1";
+const ENTERED_KEY = "unicrew.run.entered.v2";
 const ENTERED_KEEP_MS = 14 * 24 * 60 * 60_000;
+export interface Entered {
+  /** 入った時刻（メモがその後に書かれたかを見る） */
+  at: number;
+  /** 入ったときの記録（run.jsonl）の大きさ（バイト） */
+  size: number;
+}
 
 /** 端末に覚えられなかったときの控え（この起動の間だけ） */
-const enteredMemo: Record<string, number> = {};
+const enteredMemo: Record<string, Entered> = {};
 
-export function loadEntered(now = Date.now()): Record<string, number> {
-  const fromMemo = Object.fromEntries(Object.entries(enteredMemo).filter(([, t]) => now - t < ENTERED_KEEP_MS));
+function isEntered(v: unknown): v is Entered {
+  const o = v as Entered;
+  return !!o && typeof o === "object" && typeof o.at === "number" && Number.isFinite(o.at) && typeof o.size === "number" && Number.isFinite(o.size) && o.size >= 0;
+}
+
+export function loadEntered(now = Date.now()): Record<string, Entered> {
+  const fromMemo = Object.fromEntries(Object.entries(enteredMemo).filter(([, e]) => now - e.at < ENTERED_KEEP_MS));
   return { ...readEntered(now), ...fromMemo };
 }
 
-function readEntered(now: number): Record<string, number> {
+function readEntered(now: number): Record<string, Entered> {
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(ENTERED_KEY) : null;
     const v: unknown = raw ? JSON.parse(raw) : {};
-    const out: Record<string, number> = {};
+    const out: Record<string, Entered> = {};
     if (v && typeof v === "object") {
-      for (const [k, t] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && typeof t === "number" && now - t < ENTERED_KEEP_MS) out[k] = t;
+      for (const [k, e] of Object.entries(v as Record<string, unknown>)) if (GOAL_KEY.test(k) && isEntered(e) && now - e.at < ENTERED_KEEP_MS) out[k] = { at: e.at, size: e.size };
     }
     return out;
   } catch {
@@ -215,15 +231,17 @@ function readEntered(now: number): Record<string, number> {
   }
 }
 
-export function markEntered(key: string, at = Date.now()): void {
-  if (!GOAL_KEY.test(key)) return;
-  enteredMemo[key.toLowerCase()] = at;
+/** logSize＝入ったときの記録の大きさ（読めなかったら覚えない＝送らない） */
+export function markEntered(key: string, logSize: number, at = Date.now()): void {
+  if (!GOAL_KEY.test(key) || !Number.isFinite(logSize) || logSize < 0) return;
+  const e: Entered = { at, size: logSize };
+  enteredMemo[key.toLowerCase()] = e;
   try {
     const cur = readEntered(at);
-    cur[key.toLowerCase()] = at;
+    cur[key.toLowerCase()] = e;
     localStorage.setItem(ENTERED_KEY, JSON.stringify(cur));
   } catch {
-    // 覚えられなくても、この起動の間は動く（呼び出し側が手元にも持つ）
+    // 覚えられなくても、この起動の間は控え（enteredMemo）で動く
   }
 }
 
@@ -266,59 +284,74 @@ export function hasPendingDone(): boolean {
 }
 
 // ── B（AI オフィスで終えた仕事）の送り待ち。置けたときだけ「送った」にする（置き場がまだ分からない・一時的に書けないときは次の回に送る）。
-//    同じ仕事（会社:始まりの時刻）は、アプリを開き直しても2回送らない
+//    🚨 番号は送り待ちに足したときに決めて覚える＝同じ仕事は何度置き直しても同じ番号（窓が2つ・印を覚えられなかったときも、ランナーが同じ番号を1回だけ書く）
 
-const TASK_KEY = "unicrew.run.taskdone.v1";
-const TASK_KEEP_MS = 7 * 24 * 60 * 60_000;
+const TASK_KEY = "unicrew.run.taskdone.v2";
+/** 送った物を覚えておく期間（同じ仕事を2回足さないため）。送っていない物は期限で消さない */
+const TASK_KEEP_MS = 30 * 24 * 60 * 60_000;
+/** 送り待ちの上限（古い物から落とす。落とすのは送った物から） */
+const TASK_MAX = 200;
 export interface QueuedTask {
   key: string;
+  /** 受け箱に置く番号（足したときに決める） */
+  id: string;
   title: string;
   summary: string;
   at: number;
-  /** 置けた番号（まだなら無し） */
-  sent?: string;
+  /** 置けた（送った）か */
+  sent?: boolean;
 }
 const taskMemo = new Map<string, QueuedTask>();
+
+function isTask(x: unknown): x is QueuedTask {
+  const o = x as QueuedTask;
+  return !!o && typeof o.key === "string" && typeof o.id === "string" && /^u[a-z0-9_]{1,64}$/.test(o.id) && typeof o.title === "string" && typeof o.summary === "string" && typeof o.at === "number" && (o.sent === undefined || typeof o.sent === "boolean");
+}
+
+function keep(x: QueuedTask, now: number): boolean {
+  return !x.sent || now - x.at < TASK_KEEP_MS;
+}
 
 function readTasks(now: number): QueuedTask[] {
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(TASK_KEY) : null;
     const v: unknown = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(v)) return [];
-    return v.filter((x): x is QueuedTask => !!x && typeof x.key === "string" && typeof x.title === "string" && typeof x.summary === "string" && typeof x.at === "number" && now - x.at < TASK_KEEP_MS && (x.sent === undefined || typeof x.sent === "string"));
+    return Array.isArray(v) ? v.filter(isTask).filter((x) => keep(x, now)) : [];
   } catch {
     return [];
   }
 }
 
 function writeTasks(list: QueuedTask[]): void {
+  const trimmed = list.length <= TASK_MAX ? list : [...list.filter((x) => !x.sent), ...list.filter((x) => x.sent)].slice(0, TASK_MAX);
   try {
-    localStorage.setItem(TASK_KEY, JSON.stringify(list));
+    localStorage.setItem(TASK_KEY, JSON.stringify(trimmed));
   } catch {
-    // 覚えられなくても、この起動の間は控え（taskMemo）で送る
+    // 覚えられなくても、この起動の間は控え（taskMemo）で動く
   }
 }
 
-/** 送り待ちの一覧（端末に覚えた物と、この起動の控え） */
+/** 送り待ちの一覧（端末に覚えた物と、この起動の控え。控えの「送った」が優先） */
 export function loadTaskQueue(now = Date.now()): QueuedTask[] {
   const map = new Map(readTasks(now).map((x) => [x.key, x]));
-  for (const [k, x] of taskMemo) if (now - x.at < TASK_KEEP_MS) map.set(k, { ...map.get(k), ...x, sent: x.sent ?? map.get(k)?.sent });
+  for (const [k, x] of taskMemo) if (keep(x, now)) map.set(k, { ...x, sent: x.sent || map.get(k)?.sent });
   return [...map.values()];
 }
 
 /** 送り待ちに足す。同じ仕事がもうあれば足さない（false） */
-export function queueTaskDone(key: string, title: string, summary: string, at = Date.now()): boolean {
+export function queueTaskDone(key: string, id: string, title: string, summary: string, at = Date.now()): boolean {
   const list = loadTaskQueue(at);
   if (list.some((x) => x.key === key)) return false;
-  const item: QueuedTask = { key, title, summary, at };
+  const item: QueuedTask = { key, id, title, summary, at };
+  if (!isTask(item)) return false;
   taskMemo.set(key, item);
   writeTasks([...readTasks(at), item]);
   return true;
 }
 
-/** 置けた（番号）ことを覚える */
-export function markTaskSent(key: string, id: string, now = Date.now()): void {
-  const memo = taskMemo.get(key);
-  if (memo) taskMemo.set(key, { ...memo, sent: id });
-  writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: id } : x)));
+/** 置けたことを覚える（端末に覚えられなくても、この起動の間は控えで2回置かない） */
+export function markTaskSent(key: string, now = Date.now()): void {
+  const cur = taskMemo.get(key) ?? readTasks(now).find((x) => x.key === key);
+  if (cur) taskMemo.set(key, { ...cur, sent: true });
+  writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: true } : x)));
 }

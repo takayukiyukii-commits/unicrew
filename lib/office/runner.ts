@@ -24,6 +24,7 @@ import { createDemoDriver, type DemoDriver } from "./demo";
 import { autoLevelOf, step } from "./engine";
 import { leadSystemPrompt, memberSystemPrompt } from "./protocol";
 import { queueTaskDone } from "./run-done";
+import { newControlId } from "./run-view";
 import type { AutoReply, Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
 
 const SID_PREFIX = "office.";
@@ -193,7 +194,7 @@ export class OfficeRunner {
       }
       case "runner_done": {
         // 送り待ちに足すだけ（同じ仕事は2回足さない・開き直しても覚えている）。置くのはオフィスの見張り（置き場が分かってから・置けるまで）
-        if (!this.demo) queueTaskDone(`${office.id}:${e.jobKey}`, e.title, e.summary);
+        if (!this.demo) queueTaskDone(`${office.id}:${e.jobKey}`, newControlId(), e.title, e.summary);
         return;
       }
       case "preview": {

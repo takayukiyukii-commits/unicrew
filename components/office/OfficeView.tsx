@@ -349,10 +349,10 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           setRunBase(entries.map((entry) => runBaseOf(entry.path, entry.name)).find((b): b is string => !!b) ?? dir);
           // 「この仕事に入る」で仕上げたゴール：AI が書いた終わりのメモを拾って、RUNner に終了を書き込む
           const entered = loadEntered(now);
-          for (const [key, at] of Object.entries(entered)) {
+          for (const [key, e] of Object.entries(entered)) {
             const folder = runFoldersRef.current.get(key);
             if (!folder) continue;
-            const got = await takeDoneNote(folder, key, at, latestRunOpen, RUN_LOG_NAME);
+            const got = await takeDoneNote(folder, key, e, latestRunOpen, RUN_LOG_NAME);
             if (!got || !alive) continue;
             // 入った後に RUNner の依頼が始まった＝入った記録は無効（人のいない依頼のメモで終了にしない）
             if ("error" in got && got.error === "stale") { forgetEntered(key); continue; }
@@ -423,7 +423,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
     const log = `${cwd}/${RUN_LOG_NAME}`;
     try {
       // 末尾に無ければ（Codex は会話の番号が最初の方にしか出ない）、もっと前まで読む
-      const tail = (await fileTail(log, RUN_TAIL_BYTES))?.text ?? "";
+      const tailGot = await fileTail(log, RUN_TAIL_BYTES);
+      const tail = tailGot?.text ?? "";
       // 🚨 オフィスの表示だけを頼りにしない：入る直前に記録で「いちばん新しい依頼が終わっているか」を確かめる（動いている会話に入らない）
       let wide: string | null = null;
       let open = latestRunOpen(tail);
@@ -437,7 +438,8 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       const command = resumeCommand(found, howto);
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
       if (!requestResumePane({ cwd, command, label: key })) { showToast(t("run.enterNotReady"), "error"); return; }
-      if (howto) markEntered(key);
+      // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
+      if (howto && tailGot) markEntered(key, tailGot.size);
     } catch {
       showToast(t("run.enterNoFolder"), "error");
     }

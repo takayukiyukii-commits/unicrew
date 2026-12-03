@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptDoneNote, lastRunStartMs, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
+import { acceptDoneNote, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -70,31 +70,40 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(settleDone(r, DONE_WAIT_MS + 1)).toEqual([]);
   });
 
-  it("🚨 入った後に RUNner の依頼が始まっていたら受けない（人のいない依頼のメモで終了にしない）", () => {
-    const log = [
-      JSON.stringify({ type: "run.started", run_id: "r1", at: "1970-01-01T00:00:00.500Z" }),
-      JSON.stringify({ type: "run.ended", run_id: "r1", code: 0 }),
-      JSON.stringify({ type: "run.started", run_id: "r2", at: "1970-01-01T00:00:02.000Z" }),
-      "{broken",
-    ].join("\n");
-    expect(lastRunStartMs(log)).toBe(2000);
-    expect(lastRunStartMs("")).toBeNull();
-    expect(acceptDoneNote(1000, 3000, false, 2000)).toBe(false);
-    expect(acceptDoneNote(1000, 3000, false, 500)).toBe(true);
+  it("🚨 入った後に RUNner の依頼が始まっていたら受けない。時刻ではなく、入ったときの記録の大きさから後ろで見る", () => {
+    const before = JSON.stringify({ type: "run.started", run_id: "r1", at: "2099-01-01T00:00:00Z" }) + "\n" + JSON.stringify({ type: "run.ended", run_id: "r1", code: 0 }) + "\n";
+    const size0 = new TextEncoder().encode(before).length;
+    // 入った後に何も足されていない（入る前の依頼の時刻が未来でも＝時計がずれていても、無効にしない）
+    expect(runStartedSince(before, size0, size0)).toBe(false);
+    // 入った後に、依頼の始まり以外（受け取りの結果など）だけが足された
+    const note = JSON.stringify({ type: "pc.note", id: "u1_a", delivered: true }) + "\n";
+    expect(runStartedSince(before + note, size0 + new TextEncoder().encode(note).length, size0)).toBe(false);
+    // 入った後に依頼が始まった
+    const next = JSON.stringify({ type: "run.started", run_id: "r2" }) + "\n" + "あ".repeat(10) + "\n";
+    expect(runStartedSince(before + next, size0 + new TextEncoder().encode(next).length, size0)).toBe(true);
+    // 入った後の分を全部は読めていない（記録が大きくなって先頭が切れた）・記録が作り直された＝確かめられないので送らない
+    expect(runStartedSince(note, size0 + 10_000_000, size0)).toBe(true);
+    expect(runStartedSince(before, size0 - 1, size0)).toBe(true);
   });
 
-  it("入った記録は、端末に覚えられなくてもこの起動の間は持つ", () => {
-    markEntered("abcdef01", 5000);
-    expect(loadEntered(6000)["abcdef01"]).toBe(5000);
+  it("入った記録は、端末に覚えられなくてもこの起動の間は持つ（大きさが分からなければ覚えない）", () => {
+    markEntered("abcdef01", 1234, 5000);
+    expect(loadEntered(6000)["abcdef01"]).toEqual({ at: 5000, size: 1234 });
+    markEntered("abcdef02", Number.NaN, 5000);
+    expect(loadEntered(6000)["abcdef02"]).toBeUndefined();
   });
 
-  it("B の送り待ち：同じ仕事は2回足さない。置けた印が付くまで送り待ちに残る", () => {
-    expect(queueTaskDone("office1:1000", "LPの見出しを直して", "直しました", 10_000)).toBe(true);
-    expect(queueTaskDone("office1:1000", "LPの見出しを直して", "直しました", 10_001)).toBe(false);
-    expect(loadTaskQueue(10_002).filter((x) => !x.sent).map((x) => x.key)).toContain("office1:1000");
-    markTaskSent("office1:1000", "u1_a", 10_003);
-    expect(loadTaskQueue(10_004).find((x) => x.key === "office1:1000")?.sent).toBe("u1_a");
+  it("B の送り待ち：同じ仕事は2回足さない。番号は足したときに決まる。置けた印が付くまで残り、送っていない物は期限で消さない", () => {
+    expect(queueTaskDone("office1:1000", "u1_task", "LPの見出しを直して", "直しました", 10_000)).toBe(true);
+    expect(queueTaskDone("office1:1000", "u2_task", "LPの見出しを直して", "直しました", 10_001)).toBe(false);
+    expect(queueTaskDone("office1:2000", "../x", "a", "b", 10_001)).toBe(false);
+    const waiting = loadTaskQueue(10_002).filter((x) => !x.sent);
+    expect(waiting.find((x) => x.key === "office1:1000")?.id).toBe("u1_task");
+    // 送っていない物は、何日たっても残る
+    expect(loadTaskQueue(10_000 + 400 * 24 * 60 * 60_000).some((x) => x.key === "office1:1000" && !x.sent)).toBe(true);
+    markTaskSent("office1:1000", 10_003);
+    expect(loadTaskQueue(10_004).find((x) => x.key === "office1:1000")?.sent).toBe(true);
     // 送った後に同じ仕事の完了がもう一度来ても足さない（開き直し後の相談でも同じ）
-    expect(queueTaskDone("office1:1000", "LPの見出しを直して", "説明しました", 10_005)).toBe(false);
+    expect(queueTaskDone("office1:1000", "u3_task", "LPの見出しを直して", "説明しました", 10_005)).toBe(false);
   });
 });
