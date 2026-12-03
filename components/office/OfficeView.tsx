@@ -30,6 +30,8 @@ import { RUN_DIR_CANDIDATES, RUN_LOG_NAME, RUN_PANE_BASE, RUN_SITE_URL, RUN_TAIL
 import { canEnter, isGoalKey, requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { showToast } from "@/lib/toast";
 import { latestRunOpen, requestRunPane, RunStartSeen } from "@/lib/office/run-view";
+import { forgetEntered, getRunBase, hasPendingDone, loadEntered, markEntered, runBaseOf, setRunBase, settleDone, trackDone } from "@/lib/office/run-done";
+import { readDoneResults, takeDoneNote, writeDoneHowto } from "@/lib/office/run-done-io";
 
 
 // 保存済みの表示設定を、静かな待機モーションの設定として引き継ぐ。
@@ -308,6 +310,9 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
   }, []);
   /** RUNner のゴールごとの作業フォルダ（一覧で取れた本当の場所。「~」は使わない＝ターミナルの起動場所では展開されない） */
   const runFoldersRef = useRef(new Map<string, string>());
+  /** 見張り（一度だけ作る）の中で、いまの表示言語の文言を使う */
+  const tRef = useRef(t);
+  tRef.current = t;
   // ── RUNner との連動：RUNner の作業フォルダの記録（末尾だけ）を数秒おきに読み、動いているゴールを社員の動きにする。読むだけ
   useEffect(() => {
     if (!isTauri()) return;
@@ -340,6 +345,30 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
           const entries = (await listDirectory(dir)).filter((entry) => entry.is_dir && !entry.name.startsWith("_"));
           known = entries.map((entry) => ({ name: entry.name, log: `${entry.path.replace(/[\\/]+$/, "")}/${RUN_LOG_NAME}` }));
           runFoldersRef.current = new Map(entries.map((entry) => [entry.name, entry.path.replace(/[\\/]+$/, "")]));
+          // 作業の置き場（一覧で取れた本当の場所）。仕事の完了を RUNner に書き込むときに使う（run-done）
+          setRunBase(entries.map((entry) => runBaseOf(entry.path, entry.name)).find((b): b is string => !!b) ?? dir);
+          // 「この仕事に入る」で仕上げたゴール：AI が書いた終わりのメモを拾って、RUNner に終了を書き込む
+          const entered = loadEntered(now);
+          for (const [key, at] of Object.entries(entered)) {
+            const folder = runFoldersRef.current.get(key);
+            if (!folder) continue;
+            const got = await takeDoneNote(folder, key, at, latestRunOpen, RUN_LOG_NAME);
+            if (!got || !alive) continue;
+            if ("error" in got) { showToast(tRef.current("run.doneUnreadable"), "error"); continue; }
+            forgetEntered(key);
+            const label = (got.title ?? "").slice(0, 30) || key;
+            trackDone(got.id, label);
+            showToast(tRef.current("run.doneSent", { title: label }));
+          }
+        }
+        // 置いた終了の行方（ランナーが RUNner に書けたか）を知らせる
+        const base = getRunBase();
+        if (base && hasPendingDone()) {
+          for (const d of settleDone(await readDoneResults(base), now)) {
+            if (!alive) break;
+            if (d.result?.ok) showToast(tRef.current("run.doneOk", { title: d.label }));
+            else showToast(d.result ? tRef.current("run.doneFailed", { title: d.label, reason: d.result.reason ?? "" }) : tRef.current("run.doneNoAnswer", { title: d.label }), "error");
+          }
         }
         const active = new Set(watcher.active().map((g) => g.key));
         const readings = [];
@@ -392,9 +421,13 @@ export default function OfficeView({ active, settings, onWorkspaceChange }: Prop
       if (open) { showToast(t("run.enterBusy"), "error"); return; }
       let found = sessionFromRunLog(tail);
       if (!found) found = sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
-      const command = found ? resumeCommand(found) : null;
+      if (!found) { showToast(t("run.enterNoSession"), "error"); return; }
+      // 終わったら RUNner に終了を書き込むための指示を作業フォルダに置き、会話に渡す（置けなければ指示なしで開く）
+      const howto = await writeDoneHowto(cwd);
+      const command = resumeCommand(found, howto);
       if (!command) { showToast(t("run.enterNoSession"), "error"); return; }
-      if (!requestResumePane({ cwd, command, label: key })) showToast(t("run.enterNotReady"), "error");
+      if (!requestResumePane({ cwd, command, label: key })) { showToast(t("run.enterNotReady"), "error"); return; }
+      if (howto) markEntered(key);
     } catch {
       showToast(t("run.enterNoFolder"), "error");
     }

@@ -817,6 +817,13 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     effects.push({ t: "attention", title: t("engine.finished"), body: clip(d.plain || run.staff[who.id]?.task || "", 80) });
     const all = run.deliveries.filter((x) => run.usage.startedAt !== null && x.at >= run.usage.startedAt).map((x) => x.artifact);
     if (all.length > 0) effects.push({ t: "preview", artifacts: all });
+    // RUNner を使っている PC なら、この仕事を RUNner に「済んだタスク」として書き込む（題＝この仕事で社長が最初に出した指示）
+    const startedAt = run.usage.startedAt;
+    if (startedAt !== null) {
+      const first = run.log.find((m) => m.kind === "boss" && m.at >= startedAt);
+      const title = (first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
+      if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
+    }
   } else if (d.plain) {
     effects.push({ t: "attention", title: t("engine.reply", { name: who.name }), body: clip(d.plain, 80) });
   }

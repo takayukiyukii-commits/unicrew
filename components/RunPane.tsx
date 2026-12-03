@@ -12,6 +12,8 @@ import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
 import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { markEntered } from "@/lib/office/run-done";
+import { writeDoneHowto } from "@/lib/office/run-done-io";
 import { openExternal } from "@/lib/preview-window";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
@@ -159,12 +161,22 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       return;
     }
     const found = sessionFromRunLog(tail) ?? sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
-    const command = found ? resumeCommand(found) : null;
+    if (!found) {
+      showToast(t("runPane.enterNoSession"), "error");
+      return;
+    }
+    // 終わったら RUNner に終了を書き込むための指示を作業フォルダに置き、会話に渡す（置けなければ指示なしで開く）
+    const howto = await writeDoneHowto(folder);
+    const command = resumeCommand(found, howto);
     if (!command) {
       showToast(t("runPane.enterNoSession"), "error");
       return;
     }
-    if (!requestResumePane({ cwd: folder, command, label: goalKey })) showToast(t("runPane.enterNotReady"), "error");
+    if (!requestResumePane({ cwd: folder, command, label: goalKey })) {
+      showToast(t("runPane.enterNotReady"), "error");
+      return;
+    }
+    if (howto) markEntered(goalKey);
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;

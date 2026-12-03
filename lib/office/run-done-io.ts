@@ -1,0 +1,81 @@
+/**
+ * run-done.ts の受け渡しを、実際のファイルで行う（Tauri の関数を使う側）。
+ * - placeDone：受け箱（<作業の置き場>/.run-control/_done）に、書き切ってから <番号>.json として置く
+ * - takeDoneNote：「この仕事に入る」で仕上げたゴールの作業フォルダから AI のメモを拾い、A として置く
+ * - readDoneResults：ランナーの結果の記録（_done.log）を読む
+ */
+import { fileTail, fsCreateDir, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
+import { newControlId, runLogView } from "./run-view";
+import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, type DoneResult } from "./run-done";
+
+/** 受け箱に置く。置けたら番号、置けなければ null（ランナーが 0.8.4 より古い・置き場が無い 等） */
+export async function placeDone(runBase: string, body: string): Promise<string | null> {
+  const dir = doneDir(runBase);
+  if (!dir) return null;
+  const control = dir.slice(0, -(DONE_DIR_NAME.length + 1));
+  // .run-control はランナー（0.8.4〜）が作る。無ければランナーが RUNner につながっていない＝置かない
+  if (!(await pathExists(control))) return null;
+  if (!(await pathExists(dir))) {
+    try {
+      await fsCreateDir(control, DONE_DIR_NAME);
+    } catch {
+      if (!(await pathExists(dir))) return null;
+    }
+  }
+  const id = newControlId();
+  const path = donePath(runBase, id);
+  if (!path) return null;
+  try {
+    // 書き切ってから名前を付け替える（書きかけをランナーに読ませない）
+    await writeTextFile(`${dir}/${id}.part`, body);
+    await fsRename(`${dir}/${id}.part`, `${id}.json`);
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** 「この仕事に入る」の直前：作業フォルダに終わり方の指示を置く（置けなくても入れる。そのときは A が送られないだけ） */
+export async function writeDoneHowto(goalFolder: string): Promise<boolean> {
+  try {
+    await writeTextFile(`${goalFolder.replace(/[\\/]+$/, "")}/${DONE_HOWTO_NAME}`, doneHowto());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 仕上げたゴールの AI のメモを拾って、A（そのゴールを完了に）として置く。
+ * 送った（置けた）ら番号。メモが無い・まだ受けられない・形が違う・置けないときは null。
+ * 送ったメモは名前を変えて残す（同じメモで2回送らない・何を送ったか後で見られる）。
+ */
+export async function takeDoneNote(goalFolder: string, key: string, enteredAt: number | undefined, runOpen: (log: string) => boolean | null, logName: string): Promise<{ id: string; title: string | null } | { error: "format" } | null> {
+  const folder = goalFolder.replace(/[\\/]+$/, "");
+  const notePath = `${folder}/${DONE_NOTE_NAME}`;
+  const note = await fileTail(notePath, 16 * 1024, true);
+  if (!note) return null;
+  const log = await fileTail(`${folder}/${logName}`, 64 * 1024);
+  if (!acceptDoneNote(enteredAt, note.modified_ms, runOpen(log?.text ?? ""))) return null;
+  const parsed = parseDoneNote(note.text);
+  const base = runBaseOf(folder, key);
+  const body = parsed ? goalDoneBody(key, parsed.summary) : null;
+  if (!base || !body) {
+    // 形が違う：送らずに名前を変えて残す（毎回拾い直して知らせ続けない）
+    await fsRename(notePath, `.unicrew-done.unreadable-${Date.now()}.json`).catch(() => {});
+    return { error: "format" };
+  }
+  const id = await placeDone(base, body);
+  if (!id) return null;
+  await fsRename(notePath, `.unicrew-done.sent-${id}.json`).catch(() => {});
+  return { id, title: runLogView(log?.text ?? "").title };
+}
+
+/** ランナーの結果の記録を読む（無ければ空） */
+export async function readDoneResults(runBase: string): Promise<Record<string, DoneResult>> {
+  const dir = doneDir(runBase);
+  if (!dir) return {};
+  const control = dir.slice(0, -(DONE_DIR_NAME.length + 1));
+  const got = await fileTail(`${control}/${DONE_LOG_NAME}`, 256 * 1024);
+  return got ? doneResults(got.text) : {};
+}

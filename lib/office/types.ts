@@ -256,4 +256,6 @@ export type OfficeEffect =
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean }
   | { t: "attention"; title: string; body: string; /** 通知に付けるボタン（押されたら tag と id が戻ってくる）。無ければ知らせるだけ */ ask?: AttentionAsk }
-  | { t: "preview"; artifacts: Artifact[] };
+  | { t: "preview"; artifacts: Artifact[] }
+  /** 取りまとめ役が仕事を完了にした：ランナー経由で RUNner に「済んだタスク」として書き込む（run-done・2026-12-03 結城さん）。jobKey＝この仕事の始まりの時刻（同じ仕事で2回書かない） */
+  | { t: "runner_done"; title: string; summary: string; jobKey: number };

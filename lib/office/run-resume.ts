@@ -11,6 +11,8 @@
  *    フォルダ名はゴールの番号8桁（16進）だけを通す。それ以外は「入れない」にする。
  */
 
+import { doneHowtoArgs } from "./run-done";
+
 export type ResumeAgent = "claude" | "codex";
 
 export interface RunSession {
@@ -61,11 +63,15 @@ export function sessionFromRunLog(text: string): RunSession | null {
   return found;
 }
 
-/** ターミナルで続きを開くコマンド。形の合わない番号には作らない（null）。 */
-export function resumeCommand(s: RunSession): string | null {
+/**
+ * ターミナルで続きを開くコマンド。形の合わない番号には作らない（null）。
+ * howto＝終わったら RUNner に終了を書き込むための指示を渡す（作業フォルダに doneHowto を置いてから使う・run-done.ts）
+ */
+export function resumeCommand(s: RunSession, howto = false): string | null {
   if (!isSessionId(s.id)) return null;
-  if (s.agent === "claude") return `claude --resume ${s.id}`;
-  if (s.agent === "codex") return `codex resume ${s.id}`;
+  const extra = howto ? ` ${doneHowtoArgs(s.agent)}` : "";
+  if (s.agent === "claude") return `claude --resume ${s.id}${extra}`;
+  if (s.agent === "codex") return `codex resume ${s.id}${extra}`;
   return null;
 }
 

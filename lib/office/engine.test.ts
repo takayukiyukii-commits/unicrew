@@ -247,3 +247,16 @@ describe("仕事の流れ", () => {
     expect(after.log[after.log.length - 1].kind).toBe("system");
   });
 });
+
+describe("RUNner に「済んだタスク」として書き込む合図（2026-12-03 結城さん）", () => {
+  it("取りまとめ役が完了にしたら、社長の最初の指示を題にして1回出す。完了でない返事では出さない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const notDone = drive(o, emptyRun(o), [{ t: "boss", text: "LPの見出しを直して", at: 1 }, ...say(lead.id, "途中です。", 2)]);
+    expect(notDone.effects.some((e) => e.t === "runner_done")).toBe(false);
+    const { effects } = drive(o, emptyRun(o), [{ t: "boss", text: "LPの\n見出しを直して", at: 1 }, ...say(lead.id, "直しました。\n[[完了]]", 2)]);
+    const done = effects.filter((e) => e.t === "runner_done");
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ t: "runner_done", title: "LPの 見出しを直して", summary: "直しました。" });
+  });
+});
