@@ -23,7 +23,7 @@
 - `app/page.tsx` はAIオフィス・最大6分割ターミナル・過去の会話（閲覧のみ）を切り替える
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
 - `lib/office/runner.ts` は社員1人につきCLIセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
-- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読むだけで、指示・承認はUNIHUBで行う
+- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。ペインからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ）。承認はUNIHUBで行う
 - 定期実行の指示は `boss-bus.ts` を通して選択中の会社の取りまとめ役へ届ける
 - 旧チャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドは廃止。旧画面の手順を復活させない
 
