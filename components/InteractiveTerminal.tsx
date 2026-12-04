@@ -1535,14 +1535,20 @@ export function InteractiveTerminal({
       }
       if (disposed) return;
 
-      await ptyOpen({
-        id,
-        program,
-        args,
-        cwd,
-        cols: term.cols,
-        rows: term.rows,
-      });
+      try {
+        await ptyOpen({
+          id,
+          program,
+          args,
+          cwd,
+          cols: term.cols,
+          rows: term.rows,
+        });
+      } catch (err) {
+        // 起動できなかった理由を端末に出す（AI 専用の部屋の守りを確かめられなかったとき等）
+        term.write("\r\n\x1b[31m[起動できませんでした] " + String(err) + "\x1b[0m\r\n");
+        return;
+      }
 
       // 音声入力で「送信」と言ったら Enter を送る（lib/voice-send.ts）。
       // 直前に流した文字の末尾を覚えておく（「送」「信」が別々に届くことがあるため）

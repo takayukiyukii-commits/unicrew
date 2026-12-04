@@ -7,6 +7,7 @@
  */
 
 import { isTauri } from "./tauri";
+import { loadRoomEnabled, roomPrepare, shouldUseRoom } from "./ai-guard";
 
 async function invoker() {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -45,11 +46,23 @@ export interface PtyOpenParams {
 
 export async function ptyOpen(p: PtyOpenParams): Promise<void> {
   const invoke = await invoker();
+  let program = p.program;
+  let args = p.args ?? [];
+  let cwd = p.cwd ?? null;
+  // AIの守り：「AI を部屋で動かす」がオンなら、Claude Code・Codex は AI 専用の部屋で起動する。
+  // 部屋の守りを確かめられないときは roomPrepare が断る（PC の上で黙って起動し直さない）。
+  const isWindows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
+  if (shouldUseRoom({ enabled: loadRoomEnabled(), isWindows, program, cwd })) {
+    const spec = await roomPrepare(cwd as string, program, args);
+    program = spec.program;
+    args = spec.args;
+    cwd = null;
+  }
   await invoke("pty_open", {
     id: p.id,
-    program: p.program,
-    args: p.args ?? [],
-    cwd: p.cwd ?? null,
+    program,
+    args,
+    cwd,
     cols: p.cols,
     rows: p.rows,
   });

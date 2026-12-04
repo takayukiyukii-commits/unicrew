@@ -16,6 +16,8 @@ mod attention;
 mod voice;
 mod thread_store;
 pub mod pty;
+pub mod egress;
+pub mod vm;
 
 use providers::types::{AuthMode, NormalizedEvent, PermissionMode, SpawnOpts};
 use providers::{build_provider, SessionHandle};
@@ -6203,6 +6205,8 @@ pub fn run() {
     // 🚨 何よりも先に PATH を補強する。これ以降に spawn される子プロセス
     //（CLI の検出・インストール・エージェント実行のすべて）がこの PATH を継承する。
     augment_cli_path();
+    // AI の通信の記録の中継を立てる（以降に起動する子プロセスが受け継ぐ）。失敗しても本体は動く
+    egress::init();
 
     observability::init(None);
     tauri::Builder::default()
@@ -6333,6 +6337,17 @@ pub fn run() {
             attention::notify_work_done,
             attention::notify_with_actions,
             voice::start_voice_typing,
+            egress::egress_overview,
+            egress::egress_set_mode,
+            egress::egress_allow_host,
+            egress::egress_remove_host,
+            egress::egress_reset_allow,
+            egress::egress_clear,
+            vm::room_status,
+            vm::room_create,
+            vm::room_install_wsl,
+            vm::room_remove,
+            vm::room_prepare,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

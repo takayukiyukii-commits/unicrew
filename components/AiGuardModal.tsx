@@ -1,0 +1,360 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Shield, X, Loader2, FolderOpen, Check, Ban, RotateCcw } from "lucide-react";
+import { useTranslation } from "@/lib/i18n";
+import {
+  egressAllowHost,
+  egressClear,
+  egressOverview,
+  egressRemoveHost,
+  egressResetAllow,
+  egressSetMode,
+  formatBytes,
+  loadRoomEnabled,
+  roomCreate,
+  roomInstallWsl,
+  roomRemove,
+  roomStatus,
+  saveRoomEnabled,
+  tagLabel,
+  type EgressMode,
+  type EgressOverview,
+  type RoomStatus,
+} from "@/lib/ai-guard";
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+/** 画面の文（日本語が正本。英語は同じ意味で短く） */
+const TEXT = {
+  ja: {
+    title: "AIの守り",
+    lead: "AI がどこと通信したかを記録します。AI 専用の部屋で動かすと、PC のファイルにも触らせません。",
+    egressTitle: "① AI の通信の記録",
+    running: "記録しています",
+    stopped: "記録していません",
+    modeRecord: "記録だけ（おすすめ）",
+    modeRecordHint: "通信は止めずに、どこへ・どれだけ送ったかを残します",
+    modeAllow: "決めた行き先だけ通す",
+    modeAllowHint: "AI の会社やコードの置き場など、決めた行き先以外は止めます。止めたものは下の一覧に出て、1回押せば通せます",
+    modeOff: "記録しない",
+    modeOffHint: "何も残しません",
+    roomOnlyNote: "PC の上で動く AI は、記録を見ないで直接つなぐこともできます。必ず守りたいときは、下の②の部屋で動かしてください。",
+    empty: "まだ通信はありません。ターミナルなどで AI を動かすと、ここに出ます。",
+    colAi: "AI",
+    colHost: "行き先",
+    colCount: "回数",
+    colAmount: "送った／受け取った",
+    colLast: "最後",
+    blocked: (n: number) => `${n}回止めた`,
+    allow: "通す",
+    block: "止める",
+    onlyBlocked: "止めたものだけ見る",
+    clear: "一覧を空にする",
+    openFolder: "記録のフォルダを開く",
+    resetAllow: "通す行き先を最初の状態に戻す",
+    roomTitle: "② AI 専用の部屋",
+    roomBullets: [
+      "AI に見せるのは、その仕事の作業フォルダ1つだけです（PC のほかのファイルは見えません）",
+      "AI は外へ直接出られず、通信は必ず①の関所を通ります",
+      "AI から Windows のプログラムは呼べません",
+    ],
+    install: "WSL を入れる（PC の再起動が要ります）",
+    create: "部屋を作る",
+    recreate: "部屋を整え直す",
+    creating: "部屋を用意しています…",
+    remove: "部屋を消す",
+    removeConfirm: "部屋を消しますか？ 部屋の中に入れた道具と記録が消えます（作業フォルダのファイルは消えません）。",
+    useRoom: "ターミナルの Claude Code と Codex を部屋で動かす",
+    useRoomHint: "オンにすると、次に開くターミナルから部屋で動きます。部屋の守りを確かめられないときは、AI を起動しません。",
+    loginNote: "ログインは PC のものを部屋へ写すので、部屋でログインし直す必要はありません。",
+    checking: "確かめています…",
+    close: "閉じる",
+  },
+  en: {
+    title: "AI safety",
+    lead: "Records where AI connects. Running AI in its own room also keeps it away from your PC's files.",
+    egressTitle: "1. AI network log",
+    running: "Recording",
+    stopped: "Not recording",
+    modeRecord: "Record only (recommended)",
+    modeRecordHint: "Nothing is blocked; where and how much is kept",
+    modeAllow: "Allow listed destinations only",
+    modeAllowHint: "Blocks everything except listed destinations. Blocked ones show below and can be allowed with one click",
+    modeOff: "Don't record",
+    modeOffHint: "Nothing is kept",
+    roomOnlyNote: "AI running on the PC can bypass the log. Use the room (2) when you must enforce it.",
+    empty: "No connections yet. They appear here when AI runs.",
+    colAi: "AI",
+    colHost: "Destination",
+    colCount: "Count",
+    colAmount: "Sent / received",
+    colLast: "Last",
+    blocked: (n: number) => `blocked ${n}`,
+    allow: "Allow",
+    block: "Block",
+    onlyBlocked: "Show blocked only",
+    clear: "Clear list",
+    openFolder: "Open log folder",
+    resetAllow: "Reset allowed destinations",
+    roomTitle: "2. AI-only room",
+    roomBullets: [
+      "AI sees only the work folder of the task",
+      "AI cannot connect out directly; everything goes through the gate in 1",
+      "AI cannot run Windows programs",
+    ],
+    install: "Install WSL (restart required)",
+    create: "Create room",
+    recreate: "Repair room",
+    creating: "Preparing room…",
+    remove: "Delete room",
+    removeConfirm: "Delete the room? Tools and logs inside are removed (your work files stay).",
+    useRoom: "Run Claude Code and Codex in the terminal inside the room",
+    useRoomHint: "Applies to terminals opened next. If the room's protection can't be confirmed, AI is not started.",
+    loginNote: "Your PC login is copied into the room; no need to sign in again.",
+    checking: "Checking…",
+    close: "Close",
+  },
+};
+
+function timeLabel(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function AiGuardModal({ open, onClose }: Props) {
+  const { locale } = useTranslation();
+  const L = locale === "en" ? TEXT.en : TEXT.ja;
+  const lang = locale === "en" ? "en" : "ja";
+  const [ov, setOv] = useState<EgressOverview | null>(null);
+  const [room, setRoom] = useState<RoomStatus | null>(null);
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [progress, setProgress] = useState<string>("");
+  const [error, setError] = useState<string>("");
+  const [onlyBlocked, setOnlyBlocked] = useState(false);
+  const [useRoom, setUseRoom] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setOv(await egressOverview());
+    } catch {
+      /* 開発用のブラウザでは Rust が無い */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setUseRoom(loadRoomEnabled());
+    void refresh();
+    const t = setInterval(() => void refresh(), 2000);
+    void roomStatus().then(setRoom).catch(() => setRoom(null));
+    let un: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) => listen<{ step: string; text: string }>("room://progress", (e) => setProgress(e.payload.text)))
+      .then((f) => (un = f))
+      .catch(() => {});
+    return () => {
+      clearInterval(t);
+      un?.();
+    };
+  }, [open, refresh]);
+
+  const rows = useMemo(() => (ov?.hosts ?? []).filter((h) => !onlyBlocked || h.blocked > 0), [ov, onlyBlocked]);
+  const allowSet = useMemo(() => new Set((ov?.allow ?? []).map((a) => a.toLowerCase())), [ov]);
+  const isAllowed = (host: string) => {
+    const h = host.toLowerCase();
+    for (const a of allowSet) if (h === a || h.endsWith(`.${a}`)) return true;
+    return false;
+  };
+
+  const act = async (f: () => Promise<unknown>) => {
+    setError("");
+    try {
+      await f();
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh();
+  };
+
+  const createRoom = async () => {
+    setRoomBusy(true);
+    setError("");
+    setProgress(L.creating);
+    try {
+      setRoom(await roomCreate());
+      setProgress("");
+    } catch (e) {
+      setError(String(e));
+      setProgress("");
+      void roomStatus().then(setRoom).catch(() => {});
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const toggleUseRoom = (on: boolean) => {
+    saveRoomEnabled(on);
+    setUseRoom(on);
+  };
+
+  if (!open) return null;
+  const modes: { id: EgressMode; label: string; hint: string }[] = [
+    { id: "record", label: L.modeRecord, hint: L.modeRecordHint },
+    { id: "allowlist", label: L.modeAllow, hint: L.modeAllowHint },
+    { id: "off", label: L.modeOff, hint: L.modeOffHint },
+  ];
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-labelledby="ai-guard-title">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl flex flex-col max-h-[92vh]">
+        <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
+          <Shield size={16} className="text-[var(--color-accent)]" />
+          <h2 id="ai-guard-title" className="font-bold text-[15px] flex-1">{L.title}</h2>
+          <button type="button" onClick={onClose} className="p-1 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]" aria-label={L.close}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-[13px]">
+          <p className="text-[var(--color-muted)]">{L.lead}</p>
+          {error && <p className="rounded-lg bg-red-50 text-red-700 px-3 py-2 break-words" role="alert">{error}</p>}
+
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold flex-1">{L.egressTitle}</h3>
+              <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${ov?.running && ov.mode !== "off" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600"}`}>
+                {ov?.running && ov.mode !== "off" ? L.running : L.stopped}
+              </span>
+            </div>
+            {ov?.disabled_reason && <p className="text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{ov.disabled_reason}</p>}
+            <div className="grid gap-2 sm:grid-cols-3">
+              {modes.map((m) => (
+                <label key={m.id} className={`border rounded-lg p-2 cursor-pointer ${ov?.mode === m.id ? "border-[var(--color-accent)] bg-[var(--color-surface)]" : "border-[var(--color-border)]"}`}>
+                  <span className="flex items-center gap-1.5 font-semibold">
+                    <input type="radio" name="egress-mode" checked={ov?.mode === m.id} disabled={!ov?.running} onChange={() => void act(() => egressSetMode(m.id))} />
+                    {m.label}
+                  </span>
+                  <span className="block text-[11.5px] text-[var(--color-muted)] mt-1">{m.hint}</span>
+                </label>
+              ))}
+            </div>
+            <p className="text-[11.5px] text-[var(--color-muted)]">{L.roomOnlyNote}</p>
+
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={onlyBlocked} onChange={(e) => setOnlyBlocked(e.target.checked)} />
+                {L.onlyBlocked}
+              </label>
+              <span className="flex-1" />
+              {ov?.log_dir && (
+                <button type="button" className="flex items-center gap-1 px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]"
+                  onClick={() => void act(async () => { const { invoke } = await import("@tauri-apps/api/core"); await invoke("reveal_in_file_manager", { path: ov.log_dir }); })}>
+                  <FolderOpen size={13} />{L.openFolder}
+                </button>
+              )}
+              <button type="button" className="flex items-center gap-1 px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(egressClear)}>
+                {L.clear}
+              </button>
+              {ov?.mode === "allowlist" && (
+                <button type="button" className="flex items-center gap-1 px-2 py-1 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(egressResetAllow)}>
+                  <RotateCcw size={13} />{L.resetAllow}
+                </button>
+              )}
+            </div>
+
+            {rows.length === 0 ? (
+              <p className="text-[var(--color-muted)] py-3 text-center">{L.empty}</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[12px]">
+                  <thead className="text-left text-[var(--color-muted)]">
+                    <tr>
+                      <th className="py-1 pr-2 font-normal">{L.colAi}</th>
+                      <th className="py-1 pr-2 font-normal">{L.colHost}</th>
+                      <th className="py-1 pr-2 font-normal text-right">{L.colCount}</th>
+                      <th className="py-1 pr-2 font-normal text-right">{L.colAmount}</th>
+                      <th className="py-1 pr-2 font-normal">{L.colLast}</th>
+                      <th className="py-1 font-normal" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.slice(0, 300).map((h) => {
+                      const allowed = isAllowed(h.host);
+                      return (
+                        <tr key={`${h.tag}|${h.host}`} className="border-t border-[var(--color-border)]">
+                          <td className="py-1 pr-2 whitespace-nowrap">{tagLabel(h.tag, lang)}</td>
+                          <td className="py-1 pr-2 break-all">
+                            {h.host}
+                            {h.blocked > 0 && <span className="ml-1 text-[10.5px] px-1.5 rounded bg-red-50 text-red-700">{L.blocked(h.blocked)}</span>}
+                          </td>
+                          <td className="py-1 pr-2 text-right">{h.count}</td>
+                          <td className="py-1 pr-2 text-right whitespace-nowrap">{formatBytes(h.sent)} / {formatBytes(h.received)}</td>
+                          <td className="py-1 pr-2 whitespace-nowrap">{timeLabel(h.last_ts)}</td>
+                          <td className="py-1 text-right">
+                            {ov?.mode === "allowlist" && (allowed ? (
+                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(() => egressRemoveHost(h.host))}>
+                                <Ban size={12} />{L.block}
+                              </button>
+                            ) : (
+                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-accent)] text-white" onClick={() => void act(() => egressAllowHost(h.host))}>
+                                <Check size={12} />{L.allow}
+                              </button>
+                            ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+            <h3 className="font-bold">{L.roomTitle}</h3>
+            <ul className="list-disc pl-5 space-y-0.5 text-[12.5px]">
+              {L.roomBullets.map((b) => <li key={b}>{b}</li>)}
+            </ul>
+            <p className="rounded-lg bg-[var(--color-surface)] px-3 py-2">{room ? room.message : L.checking}</p>
+            {progress && <p className="flex items-center gap-2 text-[var(--color-accent)]"><Loader2 size={14} className="animate-spin" />{progress}</p>}
+            <div className="flex flex-wrap gap-2">
+              {room && room.supported && !room.wsl_ok && (
+                <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" onClick={() => void act(roomInstallWsl)}>{L.install}</button>
+              )}
+              {room && room.wsl_ok && (
+                <button type="button" disabled={roomBusy} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white disabled:opacity-50" onClick={() => void createRoom()}>
+                  {roomBusy ? L.creating : room.exists ? L.recreate : L.create}
+                </button>
+              )}
+              {room?.exists && !roomBusy && (
+                <button type="button" className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:bg-red-50 hover:text-red-700" onClick={() => setConfirmRemove(true)}>{L.remove}</button>
+              )}
+            </div>
+            {confirmRemove && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 space-y-2" role="alertdialog">
+                <p>{L.removeConfirm}</p>
+                <div className="flex gap-2">
+                  <button type="button" className="px-3 py-1 rounded bg-red-600 text-white" onClick={() => { setConfirmRemove(false); toggleUseRoom(false); void act(async () => { await roomRemove(); setRoom(await roomStatus()); }); }}>{L.remove}</button>
+                  <button type="button" className="px-3 py-1 rounded border border-[var(--color-border)] bg-white" onClick={() => setConfirmRemove(false)}>{L.close}</button>
+                </div>
+              </div>
+            )}
+            <label className={`flex items-start gap-2 ${room?.ready ? "" : "opacity-50"}`}>
+              <input type="checkbox" className="mt-0.5" checked={useRoom} disabled={!room?.ready && !useRoom} onChange={(e) => toggleUseRoom(e.target.checked)} />
+              <span>
+                <span className="font-semibold">{L.useRoom}</span>
+                <span className="block text-[11.5px] text-[var(--color-muted)]">{L.useRoomHint}</span>
+                <span className="block text-[11.5px] text-[var(--color-muted)]">{L.loginNote}</span>
+              </span>
+            </label>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

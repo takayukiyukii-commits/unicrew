@@ -1,0 +1,140 @@
+"use client";
+
+/**
+ * AIの守り（AI 専用の部屋と、通信の記録）の画面側の入口。
+ * 中身は Rust（src-tauri/src/egress.rs・vm.rs）。ここは呼び出しと、利用者の選択の保存だけ。
+ */
+
+const ROOM_KEY = "unicrew.aiRoom.enabled.v1";
+
+/** 部屋で動かせる AI（いまは Claude Code と Codex） */
+export const ROOM_PROGRAMS = ["claude", "codex"] as const;
+
+export function loadRoomEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(ROOM_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveRoomEnabled(on: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    if (on) localStorage.setItem(ROOM_KEY, "1");
+    else localStorage.removeItem(ROOM_KEY);
+  } catch {
+    /* noop */
+  }
+}
+
+/** 起動するプログラムの名前から、部屋で動かす対象かを決める（パス・拡張子つきでも読む）。 */
+export function roomProgramOf(program: string): (typeof ROOM_PROGRAMS)[number] | null {
+  const base = program.split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|ps1|bat)$/, "") ?? "";
+  return (ROOM_PROGRAMS as readonly string[]).includes(base) ? (base as (typeof ROOM_PROGRAMS)[number]) : null;
+}
+
+/** 部屋に入れるかの判断（純粋な関数・試験あり）。 */
+export function shouldUseRoom(opts: { enabled: boolean; isWindows: boolean; program: string; cwd: string | null | undefined }): boolean {
+  return opts.enabled && opts.isWindows && !!opts.cwd && roomProgramOf(opts.program) !== null;
+}
+
+export type EgressMode = "record" | "allowlist" | "off";
+
+export interface HostStat {
+  tag: string;
+  host: string;
+  count: number;
+  blocked: number;
+  sent: number;
+  received: number;
+  last_ts: number;
+}
+
+export interface EgressEvent {
+  ts: number;
+  tag: string;
+  host: string;
+  port: number;
+  allowed: boolean;
+  sent: number;
+  received: number;
+  duration_ms: number;
+  note?: string;
+}
+
+export interface EgressOverview {
+  running: boolean;
+  disabled_reason: string | null;
+  port: number;
+  mode: EgressMode;
+  allow: string[];
+  hosts: HostStat[];
+  recent: EgressEvent[];
+  log_dir: string | null;
+}
+
+export interface RoomStatus {
+  supported: boolean;
+  wsl_ok: boolean;
+  exists: boolean;
+  ready: boolean;
+  in_use: boolean;
+  name: string;
+  location: string | null;
+  message: string;
+}
+
+export interface LaunchSpec {
+  program: string;
+  args: string[];
+  work_dir: string;
+}
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+export const egressOverview = () => invoke<EgressOverview>("egress_overview");
+export const egressSetMode = (mode: EgressMode) => invoke<void>("egress_set_mode", { mode });
+export const egressAllowHost = (host: string) => invoke<void>("egress_allow_host", { host });
+export const egressRemoveHost = (host: string) => invoke<void>("egress_remove_host", { host });
+export const egressResetAllow = () => invoke<void>("egress_reset_allow");
+export const egressClear = () => invoke<void>("egress_clear");
+export const roomStatus = () => invoke<RoomStatus>("room_status");
+export const roomCreate = () => invoke<RoomStatus>("room_create");
+export const roomInstallWsl = () => invoke<void>("room_install_wsl");
+export const roomRemove = () => invoke<void>("room_remove");
+export const roomPrepare = (workspace: string, program: string, args: string[]) =>
+  invoke<LaunchSpec>("room_prepare", { workspace, program, args });
+
+/** 名札を、画面に出す名前にする。 */
+export function tagLabel(tag: string, lang: "ja" | "en" = "ja"): string {
+  const room = tag.startsWith("room-");
+  const base = room ? tag.slice(5) : tag;
+  const names: Record<string, string> = {
+    claude: "Claude Code",
+    codex: "Codex",
+    gemini: "Gemini CLI",
+    grok: "Grok CLI",
+    opencode: "OpenCode",
+    qwen: "Qwen Code",
+    kimi: "Kimi CLI",
+    goose: "Goose",
+    terminal: lang === "ja" ? "ターミナル" : "Terminal",
+    selftest: lang === "ja" ? "部屋の確かめ" : "Room check",
+    other: lang === "ja" ? "そのほかの道具" : "Other tools",
+  };
+  const name = names[base] ?? base;
+  return room ? (lang === "ja" ? `${name}（部屋の中）` : `${name} (in room)`) : name;
+}
+
+/** 量を読みやすくする（1.2 MB など）。 */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}

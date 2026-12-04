@@ -107,6 +107,15 @@ pub fn pty_open(
     // 変えるため（同期描画 ?2026 等）、VSCode と同じ TERM_PROGRAM を渡してリッチ描画を促す。
     cmd.env("TERM_PROGRAM", "vscode");
     cmd.env("TERM_PROGRAM_VERSION", "1.96.0");
+    // AI の通信の記録（src/egress.rs）：ターミナルで動かす AI ごとに名札を付けて、
+    // 「どの AI がどこへ」を見分けられるようにする。中継が動いていないときは何もしない。
+    if let Some(st) = crate::egress::state().filter(|s| s.disabled_reason.is_none() && s.port != 0) {
+        let tag = crate::egress::tag_for_program(&program);
+        let url = crate::egress::proxy_url(st.port, &tag);
+        for k in crate::egress::PROXY_VARS {
+            cmd.env(k, &url);
+        }
+    }
 
     let child = pair
         .slave
