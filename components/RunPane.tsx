@@ -14,7 +14,8 @@ import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLo
 import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { enterMark, markEntered } from "@/lib/office/run-done";
 import { writeDoneHowto } from "@/lib/office/run-done-io";
-import { openExternal } from "@/lib/preview-window";
+import { openExternal, openPreviewWindow } from "@/lib/preview-window";
+import { previewLabel, runPreviews, type RunPreview } from "@/lib/office/run-preview";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
 import { registerPttTarget } from "@/lib/push-to-talk";
@@ -41,6 +42,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   const { t } = useTranslation();
   const [view, setView] = useState<RunView | null>(null);
   const viewRef = useRef<RunView | null>(null);
+  /** AI が作ったページ（開発中のサイトの URL・書いた .html）＝［見る］で UNICREW のプレビューの窓に開く */
+  const [previews, setPreviews] = useState<RunPreview[]>([]);
+  const previewsRef = useRef<RunPreview[]>([]);
   /** 前の回に読んだときの記録の大きさ（あいだの区切りを読み逃したかを見る） */
   const lastSizeRef = useRef(0);
   const [readFailed, setReadFailed] = useState(false);
@@ -88,9 +92,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             if (wide) lastSizeRef.current = wide.size;
             const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null };
             v = runLogView(wide?.text ?? got.text, carry);
+            previewsRef.current = runPreviews(wide?.text ?? got.text, folder, keepRun ? previewsRef.current : []);
           } else {
             v = runLogView(got.text, viewRef.current);
+            previewsRef.current = runPreviews(got.text, folder, previewsRef.current);
           }
+          setPreviews(previewsRef.current);
           viewRef.current = v;
           setView(v);
           setModifiedMs(got.modified_ms);
@@ -113,7 +120,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       alive = false;
       window.clearInterval(id);
     };
-  }, [log]);
+  }, [log, folder]);
 
   // 別の依頼に変わったら、1回目の［止める］を取り消す（前の依頼への確認で次の依頼を止めない）
   const currentRunId = view?.runId ?? null;
@@ -255,6 +262,22 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           ))
         )}
       </div>
+
+      {previews.length > 0 && (
+        <div className="px-3 py-1.5 border-t border-slate-200 bg-sky-50 flex flex-wrap items-center gap-1.5 text-[12px]" title={t("runPane.previewHint")}>
+          <span className="text-slate-600 shrink-0">{t("runPane.previewTitle")}</span>
+          {previews.map((p) => (
+            <button
+              key={p.kind === "url" ? p.url : p.file}
+              type="button"
+              onClick={() => void openPreviewWindow(p.kind === "url" ? { url: p.url } : { file: p.file }).catch(() => showToast(t("runPane.previewFailed"), "error"))}
+              className="rounded border border-sky-300 bg-white px-2 py-0.5 font-semibold text-sky-800 hover:bg-sky-100 max-w-[18em] truncate"
+            >
+              {t("runPane.previewOpen", { name: previewLabel(p) })}
+            </button>
+          ))}
+        </div>
+      )}
 
       {(readFailed || stale) && (
         <p className="px-3 py-1.5 border-t border-amber-200 bg-amber-50 text-[12px] text-amber-900">
