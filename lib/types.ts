@@ -378,6 +378,8 @@ export const PROVIDER_COLORS: Record<Provider, string> = {
  */
 
 export interface AppSettings {
+  /** Explicit home choice. Missing in older releases, which open chat after updating. */
+  homeView?: "chat" | "office";
   defaultCharacterId: string;
   authMode: AuthMode;
   /**
