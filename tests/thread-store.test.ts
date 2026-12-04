@@ -1,52 +1,51 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { __resetThreadStoreForTest, deletePastThread, loadThreadsAsync } from "@/lib/storage";
+import { __resetThreadStoreForTest, createThread, deletePastThread, loadThreadsAsync, saveThreads, shortHash } from "@/lib/storage";
 
 const KEY = "unicrew.threads.v2";
-const thread = (id: string, title = id) => ({ id, title, model: "claude-opus-4-7", messages: [], createdAt: 1, updatedAt: 2 });
-function fakeTauri(failDelete = false) {
+const thread = (id: string, title = id) => ({ ...createThread({}), id, title, model: "sonnet" as const, createdAt: 1, updatedAt: 2 });
+function fakeTauri(options: { failDelete?: boolean; failBackup?: boolean } = {}) {
   const files = new Map<string, string>();
   const calls: string[] = [];
-  let queued: string | null = null;
   const invoke = async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
     calls.push(command);
     if (command === "threads_load_all") return { threads: [...files.values()], broken: [], exit_errors: [] } as T;
-    if (command === "thread_delete") queued = args!.id as string;
-    else if (command === "threads_flush") { if (queued && !failDelete) files.delete(queued); }
-    else throw new Error(`予期しない書き込み: ${command}`);
+    if (command === "thread_delete") { if (!options.failDelete) files.delete(args!.id as string); }
+    else if (command === "thread_write_now" || command === "thread_write") files.set(args!.id as string, args!.json as string);
+    else if (command === "threads_backup_legacy") { if (options.failBackup) throw new Error("backup unavailable"); }
+    else if (command !== "threads_flush") throw new Error(`Unexpected command: ${command}`);
     return undefined as T;
   };
-  __resetThreadStoreForTest(invoke);
-  return { files, calls };
+  const listen = async () => () => {};
+  __resetThreadStoreForTest(invoke, listen);
+  return { files, calls, invoke, listen };
 }
 
 beforeEach(() => { localStorage.clear(); __resetThreadStoreForTest(null); });
 afterEach(() => { localStorage.clear(); __resetThreadStoreForTest(null); });
 
-describe("過去の会話は移行・書き戻しをせずに読む", () => {
-  it("ファイルと古い保存の同じ ID の異なる記録を両方読み、元データを一切変えない", async () => {
+describe("チャットの保存・旧版との互換性", () => {
+  it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {
     const fake = fakeTauri();
-    const file = JSON.stringify(thread("a", "ファイルの内容"));
-    const legacy = JSON.stringify([thread("a", "古い保存の内容"), thread("b")]);
-    fake.files.set("a", file);
-    localStorage.setItem(KEY, legacy);
+    const original = JSON.stringify(thread("a", "ファイルの内容"));
+    fake.files.set("a", original);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容"), thread("b")]));
     const result = await loadThreadsAsync(true);
-    expect(result.threads.map((t) => t.title)).toEqual(["ファイルの内容", "古い保存の内容", "b"]);
-    expect(new Set(result.threads.map((t) => t.id)).size).toBe(3);
-    expect(fake.calls).toEqual(["threads_load_all"]);
-    expect(fake.files.get("a")).toBe(file);
-    expect(localStorage.getItem(KEY)).toBe(legacy);
-    expect(result.threads[0].model).toBe("claude-opus-4-7");
+    expect(result.threads.map((item) => item.title)).toEqual(["ファイルの内容", "古い保存の内容（復元）", "b"]);
+    expect(new Set(result.threads.map((item) => item.id)).size).toBe(3);
+    expect(fake.files.get("a")).toBe(original);
+    expect(result.migrated).toBe(2);
+    expect(localStorage.getItem(KEY)).toBeNull();
   });
-  it("繰り返し読んでも一度だけ読み、同じ内容を二重表示しない", async () => {
+  it("繰り返し読んでも同じ内容を二重表示しない", async () => {
     const fake = fakeTauri();
     fake.files.set("a", JSON.stringify(thread("a")));
     localStorage.setItem(KEY, JSON.stringify([thread("a")]));
     const [one, two] = await Promise.all([loadThreadsAsync(true), loadThreadsAsync(true)]);
     expect(one).toBe(two);
     expect(one.threads).toHaveLength(1);
-    expect(fake.calls).toEqual(["threads_load_all"]);
+    expect(fake.calls.filter((item) => item === "threads_load_all")).toHaveLength(1);
   });
-  it("壊れた要素を知らせ、読める記録は残す", async () => {
+  it("壊れた要素を知らせ、読める記録と古い保存を残す", async () => {
     const fake = fakeTauri();
     fake.files.set("bad", "{");
     fake.files.set("a", JSON.stringify(thread("a")));
@@ -54,7 +53,22 @@ describe("過去の会話は移行・書き戻しをせずに読む", () => {
     const result = await loadThreadsAsync(true);
     expect(result.threads).toHaveLength(2);
     expect(result.broken).toHaveLength(2);
-    expect(fake.calls).toEqual(["threads_load_all"]);
+    expect(localStorage.getItem(KEY)).not.toBeNull();
+  });
+  it.each(["0.7.x", "0.8.0"])("%s までの会話・添付・再開情報を読み、追記して同じ保存先へ書く", async () => {
+    const fake = fakeTauri();
+    const saved = { ...thread("a"), model: "claude-opus-4-7", claudeSessionId: "previous-session", extraField: "keep",
+      messages: [{ id: "m1", role: "user", content: "相談の内容", createdAt: 1, attachments: [{ kind: "file", path: "C:/work/note.txt", name: "note.txt" }] }] };
+    fake.files.set("a", JSON.stringify(saved));
+    const result = await loadThreadsAsync(true);
+    expect(result.threads[0].model).toBe("opus");
+    saveThreads([{ ...result.threads[0], messages: [...result.threads[0].messages, { id: "m2", role: "assistant", content: "続きの返事", createdAt: 2 }] }]);
+    await Promise.resolve();
+    const written = JSON.parse(fake.files.get("a")!);
+    expect(written.messages).toHaveLength(2);
+    expect(written.messages[0]).toEqual(saved.messages[0]);
+    expect(written.claudeSessionId).toBe("previous-session");
+    expect(written.extraField).toBe("keep");
   });
 });
 
@@ -68,63 +82,70 @@ describe("確認された会話だけ削除する", () => {
     await deletePastThread("a");
     expect(fake.files.get("b")).toBe(child);
     expect(fake.calls).toEqual(["threads_load_all", "thread_delete", "threads_flush", "threads_load_all"]);
-    expect((await loadThreadsAsync(true)).threads.map((t) => t.id)).toEqual(["b"]);
+    expect((await loadThreadsAsync(true)).threads.map((item) => item.id)).toEqual(["b"]);
   });
-  it("順番待ちの後で削除できなかった場合は成功扱いにしない", async () => {
-    const fake = fakeTauri(true);
+  it("削除できなかった場合は成功扱いにしない", async () => {
+    const fake = fakeTauri({ failDelete: true });
     fake.files.set("a", JSON.stringify(thread("a")));
-    localStorage.setItem(KEY, JSON.stringify([thread("a")]));
     await loadThreadsAsync(true);
     await expect(deletePastThread("a")).rejects.toThrow();
     expect((await loadThreadsAsync(true)).threads).toHaveLength(1);
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toHaveLength(1);
   });
-  it("重複している古い保存も削除し、再起動で復活させない", async () => {
-    const fake = fakeTauri();
-    fake.files.set("a", JSON.stringify(thread("a")));
+  it("移行後に残った古い保存から、消した会話を復活させない", async () => {
+    const fake = fakeTauri({ failBackup: true });
     localStorage.setItem(KEY, JSON.stringify([thread("a"), thread("b")]));
     await loadThreadsAsync(true);
     await deletePastThread("a");
-    expect(fake.files.has("a")).toBe(false);
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([thread("b")]);
+    __resetThreadStoreForTest(fake.invoke, fake.listen);
+    expect((await loadThreadsAsync(true)).threads.map((item) => item.id)).toEqual(["b"]);
   });
-  it("表示用に ID を分けた古い保存だけを消し、同じ ID のファイルは残す", async () => {
+  it("別IDに移した古い保存だけを消し、同じIDの元ファイルは残す", async () => {
     const fake = fakeTauri();
-    fake.files.set("a", JSON.stringify(thread("a", "ファイル")));
+    const original = JSON.stringify(thread("a", "ファイル"));
+    fake.files.set("a", original);
     localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存")]));
     const result = await loadThreadsAsync(true);
-    await deletePastThread(result.threads.find((t) => t.title === "古い保存")!.id);
-    expect(fake.files.has("a")).toBe(true);
-    expect(fake.calls).toEqual(["threads_load_all"]);
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([]);
+    const restored = result.threads.find((item) => item.title === "古い保存（復元）")!;
+    await deletePastThread(restored.id);
+    expect(fake.files.get("a")).toBe(original);
+    expect(fake.files.has(restored.id)).toBe(false);
   });
   it("読んだ後に追加された古い保存の会話を消さない", async () => {
-    localStorage.setItem(KEY, JSON.stringify([thread("a")]));
+    const a = thread("a"), b = thread("b");
+    localStorage.setItem(KEY, JSON.stringify([a]));
     await loadThreadsAsync(false);
-    localStorage.setItem(KEY, JSON.stringify([thread("a"), thread("b")]));
+    localStorage.setItem(KEY, JSON.stringify([a, b]));
     await deletePastThread("a");
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([thread("b")]);
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([b]);
   });
-  it("0.6.3 がファイルへ移したあとに消した会話を、残っていた古い保存から戻さない", async () => {
+  it("0.6.3 が移してから消した会話を、残った古い保存から復活させない", async () => {
     fakeTauri();
-    // 0.6.3 と同じ作り方の印（id:中身の印。中身は model を短い名前に直してから数える）
-    const hash = (text: string) => { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(36); };
-    const gone = thread("a", "消した会話");
-    const kept = thread("b", "移していない会話");
+    const gone = thread("a"), kept = thread("b");
     localStorage.setItem(KEY, JSON.stringify([gone, kept]));
-    localStorage.setItem("unicrew.threads.migratedIds.v1", JSON.stringify([`a:${hash(JSON.stringify({ ...gone, model: "opus" }))}`]));
-    const result = await loadThreadsAsync(true);
-    expect(result.threads.map((t) => t.title)).toEqual(["移していない会話"]);
-    // 元の保存は変えない
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toHaveLength(2);
+    localStorage.setItem("unicrew.threads.migratedIds.v1", JSON.stringify([`a:${shortHash(JSON.stringify(gone))}`]));
+    expect((await loadThreadsAsync(true)).threads.map((item) => item.id)).toEqual(["b"]);
   });
   it("読んだあとに中身が変わった古い会話は、消えたことにしない", async () => {
-    fakeTauri();
     localStorage.setItem(KEY, JSON.stringify([thread("a", "Before")]));
-    await loadThreadsAsync(true);
+    await loadThreadsAsync(false);
     localStorage.setItem(KEY, JSON.stringify([thread("a", "After")]));
     await expect(deletePastThread("a")).rejects.toThrow("消していません");
     expect(localStorage.getItem(KEY)).toContain("After");
-    expect((await loadThreadsAsync(true)).threads).toHaveLength(1);
+  });
+  it("新しく作った会話も保存後に削除できる", async () => {
+    await loadThreadsAsync(false);
+    saveThreads([thread("new")]);
+    await deletePastThread("new");
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([]);
+  });
+  it("削除確認中に遅れて届いた下書きでファイルを復活させない", async () => {
+    const fake = fakeTauri();
+    fake.files.set("a", JSON.stringify(thread("a")));
+    const result = await loadThreadsAsync(true);
+    const deletion = deletePastThread("a");
+    await Promise.resolve();
+    saveThreads([{ ...result.threads[0], title: "遅れて届いた返事" }]);
+    await deletion;
+    expect(fake.files.has("a")).toBe(false);
   });
 });
