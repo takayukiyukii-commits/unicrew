@@ -17,6 +17,7 @@ import { writeDoneHowto } from "@/lib/office/run-done-io";
 import { openExternal } from "@/lib/preview-window";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
+import { registerPttTarget } from "@/lib/push-to-talk";
 
 interface Sent {
   id: string;
@@ -206,6 +207,26 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;
+  // 押して話す（右Ctrl・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
+  const pttRef = useRef({ running, busy, put });
+  pttRef.current = { running, busy, put };
+  useEffect(
+    () =>
+      registerPttTarget(`run:${goalKey}`, "run", async (text, send) => {
+        const cur = pttRef.current;
+        if (!cur.running) return false;
+        const v = text.trim().slice(0, RUN_NOTE_MAX);
+        if (!send || cur.busy) {
+          setNote((prev) => (prev.trim() ? `${prev.trim()} ${v}` : v).slice(0, RUN_NOTE_MAX));
+          return true;
+        }
+        setBusy(true);
+        const ok = await cur.put({ note: v });
+        setBusy(false);
+        return ok;
+      }),
+    [goalKey],
+  );
   // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
   const stopping = running && sent.some((s) => s.kind === "stop" && s.runId === view?.runId);
   const now = Date.now();

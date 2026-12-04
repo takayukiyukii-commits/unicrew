@@ -35,6 +35,7 @@ import {
 } from "@/lib/terminal-clis";
 import { useTranslation } from "@/lib/i18n";
 import { ptyWriteText, ptyIdForPane } from "@/lib/pty";
+import { registerPttTarget } from "@/lib/push-to-talk";
 import { WorkDetector } from "@/lib/work-detector";
 import { paneNumberOf, publishTerminal, ToolLineWatcher } from "@/lib/office/terminal-link";
 import { onResumePane } from "@/lib/office/run-resume";
@@ -968,6 +969,33 @@ export function TerminalPanes({
    */
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
+  // 押して話す（右Ctrl・2026-12-05）の送り先：ターミナルのペインごとに登録する（RUNner の仕事を映すペインは RunPane が自分で登録する）。
+  //   文を打ってから少し待って Enter（同じ書き込みに Enter を混ぜると、Claude の入力欄が貼り付けの改行として受けて送られない）
+  //   ふつうのシェル（AI の CLI ではない）には Enter を押さない＝話した言葉がそのままコマンドとして動かないように、入れるだけ
+  const paneKeysSig = pages
+    .flatMap((pg) => pg.panes.filter((pn) => !pn.run).map((pn) => `${pn.key}${pn.kind === "shell" && !pn.cliId ? "!" : ""}`))
+    .join("|");
+  useEffect(() => {
+    const keys = paneKeysSig ? paneKeysSig.split("|") : [];
+    const offs = keys.map((sig) => {
+      const plainShell = sig.endsWith("!");
+      const key = plainShell ? sig.slice(0, -1) : sig;
+      return registerPttTarget(`pane:${key}`, "terminal", async (text, send) => {
+        try {
+          await ptyWriteText(ptyIdForPane(key), text);
+          if (send && !plainShell) {
+            await new Promise((r) => setTimeout(r, 120));
+            await ptyWriteText(ptyIdForPane(key), "\r");
+          }
+          return true;
+        } catch {
+          // まだ一度も表示していないペイン（PTY が開いていない）
+          return false;
+        }
+      });
+    });
+    return () => offs.forEach((off) => off());
+  }, [paneKeysSig]);
   useEffect(() => {
     return onResumePane((req) => {
       const pane: Pane = { ...newPane("shell"), savedCwd: req.cwd, initialInput: req.command };
@@ -1428,6 +1456,7 @@ export function TerminalPanes({
                 <div
                   key={pane.key}
                   data-pane-key={pane.key}
+                  data-ptt-id={pane.run ? `run:${pane.run.key}` : `pane:${pane.key}`}
                   style={cellStyle}
                   className={`min-w-0 min-h-0 flex flex-col ${
                     !isMax && col > 1

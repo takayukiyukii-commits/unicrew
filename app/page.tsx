@@ -36,6 +36,7 @@ import { summarizeInstruction } from "@/lib/claude-title";
 import { useAppVersion } from "@/lib/app-version";
 import { sendLaunchPing } from "@/lib/telemetry";
 import { showToast } from "@/lib/toast";
+import { PushToTalk } from "@/components/PushToTalk";
 import { onResumePane } from "@/lib/office/run-resume";
 import { checkUnicrewUpdate, claudeStatus, defaultWorkspacePath, getApiKey, isTauri, pickWorkspace } from "@/lib/tauri";
 
@@ -495,6 +496,8 @@ export default function Page() {
       <UniMcpModal open={uniMcpOpen} onClose={() => setUniMcpOpen(false)} />
       <RoutinesModal open={routinesOpen} onRunNow={(text) => deliverToOffice(text)} onClose={() => setRoutinesOpen(false)} />
       <RemoteControlModal open={rcOpen} onClose={() => setRcOpen(false)} workspace={workspace} />
+      {/* 押して話す（右Ctrl・2026-12-05）：最後に触ったペインへ送る */}
+      <PushToTalk />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
       <LanguagePickerModal open={languagePickerOpen} onClose={() => {
         setLanguagePickerOpen(false);
