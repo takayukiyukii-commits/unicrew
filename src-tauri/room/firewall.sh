@@ -8,6 +8,9 @@ for T in iptables ip6tables; do
   command -v "$T" >/dev/null 2>&1 || { echo "no $T" >&2; exit 3; }
   "$T" -N UNICREW-AI 2>/dev/null || "$T" -F UNICREW-AI
   while "$T" -D OUTPUT -m owner --uid-owner "$AI_UID" -j UNICREW-AI 2>/dev/null; do :; done
+  # 名前引き（DNS）も関所に任せる＝AI からは 53 番を使わせない（名前引きに見せかけて外へ出す道を塞ぐ）
+  "$T" -A UNICREW-AI -p udp --dport 53 -j REJECT
+  "$T" -A UNICREW-AI -p tcp --dport 53 -j REJECT
   "$T" -A UNICREW-AI -o lo -j ACCEPT
   "$T" -A UNICREW-AI -j REJECT
   "$T" -I OUTPUT 1 -m owner --uid-owner "$AI_UID" -j UNICREW-AI

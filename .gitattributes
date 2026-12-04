@@ -1,0 +1,2 @@
+# AI 専用の部屋（WSL）の中で動く台本は Linux の改行のまま入れる（include_str! で埋め込む。CRLF だと sh が壊れる）
+src-tauri/room/* text eol=lf

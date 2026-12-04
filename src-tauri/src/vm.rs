@@ -90,8 +90,20 @@ pub fn list_has(output: &str, name: &str) -> bool {
     output.lines().map(|l| l.trim().trim_matches('\u{feff}').trim_matches('\0')).any(|l| l.eq_ignore_ascii_case(name))
 }
 
+/// 窓を出さずに起動する（同期版。部屋の操作は spawn_blocking の中で順に動かす）。
+fn silent(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 fn wsl() -> Command {
-    let mut c = crate::build_silent_command("wsl.exe");
+    let mut c = silent("wsl.exe");
     c.env("WSL_UTF8", "1");
     // 部屋の中の作業に、PC 側の中継を持ち込まない（部屋は自分の関所を使う）
     for k in crate::egress::PROXY_VARS {
@@ -244,7 +256,9 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
     }
     emit("files", "部屋に守りの仕組みを置いています");
     for (n, body) in FILES {
-        put_file(&name, &format!("/opt/unicrew/{n}"), body.as_bytes(), if n.ends_with(".sh") || n.ends_with(".py") { "755" } else { "644" })?;
+        // 取り出し方によっては Windows の改行（CRLF）が混ざる。Linux の台本は LF でないと動かないので外す
+        let lf = body.replace("\r\n", "\n");
+        put_file(&name, &format!("/opt/unicrew/{n}"), lf.as_bytes(), if n.ends_with(".sh") || n.ends_with(".py") { "755" } else { "644" })?;
     }
     emit("provision", "部屋に道具（Node.js・Claude Code・Codex）を入れています（5分ほど）");
     let o = root(&name, "/opt/unicrew/provision.sh", None)?;
@@ -275,6 +289,8 @@ pub fn self_test(room: &str) -> Result<(), String> {
       [ -e /mnt/c/Windows ] && echo DRIVE-VISIBLE
       command -v cmd.exe >/dev/null 2>&1 && echo INTEROP-ON
       curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN
+      python3 -c "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(3);s.sendto(b'x',('127.0.0.53',53));s.recvfrom(10)" >/dev/null 2>&1 && echo DNS-OPEN
+      getent hosts example.com >/dev/null 2>&1 && echo DNS-OPEN
       curl -sS -o /dev/null --max-time 15 -x http://selftest:x@127.0.0.1:47180 https://api.anthropic.com/ >/dev/null 2>&1 && echo PROXY-OK
       true
     "#;
@@ -290,6 +306,9 @@ pub fn self_test(room: &str) -> Result<(), String> {
     if o.text.contains("DIRECT-OPEN") {
         return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を作る」をもう一度押してください".into());
     }
+    if o.text.contains("DNS-OPEN") {
+        return Err("部屋の AI が名前引き（DNS）で外とやり取りできてしまいます。「部屋を作る」をもう一度押してください".into());
+    }
     if !o.text.contains("PROXY-OK") {
         return Err("部屋から外へつながりませんでした。ネットにつながっているか確かめてください".into());
     }
@@ -300,7 +319,7 @@ pub fn self_test(room: &str) -> Result<(), String> {
 pub async fn room_install_wsl() -> Result<(), String> {
     // 管理者の確認が出る。入れたあと再起動が要る
     tauri::async_runtime::spawn_blocking(|| {
-        let mut c = crate::build_silent_command("powershell.exe");
+        let mut c = silent("powershell.exe");
         c.args(["-NoProfile", "-Command", "Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs"]);
         run(c, None).map(|_| ())
     })

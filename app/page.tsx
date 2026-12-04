@@ -30,6 +30,7 @@ import { isWorkspaceTrusted, trustWorkspace } from "@/lib/trust";
 import { openFileInEditorWindow } from "@/lib/editor-window";
 import { applyAppearance } from "@/lib/appearance";
 import {
+  Shield,
   Building2,
   SquareTerminal,
   Plus,
@@ -59,6 +60,7 @@ import { TaskQueuePanel } from "@/components/TaskQueuePanel";
 import { UniMcpModal } from "@/components/UniMcpModal";
 import { RoutinesModal } from "@/components/RoutinesModal";
 import { RemoteControlModal } from "@/components/RemoteControlModal";
+import { AiGuardModal } from "@/components/AiGuardModal";
 import {
   loadRoutines,
   fireDueRoutines,
@@ -568,6 +570,7 @@ export default function Page() {
   const [uniMcpOpen, setUniMcpOpen] = useState(false);
   /** ルーティーン管理モーダル（アイデア14） */
   const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [aiGuardOpen, setAiGuardOpen] = useState(false);
   /** 公式 Remote Control ランチャー */
   const [rcOpen, setRcOpen] = useState(false);
   /** graphify ナレッジグラフ自動更新（アイデア6）の進捗表示。 */
@@ -3637,6 +3640,14 @@ ${command}
         run: () => setRoutinesOpen(true),
       },
       {
+        id: "aiGuard.open",
+        label: tr("palette.aiGuard.open"),
+        category: tr("palette.category.action"),
+        icon: Shield,
+        keywords: ["guard", "safety", "proxy", "network", "wsl", "sandbox", "まもり", "つうしん", "へや"],
+        run: () => setAiGuardOpen(true),
+      },
+      {
         id: "rc.open",
         label: tr("palette.rc.open"),
         category: tr("palette.category.action"),
@@ -3887,6 +3898,10 @@ ${command}
         {
           label: tr("menu.file.remoteControl"),
           onSelect: () => setRcOpen(true),
+        },
+        {
+          label: tr("menu.file.aiGuard"),
+          onSelect: () => setAiGuardOpen(true),
         },
         { divider: true },
         { label: tr("officeDelivery.freeSetup"), onSelect: () => setFreeModeOpen(true) },
@@ -4531,6 +4546,7 @@ ${command}
         onRunNow={(text) => deliverToOffice(text)}
         onClose={() => setRoutinesOpen(false)}
       />
+      <AiGuardModal open={aiGuardOpen} onClose={() => setAiGuardOpen(false)} />
       <RemoteControlModal
         open={rcOpen}
         onClose={() => setRcOpen(false)}
