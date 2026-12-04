@@ -51,16 +51,25 @@ export function pttOverdue(s: PttState, now: number): boolean {
 // ---------- 送り先（最後に触ったペイン） ----------
 
 export type PttTargetKind = "terminal" | "office" | "run";
-/** 送る。送れた（入れられた）ら true。いまは受けられないなら false */
-export type PttDeliver = (text: string, send: boolean) => Promise<boolean> | boolean;
-type Target = { kind: PttTargetKind; deliver: PttDeliver };
+/**
+ * 送った結果：true＝送った（Enter まで）／"inserted"＝入れただけ（送っていない）／"waiting"＝AI が許可の確認を待っているので入れなかった／false＝いまは受けられない
+ * 画面の知らせは「実際にどうなったか」で選ぶ（送るつもりだったか、ではない・利用者のふりの回 F4）
+ */
+export type PttResult = boolean | "inserted" | "waiting";
+/** 送る。mark＝押したときに snap が返した値（押してから送るまでに相手が変わっていないかを見る） */
+export type PttDeliver = (text: string, send: boolean, mark?: unknown) => Promise<PttResult> | PttResult;
+type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean };
 
 const targets = new Map<string, Target>();
 let lastId: string | null = null;
 
-/** 送り先を登録する（ペイン・欄が出たとき）。戻り値で外す */
-export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver): () => void {
-  const t: Target = { kind, deliver };
+/**
+ * 送り先を登録する（ペイン・欄が出たとき）。戻り値で外す。
+ * snap＝押したときの相手の印（RUNner の仕事なら、いま動いている回の番号）／label＝画面に出す送り先の名前（例「2番のターミナル」。無ければ種類の名前）
+ * insertOnly＝いま送ると入れるだけになる（ふつうのシェル等）。聞いている間の表示を「入れます」にする（利用者のふりの回 F4）
+ */
+export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver, snap?: () => unknown, label?: () => string | null, insertOnly?: () => boolean): () => void {
+  const t: Target = { kind, deliver, snap, label, insertOnly };
   targets.set(id, t);
   return () => {
     if (targets.get(id) === t) targets.delete(id);
@@ -74,18 +83,39 @@ export function notePttFocus(el: Element | null): void {
   if (id) lastId = id;
 }
 
-/** いまの送り先（覚えた送り先が消えていれば無し） */
-export function currentPttTarget(): { id: string; kind: PttTargetKind } | null {
-  if (!lastId) return null;
-  const t = targets.get(lastId);
-  return t ? { id: lastId, kind: t.kind } : null;
+/** いまの送り先。覚えた送り先が無い・消えたときは、送り先が1つしか無ければそこ（一度もクリックしなくても使えるように） */
+export function currentPttTarget(): { id: string; kind: PttTargetKind; label: string | null; insertOnly: boolean } | null {
+  const pick = (id: string, t: Target) => {
+    let label: string | null = null;
+    let insertOnly = false;
+    try { label = t.label?.() ?? null; } catch { label = null; }
+    try { insertOnly = !!t.insertOnly?.(); } catch { insertOnly = false; }
+    return { id, kind: t.kind, label, insertOnly };
+  };
+  const t = lastId ? targets.get(lastId) : undefined;
+  if (lastId && t) return pick(lastId, t);
+  if (targets.size === 1) {
+    const [id, only] = [...targets.entries()][0];
+    return pick(id, only);
+  }
+  return null;
 }
 
-export async function deliverPtt(id: string, text: string, send: boolean): Promise<boolean> {
+/** 押したときの相手の印（送るときに同じ相手かを確かめる） */
+export function snapPtt(id: string): unknown {
+  try {
+    return targets.get(id)?.snap?.();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function deliverPtt(id: string, text: string, send: boolean, mark?: unknown): Promise<PttResult> {
   const t = targets.get(id);
   if (!t) return false;
   try {
-    return !!(await t.deliver(text, send));
+    const r = await t.deliver(text, send, mark);
+    return r === "inserted" || r === "waiting" ? r : !!r;
   } catch {
     return false;
   }
@@ -101,8 +131,19 @@ export function resetPttTargetsForTest(): void {
 
 /** ランナーが動いている印（_voice/.alive の中身＝書いた時刻）がこれより古ければ、ランナーはいないとみなす */
 export const RUNNER_ALIVE_MS = 20_000;
-/** 結果を待つ上限（ランナーがサーバーを待つ上限 60 秒＋送る時間） */
-export const RUNNER_RESULT_WAIT_MS = 75_000;
+/** 結果を待つ上限。ランナーは置いてから110秒を過ぎた声は送らず、サーバーを最長60秒待つ＝180秒あれば必ず結果が来る（ランナー 0.8.7 の期限と組） */
+export const RUNNER_RESULT_WAIT_MS = 180_000;
+
+/** 無音とみなす音量（0〜1 の二乗平均の平方根）。単体の道具（ptt_core.SILENCE_RMS）と同じ値 */
+export const SILENCE_RMS = 0.004;
+
+/** 音の大きさ（二乗平均の平方根）。サンプルが無ければ 0 */
+export function rmsOf(samples: ArrayLike<number>): number {
+  if (!samples.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / samples.length);
+}
 
 export function voiceDir(runBase: string): string {
   return `${runBase.replace(/[\\/]+$/, "")}/.run-control/_voice`;
@@ -127,13 +168,13 @@ export function runnerAlive(aliveText: string | null, now = Date.now()): boolean
 }
 
 /** 結果のファイルを読む。読めない・形が違えば null（まだ書きかけかもしれない＝待ち続ける） */
-export function parseVoiceResult(raw: string | null): { ok: true; text: string } | { ok: false; error: string } | null {
+export function parseVoiceResult(raw: string | null): { ok: true; text: string } | { ok: false; error: string; status: number } | null {
   if (!raw) return null;
   try {
     const o = JSON.parse(raw);
     if (!o || typeof o !== "object") return null;
     if (o.ok === true && typeof o.text === "string") return { ok: true, text: o.text };
-    if (o.ok === false) return { ok: false, error: typeof o.error === "string" ? o.error : "failed" };
+    if (o.ok === false) return { ok: false, error: typeof o.error === "string" ? o.error : "failed", status: typeof o.status === "number" ? o.status : 0 };
     return null;
   } catch {
     return null;
@@ -146,6 +187,16 @@ export function extOfMime(mime: string): string {
   if (/wav/.test(mime)) return "wav";
   if (/mp4|m4a|aac/.test(mime)) return "m4a";
   return "webm";
+}
+
+/** RUNner が課金の前に断った（403＝Pro 未満など・429＝月の上限）か。このときだけ利用者自身の鍵に切り替えてよい（通信が切れた等は、文字にしたか分からない＝切り替えない） */
+export function refusedBeforeCharge(status: number): boolean {
+  return status === 403 || status === 429;
+}
+
+/** ターミナルに入れる文を1行にする（改行・制御文字は空白に）。改行が入ると、その場でコマンドや AI への送信が確定してしまう（監査 ptt-r2） */
+export function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/ {2,}/g, " ").trim();
 }
 
 /** 画面に出す長さに切る */

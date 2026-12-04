@@ -237,11 +237,12 @@ export function noteOutcome(id: string, gone: boolean, view: RunView | null): "w
 }
 
 /** 受け箱に置く中身。空の指示・長すぎる指示は作らない（null） */
-export function controlBody(req: { stop: true } | { note: string }): string | null {
+/** runId＝どの回あての指示か。付けると、ランナーは違う回にはこの指示を渡さない（回が入れ替わる瞬間に書いた指示を次の回に渡さない・監査 ptt-r2） */
+export function controlBody(req: { stop: true } | { note: string; runId?: string | null }): string | null {
   if ("stop" in req) return JSON.stringify({ stop: true });
   const note = req.note.trim();
   if (!note || note.length > RUN_NOTE_MAX) return null;
-  const body = JSON.stringify({ note });
+  const body = JSON.stringify(req.runId ? { note, run_id: req.runId } : { note });
   return new TextEncoder().encode(body).length <= 8192 ? body : null;
 }
 

@@ -1,14 +1,14 @@
 /**
  * 押して話す（右Ctrl）の声を文字にする（2026-12-05）。
  *
- * 1. RUNner につないだ PC（ランナー 0.8.6 以降が動いている）＝ランナーの声の受け箱（<置き場>/.run-control/_voice/）に置き、
+ * 1. RUNner につないだ PC（ランナー 0.8.7 以降が動いている）＝ランナーの声の受け箱（<置き場>/.run-control/_voice/）に置き、
  *    ランナーが会社の鍵で文字にして返す（UNICREW は鍵を持たない・費用は RUNner の AI の月の上限に数える）
  * 2. つないでいない PC で、設定に自分の OpenAI の鍵がある＝それで文字にする（前からある transcribe_audio）
  * 3. どちらも無い＝"no_engine"（画面で、準備のしかたを案内する）
  */
 import { fsRename, getOpenAiApiKey, isTauri, pathExists, readTextFile, transcribeAudio, writeTextFile } from "@/lib/tauri";
 import { RUN_DIR_CANDIDATES } from "@/lib/office/run-link";
-import { extOfMime, newVoiceId, parseVoiceResult, RUNNER_RESULT_WAIT_MS, runnerAlive, voiceDir, voiceFileName } from "@/lib/push-to-talk";
+import { extOfMime, newVoiceId, parseVoiceResult, refusedBeforeCharge, RUNNER_RESULT_WAIT_MS, runnerAlive, voiceDir, voiceFileName } from "@/lib/push-to-talk";
 
 export type VoiceEngine = { kind: "runner"; dir: string } | { kind: "own" } | { kind: "none" };
 
@@ -42,8 +42,16 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+async function hasOwnKey(): Promise<boolean> {
+  try {
+    return !!(await getOpenAiApiKey());
+  } catch {
+    return false;
+  }
+}
+
 export class VoiceError extends Error {
-  constructor(public code: "no_engine" | "runner_off" | "failed", message = code) {
+  constructor(public code: "no_engine" | "runner_off" | "failed", message: string = code) {
     super(message);
   }
 }
@@ -80,8 +88,24 @@ export async function transcribeVoice(engine: VoiceEngine, blob: Blob, seconds: 
     }
     const r = parseVoiceResult(raw);
     if (!r) continue;
+    // 読んだら結果の中身を空にする（ランナーが止まっても、話した文が受け箱に残らない・監査 ptt-r5。ごみ箱に送らないよう消すのではなく空で上書き）
+    await writeTextFile(resultPath, "").catch(() => {});
     if (r.ok) return r.text.trim();
+    // RUNner が課金の前に断った（Pro 未満・月の上限）ときだけ、自分の OpenAI の鍵があればそれで文字にする（二重に払わない・監査 ptt-r2）
+    if (refusedBeforeCharge(r.status) && (await hasOwnKey())) {
+      try {
+        return (await transcribeAudio(blob)).trim();
+      } catch {
+        /* 自分の鍵でもだめ＝RUNner の理由を出す */
+      }
+    }
     throw new VoiceError("failed", r.error);
+  }
+  // あきらめた＝まだランナーが拾っていない声は中身を空にする（あとで拾われて費用がかかる・声が残る、を防ぐ）
+  try {
+    if (await pathExists(`${engine.dir}/${name}`)) await writeTextFile(`${engine.dir}/${name}`, "");
+  } catch {
+    /* 拾われた後 */
   }
   throw new VoiceError("runner_off");
 }

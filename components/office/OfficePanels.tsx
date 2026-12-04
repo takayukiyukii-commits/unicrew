@@ -239,7 +239,7 @@ export function BossDesk({
           return true;
         }
         setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken.trim()}` : spoken.trim()).slice(0, 4000));
-        return true;
+        return "inserted";
       }),
     [],
   );

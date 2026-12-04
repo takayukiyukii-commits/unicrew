@@ -2,26 +2,70 @@
 
 /**
  * 押して話す（右Ctrl）— 画面全体に1つだけ置く（2026-12-05 結城さん「ペインを指定した状態でボタン押せば自動的に音声録音→離したら送信」）。
- * 右Ctrl を押している間だけマイクで録音し、離したら文字にして、最後に触ったペイン（lib/push-to-talk.ts の送り先）へ送る。
+ * 右Ctrl を押している間だけマイクで録音し、離したら文字にして、押したときの送り先（最後に触ったペイン・lib/push-to-talk.ts）へ送る。
  * 決まり＝lib/push-to-talk.ts／文字にする＝lib/voice-transcribe.ts
+ *
+ * 監査 ptt-r1 で直したこと：
+ * - 押し直しでマイクを開き直したとき、前のマイクを必ず閉じる（録音ごとの番号で、古い取得は捨てる）
+ * - 送り先と相手の印は「押したとき」に決める（話している間に別のペインを触っても、RUNner の仕事の回が変わっても、違う所へ送らない）
+ * - 無音（話していない）は文字にしない＝費用をかけない
+ * - 送れなかった言葉は捨てずにクリップボードに残す
+ * 利用者のふりの回（F2〜F7）・監査 ptt-r2 で直したこと：
+ * - 画面の知らせは「実際にどうなったか」（送った／入れただけ／AI が許可の確認を待っていたので入れなかった）で出す
+ * - マイクの準備ができるまでは「準備しています」、録音が始まってから「聞いています」
+ * - Shift を押したら表示も「入れます（送りません）」に変える。送り先はペインの番号つきで出す
+ * - 文字起こしの手段が無いと覚えていても、押したときに見直す（鍵を入れた直後でも使える）
+ * - 録音の準備の途中で失敗しても、音量計とタイマーを必ず片付ける
  */
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
-import { isTauri } from "@/lib/tauri";
-import { clip, currentPttTarget, deliverPtt, notePttFocus, pttBlur, pttDown, pttInitial, pttOverdue, pttUp, type PttState, type PttTargetKind } from "@/lib/push-to-talk";
+import { isTauri, writeClipboardText } from "@/lib/tauri";
+import { clip, currentPttTarget, deliverPtt, notePttFocus, pttBlur, pttDown, pttInitial, pttOverdue, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState } from "@/lib/push-to-talk";
 import { findVoiceEngine, transcribeVoice, VoiceError, type VoiceEngine } from "@/lib/voice-transcribe";
 
 type View =
   | { kind: "idle" }
-  | { kind: "listening"; target: PttTargetKind }
+  /** ready＝録音が始まった（それまでは「マイクを準備しています」）／insert＝Shift も押した＝離すと入れるだけ／label＝送り先の名前 */
+  | { kind: "listening"; ready: boolean; insert: boolean; label: string }
   | { kind: "transcribing" }
+  /** 押している間の案内（確かめている・送り先が無い・文字にする準備が無い）。離すと消える */
+  | { kind: "hold"; tone: "info" | "warn"; text: string }
   | { kind: "note"; tone: "ok" | "info" | "warn" | "error"; text: string };
+
+type Rec = {
+  gen: number;
+  recorder: MediaRecorder;
+  chunks: Blob[];
+  stream: MediaStream;
+  startedAt: number;
+  /** 音量を見る（無音を送らない）。作れなければ null＝無音の判定はしない */
+  meter: { ctx: AudioContext; timer: ReturnType<typeof setInterval>; peak: number } | null;
+};
 
 function isEditable(el: Element | null): boolean {
   if (!el) return false;
   if (el.tagName === "TEXTAREA") return true;
   if (el.tagName === "INPUT") return !["button", "checkbox", "radio", "submit", "reset", "file", "range", "color", "image"].includes((el as HTMLInputElement).type);
   return (el as HTMLElement).isContentEditable === true;
+}
+
+/** ランナーが結果に書いた理由の記号（network・too_old・http_404 など）を、読める文にする。文で来た理由（サーバーの日本語）はそのまま */
+function reasonText(raw: string, t: (k: string, v?: Record<string, string | number>) => string): string {
+  const r = raw.trim();
+  if (r === "network" || /^http_5\d\d$/.test(r) || /^http_404$/.test(r)) return t("ptt.reason.server");
+  if (r === "too_old") return t("ptt.reason.tooOld");
+  if (r === "too_big") return t("ptt.reason.tooBig");
+  if (r === "empty" || r === "unreadable") return t("ptt.reason.empty");
+  if (/^[a-z0-9_]+$/i.test(r)) return t("ptt.reason.other", { code: r });
+  return clip(r, 80);
+}
+
+function closeRec(r: Rec) {
+  if (r.meter) {
+    clearInterval(r.meter.timer);
+    void r.meter.ctx.close().catch(() => {});
+  }
+  r.stream.getTracks().forEach((tr) => tr.stop());
 }
 
 export function PushToTalk() {
@@ -31,13 +75,48 @@ export function PushToTalk() {
   const [view, setView] = useState<View>({ kind: "idle" });
   const st = useRef<PttState>(pttInitial);
   const engine = useRef<VoiceEngine>({ kind: "none" });
-  const rec = useRef<{ recorder: MediaRecorder; chunks: Blob[]; stream: MediaStream; startedAt: number } | null>(null);
+  const rec = useRef<Rec | null>(null);
+  /** 録音ごとの番号。押すたび・取り消すたびに進める＝古いマイクの取得が後から届いても使わない */
+  const gen = useRef(0);
+  /** 押したときに決めた送り先と相手の印 */
+  const pressed = useRef<{ id: string; label: string; mark: unknown; insertOnly: boolean } | null>(null);
+  /** 押したのに録音しなかった理由（離したときの案内に使う。離すまでに送り先を選んでも「鍵を入れて」とは言わない・監査 ptt-r2） */
+  const whyNot = useRef<"noTarget" | "noEngine" | null>(null);
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 届ける順番の列。押した順に1件ずつ届ける（文字にするのを待つ間に次を話しても、2件が混ざって1つの指示にならない・監査 ptt-r4） */
+  const deliverChain = useRef<Promise<void>>(Promise.resolve());
 
+  /** 次の録音を押している間に届いた、前の回の知らせ（押している表示を上書きしない。離した後に出す・監査 ptt-r7） */
+  //   注意・失敗だけを回ごとにためる（成功で上書きしない）。次に知らせを出すとき、まとめて1つにして出す（監査 ptt-r8）
+  const late = useRef<{ tone: "warn" | "error"; text: string; ms: number }[]>([]);
   const note = (tone: "ok" | "info" | "warn" | "error", text: string, ms = 3500) => {
+    if (st.current.phase === "holding") {
+      if ((tone === "warn" || tone === "error") && late.current.length < 5) late.current.push({ tone, text, ms });
+      return;
+    }
+    const prior = late.current;
+    late.current = [];
+    if (prior.length) {
+      const all = [...prior, { tone, text, ms }];
+      tone = all.some((x) => x.tone === "error") ? "error" : "warn";
+      text = all.map((x) => x.text).join(" ／ ");
+      ms = Math.max(...all.map((x) => x.ms)) + 2000 * prior.length;
+    }
     if (noteTimer.current) clearTimeout(noteTimer.current);
     setView({ kind: "note", tone, text });
-    noteTimer.current = setTimeout(() => setView({ kind: "idle" }), ms);
+    // 消すのは、この知らせがまだ出ているときだけ（次の聞き取りの表示を消さない・利用者のふりの回 F11）
+    noteTimer.current = setTimeout(() => setView((v) => (v.kind === "note" ? { kind: "idle" } : v)), ms);
+  };
+  /** 押していないときに、たまっていた前の回の知らせを出す（送った・入れただけは出さない＝注意と失敗だけ） */
+  const flushLate = () => {
+    if (st.current.phase === "holding") return;
+    const l = late.current.pop();
+    if (l) note(l.tone, l.text, l.ms); // 残りは note がまとめて出す
+  };
+  /** 知らせ以外の表示に切り替える（前の知らせを消す時計も止める） */
+  const show = (v: View) => {
+    if (noteTimer.current) { clearTimeout(noteTimer.current); noteTimer.current = null; }
+    setView(v);
   };
 
   // 文字起こしの手段を10秒ごとに見直す（ランナーが起動した・止まった・鍵を入れた）
@@ -67,49 +146,95 @@ export function PushToTalk() {
 
   useEffect(() => {
     if (!isTauri()) return;
-    const stopRec = (): Promise<{ blob: Blob; seconds: number } | null> => {
+    const stopRec = (): Promise<{ blob: Blob; seconds: number; silent: boolean } | null> => {
       const r = rec.current;
       rec.current = null;
       if (!r) return Promise.resolve(null);
       return new Promise((resolve) => {
         const seconds = (Date.now() - r.startedAt) / 1000;
-        r.recorder.onstop = () => {
-          r.stream.getTracks().forEach((tr) => tr.stop());
-          resolve({ blob: new Blob(r.chunks, { type: r.recorder.mimeType || "audio/webm" }), seconds });
+        const silent = !!r.meter && r.meter.peak < SILENCE_RMS;
+        const done = () => {
+          closeRec(r);
+          resolve({ blob: new Blob(r.chunks, { type: r.recorder.mimeType || "audio/webm" }), seconds, silent });
         };
-        try { if (r.recorder.state !== "inactive") r.recorder.stop(); else r.recorder.onstop?.(new Event("stop")); } catch { resolve(null); }
+        r.recorder.onstop = done;
+        try { if (r.recorder.state !== "inactive") r.recorder.stop(); else done(); } catch { closeRec(r); resolve(null); }
       });
     };
     const discard = () => {
+      gen.current++;
+      pressed.current = null;
       const r = rec.current;
       rec.current = null;
       if (!r) return;
-      r.recorder.onstop = () => r.stream.getTracks().forEach((tr) => tr.stop());
-      try { if (r.recorder.state !== "inactive") r.recorder.stop(); else r.stream.getTracks().forEach((tr) => tr.stop()); } catch { /* 止まっている */ }
+      r.recorder.onstop = null;
+      try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* 止まっている */ }
+      closeRec(r);
     };
-    const startRec = async () => {
+    const startRec = async (myGen: number) => {
+      let stream: MediaStream | null = null;
+      let meter: Rec["meter"] = null;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // 取りに行っている間に離された・取り消された
-        if (st.current.phase !== "holding") { stream.getTracks().forEach((tr) => tr.stop()); return; }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // 取りに行っている間に離された・取り消された・押し直された＝この取得は使わない（マイクを必ず閉じる）
+        if (myGen !== gen.current || st.current.phase !== "holding" || rec.current) { stream.getTracks().forEach((tr) => tr.stop()); return; }
         const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m));
         const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
         const chunks: Blob[] = [];
         recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        let ctx: AudioContext | null = null;
+        try {
+          ctx = new AudioContext();
+          const an = ctx.createAnalyser();
+          an.fftSize = 2048;
+          ctx.createMediaStreamSource(stream).connect(an);
+          const buf = new Float32Array(an.fftSize);
+          const m = { ctx, timer: setInterval(() => { an.getFloatTimeDomainData(buf); m.peak = Math.max(m.peak, rmsOf(buf)); }, 100), peak: 0 };
+          meter = m;
+        } catch {
+          // 音量計は作れなかった＝無音の判定はしない。作りかけの部品は閉じる
+          if (ctx && !meter) void ctx.close().catch(() => {});
+          meter = null;
+        }
         recorder.start(250);
-        rec.current = { recorder, chunks, stream, startedAt: Date.now() };
+        rec.current = { gen: myGen, recorder, chunks, stream, startedAt: Date.now(), meter };
+        meter = null;
+        // 録音が始まった＝ここから「聞いています」
+        setView((v) => (v.kind === "listening" ? { ...v, ready: true } : v));
       } catch {
+        // 録音に登録できなかった音量計・タイマーも片付ける（監査 ptt-r2）
+        if (meter) { clearInterval(meter.timer); void meter.ctx.close().catch(() => {}); meter = null; }
+        stream?.getTracks().forEach((tr) => tr.stop());
+        if (myGen !== gen.current) return;
         st.current = pttInitial;
+        pressed.current = null;
         note("error", tRef.current("ptt.micDenied"), 6000);
       }
     };
 
     const finish = async (send: boolean) => {
-      const target = currentPttTarget();
+      const target = pressed.current;
+      pressed.current = null;
+      gen.current++;
+      // 列に並ぶ（前の分が届き終わるまで、この分は届けない）。どの道で終わっても必ず列を進める
+      const prev = deliverChain.current;
+      let release = () => {};
+      deliverChain.current = new Promise<void>((r) => { release = r; });
+      try {
+        await finishInner(send, target, prev);
+      } finally {
+        // 列を進めるのは、前の分が終わってから（この回が無音・失敗で早く終わっても、後ろが前を追い越さない・監査 ptt-r7）
+        void prev.then(release, release);
+        flushLate();
+      }
+    };
+    const finishInner = async (send: boolean, target: typeof pressed.current, prev: Promise<void>) => {
       const got = await stopRec();
       if (!target) { note("warn", tRef.current("ptt.noTarget"), 6000); return; }
-      if (!got || got.blob.size < 1500) { note("warn", tRef.current("ptt.empty")); return; }
-      setView({ kind: "transcribing" });
+      // 無音・ほぼ空＝文字にしない（費用をかけない）
+      if (!got || got.blob.size < 1500 || got.silent) { note("warn", tRef.current("ptt.empty")); return; }
+      // 次の録音を押している間は、その表示を上書きしない
+      if (st.current.phase !== "holding") setView({ kind: "transcribing" });
       let text = "";
       try {
         text = await transcribeVoice(engine.current, got.blob, got.seconds);
@@ -117,13 +242,25 @@ export function PushToTalk() {
         const code = e instanceof VoiceError ? e.code : "failed";
         if (code === "no_engine") note("warn", tRef.current("ptt.noEngine"), 9000);
         else if (code === "runner_off") { note("error", tRef.current("ptt.runnerOff"), 6000); engine.current = await findVoiceEngine().catch(() => ({ kind: "none" }) as VoiceEngine); }
-        else note("error", tRef.current("ptt.failed", { reason: clip(e instanceof Error ? e.message : String(e), 80) }), 6000);
+        else note("error", tRef.current("ptt.failed", { reason: reasonText(e instanceof Error ? e.message : String(e), tRef.current) }), 6000);
         return;
       }
       if (!text) { note("warn", tRef.current("ptt.empty")); return; }
-      const ok = await deliverPtt(target.id, text, send);
-      if (!ok) { note("warn", tRef.current("ptt.notReady", { target: tRef.current(`ptt.target.${target.kind}`) }), 5000); return; }
-      note(send ? "ok" : "info", tRef.current(send ? "ptt.sent" : "ptt.inserted", { text: clip(text) }), 2500);
+      await prev;
+      const wantSend = send && !target.insertOnly;
+      const r = await deliverPtt(target.id, text, wantSend, target.mark);
+      if (r === false || r === "waiting") {
+        // 送れなかった言葉は捨てない＝クリップボードに残す
+        let copied = false;
+        try { await writeClipboardText(text); copied = true; } catch { copied = false; }
+        if (r === "waiting") { note("warn", tRef.current(copied ? "ptt.waitingCopied" : "ptt.waiting", { target: target.label }), 8000); return; }
+        note("warn", copied ? tRef.current("ptt.notReadyCopied", { target: target.label }) : tRef.current("ptt.notReady", { target: target.label }), 7000);
+        return;
+      }
+      // 知らせは実際にどうなったかで選ぶ（ふつうのシェル・仕事が動いていない等は「入れただけ」）
+      const sent = r === true && send;
+      // 送るつもりだったのに入れただけになった（その間に AI が動き出した等）＝注意として出す（見落とすと送られないまま残る・監査 ptt-r8）
+      note(sent ? "ok" : wantSend ? "warn" : "info", tRef.current(sent ? "ptt.sent" : "ptt.inserted", { text: clip(text) }), sent ? 2500 : wantSend ? 6000 : 4000);
     };
 
     const onDown = (e: KeyboardEvent) => {
@@ -133,33 +270,66 @@ export function PushToTalk() {
       const modal = !!document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]');
       // 送り先の外の入力欄（設定・検索など）に打っている途中なら、反応しない
       const eligible = !modal && (insideTarget || !isEditable(active));
+      const prevNoSend = st.current.noSend;
       const [next, step] = pttDown(st.current, e, Date.now(), eligible);
       st.current = next;
+      // 押している途中で Shift も押した＝離すと入れるだけ。表示も変える（利用者のふりの回 F5）
+      if (step.do === "none" && next.phase === "holding" && next.noSend && !prevNoSend) setView((v) => (v.kind === "listening" ? { ...v, insert: true } : v));
       if (step.do === "start") {
-        // 送り先が無い・文字にする手段が無いときは、マイクを開かない（離したときに、準備のしかたを出す）
-        if (!target || engine.current.kind === "none") return;
-        setView({ kind: "listening", target: target.kind });
+        gen.current++;
+        whyNot.current = null;
+        // 送り先が無いときは、マイクを開かない。押している間から、選び方を出す（利用者のふりの回 F10）
+        if (!target) { pressed.current = null; whyNot.current = "noTarget"; show({ kind: "hold", tone: "warn", text: tRef.current("ptt.holdNoTarget") }); return; }
+        const label = target.label ?? tRef.current(`ptt.target.${target.kind}`);
+        // 相手の印（RUNner の仕事の回）は押した瞬間に取る（手段の見直しを待つ間に回が替わっても、押したときの回にしか送らない・監査 ptt-r6）
+        const mark = snapPtt(target.id);
+        const myGen = gen.current;
         // Ctrl のショートカット（右Ctrl+C など）でマイクを一瞬開かないよう、少しだけ待ってから録音を始める
-        setTimeout(() => { if (st.current.phase === "holding" && !rec.current) void startRec(); }, 150);
+        const begin = () => {
+          // 「入れます（送りません）」と出した回は、あとで送り先が送れる状態になっても送らない（監査 ptt-r7）
+          pressed.current = { id: target.id, label, mark, insertOnly: target.insertOnly };
+          // 入れるだけになるのは、Shift を押した（いまの状態で見る＝確かめている間に押しても合う・F5）か、送り先が入れるだけのとき（ふつうのシェル等・F4）
+          show({ kind: "listening", ready: false, insert: st.current.noSend || target.insertOnly, label });
+          setTimeout(() => { if (myGen === gen.current && st.current.phase === "holding" && !rec.current) void startRec(myGen); }, 150);
+        };
+        if (engine.current.kind !== "none") { begin(); return; }
+        // 手段が無いと覚えていても、いま見直す（鍵を入れた直後・ランナーを起動した直後でも使える・F3）
+        pressed.current = null;
+        whyNot.current = "noEngine";
+        show({ kind: "hold", tone: "info", text: tRef.current("ptt.checking") });
+        void findVoiceEngine().catch(() => ({ kind: "none" }) as VoiceEngine).then((found) => {
+          engine.current = found;
+          if (myGen !== gen.current || st.current.phase !== "holding") return;
+          if (found.kind === "none") { show({ kind: "hold", tone: "warn", text: tRef.current("ptt.holdNoEngine") }); return; }
+          whyNot.current = null;
+          begin();
+        });
       } else if (step.do === "cancel") {
         if (step.why === "esc") { e.preventDefault(); e.stopPropagation(); }
         discard();
         setView({ kind: "idle" });
+        flushLate();
       }
     };
     const onUp = (e: KeyboardEvent) => {
       const [next, step] = pttUp(st.current, e, Date.now());
       st.current = next;
-      if (step.do === "cancel") { discard(); setView({ kind: "idle" }); return; }
+      if (step.do === "cancel") { discard(); setView({ kind: "idle" }); flushLate(); return; }
       if (step.do !== "finish") return;
-      if (!currentPttTarget()) { discard(); note("warn", tRef.current("ptt.noTarget"), 6000); return; }
-      if (engine.current.kind === "none") { discard(); note("warn", tRef.current("ptt.noEngine"), 9000); return; }
+      if (!pressed.current) {
+        const why = whyNot.current;
+        discard();
+        whyNot.current = null;
+        if (why === "noEngine") note("warn", tRef.current("ptt.noEngine"), 9000);
+        else note("warn", tRef.current("ptt.noTarget"), 6000);
+        return;
+      }
       void finish(step.send);
     };
     const onBlur = () => {
       const [next, step] = pttBlur(st.current);
       st.current = next;
-      if (step.do === "cancel") { discard(); setView({ kind: "idle" }); }
+      if (step.do === "cancel") { discard(); setView({ kind: "idle" }); flushLate(); }
     };
     const overdue = setInterval(() => {
       if (pttOverdue(st.current, Date.now())) { st.current = pttInitial; void finish(false); }
@@ -174,18 +344,21 @@ export function PushToTalk() {
       clearInterval(overdue);
       discard();
     };
+    // flushLate は ref と setView だけを使う（最初の描画のものを使い続けてよい）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (view.kind === "idle") return null;
   const tone =
-    view.kind === "listening" ? "border-red-200 bg-red-50 text-red-700"
+    view.kind === "hold" ? (view.tone === "info" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-800")
+    : view.kind === "listening" ? (!view.ready ? "border-slate-200 bg-slate-50 text-slate-700" : view.insert ? "border-amber-200 bg-amber-50 text-amber-800" : "border-red-200 bg-red-50 text-red-700")
     : view.kind === "transcribing" ? "border-blue-200 bg-blue-50 text-blue-700"
     : view.tone === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-800"
     : view.tone === "info" ? "border-blue-200 bg-blue-50 text-blue-800"
     : view.tone === "warn" ? "border-amber-200 bg-amber-50 text-amber-800"
     : "border-red-200 bg-red-50 text-red-700";
   const text =
-    view.kind === "listening" ? t("ptt.listening", { target: t(`ptt.target.${view.target}`) })
+    view.kind === "listening" ? (!view.ready ? t("ptt.preparing") : t(view.insert ? "ptt.listeningInsert" : "ptt.listening", { target: view.label }))
     : view.kind === "transcribing" ? t("ptt.transcribing")
     : view.text;
   return (

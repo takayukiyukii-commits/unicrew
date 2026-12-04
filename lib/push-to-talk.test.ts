@@ -19,6 +19,11 @@ import {
   runnerAlive,
   voiceDir,
   voiceFileName,
+  rmsOf,
+  SILENCE_RMS,
+  snapPtt,
+  refusedBeforeCharge,
+  oneLine,
 } from "./push-to-talk";
 
 const k = (code: string, key = "", o: Partial<{ repeat: boolean; isComposing: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => ({
@@ -79,7 +84,7 @@ describe("押して話す：送り先（最後に触ったペイン）", () => {
     document.body.innerHTML = `<div data-ptt-id="pane:a"><textarea id="x"></textarea></div><div data-ptt-id="office"><span id="y"></span></div><p id="z"></p>`;
     expect(currentPttTarget()).toBeNull();
     notePttFocus(document.getElementById("x"));
-    expect(currentPttTarget()).toEqual({ id: "pane:a", kind: "terminal" });
+    expect(currentPttTarget()).toEqual({ id: "pane:a", kind: "terminal", label: null, insertOnly: false });
     notePttFocus(document.getElementById("z")); // 送り先の外を触っても、前の送り先のまま
     expect(currentPttTarget()?.id).toBe("pane:a");
     notePttFocus(document.getElementById("y"));
@@ -95,6 +100,40 @@ describe("押して話す：送り先（最後に触ったペイン）", () => {
     off();
     expect(currentPttTarget()).toBeNull();
     expect(await deliverPtt("pane:b", "x", true)).toBe(false);
+  });
+  it("送った結果（送った・入れただけ・許可待ち）と送り先の名前をそのまま返す", async () => {
+    registerPttTarget("pane:s", "terminal", () => "inserted", undefined, () => "2番のターミナル", () => true);
+    registerPttTarget("pane:w", "terminal", () => "waiting");
+    expect(await deliverPtt("pane:s", "x", true)).toBe("inserted");
+    expect(await deliverPtt("pane:w", "x", true)).toBe("waiting");
+    document.body.innerHTML = `<div data-ptt-id="pane:s"><i id="s"></i></div>`;
+    notePttFocus(document.getElementById("s"));
+    expect(currentPttTarget()?.label).toBe("2番のターミナル");
+    expect(currentPttTarget()?.insertOnly).toBe(true);
+  });
+  it("一度もクリックしていなくても、送り先が1つだけならそこへ・2つ以上なら決めない", () => {
+    registerPttTarget("office", "office", () => true);
+    expect(currentPttTarget()).toEqual({ id: "office", kind: "office", label: null, insertOnly: false });
+    registerPttTarget("pane:c", "terminal", () => true);
+    expect(currentPttTarget()).toBeNull();
+  });
+});
+
+describe("押して話す：押したときの相手の印と無音", () => {
+  beforeEach(() => resetPttTargetsForTest());
+  it("押したときの印が、送るときにそのまま渡る（回が変わったら送り先が断れる）", async () => {
+    let runId = "run-A";
+    registerPttTarget("run:g", "run", (_t, _s, mark) => mark === runId, () => runId);
+    const mark = snapPtt("run:g");
+    expect(await deliverPtt("run:g", "x", true, mark)).toBe(true);
+    runId = "run-B";
+    expect(await deliverPtt("run:g", "x", true, mark)).toBe(false);
+    expect(snapPtt("nothing")).toBeUndefined();
+  });
+  it("無音の判定（二乗平均の平方根）", () => {
+    expect(rmsOf([])).toBe(0);
+    expect(rmsOf(new Float32Array(1000))).toBeLessThan(SILENCE_RMS);
+    expect(rmsOf([0.1, -0.1, 0.1, -0.1])).toBeCloseTo(0.1, 5);
   });
 });
 
@@ -114,9 +153,21 @@ describe("押して話す：ランナーの声の受け箱", () => {
   });
   it("結果のファイルを読む（書きかけ・形違いは待つ）", () => {
     expect(parseVoiceResult('{"ok":true,"text":"やあ"}')).toEqual({ ok: true, text: "やあ" });
-    expect(parseVoiceResult('{"ok":false,"error":"Pro 以上で使えます"}')).toEqual({ ok: false, error: "Pro 以上で使えます" });
+    expect(parseVoiceResult(`{"ok":false,"error":"Pro 以上で使えます","status":403}`)).toEqual({ ok: false, error: "Pro 以上で使えます", status: 403 });
     expect(parseVoiceResult('{"ok":tr')).toBeNull();
     expect(parseVoiceResult("{}")).toBeNull();
+  });
+  it("自分の鍵に切り替えてよいのは、課金の前に断られたとき（403・429）だけ", () => {
+    expect(refusedBeforeCharge(403)).toBe(true);
+    expect(refusedBeforeCharge(429)).toBe(true);
+    expect(refusedBeforeCharge(0)).toBe(false);
+    expect(refusedBeforeCharge(500)).toBe(false);
+    expect(parseVoiceResult('{"ok":false,"error":"network"}')).toEqual({ ok: false, error: "network", status: 0 });
+  });
+  it("ターミナルに入れる文は1行にする（改行でコマンドが動かない）", () => {
+    expect(oneLine("Write-Output A\nWrite-Output B")).toBe("Write-Output A Write-Output B");
+    expect(oneLine("a\r\n\tb\u0003c\u2028d")).toBe("a b c d");
+    expect(oneLine("\n\n")).toBe("");
   });
   it("形式と短く切る", () => {
     expect(extOfMime("audio/webm;codecs=opus")).toBe("webm");

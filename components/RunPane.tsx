@@ -54,6 +54,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   /** ［止める］を1回押した依頼（2回目で止める）。別の依頼に変わったら取り消す */
   const [stopArmed, setStopArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const tRef = useRef(t);
+  tRef.current = t;
   const sentRef = useRef(sent);
   sentRef.current = sent;
   const listRef = useRef<HTMLDivElement>(null);
@@ -137,10 +139,11 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [lineCount]);
 
   const put = useCallback(
-    async (req: { stop: true } | { note: string }): Promise<boolean> => {
+    async (req: { stop: true } | { note: string; runId?: string | null }): Promise<boolean> => {
       const id = newControlId();
       const path = controlPath(folder, goalKey, id);
-      const body = controlBody(req);
+      // 追加の指示には、いま見ている回の番号を付ける（右Ctrl は押したときの回）
+      const body = controlBody("note" in req ? { note: req.note, runId: req.runId !== undefined ? req.runId : viewRef.current?.runId ?? null } : req);
       const temp = controlTempName(id);
       if (!path || !body || !temp) return false;
       try {
@@ -219,19 +222,25 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   pttRef.current = { running, busy, put };
   useEffect(
     () =>
-      registerPttTarget(`run:${goalKey}`, "run", async (text, send) => {
+      registerPttTarget(`run:${goalKey}`, "run", async (text, send, mark) => {
         const cur = pttRef.current;
         if (!cur.running) return false;
+        // 話している間に仕事の回が変わった（前の回が終わり、次の回が始まった）＝前の回への指示を次の回に渡さない（監査 ptt-r1）
+        if ((viewRef.current?.runId ?? null) !== mark) return false;
         const v = text.trim().slice(0, RUN_NOTE_MAX);
         if (!send || cur.busy) {
           setNote((prev) => (prev.trim() ? `${prev.trim()} ${v}` : v).slice(0, RUN_NOTE_MAX));
-          return true;
+          return "inserted";
         }
         setBusy(true);
-        const ok = await cur.put({ note: v });
+        const ok = await cur.put({ note: v, runId: typeof mark === "string" ? mark : null });
         setBusy(false);
         return ok;
-      }),
+      }, () => viewRef.current?.runId ?? null, () => {
+        // 送り先の名前に仕事の題を出す（ほかの仕事のペインと区別できるように・利用者のふりの回 F6）
+        const name = (viewRef.current?.title || "").trim();
+        return name ? tRef.current("ptt.target.runNamed", { title: name.length > 24 ? `${name.slice(0, 24)}…` : name }) : null;
+      }, () => pttRef.current.busy),
     [goalKey],
   );
   // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
