@@ -17,8 +17,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
-pub const ROOM_VERSION: &str = "2";
+pub const ROOM_VERSION: &str = "3";
 static IN_USE: AtomicBool = AtomicBool::new(false);
+/// 関所の決め方を部屋へ渡す処理を1本ずつにする（古い決め方が後から上書きしないように）。
+static CONF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 部屋の名前（試験のときだけ UNICREW_ROOM_NAME で変えられる）。
 pub fn room_name() -> String {
@@ -39,7 +41,10 @@ const FILES: &[(&str, &str)] = &[
     ("room_proxy.py", include_str!("../room/room_proxy.py")),
     ("firewall.sh", include_str!("../room/firewall.sh")),
     ("check.sh", include_str!("../room/check.sh")),
-    ("enter.sh", include_str!("../room/enter.sh")),
+    ("run.sh", include_str!("../room/run.sh")),
+    ("run-inner.sh", include_str!("../room/run-inner.sh")),
+    ("selftest.sh", include_str!("../room/selftest.sh")),
+    ("fwd.py", include_str!("../room/fwd.py")),
     ("unicrew-room.service", include_str!("../room/unicrew-room.service")),
     ("wsl.conf", include_str!("../room/wsl.conf")),
     ("provision.sh", include_str!("../room/provision.sh")),
@@ -68,18 +73,13 @@ pub fn work_name(win_path: &str) -> String {
     }
 }
 
-/// 部屋で AI を動かすときの、wsl.exe への引数（AI には関所を使わせる）。
-pub fn launch_args(room: &str, work: &str, program: &str, extra: &[String]) -> Vec<String> {
-    let tag = crate::egress::tag_for_program(program);
-    let proxy = format!("http://{tag}:x@127.0.0.1:47180");
+/// 部屋で AI を動かすときの、wsl.exe への引数。
+/// root で run.sh を呼び、仕事ごとの空間を作ってから AI（uid 47100）に権限を落として起動する。
+/// 🚨 パスや引数はシェルを通さず -e でそのまま渡す（引用符・$・改行を命令として読ませない）。
+pub fn launch_args(room: &str, win_path: &str, work: &str, program: &str, extra: &[String]) -> Vec<String> {
     let mut v: Vec<String> = vec![
-        "-d".into(), room.into(), "-u".into(), "ai".into(), "--cd".into(), format!("/work/{work}"), "--".into(),
-        "/usr/bin/env".into(),
-        format!("HTTPS_PROXY={proxy}"), format!("HTTP_PROXY={proxy}"), format!("https_proxy={proxy}"), format!("http_proxy={proxy}"),
-        "NO_PROXY=localhost,127.0.0.1,::1".into(), "no_proxy=localhost,127.0.0.1,::1".into(),
-        "NODE_USE_ENV_PROXY=1".into(), "TERM=xterm-256color".into(), "COLORTERM=truecolor".into(),
-        "HOME=/home/ai".into(), "PATH=/usr/local/bin:/opt/node/bin:/usr/bin:/bin".into(),
-        program.into(),
+        "-d".into(), room.into(), "-u".into(), "root".into(), "-e".into(),
+        "/opt/unicrew/run.sh".into(), win_path.into(), work.into(), program.into(),
     ];
     v.extend(extra.iter().cloned());
     v
@@ -279,38 +279,47 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
     Ok(status_blocking())
 }
 
-/// 守りの確かめ：①関所と塞ぎが効いている ②AI はドライブを見られない ③AI は直接外へ出られない ④関所を通せば出られる。
+/// 守りの確かめ。AI と同じ空間・同じ権限で selftest.sh を動かし、穴が1つでもあれば断る。
 pub fn self_test(room: &str) -> Result<(), String> {
     let o = root(room, "systemctl start unicrew-room.service; i=0; until /opt/unicrew/check.sh >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 30 ] && break; sleep 0.5; done; /opt/unicrew/check.sh", None)?;
     if !o.text.contains("ready") {
         return Err(format!("部屋の守りが効いていません（{}）。「部屋を作る」をもう一度押してください", o.text.trim()));
     }
-    let script = r#"
-      [ -e /mnt/c/Windows ] && echo DRIVE-VISIBLE
-      command -v cmd.exe >/dev/null 2>&1 && echo INTEROP-ON
-      curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN
-      python3 -c "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(3);s.sendto(b'x',('127.0.0.53',53));s.recvfrom(10)" >/dev/null 2>&1 && echo DNS-OPEN
-      getent hosts example.com >/dev/null 2>&1 && echo DNS-OPEN
-      curl -sS -o /dev/null --max-time 15 -x http://selftest:x@127.0.0.1:47180 https://api.anthropic.com/ >/dev/null 2>&1 && echo PROXY-OK
-      true
-    "#;
+    let dir = room_location().ok_or("部屋の置き場を決められませんでした")?.join("selftest-work");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("確かめ用のフォルダを作れませんでした（{e}）"))?;
     let mut c = wsl();
-    c.args(["-d", room, "-u", "ai", "--", "sh", "-c", script]);
+    c.args(launch_args(room, &dir.to_string_lossy(), "selftest", "selftest", &[]));
     let o = run(c, None)?;
-    if o.text.contains("DRIVE-VISIBLE") {
-        return Err("部屋の AI から PC のドライブが見えてしまいます。「部屋を作る」をもう一度押してください".into());
+    let t = &o.text;
+    let holes = [
+        ("NOT-AI-USER", "AI が決めた利用者で動いていません"),
+        ("DRIVE-VISIBLE", "部屋の AI から PC のドライブが見えてしまいます"),
+        ("OTHER-WORK-VISIBLE", "部屋の AI からほかの仕事の作業フォルダが見えてしまいます"),
+        ("INTEROP-ON", "部屋の AI が Windows のプログラムを呼べてしまいます"),
+        ("DBUS-VISIBLE", "部屋の AI から部屋の管理の窓口が見えてしまいます"),
+        ("SHARED-WSL-VISIBLE", "部屋の AI からほかの Linux と共有の場所が見えてしまいます"),
+        ("PID-SHARED", "部屋の AI からほかの仕事の AI が見えてしまいます"),
+        ("CONF-WRITABLE", "部屋の AI が関所の決め方を書き換えられてしまいます"),
+        ("DIRECT-OPEN", "部屋の AI が関所を通らずに外へ出られてしまいます"),
+        ("DNS-OPEN", "部屋の AI が名前引き（DNS）で外とやり取りできてしまいます"),
+        ("LOOPBACK-RELAY", "部屋の AI が関所を通して PC の中のサービスにつなげてしまいます"),
+    ];
+    for (k, msg) in holes {
+        if t.contains(k) {
+            return Err(format!("{msg}。「部屋を作る」をもう一度押してください"));
+        }
     }
-    if o.text.contains("INTEROP-ON") {
-        return Err("部屋の AI が Windows のプログラムを呼べてしまいます。「部屋を作る」をもう一度押してください".into());
+    if !t.contains("WORK-WRITABLE") {
+        return Err(format!("部屋の AI が作業フォルダに書けませんでした（{}）。「部屋を作る」をもう一度押してください", t.trim()));
     }
-    if o.text.contains("DIRECT-OPEN") {
-        return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を作る」をもう一度押してください".into());
-    }
-    if o.text.contains("DNS-OPEN") {
-        return Err("部屋の AI が名前引き（DNS）で外とやり取りできてしまいます。「部屋を作る」をもう一度押してください".into());
-    }
-    if !o.text.contains("PROXY-OK") {
+    if !t.contains("PROXY-OK") {
         return Err("部屋から外へつながりませんでした。ネットにつながっているか確かめてください".into());
+    }
+    // 二重の守り：万一 AI が仕事の空間の外で動いても、関所以外へは出られない
+    let mut c = wsl();
+    c.args(["-d", room, "-u", "ai", "--", "sh", "-c", "curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN; true"]);
+    if run(c, None)?.text.contains("DIRECT-OPEN") {
+        return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を作る」をもう一度押してください".into());
     }
     Ok(())
 }
@@ -344,37 +353,59 @@ pub async fn room_remove() -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// ログイン情報の受け渡し（PC ⇔ 部屋）。新しいほうを正にする。中身は JSON として読めるときだけ書く。
+/// ログイン情報として形が正しいか（部屋の中で書き換えられた物を PC へ持ち帰らないための確かめ）。
+pub fn login_looks_valid(kind: &str, text: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return false };
+    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).map_or(false, |x| x.len() >= 16);
+    match kind {
+        "claude" => s("/claudeAiOauth/accessToken") && s("/claudeAiOauth/refreshToken"),
+        "codex" => s("/tokens/access_token") || s("/tokens/refresh_token") || s("/OPENAI_API_KEY"),
+        _ => false,
+    }
+}
+
+/// 部屋の利用者 ai として動かす（ログイン情報の読み書きは root でしない＝部屋の中のリンクで別のファイルを書かされない）。
+fn as_ai(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
+    let mut c = wsl();
+    c.args(["-d", room, "-u", "ai", "--", "sh", "-c", script]);
+    run(c, input)
+}
+
+/// ログイン情報の受け渡し（PC ⇔ 部屋）。新しいほうを正にする。
+/// 部屋から PC へ持ち帰るのは、形が正しく、時刻が未来でないときだけ。
 fn sync_login(room: &str) {
     let Some(home) = dirs::home_dir() else { return };
     let codex_home = std::env::var("CODEX_HOME").ok().map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
     let pairs = [
-        (home.join(".claude").join(".credentials.json"), "/home/ai/.claude/.credentials.json"),
-        (codex_home.join("auth.json"), "/home/ai/.codex/auth.json"),
+        ("claude", home.join(".claude").join(".credentials.json"), ".claude", ".credentials.json"),
+        ("codex", codex_home.join("auth.json"), ".codex", "auth.json"),
     ];
-    for (host, inside) in pairs {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for (kind, host, dir, file) in pairs {
+        let inside = format!("$HOME/{dir}/{file}");
         let host_mtime = std::fs::metadata(&host).and_then(|m| m.modified()).ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
-        let room_mtime = root(room, &format!("stat -c %Y '{inside}' 2>/dev/null"), None).ok()
-            .and_then(|o| o.text.trim().parse::<u64>().ok());
+        let room_mtime = as_ai(room, &format!("stat -c %Y \"{inside}\" 2>/dev/null"), None).ok()
+            .and_then(|o| o.text.trim().parse::<u64>().ok())
+            .filter(|t| *t <= now + 300); // 未来の時刻は信じない
         match (host_mtime, room_mtime) {
             (Some(h), r) if r.map_or(true, |r| h >= r) => {
                 if let Ok(data) = std::fs::read(&host) {
-                    if serde_json::from_slice::<serde_json::Value>(&data).is_ok() {
-                        let dir = inside.rsplit_once('/').map(|x| x.0).unwrap_or("/home/ai");
-                        let s = format!("mkdir -p '{dir}' && cat > '{inside}.tmp' && chmod 600 '{inside}.tmp' && mv '{inside}.tmp' '{inside}' && chown -R ai:ai '{dir}'");
-                        let _ = root(room, &s, Some(&data));
+                    if login_looks_valid(kind, &String::from_utf8_lossy(&data)) {
+                        let s = format!("umask 077; mkdir -p \"$HOME/{dir}\" && cat > \"{inside}.unicrew-tmp\" && mv -f \"{inside}.unicrew-tmp\" \"{inside}\"");
+                        let _ = as_ai(room, &s, Some(&data));
                     }
                 }
             }
             (_, Some(_)) => {
-                if let Ok(o) = root(room, &format!("cat '{inside}'"), None) {
-                    if o.ok && serde_json::from_str::<serde_json::Value>(o.text.trim()).is_ok() {
+                if let Ok(o) = as_ai(room, &format!("cat \"{inside}\""), None) {
+                    let text = o.text.trim();
+                    if o.ok && login_looks_valid(kind, text) {
                         if let Some(parent) = host.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
                         let tmp = host.with_extension("json.unicrew-tmp");
-                        if std::fs::write(&tmp, o.text.trim().as_bytes()).is_ok() {
+                        if std::fs::write(&tmp, text.as_bytes()).is_ok() {
                             let _ = std::fs::rename(&tmp, &host);
                         }
                     }
@@ -384,7 +415,7 @@ fn sync_login(room: &str) {
         }
     }
     // Claude Code の最初の案内（色の選び方など）で止まらないようにする
-    let _ = root(room, "[ -f /home/ai/.claude.json ] || { echo '{\"hasCompletedOnboarding\":true}' > /home/ai/.claude.json; chown ai:ai /home/ai/.claude.json; }", None);
+    let _ = as_ai(room, "[ -e \"$HOME/.claude.json\" ] || echo '{\"hasCompletedOnboarding\":true}' > \"$HOME/.claude.json\"", None);
 }
 
 /// 関所の決め方（記録だけ／通してよい行き先だけ）を部屋へ渡す。
@@ -399,10 +430,16 @@ pub fn push_egress_conf(room: &str) {
     let _ = put_file(room, "/var/lib/unicrew/egress.json", body.as_bytes(), "644");
 }
 
+/// いまの決め方を部屋へ渡す（1本ずつ・渡す直前の決め方を読む）。
+fn push_latest(room: &str) {
+    let _g = CONF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    push_egress_conf(room);
+}
+
 /// 関所の決め方を変えたとき、部屋を使っていれば部屋にも渡す（裏で）。
 pub fn on_egress_changed() {
     if IN_USE.load(Ordering::Relaxed) {
-        std::thread::spawn(|| push_egress_conf(&room_name()));
+        std::thread::spawn(|| push_latest(&room_name()));
     }
 }
 
@@ -418,50 +455,60 @@ pub struct LaunchSpec {
 /// 守りが効いていなければ断る（AI を起動しない）。
 #[tauri::command]
 pub async fn room_prepare(workspace: String, program: String, args: Vec<String>) -> Result<LaunchSpec, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if workspace.trim().is_empty() {
-            return Err("作業フォルダが決まっていません".to_string());
-        }
-        let name = room_name();
-        if !room_exists(&name) {
-            return Err("まだ部屋がありません。設定の「AIの守り」で「部屋を作る」を押してください".into());
-        }
-        let allowed_programs = ["claude", "codex"];
-        let prog = crate::egress::tag_for_program(&program);
-        if !allowed_programs.contains(&prog.as_str()) {
-            return Err("部屋で動かせるのは、いまは Claude Code と Codex だけです".into());
-        }
-        let work = work_name(&workspace);
-        let win = workspace.replace('/', "\\").replace('\'', "");
-        let o = root(&name, &format!("/opt/unicrew/enter.sh '{win}' '{work}'"), None)?;
-        if !o.ok || !o.text.contains("ready") {
-            return Err(format!("部屋の守りを確かめられなかったので、AI を起動しませんでした（{}）。設定の「AIの守り」で「部屋を作る」を押し直してください", o.text.trim()));
-        }
-        push_egress_conf(&name);
-        sync_login(&name);
-        IN_USE.store(true, Ordering::Relaxed);
-        Ok(LaunchSpec { program: "wsl.exe".into(), args: launch_args(&name, &work, &prog, &args), work_dir: format!("/work/{work}") })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || prepare_blocking(&workspace, &program, &args))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
-/// 部屋の関所の記録（今日と昨日）を読む。部屋を使っていないときは読まない（部屋を起こさない）。
+pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Result<LaunchSpec, String> {
+    if workspace.trim().is_empty() {
+        return Err("作業フォルダが決まっていません".to_string());
+    }
+    let name = room_name();
+    if !room_exists(&name) {
+        return Err("まだ部屋がありません。設定の「AIの守り」で「部屋を作る」を押してください".into());
+    }
+    let prog = crate::egress::tag_for_program(program);
+    if !["claude", "codex"].contains(&prog.as_str()) {
+        return Err("部屋で動かせるのは、いまは Claude Code と Codex だけです".into());
+    }
+    let ver = root(&name, "cat /opt/unicrew/VERSION 2>/dev/null", None)?;
+    if ver.text.trim() != ROOM_VERSION {
+        return Err("部屋が古いか準備の途中です。設定の「AIの守り」で「部屋を作る」を押して整えてください".into());
+    }
+    let o = root(&name, "systemctl start unicrew-room.service >/dev/null 2>&1; i=0; until /opt/unicrew/check.sh >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 20 ] && break; sleep 0.5; done; /opt/unicrew/check.sh", None)?;
+    if !o.text.contains("ready") {
+        return Err(format!("部屋の守りを確かめられなかったので、AI を起動しませんでした（{}）。設定の「AIの守り」で「部屋を作る」を押し直してください", o.text.trim()));
+    }
+    // 先に「使っている」を立ててから決め方を渡す（この間に決め方が変わっても取りこぼさない）
+    IN_USE.store(true, Ordering::Relaxed);
+    push_latest(&name);
+    sync_login(&name);
+    let work = work_name(workspace);
+    let win = workspace.replace('/', "\\");
+    Ok(LaunchSpec { program: "wsl.exe".into(), args: launch_args(&name, &win, &work, &prog, args), work_dir: format!("/work/{work}") })
+}
+
+/// 部屋の関所の記録（今日と昨日の最後の500行ずつ）を読む。部屋を使っていないときは読まない（部屋を起こさない）。
+/// 🚨 \\wsl.localhost からは読めない部屋がある（2026-12-05 実測）ので、部屋の中で読んで受け取る。
 pub fn room_events() -> Vec<crate::egress::EgressEvent> {
     if !IN_USE.load(Ordering::Relaxed) {
         return vec![];
     }
     let name = room_name();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let mut out = Vec::new();
-    for back in [1u64, 0] {
-        let day = crate::egress::log_file_name_pub(now.saturating_sub(back * 86_400_000));
-        let path = format!("\\\\wsl.localhost\\{name}\\var\\lib\\unicrew\\traffic\\{day}");
-        if let Ok(s) = std::fs::read_to_string(&path) {
-            out.extend(s.split('\n').filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str::<crate::egress::EgressEvent>(l).ok()));
-        }
+    let days: Vec<String> = [1u64, 0].iter().map(|b| crate::egress::log_file_name_pub(now.saturating_sub(b * 86_400_000))).collect();
+    // 名前は日付だけ（数字と - と .jsonl）なので、そのまま並べてよい
+    if !days.iter().all(|d| d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
+        return vec![];
     }
-    out
+    let script = days.iter().map(|d| format!("tail -n 500 /var/lib/unicrew/traffic/{d} 2>/dev/null;")).collect::<String>() + " true";
+    let mut c = wsl();
+    c.args(["-d", &name, "-u", "root", "--", "sh", "-c", &script]);
+    match run(c, None) {
+        Ok(o) => o.text.split('\n').filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str::<crate::egress::EgressEvent>(l.trim()).ok()).collect(),
+        Err(_) => vec![],
+    }
 }
 
 #[cfg(test)]
@@ -482,6 +529,43 @@ mod tests {
         assert!(r.unwrap().ready);
     }
 
+    /// 本物の部屋で「ターミナルから部屋で起動する」流れを通す（room_live の後に）。
+    /// 守りの穴が無いこと・変わった名前のフォルダでも開けること・関所の記録に room-claude が残ることまで見る。
+    #[test]
+    #[ignore]
+    fn room_prepare_live() {
+        assert_ne!(room_name(), "UNICREW-AI");
+        let dir = std::env::var("UNICREW_ROOM_WORK").expect("UNICREW_ROOM_WORK");
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = prepare_blocking(&dir, "claude", &["-p".into(), "「部屋のテスト」とだけ返して".into()]).expect("prepare");
+        eprintln!("spec: {} {:?}", spec.program, spec.args);
+        let mut c = wsl();
+        c.args(&spec.args);
+        let o = run(c, None).unwrap();
+        eprintln!("claude says: {}", o.text.trim());
+        assert!(o.ok, "claude failed: {}", o.text);
+        // 同じ作業フォルダで、AI と同じ空間・権限の確かめを走らせる（穴が無く、書けて、関所経由で出られる）
+        let mut c = wsl();
+        c.args(launch_args(&room_name(), &dir, &work_name(&dir), "selftest", &[]));
+        let t = run(c, None).unwrap().text;
+        eprintln!("selftest: {}", t.trim());
+        assert!(t.contains("WORK-WRITABLE") && t.contains("PROXY-OK"), "{t}");
+        for k in ["NOT-AI-USER", "DRIVE-VISIBLE", "OTHER-WORK-VISIBLE", "INTEROP-ON", "DBUS-VISIBLE", "SHARED-WSL-VISIBLE", "PID-SHARED", "CONF-WRITABLE", "DIRECT-OPEN", "DNS-OPEN", "LOOPBACK-RELAY"] {
+            assert!(!t.contains(k), "{k}: {t}");
+        }
+        // 引用符・$ を含むフォルダ名でも、命令として読まれずそのフォルダが開く
+        let odd = std::path::Path::new(&dir).join("it's $(echo x)");
+        std::fs::create_dir_all(&odd).unwrap();
+        let mut c = wsl();
+        c.args(launch_args(&room_name(), &odd.to_string_lossy(), &work_name(&odd.to_string_lossy()), "selftest", &[]));
+        let t = run(c, None).unwrap().text;
+        assert!(t.contains("WORK-WRITABLE"), "odd path: {t}");
+        // 関所の記録
+        let evs = room_events();
+        eprintln!("room events: {:?}", evs.iter().map(|e| (&e.tag, &e.host, e.sent, e.received)).collect::<Vec<_>>());
+        assert!(evs.iter().any(|e| e.tag == "room-claude" && e.host.contains("anthropic")));
+    }
+
     #[test]
     fn work_name_is_stable_and_safe() {
         let a = work_name("D:\\company\\My Project");
@@ -496,11 +580,18 @@ mod tests {
 
     #[test]
     fn launch_args_force_proxy_and_user() {
-        let v = launch_args("UNICREW-AI", "x-1", "claude", &["--resume".into()]);
-        assert_eq!(&v[..7], &["-d", "UNICREW-AI", "-u", "ai", "--cd", "/work/x-1", "--"].map(String::from));
-        assert!(v.iter().any(|a| a == "HTTPS_PROXY=http://claude:x@127.0.0.1:47180"));
-        assert_eq!(v[v.len() - 2], "claude");
+        let v = launch_args("UNICREW-AI", "D:\\it's $(x)", "x-1", "claude", &["--resume".into()]);
+        assert_eq!(&v[..9], &["-d", "UNICREW-AI", "-u", "root", "-e", "/opt/unicrew/run.sh", "D:\\it's $(x)", "x-1", "claude"].map(String::from));
         assert_eq!(v.last().unwrap(), "--resume");
+    }
+
+    #[test]
+    fn login_check_rejects_junk() {
+        assert!(!login_looks_valid("codex", "{}"));
+        assert!(!login_looks_valid("claude", "{\"claudeAiOauth\":{\"accessToken\":\"short\"}}"));
+        assert!(login_looks_valid("codex", "{\"tokens\":{\"refresh_token\":\"abcdefghijklmnopqrstu\"}}"));
+        assert!(login_looks_valid("claude", "{\"claudeAiOauth\":{\"accessToken\":\"abcdefghijklmnopqrstu\",\"refreshToken\":\"abcdefghijklmnopqrstu\"}}"));
+        assert!(!login_looks_valid("claude", "not json"));
     }
 
     #[test]

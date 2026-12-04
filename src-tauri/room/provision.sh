@@ -1,6 +1,6 @@
 #!/bin/sh
 # UNICREW の AI 専用の部屋を整える（root で1回。やり直しても同じ結果になる）。
-# 前提：/opt/unicrew に room_proxy.py・firewall.sh・check.sh・enter.sh・unicrew-room.service・wsl.conf が置いてある。
+# 前提：/opt/unicrew に room_proxy.py・firewall.sh・check.sh・run.sh・run-inner.sh・selftest.sh・fwd.py・unicrew-room.service・wsl.conf が置いてある。
 set -e
 export DEBIAN_FRONTEND=noninteractive
 step() { echo "STEP $1"; }
@@ -36,13 +36,17 @@ step guard
 chmod 755 /opt/unicrew/*.sh
 cp /opt/unicrew/wsl.conf /etc/wsl.conf
 cp /opt/unicrew/unicrew-room.service /etc/systemd/system/unicrew-room.service
-mkdir -p /var/lib/unicrew/traffic /work
-chown -R unicrew-proxy:unicrew-proxy /var/lib/unicrew/traffic
+mkdir -p /var/lib/unicrew/traffic /var/lib/unicrew/sock /work
+chown -R unicrew-proxy:unicrew-proxy /var/lib/unicrew/traffic /var/lib/unicrew/sock
+chmod 700 /var/lib/unicrew/sock
+chmod 755 /opt/unicrew/*.py
+chown root:root /opt/unicrew /opt/unicrew/*
+command -v unshare >/dev/null && command -v setpriv >/dev/null && command -v ip >/dev/null || { echo "STEP missing-unshare"; exit 1; }
 chmod 755 /var/lib/unicrew
 [ -f /var/lib/unicrew/egress.json ] || echo '{"mode":"record","allow":[]}' > /var/lib/unicrew/egress.json
 chmod 644 /var/lib/unicrew/egress.json
 systemctl enable unicrew-room.service >/dev/null 2>&1 || true
 
 step done
-echo "2" > /opt/unicrew/VERSION
+echo "3" > /opt/unicrew/VERSION
 echo provision-ok

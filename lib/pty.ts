@@ -53,7 +53,10 @@ export async function ptyOpen(p: PtyOpenParams): Promise<void> {
   // 部屋の守りを確かめられないときは roomPrepare が断る（PC の上で黙って起動し直さない）。
   const isWindows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
   if (shouldUseRoom({ enabled: loadRoomEnabled(), isWindows, program, cwd })) {
-    const spec = await roomPrepare(cwd as string, program, args);
+    if (!cwd || !cwd.trim()) {
+      throw new Error("AI を部屋で動かす設定がオンですが、作業フォルダが決まっていません。フォルダを開いてからもう一度起動してください");
+    }
+    const spec = await roomPrepare(cwd, program, args);
     program = spec.program;
     args = spec.args;
     cwd = null;

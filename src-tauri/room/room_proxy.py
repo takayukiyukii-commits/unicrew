@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """UNICREW の AI 専用の部屋（WSL）の中で動く、通信の関所。
 
-- 部屋の AI（利用者 ai・uid 47100）は、塞ぐ仕組み（firewall.sh）で、この関所（127.0.0.1:47180）以外へ出られない。
+- 部屋の AI（利用者 ai・uid 47100）は、仕事ごとに作る自分だけのネットワーク（run.sh）の中で動き、
+  外への道はこの関所の Unix ソケット（fwd.py が中継）しか無い。万一その外で動いても firewall.sh が関所以外を塞ぐ。
+- 関所は PC の中（127.0.0.1・私用の番号）へはつながない（ほかの部屋や PC のサービスを踏み台にさせない）。
 - 関所は「いつ・どの AI が・どこへ・どれだけ」を /var/lib/unicrew/traffic/YYYY-MM-DD.jsonl に1行ずつ残す。
   中身（暗号化された本文・URL の道）は見ない。
 - 決め方は /var/lib/unicrew/egress.json（UNICREW 本体が書く）：{"mode": "record"|"allowlist"|"off", "allow": [...]}
-  ファイルが無い・読めないときは「記録だけ」。
+  ファイルが無いときは「記録だけ」。あるのに読めない・壊れているときは全部止める（守りを黙って緩めない）。
 - 標準の道具だけで動く（python3 があれば足りる）。
 """
 import asyncio
+import ipaddress
+import socket
 import base64
 import datetime
 import json
@@ -16,8 +20,9 @@ import os
 import re
 import time
 
-LISTEN = ("127.0.0.1", 47180)
 BASE = "/var/lib/unicrew"
+SOCK = os.path.join(BASE, "sock", "proxy.sock")
+KNOWN_TAGS = ("claude", "codex", "selftest")
 CONF = os.path.join(BASE, "egress.json")
 LOGDIR = os.path.join(BASE, "traffic")
 KEEP_DAYS = 14
@@ -36,11 +41,13 @@ def load_conf():
         try:
             with open(CONF, encoding="utf-8") as f:
                 d = json.load(f)
-            mode = d.get("mode") if d.get("mode") in ("record", "allowlist", "off") else "record"
+            if d.get("mode") not in ("record", "allowlist", "off"):
+                raise ValueError("mode")
             allow = [str(x) for x in d.get("allow", []) if isinstance(x, str)]
-            _conf_cache.update(mtime=m, mode=mode, allow=allow)
+            _conf_cache.update(mtime=m, mode=d["mode"], allow=allow)
         except Exception:
-            _conf_cache.update(mtime=m, mode="record", allow=[])
+            # 壊れた決め方で守りを緩めない：何も通さない
+            _conf_cache.update(mtime=m, mode="allowlist", allow=[])
     return _conf_cache
 
 
@@ -50,8 +57,6 @@ def norm(h):
 
 def host_allowed(host, allow):
     host = norm(host)
-    if host in ("localhost", "127.0.0.1", "::1"):
-        return True
     for a in allow:
         a = norm(a)
         if a and (host == a or host.endswith("." + a)):
@@ -69,13 +74,29 @@ def split_host_port(s, default):
     return s, default
 
 
+def inner_address(host):
+    """PC の中・私用の番号（127.x・10.x・192.168.x・169.254.x・::1 など）なら True。名前なら引いて確かめる。"""
+    h = norm(host)
+    if h in ("localhost",) or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal"):
+        return True
+    try:
+        addrs = [ipaddress.ip_address(h)]
+    except ValueError:
+        try:
+            addrs = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(h, None)]
+        except Exception:
+            return False
+    return any(a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved for a in addrs)
+
+
 def tag_of(headers):
     v = headers.get("proxy-authorization", "")
     if v.lower().startswith("basic "):
         try:
             name = base64.b64decode(v[6:].strip()).decode("utf-8", "replace").split(":")[0]
-            name = re.sub(r"[^A-Za-z0-9_-]", "", name)[:32].lower()
-            if name:
+            name = name.strip().lower()
+            # 名札は決まった名前だけ。ほかの値（秘密かもしれない）は記録に残さない
+            if name in KNOWN_TAGS:
                 return "room-" + name
         except Exception:
             pass
@@ -85,13 +106,19 @@ def tag_of(headers):
 def record(ev):
     if load_conf()["mode"] == "off":
         return
+    if time.time() - _last_prune[0] > 3600:
+        prune()
     os.makedirs(LOGDIR, exist_ok=True)
     day = datetime.datetime.fromtimestamp(ev["ts"] / 1000, JST).strftime("%Y-%m-%d")
     with open(os.path.join(LOGDIR, day + ".jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
 
+_last_prune = [0.0]
+
+
 def prune():
+    _last_prune[0] = time.time()
     try:
         cut = time.time() - KEEP_DAYS * 86400
         for n in os.listdir(LOGDIR):
@@ -152,9 +179,12 @@ async def handle(cr, cw):
             if not target.startswith("http://"):
                 raise ValueError
             rest = target[7:]
-            auth, slash, p = rest.partition("/")
-            path = "/" + p if slash else "/"
+            cut = min([i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0], default=len(rest))
+            auth, tail = rest[:cut], rest[cut:]
+            path = tail if tail.startswith("/") else "/" + tail.split("#", 1)[0] if tail else "/"
             host, port = split_host_port(auth.rsplit("@", 1)[-1], 80)
+            if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", auth.rsplit("@", 1)[-1]):
+                raise ValueError("host")
     except Exception:
         cw.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
         cw.close()
@@ -162,6 +192,13 @@ async def handle(cr, cw):
     host = norm(host)
     ev = {"ts": 0, "tag": tag, "host": host, "port": port, "allowed": True, "sent": 0, "received": 0, "duration_ms": 0}
     conf = load_conf()
+    if await asyncio.get_running_loop().run_in_executor(None, inner_address, host):
+        msg = "UNICREW: 部屋の AI は PC の中のサービスへはつなげません。\n".encode()
+        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
+        cw.close()
+        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信なので止めました")
+        record(ev)
+        return
     if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]):
         msg = f"UNICREW: {host} への通信は止めています。UNICREW の「AIの通信」で、この行き先を「通す」にすると使えます。\n".encode()
         cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
@@ -198,7 +235,13 @@ async def handle(cr, cw):
 async def main():
     os.makedirs(LOGDIR, exist_ok=True)
     prune()
-    server = await asyncio.start_server(handle, *LISTEN)
+    os.makedirs(os.path.dirname(SOCK), exist_ok=True)
+    try:
+        os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
+    server = await asyncio.start_unix_server(handle, SOCK)
+    os.chmod(SOCK, 0o600)
     async with server:
         await server.serve_forever()
 

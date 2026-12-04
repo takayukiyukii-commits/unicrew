@@ -110,6 +110,8 @@ pub struct EgressState {
 }
 
 static STATE: OnceLock<Arc<EgressState>> = OnceLock::new();
+/// 古い記録を最後に片付けた時刻（秒）。動かしっぱなしでも1時間ごとに片付ける。
+static LAST_PRUNE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn state() -> Option<Arc<EgressState>> {
     STATE.get().cloned()
@@ -197,11 +199,20 @@ pub fn split_host_port(s: &str, default_port: u16) -> Option<(String, u16)> {
 /// http://host[:port]/path を (host, port, /path) に分ける。
 pub fn split_absolute_url(url: &str) -> Option<(String, u16, String)> {
     let rest = url.strip_prefix("http://")?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], rest[i..].to_string()),
-        None => (rest, "/".to_string()),
+    // 道を省いて ?token=… が続く URL もあるので、/ ? # のいちばん前で切る（クエリを行き先として記録しない）
+    let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = (&rest[..cut], &rest[cut..]);
+    let path = if tail.starts_with('/') {
+        tail.to_string()
+    } else if tail.starts_with('?') {
+        format!("/{tail}")
+    } else {
+        "/".to_string()
     };
     let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if !authority.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']' | '_')) {
+        return None;
+    }
     let (h, p) = split_host_port(authority, 80)?;
     if h.is_empty() {
         return None;
@@ -218,14 +229,10 @@ pub fn tag_from_headers(headers: &[(String, String)]) -> String {
             if let Some(b) = v.strip_prefix("Basic ").or_else(|| v.strip_prefix("basic ")) {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b.trim()) {
                     let s = String::from_utf8_lossy(&bytes);
-                    let name = s.split(':').next().unwrap_or("").trim();
-                    let clean: String = name
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .take(32)
-                        .collect();
-                    if !clean.is_empty() {
-                        return clean.to_ascii_lowercase();
+                    let name = s.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+                    // 名札は決まった名前だけ。ほかの値（秘密かもしれない）は記録に残さない
+                    if KNOWN_TAGS.contains(&name.as_str()) {
+                        return name;
                     }
                 }
             }
@@ -351,6 +358,10 @@ impl EgressState {
             s.last_ts = s.last_ts.max(ev.ts);
         }
         if let Some(dir) = &self.dir {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if now.saturating_sub(LAST_PRUNE.load(std::sync::atomic::Ordering::Relaxed)) > 3600 {
+                prune_old_logs(dir);
+            }
             if let Ok(line) = serde_json::to_string(&ev) {
                 let _ = std::fs::create_dir_all(dir);
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(log_file_name(ev.ts))) {
@@ -568,7 +579,7 @@ pub fn proxy_url(port: u16, tag: &str) -> String {
 pub fn tag_for_program(program: &str) -> String {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     let base = base.trim_end_matches(".exe").trim_end_matches(".cmd").trim_end_matches(".ps1").trim_end_matches(".bat");
-    let known = ["claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "ollama"];
+    let known = &KNOWN_TAGS[..11];
     if let Some(k) = known.iter().find(|k| base == **k || base.starts_with(&format!("{k}-"))) {
         return k.to_string();
     }
@@ -578,7 +589,14 @@ pub fn tag_for_program(program: &str) -> String {
     }
 }
 
+/// 名札として記録に残してよい名前（先頭11個は AI の道具。tag_for_program もこの順で使う）。
+pub const KNOWN_TAGS: &[&str] = &[
+    "claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "ollama", "terminal", "selftest",
+];
+
 pub const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
+/// すでに中継があるかを見る変数（ALL_PROXY だけで会社の中継を指している PC もある）。
+pub const EXISTING_PROXY_VARS: &[&str] = &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"];
 
 /// 記録の置き場（%APPDATA%/jp.unilinks.unicrew/ai-traffic）。
 pub fn log_dir() -> Option<PathBuf> {
@@ -586,6 +604,8 @@ pub fn log_dir() -> Option<PathBuf> {
 }
 
 fn prune_old_logs(dir: &PathBuf) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    LAST_PRUNE.store(now, std::sync::atomic::Ordering::Relaxed);
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let keep_after = SystemTime::now() - Duration::from_secs(KEEP_DAYS * 86_400);
     for e in rd.flatten() {
@@ -608,7 +628,7 @@ pub fn init() {
         return;
     }
     // 会社などの中継がすでにある PC では触らない（通信を壊さないことを優先）
-    let existing = PROXY_VARS.iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+    let existing = EXISTING_PROXY_VARS.iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
     let dir = log_dir();
     if let Some(d) = &dir {
         prune_old_logs(d);
@@ -693,8 +713,15 @@ pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
     m.into_values().collect()
 }
 
+/// 部屋の記録は wsl.exe で読むので、画面の動きを止めないよう裏の糸で組み立てる。
 #[tauri::command]
-pub fn egress_overview() -> EgressOverview {
+pub async fn egress_overview() -> EgressOverview {
+    tauri::async_runtime::spawn_blocking(overview_blocking).await.unwrap_or_else(|_| EgressOverview {
+        running: false, disabled_reason: Some("記録を読めませんでした".into()), port: 0, mode: Mode::Record, allow: vec![], hosts: vec![], recent: vec![], log_dir: None,
+    })
+}
+
+fn overview_blocking() -> EgressOverview {
     let Some(st) = state() else {
         return EgressOverview { running: false, disabled_reason: Some("まだ準備中です".into()), port: 0, mode: Mode::Record, allow: vec![], hosts: vec![], recent: vec![], log_dir: None };
     };
@@ -793,6 +820,9 @@ mod tests {
         assert_eq!(split_absolute_url("http://example.com:8080/a?b=1"), Some(("example.com".into(), 8080, "/a?b=1".into())));
         assert_eq!(split_absolute_url("http://u:p@example.com"), Some(("example.com".into(), 80, "/".into())));
         assert!(split_absolute_url("https://example.com/").is_none());
+        // 道を省いたクエリを行き先に混ぜない
+        assert_eq!(split_absolute_url("http://example.com?token=AUDIT_SECRET"), Some(("example.com".into(), 80, "/?token=AUDIT_SECRET".into())));
+        assert!(split_absolute_url("http://exa mple.com/").is_none());
         assert!(parse_head("garbage").is_none());
     }
 
@@ -802,7 +832,10 @@ mod tests {
         let v = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("claude:x"));
         assert_eq!(tag_from_headers(&[("Proxy-Authorization".into(), v)]), "claude");
         let bad = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("<script>:x"));
-        assert_eq!(tag_from_headers(&[("Proxy-Authorization".into(), bad)]), "script");
+        assert_eq!(tag_from_headers(&[("Proxy-Authorization".into(), bad)]), "other");
+        // 名札に秘密を入れられても記録に残さない
+        let secret = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("sk_live_audit_secret:x"));
+        assert_eq!(tag_from_headers(&[("Proxy-Authorization".into(), secret)]), "other");
         assert_eq!(tag_from_headers(&[]), "other");
     }
 

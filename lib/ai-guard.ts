@@ -36,8 +36,11 @@ export function roomProgramOf(program: string): (typeof ROOM_PROGRAMS)[number] |
 }
 
 /** 部屋に入れるかの判断（純粋な関数・試験あり）。 */
-export function shouldUseRoom(opts: { enabled: boolean; isWindows: boolean; program: string; cwd: string | null | undefined }): boolean {
-  return opts.enabled && opts.isWindows && !!opts.cwd && roomProgramOf(opts.program) !== null;
+/**
+ * 部屋で動かす対象か。作業フォルダの有無は見ない（無いときは起動を断る＝PC の上で黙って動かさない）。
+ */
+export function shouldUseRoom(opts: { enabled: boolean; isWindows: boolean; program: string; cwd?: string | null }): boolean {
+  return opts.enabled && opts.isWindows && roomProgramOf(opts.program) !== null;
 }
 
 export type EgressMode = "record" | "allowlist" | "off";

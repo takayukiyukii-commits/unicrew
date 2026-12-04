@@ -9,13 +9,13 @@ describe("AIの守り：部屋に入れるかの判断", () => {
     expect(roomProgramOf("pwsh.exe")).toBeNull();
   });
 
-  it("オン・Windows・作業フォルダあり・対象の AI のときだけ部屋に入れる", () => {
+  it("オン・Windows・対象の AI なら部屋に入れる（作業フォルダが無くても PC の上へ逃がさない）", () => {
     const base = { enabled: true, isWindows: true, program: "claude", cwd: "D:\\work" };
     expect(shouldUseRoom(base)).toBe(true);
     expect(shouldUseRoom({ ...base, enabled: false })).toBe(false);
     expect(shouldUseRoom({ ...base, isWindows: false })).toBe(false);
-    expect(shouldUseRoom({ ...base, cwd: null })).toBe(false);
-    expect(shouldUseRoom({ ...base, cwd: "" })).toBe(false);
+    expect(shouldUseRoom({ ...base, cwd: null })).toBe(true);
+    expect(shouldUseRoom({ ...base, cwd: "" })).toBe(true);
     expect(shouldUseRoom({ ...base, program: "pwsh" })).toBe(false);
   });
 });
