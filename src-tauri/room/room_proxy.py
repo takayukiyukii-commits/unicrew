@@ -164,7 +164,8 @@ def own_addrs():
                         addr_ok = True
                 found.add(item.get("gateway"))
                 found.add(item.get("prefsrc"))
-                if args[2] == "route" and item.get("gateway"):
+                # 出口は既定の経路（default）の gateway だけを数える。別の宛先向けの gateway だけでは「調べられた」にしない（監査 第5回 HIGH）
+                if args[2] == "route" and item.get("dst") == "default" and item.get("gateway"):
                     gateway_ok = True
         except Exception:
             pass

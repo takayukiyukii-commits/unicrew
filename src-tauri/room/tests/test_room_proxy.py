@@ -106,6 +106,19 @@ class Rules(unittest.TestCase):
             self.assertFalse(rp._own_cache["complete"])
         finally:
             rp.subprocess.run = old
+        # default 以外の経路の gateway だけでは、出口を調べられたことにしない（監査 第5回 HIGH）
+        def side_run(args, **kw):
+            class R: pass
+            r = R()
+            r.stdout = calls["addr"] if args[2] == "addr" else ('[{"dst":"10.0.0.0/8","gateway":"172.24.16.254"},{"dst":"172.24.16.0/20","prefsrc":"172.24.20.7"}]' if "-6" not in args else "[]")
+            return r
+        rp.subprocess.run = side_run
+        try:
+            rp._own_cache.update(at=0.0, addrs=set(), complete=False)
+            c = conf(lan=["172.24.0.0/16"])
+            self.assertEqual(rp.literal_block("172.24.16.1", c), "pc", "default が無いので社内の範囲でも止める")
+        finally:
+            rp.subprocess.run = old
         # 両方取れれば、足した社内の番号は通る
         def ok_run(args, **kw):
             class R: pass

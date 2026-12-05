@@ -1,5 +1,6 @@
 "use client";
 
+import { hostCwd } from "@/lib/host-path";
 import {
   useCallback,
   useEffect,
@@ -1486,7 +1487,8 @@ export function InteractiveTerminal({
       // 🚨 実在を確かめてから使う。消えたフォルダを渡すと spawn が失敗して
       // 「開いた瞬間に何も出ないペイン」になる（原因が画面から分からない）。
       let cwd: string | null = null;
-      const savedCwd = initialCwdRef.current;
+      const savedRaw = initialCwdRef.current;
+      const savedCwd = savedRaw ? hostCwd(savedRaw, typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")) : savedRaw;
       if (savedCwd && savedCwd.trim()) {
         cwd = (await pathExists(savedCwd)) ? savedCwd : null;
       }
