@@ -5,7 +5,7 @@
  */
 export function hostCwd(path: string, isWindows: boolean): string {
   if (!isWindows) return path;
-  const m = /^\/(?:mnt\/)?([a-zA-Z])(?:\/(.*))?$/.exec(path.trim());
+  const m = /^\/(?:mnt\/)?([a-zA-Z])(?:\/(.*))?$/.exec(path);
   if (!m) return path;
   return `${m[1].toUpperCase()}:/${m[2] ?? ""}`;
 }
