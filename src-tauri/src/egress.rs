@@ -209,7 +209,7 @@ pub fn lan_entry(s: &str) -> Result<String, String> {
         }
         if bits < min {
             return Err(tr(
-                "範囲が広すぎます。/16 より狭い範囲（例：10.0.5.0/24。IPv6 は /48 より狭く）にしてください",
+                "範囲が広すぎます。/16 と同じ広さか、それより狭い範囲（例：10.0.5.0/24。IPv6 は /48 と同じ広さか、それより狭く）にしてください",
                 "The range is too wide. Use /16 or narrower (e.g. 10.0.5.0/24; /48 or narrower for IPv6)",
             ));
         }

@@ -69,8 +69,8 @@ impl CliProvider for OpenCodeProvider {
             }
             crate::providers::opencode_local::LocalChoice::NoOllama => {
                 notice = Some(crate::ui_lang::tr(
-                    "（UNICREW より）このPCの Ollama が見つからないため、OpenCode はネットの無料のAIで動きます（会話はPCの外へ送られます）。PCの中だけで動かすには、設定の「無料で始める」で Ollama を入れて起動してください。\n\n",
-                    "(From UNICREW) Ollama wasn't found on this PC, so OpenCode will use its free online AI (your conversation is sent outside this PC). To keep it on this PC, install and start Ollama from \"Easy start\" in Settings.\n\n",
+                    "（UNICREW より）このPCの Ollama が見つからないため、OpenCode はネットの無料のAIで動きます（会話はPCの外へ送られます）。PCの中だけで動かすには、「ファイル」メニューの「無料で使えるAIを準備する」で Ollama を入れて起動してください。\n\n",
+                    "(From UNICREW) Ollama wasn't found on this PC, so OpenCode will use its free online AI (your conversation is sent outside this PC). To keep it on this PC, install and start Ollama from \"Set up a free AI\" in the File menu.\n\n",
                 ));
             }
             crate::providers::opencode_local::LocalChoice::UserChosen => {}

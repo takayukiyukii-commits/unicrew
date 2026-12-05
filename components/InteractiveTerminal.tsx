@@ -1556,6 +1556,9 @@ export function InteractiveTerminal({
       } catch (err) {
         // 起動できなかった理由を端末に出す（AI 専用の部屋の守りを確かめられなかったとき等）
         term.write("\r\n\x1b[31m[起動できませんでした] " + String(err) + "\x1b[0m\r\n");
+        // ［再起動］を出して、同じペインからやり直せるようにする（更新で部屋の版が上がり「部屋を整え直して」と断られたあと、
+        // 整え直して戻っても動かないペインが残っていた・監査 第8回）
+        if (!disposed) setExitInfo({ code: null, success: false });
         return;
       }
 

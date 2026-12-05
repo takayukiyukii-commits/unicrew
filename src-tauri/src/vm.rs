@@ -217,7 +217,7 @@ fn status_blocking() -> RoomStatus {
     }
     let ready = matches!(root(&name, "cat /opt/unicrew/VERSION 2>/dev/null", None), Ok(o) if o.text.trim() == ROOM_VERSION);
     if ready {
-        mk(true, true, true, true, &crate::ui_lang::tr("部屋は使える状態です。下の「ターミナルの Claude Code と Codex を部屋で動かす」がオンなら、AI は作業フォルダの中だけを見て、通信は①で記録されます", "The room is ready. When \"Run Claude Code and Codex in the terminal inside the room\" below is on, AI sees only the work folder and its connections are recorded in 1"))
+        mk(true, true, true, true, &crate::ui_lang::tr("部屋は使える状態です。下の「ターミナルの Claude Code と Codex を部屋で動かす」がオンなら、AI は作業フォルダの中だけを見て、通信は①の決め方に従います", "The room is ready. When \"Run Claude Code and Codex in the terminal inside the room\" below is on, AI sees only the work folder and its connections follow the setting in 1"))
     } else {
         mk(true, true, true, false, &crate::ui_lang::tr("部屋の準備が途中で止まっています。「部屋を整え直す」を押すと続きから整えます", "Room setup stopped partway. Press Repair room to continue"))
     }
