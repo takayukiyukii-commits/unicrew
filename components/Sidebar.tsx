@@ -16,6 +16,7 @@ import {
   Archive,
   Building2,
   MessageSquare,
+  Activity,
 } from "lucide-react";
 import { useState, useMemo } from "react";
 import type { Thread } from "@/lib/types";
@@ -25,7 +26,7 @@ import { CharacterAvatar } from "./CharacterAvatar";
 import { useTranslation } from "@/lib/i18n";
 import clsx from "clsx";
 
-export type MainView = "chat" | "office" | "addons" | "terminal";
+export type MainView = "chat" | "office" | "addons" | "terminal" | "runner";
 
 interface Props {
   threads: Thread[];
@@ -50,6 +51,10 @@ interface Props {
   /** プラグイン/スキル/MCP のページに切替 */
   onOpenAddons?: () => void;
   onOpenTerminal?: () => void;
+  /** RUNner の画面（WEB の RUNner の仕事の進み具合）を開く */
+  onOpenRunner?: () => void;
+  /** RUNner でまだ見ていない新しい仕事の数 */
+  runnerUnseen?: number;
   onOpenChat: () => void;
   onOpenOffice: () => void;
   /** エクスプローラーパネルが開いているか */
@@ -82,6 +87,8 @@ export function Sidebar({
   mainView = "chat",
   onOpenAddons,
   onOpenTerminal,
+  onOpenRunner,
+  runnerUnseen = 0,
   onOpenChat,
   onOpenOffice,
   explorerOpen = false,
@@ -214,6 +221,23 @@ export function Sidebar({
               aria-label={t("sidebar.terminal")}
             >
               <SquareTerminal size={15} />
+            </button>
+          )}
+          {onOpenRunner && (
+            <button
+              type="button"
+              onClick={onOpenRunner}
+              className={clsx(
+                "relative w-full flex items-center justify-center py-2 rounded-md transition",
+                mainView === "runner"
+                  ? "bg-white text-[var(--color-accent)] shadow-sm border border-[var(--color-border)]"
+                  : "text-[var(--color-muted)] hover:bg-white hover:text-[var(--color-text)]",
+              )}
+              title={t("sidebar.runner")}
+              aria-label={t("sidebar.runner")}
+            >
+              <Activity size={15} />
+              {runnerUnseen > 0 && <span className="absolute top-1 right-2 w-2 h-2 rounded-full bg-[var(--color-accent)]" />}
             </button>
           )}
           {onOpenAddons && (
@@ -466,6 +490,24 @@ export function Sidebar({
           >
             <SquareTerminal size={15} />
             {t("sidebar.terminal")}
+          </button>
+        )}
+        {onOpenRunner && (
+          <button
+            onClick={onOpenRunner}
+            className={clsx(
+              "w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm transition",
+              mainView === "runner"
+                ? "bg-white text-[var(--color-accent)] font-medium shadow-sm border border-[var(--color-border)]"
+                : "text-[var(--color-muted)] hover:bg-white hover:text-[var(--color-text)]",
+            )}
+            title={t("sidebar.runnerTooltip")}
+          >
+            <Activity size={15} />
+            {t("sidebar.runner")}
+            {runnerUnseen > 0 && (
+              <span className="ml-auto text-[10.5px] px-1.5 rounded-full bg-[var(--color-accent)] text-white">{runnerUnseen}</span>
+            )}
           </button>
         )}
         {onOpenAddons && (

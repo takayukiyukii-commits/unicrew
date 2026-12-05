@@ -23,7 +23,7 @@
 - 2026-12-05 社長指示で、`app/page.tsx` の既定をチャットに戻した。AIオフィスは左下の「AIオフィス表示」で開く（2026-12-05 社長判断で「初心者モード」から改名。「初心者モード」は返事をやさしい言葉にする設定と紛らわしかったため、画面からこの言葉を無くした）。ターミナル・追加機能も切り替えられる。初回起動・更新直後はチャット。`AppSettings.homeView` を明示的に選んだ後はチャット／AIオフィスの選択を記憶する。会話一覧からはチャットを開いて続けて書ける
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
 - `lib/office/runner.ts` は社員1人につきCLIセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
-- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。ペインからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ）。承認はUNIHUBで行う
+- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。RUNnerの仕事はサイドバーの「RUNner」（`components/RunnerView.tsx`・ターミナルの下。2026-12-05 社長指示でターミナルに映すのをやめた）に流し、そこからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ）。承認はUNIHUBで行う
 - 定期実行の指示は `boss-bus.ts` を通して選択中の会社の取りまとめ役へ届ける
 - 2026-12-05 社長指示で、チャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドを復元した。AIオフィスからは「いつもの画面（チャット）に戻る」で戻れる。RUNner連動・自動で進める3段・通知ボタンはAIオフィスの既存実装を使う
 

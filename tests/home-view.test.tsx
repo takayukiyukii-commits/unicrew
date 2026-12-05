@@ -25,6 +25,7 @@ vi.mock("@/components/RestoreCheckpointModal", () => ({ RestoreCheckpointModal: 
 vi.mock("@/components/ConversationSearchModal", () => ({ ConversationSearchModal: () => null }));
 vi.mock("@/components/PaneResizer", () => ({ PaneResizer: () => null }));
 vi.mock("@/components/TerminalPanes", () => ({ TerminalPanes: () => <div data-testid="terminal" /> }));
+vi.mock("@/components/RunnerView", () => ({ default: () => <div data-testid="runner" /> }));
 vi.mock("@/components/WelcomeLanding", () => ({ WelcomeLanding: () => <div data-testid="chat-welcome" /> }));
 vi.mock("@/components/ChatPane", () => ({ ChatPane: ({ thread }: { thread: { title: string } | null }) => <div data-testid="chat-thread">{thread?.title}</div> }));
 vi.mock("@/components/office/OfficeView", () => ({ default: () => <div data-testid="office" /> }));
@@ -118,6 +119,14 @@ describe("チャットを既定にし、AIオフィス表示の選択だけを�
     await act(async () => button("ターミナル").click());
     expect(visible("terminal")).toBe(true);
     expect(loadSettings().homeView).toBe("office");
+  });
+  it("サイドバーのターミナルの下の RUNner で、RUNner の仕事の画面を開く", async () => {
+    await mount();
+    const labels = [...container.querySelectorAll("button")].map((b) => b.textContent);
+    expect(labels.indexOf("RUNner")).toBe(labels.indexOf("ターミナル") + 1);
+    await act(async () => button("RUNner").click());
+    expect(visible("runner")).toBe(true);
+    expect(visible("terminal")).toBe(false);
   });
   it("会話を押すと、AIオフィス表示からチャットへ移って続きを開く", async () => {
     const thread = { ...createThread({}), title: "保存した相談" };

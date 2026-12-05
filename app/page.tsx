@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { Sidebar, type MainView } from "@/components/Sidebar";
+import RunnerView from "@/components/RunnerView";
 import { TerminalPanes } from "@/components/TerminalPanes";
 import { ExplorerPanel } from "@/components/ExplorerPanel";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -33,6 +34,7 @@ import {
   Shield,
   Building2,
   SquareTerminal,
+  Activity,
   Plus,
   Search as SearchIcon,
   FolderOpen as IconFolderOpen,
@@ -526,6 +528,8 @@ export default function Page() {
   /** フィードバック・サーベイ表示フラグ。たまに会話末尾に差し込む。 */
   const [feedbackVisible, setFeedbackVisible] = useState(false);
   const [mainView, setMainView] = useState<MainView>("chat");
+  /** RUNner でまだ見ていない新しい仕事の数（サイドバーに出す） */
+  const [runnerUnseen, setRunnerUnseen] = useState(0);
   /**
    * document に張りっぱなしのキーハンドラ（[] 依存）から最新のビューを見るための ref。
    * ターミナル表示中は Ctrl+F / Ctrl+K をターミナル側に譲るために使う。
@@ -3553,6 +3557,7 @@ ${command}
     const list: Command[] = [
       { id: "view.office", label: tr("sidebar.office"), category: tr("palette.category.view"), icon: Building2, run: () => openHomeView("office") },
       { id: "view.terminal", label: tr("sidebar.terminal"), category: tr("palette.category.view"), icon: SquareTerminal, run: () => setMainView("terminal") },
+      { id: "view.runner", label: tr("sidebar.runner"), category: tr("palette.category.view"), icon: Activity, run: () => setMainView("runner") },
       { id: "setup.free", label: tr("officeDelivery.freeSetup"), category: tr("palette.category.action"), icon: Sparkles, run: () => setFreeModeOpen(true) },
       {
         id: "thread.new",
@@ -3945,6 +3950,7 @@ ${command}
       items: [
         { label: tr("sidebar.office"), onSelect: () => openHomeView("office") },
         { label: tr("sidebar.terminal"), onSelect: () => setMainView("terminal") },
+        { label: tr("sidebar.runner"), onSelect: () => setMainView("runner") },
         { label: tr("sidebar.explorer"), onSelect: () => setExplorerOpen((value) => !value) },
         {
           label:
@@ -4112,6 +4118,8 @@ ${command}
           mainView={mainView}
           onOpenAddons={() => setMainView("addons")}
           onOpenTerminal={() => setMainView("terminal")}
+          onOpenRunner={() => setMainView("runner")}
+          runnerUnseen={runnerUnseen}
           explorerOpen={explorerOpen}
           onToggleExplorer={() => {
             setExplorerOpen((v) => {
@@ -4502,6 +4510,10 @@ ${command}
           }
         >
           <TerminalPanes workspace={workspace} worktrees={[]} onSendToAi={handleTerminalTextToAi} onWorkDone={handleTerminalWorkDone} />
+        </div>
+        {/* RUNner の画面も常に置いたまま隠す（仕事が始まった知らせを、ほかの画面を見ている間も受け取る） */}
+        <div className={mainView === "runner" ? "flex-1 flex min-w-0 min-h-0 bg-[#faf9f6]" : "hidden"}>
+          <RunnerView active={mainView === "runner"} onUnseenChange={setRunnerUnseen} />
         </div>
         {mainView === "chat" && (
           <RightPane

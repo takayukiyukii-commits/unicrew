@@ -39,7 +39,6 @@ import { oneLine, registerPttTarget } from "@/lib/push-to-talk";
 import { WorkDetector } from "@/lib/work-detector";
 import { paneNumberOf, publishTerminal, ToolLineWatcher } from "@/lib/office/terminal-link";
 import { onResumePane } from "@/lib/office/run-resume";
-import { onRunPane } from "@/lib/office/run-view";
 import RunPane from "@/components/RunPane";
 import { VoiceInputButton } from "./VoiceInputButton";
 import {
@@ -1034,27 +1033,7 @@ export function TerminalPanes({
     });
   }, [t]);
 
-  /**
-   * RUNner が依頼を始めたら、その仕事を映すペインを開く（オフィスの見張りから届く）。
-   * 同じゴールのペインがもうあれば開き直さない。見ているページは切り替えない（作業中の手を止めない）。
-   * 🚨 見張りの同じ回で何件も届く。決めた結果を pagesRef にその場で反映し、次の頼みは「足したあと」の空きで決める
-   *    （上限を超えて足さない・足せなかったのに「映しました」と言わない）。状態の更新は最新に対して同じ置き方をやり直す
-   */
-  useEffect(() => {
-    return onRunPane((req) => {
-      const cur = pagesRef.current;
-      if (cur.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key))) return;
-      const pane: Pane = { ...newPane("shell"), run: { key: req.key, folder: req.folder, title: req.title } };
-      const placed = placePane(cur, pane, activePageIdRef.current);
-      if (!placed) {
-        showToast(t("terminal.runFull"), "error");
-        return;
-      }
-      pagesRef.current = placed.pages;
-      setPages((prev) => (prev.some((pg) => pg.panes.some((pn) => pn.run?.key === req.key)) ? prev : placePane(prev, pane, activePageIdRef.current, placed.pageId)?.pages ?? prev));
-      showToast(t("terminal.runOpened", { title: req.title.slice(0, 30) || req.key }));
-    });
-  }, [t]);
+  // RUNner の仕事は、ここ（ターミナル）ではなくサイドバーの「RUNner」の画面に流す（2026-12-05 社長指示・components/RunnerView.tsx）
 
   /** ページを閉じる（二度押し確認）。閉じるとそのページの全 PTY が終了する。 */
   const handleClosePage = useCallback(
