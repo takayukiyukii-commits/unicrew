@@ -51,7 +51,7 @@ pub struct HostStat {
     pub host: String,
     pub count: u64,
     pub blocked: u64,
-    /// 決め方に関係なく止めた回数（PC の中・私用の番号・名前を引けない行き先）。「通す」を押しても通らない
+    /// 決め方に関係なく止めた回数（PC の中・私用の番号）。「通す」を押しても通らない
     pub fixed: u64,
     pub sent: u64,
     pub received: u64,
@@ -432,7 +432,9 @@ impl EgressState {
     pub fn clear(&self) {
         self.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.cleared_at.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        // 部屋の記録は部屋の時計で付くので、境界も部屋の時計で引く（部屋が止まっていれば PC の時計）
+        let at = crate::vm::room_now_ms().unwrap_or_else(now_ms);
+        self.cleared_at.store(at, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1004,9 +1006,9 @@ mod tests {
     #[test]
     fn fixed_blocks_are_counted_apart() {
         let ev = |allowed: bool, note: Option<&str>| EgressEvent { ts: 1, tag: "room-claude".into(), host: "192.168.1.20".into(), port: 80, allowed, sent: 0, received: 0, duration_ms: 0, note: note.map(String::from) };
-        let v = summarize(&[ev(false, Some("PC の中への通信か、名前を引けない行き先なので止めました")), ev(false, Some("通してよい行き先に入っていないため止めました")), ev(true, None)]);
+        let v = summarize(&[ev(false, Some("PC の中への通信なので止めました")), ev(false, Some("通してよい行き先に入っていないため止めました")), ev(false, Some("名前を引けないか、PC の中を指す行き先なので止めました")), ev(true, None)]);
         assert_eq!(v.len(), 1);
-        assert_eq!((v[0].count, v[0].blocked, v[0].fixed), (3, 2, 1));
+        assert_eq!((v[0].count, v[0].blocked, v[0].fixed), (4, 3, 1));
     }
 
 }

@@ -32,6 +32,8 @@ interface Props {
   onClose: () => void;
   /** 最後の手順で AIオフィスを開く。 */
   onOpenOffice: () => void;
+  /** 最後の手順の「チャットで始める」。初心者モードから開いたときもチャットへ戻す */
+  onOpenChat?: () => void;
 }
 
 type StepId = 1 | 2 | 3;
@@ -56,7 +58,7 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
  *
  * Claude/Codex 状態は 1.5 秒間隔でポーリングして自動進行する。
  */
-export function Walkthrough({ open, onClose, onOpenOffice }: Props) {
+export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) {
   const { t } = useTranslation();
   const [step, setStep] = useState<StepId>(1);
   const [claude, setClaude] = useState<StatusSnapshot>(FRESH);
@@ -329,7 +331,10 @@ export function Walkthrough({ open, onClose, onOpenOffice }: Props) {
               </p>
               {/* 2026-12-05：既定はチャット。初心者モード（AIオフィス）は2つ目の選択肢にする */}
               <button
-                onClick={finish}
+                onClick={() => {
+                  finish();
+                  onOpenChat?.();
+                }}
                 className="w-full flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent)] text-white py-2.5 text-[13px] font-medium hover:opacity-90 transition"
               >
                 {t("walkthrough.startChat")}

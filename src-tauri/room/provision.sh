@@ -4,6 +4,8 @@
 set -e
 export DEBIAN_FRONTEND=noninteractive
 step() { echo "STEP $1"; }
+# 前回の失敗の記録は消しておく（今回と関係ない「容量不足」を拾って案内しないため）
+rm -f /var/log/unicrew-*.log
 
 step users
 id -u ai >/dev/null 2>&1 || useradd -m -u 47100 -s /bin/bash ai

@@ -86,6 +86,15 @@ def _inner(a):
     return a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
 
 
+def literal_inner(host):
+    """番号そのもので書かれた、PC の中・私用の行き先か（名前は引かない）"""
+    try:
+        return _inner(ipaddress.ip_address(norm(host)))
+    except ValueError:
+        h = norm(host)
+        return h == "localhost" or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal")
+
+
 def resolve_outside(host):
     """つないでよい番号を1つ返す。PC の中・私用の番号（127.x・10.x・192.168.x・169.254.x・::1 など）が
     1つでも混ざる・引けないときは None。
@@ -213,6 +222,14 @@ async def handle(cr, cw):
     host = norm(host)
     ev = {"ts": 0, "tag": tag, "host": host, "port": port, "allowed": True, "sent": 0, "received": 0, "duration_ms": 0}
     conf = load_conf()
+    # PC の中・私用の番号は、決め方に関係なく止める（「通す」を押しても通らないので、理由を分けて残す）
+    if literal_inner(host):
+        msg = "UNICREW: 部屋の AI は PC の中のサービスへはつなげません。\n".encode()
+        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
+        cw.close()
+        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信なので止めました")
+        record(ev)
+        return
     # 🚨 許可の照合は名前を引く前に行う（引くだけで、名前に混ぜた中身が外の DNS へ出ていく）
     if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]):
         msg = f"UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n".encode()
@@ -226,7 +243,8 @@ async def handle(cr, cw):
         msg = "UNICREW: 部屋の AI は PC の中のサービスや、名前を引けない行き先へはつなげません。\n".encode()
         cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
         cw.close()
-        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信か、名前を引けない行き先なので止めました")
+        # 名前が PC の中を指していたか、引けなかった（引けないのは一時的なこともあるので「いつも止める」には数えない）
+        ev.update(ts=int(time.time() * 1000), allowed=False, note="名前を引けないか、PC の中を指す行き先なので止めました")
         record(ev)
         return
     try:

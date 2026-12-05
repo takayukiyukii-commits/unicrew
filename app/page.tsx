@@ -1096,7 +1096,11 @@ export default function Page() {
   const activeThread = threads.find((t) => t.id === activeId) ?? null;
   // アクティブスレッドの workspace が変わったら「次に新規作成する時の既定値」として保存。
   useEffect(() => {
-    if (activeThread?.workspace) saveLastWorkspace(activeThread.workspace);
+    if (activeThread?.workspace) {
+      saveLastWorkspace(activeThread.workspace);
+      // 次に開くターミナルにも同じフォルダを渡す（保存だけだと、ターミナルは古いフォルダを AI に見せる）
+      setLastWorkspace(activeThread.workspace);
+    }
   }, [activeThread?.workspace]);
   /**
    * RightPane の編集対象。ユーザーがパネルをクリックして focusedThreadId を指定して
@@ -2540,6 +2544,7 @@ export default function Page() {
       updatedAt: Date.now(),
     }));
     saveLastWorkspace(ws);
+    setLastWorkspace(ws);
   };
 
   /**
@@ -4624,6 +4629,7 @@ ${command}
         open={walkthroughOpen}
         onClose={() => setWalkthroughOpen(false)}
         onOpenOffice={() => openHomeView("office")}
+        onOpenChat={() => openHomeView("chat")}
       />
       <WhatsNewModal open={whatsNewOpen} onClose={() => setWhatsNewOpen(false)} />
       <ConversationSearchModal

@@ -79,9 +79,10 @@ const TEXT = {
     retry: "もう一度確かめる",
     emptyBlocked: "止めた通信はありません（「記録だけ」のときは何も止めません）。",
     allowedHint: "「通す」を押したら、AI にもう一度同じことを頼むと通ります。赤い「○回止めた」は、それまでの記録です。",
-    installing: "WSL を入れています…（数分かかります。終わったら PC を再起動してから、この画面を開き直してください）",
-    installed: "WSL を入れました。PC を再起動してから、この画面を開き直してください。",
+    installing: "WSL の入れ方の画面を開いています…",
+    installed: "管理者の確認で「はい」を押すと、別の窓で WSL が入ります。その窓が閉じたら PC を再起動して、この画面を開き直してください。うまくいかなかったときは、もう一度「WSL を入れる」を押してください。",
     removing: "部屋を消しています…",
+    saveFailed: "設定を保存できませんでした。アプリを開き直してから、もう一度選んでください。",
     close: "閉じる",
   },
   en: {
@@ -133,9 +134,10 @@ const TEXT = {
     retry: "Check again",
     emptyBlocked: "Nothing was blocked (Record only never blocks).",
     allowedHint: "After Allow, ask the AI again and it will go through. The red \"blocked\" count is past history.",
-    installing: "Installing WSL… (takes a few minutes; then restart the PC and reopen this window)",
-    installed: "WSL is installed. Restart the PC, then reopen this window.",
+    installing: "Opening the WSL installer…",
+    installed: "Choose Yes in the admin prompt; WSL installs in another window. When it closes, restart the PC and reopen this window. If it didn't work, press Install WSL again.",
     removing: "Deleting the room…",
+    saveFailed: "Couldn't save the setting. Reopen the app and try again.",
     close: "Close",
   },
 };
@@ -192,12 +194,10 @@ export function AiGuardModal({ open, onClose }: Props) {
 
   const rows = useMemo(() => (ov?.hosts ?? []).filter((h) => !onlyBlocked || h.blocked > 0), [ov, onlyBlocked]);
   const allowSet = useMemo(() => new Set((ov?.allow ?? []).map((a) => a.toLowerCase())), [ov]);
-  /** その行き先を通している許可（親の名前で通っているときは親）。無ければ null */
-  const allowedBy = (host: string): string | null => {
+  /** その行き先を通している許可をすべて（同じ名前・親の名前）。止めるときは全部外さないと止まらない */
+  const allowedBy = (host: string): string[] => {
     const h = host.toLowerCase();
-    for (const a of allowSet) if (h === a) return a;
-    for (const a of allowSet) if (h.endsWith(`.${a}`)) return a;
-    return null;
+    return [...allowSet].filter((a) => h === a || h.endsWith(`.${a}`)).sort((x, y) => x.length - y.length);
   };
 
   const act = async (f: () => Promise<unknown>) => {
@@ -210,9 +210,12 @@ export function AiGuardModal({ open, onClose }: Props) {
     await refresh();
   };
 
-  const toggleUseRoom = (on: boolean) => {
-    saveRoomEnabled(on);
-    setUseRoom(on);
+  const toggleUseRoom = (on: boolean): boolean => {
+    const ok = saveRoomEnabled(on);
+    // 保存できたときだけ画面を変える（画面だけオンで、実際は PC の上で動く、を起こさない）
+    setUseRoom(ok ? on : loadRoomEnabled());
+    if (!ok) setError(L.saveFailed);
+    return ok;
   };
 
   const removeRoom = async () => {
@@ -354,7 +357,8 @@ export function AiGuardModal({ open, onClose }: Props) {
                   <tbody>
                     {rows.slice(0, 300).map((h) => {
                       const via = allowedBy(h.host);
-                      const fixedOnly = (h.fixed ?? 0) > 0 && (h.fixed ?? 0) >= h.blocked && h.blocked >= h.count;
+                      const parents = via.filter((a) => a !== h.host.toLowerCase());
+                      const fixed = (h.fixed ?? 0) > 0;
                       return (
                         <tr key={`${h.tag}|${h.host}`} className="border-t border-[var(--color-border)]">
                           <td className="py-1 pr-2 whitespace-nowrap">{tagLabel(h.tag, lang)}</td>
@@ -366,11 +370,11 @@ export function AiGuardModal({ open, onClose }: Props) {
                           <td className="py-1 pr-2 text-right whitespace-nowrap">{formatBytes(h.sent)} / {formatBytes(h.received)}</td>
                           <td className="py-1 pr-2 whitespace-nowrap">{timeLabel(h.last_ts)}</td>
                           <td className="py-1 text-right">
-                            {fixedOnly ? (
+                            {fixed ? (
                               <span className="text-[11px] text-[var(--color-muted)]">{L.fixedNote}</span>
-                            ) : ov?.mode === "allowlist" && (via ? (
-                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(() => egressRemoveHost(via))}>
-                                <Ban size={12} />{via === h.host.toLowerCase() ? L.block : L.blockVia(via)}
+                            ) : ov?.mode === "allowlist" && (via.length > 0 ? (
+                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(async () => { for (const a of via) await egressRemoveHost(a); })}>
+                                <Ban size={12} />{parents.length === 0 ? L.block : L.blockVia(parents.join("・"))}
                               </button>
                             ) : (
                               <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-accent)] text-white" onClick={() => void act(() => egressAllowHost(h.host))}>
@@ -401,7 +405,7 @@ export function AiGuardModal({ open, onClose }: Props) {
             {progress && <p className="flex items-center gap-2 text-[var(--color-accent)]"><Loader2 size={14} className="animate-spin" />{progress}</p>}
             <div className="flex flex-wrap gap-2">
               {room && room.supported && !room.wsl_ok && (
-                <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" disabled={roomBusy || installDone} onClick={() => void installWsl()}>{L.install}</button>
+                <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" disabled={roomBusy} onClick={() => void installWsl()}>{L.install}</button>
               )}
               {room && room.wsl_ok && (
                 <button type="button" disabled={roomBusy} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white disabled:opacity-50" onClick={() => void createRoom()}>

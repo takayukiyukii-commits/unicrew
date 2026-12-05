@@ -19,13 +19,15 @@ export function loadRoomEnabled(): boolean {
   }
 }
 
-export function saveRoomEnabled(on: boolean) {
-  if (typeof window === "undefined") return;
+/** 保存できたら true。保存できなかったのに画面だけオンにすると、次の AI が PC の上で動く */
+export function saveRoomEnabled(on: boolean): boolean {
+  if (typeof window === "undefined") return false;
   try {
     if (on) localStorage.setItem(ROOM_KEY, "1");
     else localStorage.removeItem(ROOM_KEY);
+    return loadRoomEnabled() === on;
   } catch {
-    /* noop */
+    return false;
   }
 }
 

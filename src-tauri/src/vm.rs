@@ -268,6 +268,7 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
         let last: Vec<&str> = o.text.lines().filter(|l| l.starts_with("STEP ")).collect();
         let step = last.last().map(|s| s.trim_start_matches("STEP ")).unwrap_or("最初");
         // 容量不足はネットの問題ではない。空きを増やさないと何度押しても同じところで止まる
+        // provision.sh は最初に古い記録を消すので、ここで見つかるのは今回の失敗だけ
         let full = o.text.contains("No space left") || o.text.contains("ENOSPC")
             || root(&name, "grep -l -E 'ENOSPC|No space left' /var/log/unicrew-*.log 2>/dev/null | head -1", None).map(|x| !x.text.trim().is_empty()).unwrap_or(false);
         if full {
@@ -349,14 +350,26 @@ pub async fn room_install_wsl() -> Result<(), String> {
 pub async fn room_remove() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let name = room_name();
-        if !room_exists(&name) {
+        // 一覧が取れないときは「部屋が無い」と決めない（消せていないのに設定だけ外れる）
+        let mut lc = wsl();
+        lc.args(["-l", "-q"]);
+        let list = run(lc, None)?;
+        if !list.ok {
+            return Err(format!("部屋があるかを確かめられませんでした（{}）。PC を再起動してから、もう一度押してください", list.text.trim()));
+        }
+        if !list_has(&list.text, &name) {
+            IN_USE.store(false, Ordering::Relaxed);
             return Ok(());
         }
         let mut c = wsl();
         c.args(["--unregister", &name]);
         let o = run(c, None)?;
+        if !o.ok {
+            return Err(format!("部屋を消せませんでした（{}）", o.text.trim()));
+        }
+        // 消せたあとで「使っていない」にする（消せずに残った部屋の記録と決め方の受け渡しを止めない）
         IN_USE.store(false, Ordering::Relaxed);
-        if o.ok { Ok(()) } else { Err(format!("部屋を消せませんでした（{}）", o.text.trim())) }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -517,6 +530,23 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     let work = work_name(workspace);
     let win = workspace.replace('/', "\\");
     Ok(LaunchSpec { program: "wsl.exe".into(), args: launch_args(&name, &win, &work, &prog, args), work_dir: format!("/work/{work}") })
+}
+
+/// 部屋の時計のいま（ミリ秒）。部屋が動いていなければ None（起こさない）。
+/// 部屋の記録の時刻は部屋の時計なので、境界も部屋の時計で引く（PC の時計とずれていることがある）。
+pub fn room_now_ms() -> Option<u64> {
+    if !IN_USE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let name = room_name();
+    let mut lc = wsl();
+    lc.args(["-l", "--running", "-q"]);
+    if !matches!(run(lc, None), Ok(o) if list_has(&o.text, &name)) {
+        return None;
+    }
+    let mut c = wsl();
+    c.args(["-d", &name, "-u", "root", "-e", "date", "+%s%3N"]);
+    run(c, None).ok().and_then(|o| o.text.trim().parse::<u64>().ok())
 }
 
 /// 部屋の関所の記録（今日と昨日の最後の500行ずつ）を読む。部屋を使っていないときは読まない（部屋を起こさない）。

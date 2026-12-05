@@ -83,6 +83,23 @@ export function notePttFocus(el: Element | null): void {
   if (id) lastId = id;
 }
 
+/**
+ * 送り先が画面に出ているか。隠れた画面（チャットを開いている間のターミナル・オフィスなど）へは送らない
+ * （2026-12-05 監査4回目：チャットで話した指示が、見えないターミナルへ Enter つきで届いていた）。
+ * 画面の要素が見つからないとき（試験など）は出ているとみなす。
+ */
+function isShown(id: string): boolean {
+  if (typeof document === "undefined") return true;
+  let el: Element | null = null;
+  try {
+    el = document.querySelector(`[data-ptt-id="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id}"]`);
+  } catch {
+    return true;
+  }
+  if (!el) return true;
+  return !el.closest(".hidden, [hidden]");
+}
+
 /** いまの送り先。覚えた送り先が無い・消えたときは、送り先が1つしか無ければそこ（一度もクリックしなくても使えるように） */
 export function currentPttTarget(): { id: string; kind: PttTargetKind; label: string | null; insertOnly: boolean } | null {
   const pick = (id: string, t: Target) => {
@@ -93,10 +110,10 @@ export function currentPttTarget(): { id: string; kind: PttTargetKind; label: st
     return { id, kind: t.kind, label, insertOnly };
   };
   const t = lastId ? targets.get(lastId) : undefined;
-  if (lastId && t) return pick(lastId, t);
+  if (lastId && t) return isShown(lastId) ? pick(lastId, t) : null;
   if (targets.size === 1) {
     const [id, only] = [...targets.entries()][0];
-    return pick(id, only);
+    return isShown(id) ? pick(id, only) : null;
   }
   return null;
 }
