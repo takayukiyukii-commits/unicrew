@@ -172,10 +172,12 @@ def own_addrs():
 def classify(a, conf):
     """番号の種類：'pc'＝いつも止める（PC の中・特別な番号）／'lan'＝社内の番号（足していれば通す）／'out'＝外"""
     a = _plain(a)
-    if a in conf["pc_addrs"] or a in own_addrs():
+    mine = own_addrs()
+    if a in conf["pc_addrs"] or a in mine:
         return "pc"
     if _lanable(a):
-        return "lan"
+        # 部屋自身と出口の番号を調べられなかったときは、社内の番号を全部止める（出口＝PC かどうか分からないため）
+        return "lan" if mine else "pc"
     if _inner(a):
         return "pc"
     return "out"

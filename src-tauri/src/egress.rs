@@ -55,6 +55,8 @@ pub struct HostStat {
     pub fixed: u64,
     /// 社内の番号（10.x・192.168.x など）なので止めた回数。「社内の行き先」に足すと通る
     pub lan: u64,
+    /// この行き先を通している「社内の行き先」（画面で「止める」の代わりに「社内の行き先から外す」を出すため）
+    pub lan_via: Vec<String>,
     pub sent: u64,
     pub received: u64,
     pub last_ts: u64,
@@ -73,8 +75,17 @@ struct SavedConfig {
     mode: Mode,
     allow: Vec<String>,
     /// 部屋の AI に使わせる社内の行き先（利用者が足したものだけ。最初は空）
-    #[serde(default)]
+    /// 中身が壊れていても（null・数）設定全体を捨てない＝「決めた行き先だけ通す」が「記録だけ」に戻らない（監査 第1回）
+    #[serde(default, deserialize_with = "lenient_strings")]
     lan: Vec<String>,
+}
+
+fn lenient_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Array(a) => a.into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        _ => vec![],
+    })
 }
 
 /// 最初から通してよい行き先（AI の会社・コードの置き場・部品の配布元）。
@@ -220,10 +231,47 @@ pub fn lan_entry(s: &str) -> Result<String, String> {
         }
         return Ok(ip.to_string());
     }
+    if h.contains(':') {
+        return Err(tr(
+            "ポートの番号（:8080 など）は付けずに、名前か番号だけを入れてください（どのポートでも通ります）",
+            "Leave out the port (such as :8080) and enter just the name or address (any port will work)",
+        ));
+    }
     if h == "localhost" || h.ends_with(".localhost") || !valid_allow_entry(&h) || !h.contains('.') {
         return Err(bad());
     }
     Ok(h)
+}
+
+/// 行き先 host を通している社内の行き先（room_proxy.py の lan_permits と同じ決まり：名前は下の名前まで・番号は番号か範囲で）
+pub fn lan_via(host: &str, lan: &[String]) -> Vec<String> {
+    let h = normalize_host(host);
+    let h = h.trim_start_matches('[').trim_end_matches(']');
+    let ip: Option<std::net::IpAddr> = h.parse().ok();
+    lan.iter()
+        .filter(|e| {
+            if let Some((net, bits)) = e.split_once('/') {
+                match (ip, net.parse::<std::net::IpAddr>(), bits.parse::<u32>()) {
+                    (Some(a), Ok(n), Ok(b)) => in_net(a, n, b),
+                    _ => false,
+                }
+            } else if let Ok(n) = e.parse::<std::net::IpAddr>() {
+                ip == Some(n)
+            } else {
+                ip.is_none() && (h == e.as_str() || h.ends_with(&format!(".{e}")))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn in_net(a: std::net::IpAddr, n: std::net::IpAddr, bits: u32) -> bool {
+    use std::net::IpAddr::*;
+    match (a, n) {
+        (V4(a), V4(n)) if bits <= 32 => bits == 0 || (u32::from(a) ^ u32::from(n)) >> (32 - bits) == 0,
+        (V6(a), V6(n)) if bits <= 128 => bits == 0 || (u128::from(a) ^ u128::from(n)) >> (128 - bits) == 0,
+        _ => false,
+    }
 }
 
 /// この PC の番号（部屋の関所が、社内の行き先に入っていても PC 自身へはつながないように渡す）。
@@ -252,6 +300,8 @@ pub fn pc_addrs() -> Vec<String> {
             }
         }
     }
+    // 見張り（vm.rs）が「変わったか」を比べるので、並びをそろえる
+    out.sort();
     out
 }
 
@@ -945,13 +995,17 @@ fn overview_blocking() -> EgressOverview {
     hosts.retain(|h| h.last_ts >= keep_from);
     recent.retain(|e| e.ts >= keep_from);
     hosts.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
+    let lan = st.lan_list();
+    for h in hosts.iter_mut() {
+        h.lan_via = lan_via(&h.host, &lan);
+    }
     EgressOverview {
         running: st.disabled_reason.is_none() && st.port != 0,
         disabled_reason: st.disabled_reason.as_deref().map(reason_text),
         port: st.port,
         mode: st.mode(),
         allow: st.allow_list(),
-        lan: st.lan_list(),
+        lan,
         hosts,
         recent,
         log_dir: st.dir.as_ref().map(|d| d.to_string_lossy().to_string()),
@@ -1085,6 +1139,23 @@ mod tests {
         let ev = |note: &str| EgressEvent { ts: 1, tag: "room-codex".into(), host: "10.0.5.20".into(), port: 443, allowed: false, sent: 0, received: 0, duration_ms: 0, note: Some(note.into()) };
         let v = summarize(&[ev(LAN_NOTE), ev(LAN_NOTE), ev("PC の中への通信なので止めました")]);
         assert_eq!((v[0].blocked, v[0].lan, v[0].fixed), (3, 2, 1));
+    }
+
+    #[test]
+    fn lan_via_matches_like_the_room() {
+        let lan = vec!["corp.example".to_string(), "10.0.5.20".to_string(), "192.168.10.0/24".to_string()];
+        assert_eq!(lan_via("wiki.corp.example", &lan), vec!["corp.example"]);
+        assert_eq!(lan_via("CORP.example.", &lan), vec!["corp.example"]);
+        assert!(lan_via("evilcorp.example", &lan).is_empty());
+        assert_eq!(lan_via("10.0.5.20", &lan), vec!["10.0.5.20"]);
+        assert_eq!(lan_via("192.168.10.77", &lan), vec!["192.168.10.0/24"]);
+        assert!(lan_via("192.168.11.1", &lan).is_empty());
+        assert!(lan_entry("git.corp.example:8443").is_err(), "ポート付きは部屋で捨てられるので、足す時点で断る");
+        assert!(lan_entry("10.0.5.20:8080").is_err());
+        let c: SavedConfig = serde_json::from_str(r#"{"mode":"allowlist","allow":[],"lan":null}"#).unwrap();
+        assert_eq!(c.mode, Mode::Allowlist, "lan が壊れていても決め方は残す");
+        let c: SavedConfig = serde_json::from_str(r#"{"mode":"allowlist","allow":["a.example"],"lan":[5,"corp.example"]}"#).unwrap();
+        assert_eq!(c.lan, vec!["corp.example"]);
     }
 
     #[test]

@@ -36,12 +36,13 @@ async function loadDialog() {
 // WebView2 等で「コピペができない」事例がある。OS レベルの Tauri clipboard-manager
 // プラグインを第一経路にし、失敗時のみ navigator.clipboard へフォールバックする。
 
-export async function writeClipboardText(text: string): Promise<void> {
+/** 書けたら true（「クリップボードに入れました」と知らせてよいかの判定に使う・監査 2026-12-05 第2回） */
+export async function writeClipboardText(text: string): Promise<boolean> {
   if (isTauri()) {
     try {
       const mod = await import("@tauri-apps/plugin-clipboard-manager");
       await mod.writeText(text);
-      return;
+      return true;
     } catch {
       /* プラグイン未初期化等はフォールバックへ */
     }
@@ -49,10 +50,12 @@ export async function writeClipboardText(text: string): Promise<void> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
+      return true;
     }
   } catch {
     /* 権限なし等は黙って諦める */
   }
+  return false;
 }
 
 export async function readClipboardText(): Promise<string> {

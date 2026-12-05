@@ -11,7 +11,7 @@ Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 |---|---|---|
 | チャット（既定） | `components/ChatPane.tsx` | 起動時の画面。会話一覧から過去の会話を開いて続けて書く |
 | AIオフィス | `components/office/OfficeView.tsx` | 会社の作成・社員設定・指示・確認・納品（左下の「AIオフィス表示」で切り替え） |
-| ターミナル | `components/TerminalPanes.tsx` | 最大6ペインでCLIを操作 |
+| ターミナル | `components/TerminalPanes.tsx` | 1ページ6ペイン×4ページ（最大24）でCLIを操作 |
 
 2026-12-05 にチャットを既定に戻し、並列・議論モード・サイドチャット・チェックポイント・タスクキュー・差分ビュー・相互監査・キャラクター人格・スラッシュコマンドを復元した。ターミナルの6分割は別機能として残る。
 `components/PastConversation.tsx`（読むだけの過去の会話）はどこからも使われていない（2026-12-05 時点）。
@@ -30,7 +30,7 @@ app/page.tsx
   │       └─ terminal-link → オフィスの表示用状態
   ├─ RUNnerのローカル記録 → run-link → オフィスの表示用状態
   ├─ 定期実行 / ターミナルの「AI に渡す」 → boss-bus → 取りまとめ役
-  └─ ChatPane ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は控えを取ってから移行）
+  └─ ChatPane ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は移し終えて控えを取ってから消す）
 ```
 
 ### Pure CLI Conductorの制約
@@ -121,7 +121,7 @@ CLI引数の具体は各provider実装を正本にする。Codexの新規・再�
 
 ### ターミナル
 
-`TerminalPanes.tsx` の上限は6ペイン。
+`TerminalPanes.tsx` の上限は1ページ6ペイン×4ページ（最大24）。
 `terminal-link.ts` が開始・道具使用・許可待ち・停止の知らせを運び、`OfficeView.tsx` が表示用の状態へ重ねる。
 取りまとめ役を除く社員の先頭からペイン番号順で割り当て、オフィスの仕事で作業中・待機中の社員は優先する。会社の仕事の進行状態へは書き込まない。
 「AI に渡す」は `app/page.tsx` → `boss-bus.ts` で取りまとめ役へ指示を送る。会社などの準備不足なら再送用の文を保持する。
@@ -130,7 +130,7 @@ CLI引数の具体は各provider実装を正本にする。Codexの新規・再�
 
 `run-link.ts` の `RunWatcher` はローカルの実行記録を読み、作業中・返事待ち・完了を知らせる。
 `OfficeView.tsx` が約5秒ごとに確認し、取りまとめ役以外の社員の後方から表示を割り当てる。
-RUNnerへ指示・承認を書き込まない。動いている仕事の入口は `https://hub.uni-core.jp/app/run` を開く。
+RUNnerの承認はしない（承認は UNIHUB）。ペインの［止める］［追加の指示］と、UNICREW だけで終えた仕事の終了は、ランナーの受け箱へ書き込む。動いている仕事の入口は `https://hub.uni-core.jp/app/run` を開く。
 
 ### 定期実行
 
@@ -152,7 +152,7 @@ RUNnerへ指示・承認を書き込まない。動いている仕事の入口�
 `lib/office/store.ts` は書きかけの返事とツールの中身を保存しない。ただし、許可の札の説明（`permissions[].text`）と自動で通した操作の記録（`autoLog`）には、道具に渡す中身（コマンドなど）が入る。
 記録は200件・通知60件・納品100件・相談30件に制限する。開き直すと実行中だった仕事を停止状態に戻し、続きの指示を待つ。
 
-`lib/storage.ts` は会話をアプリ専用フォルダの `threads/<id>.json` へ保存し、会話が変わるたびに書き戻す。起動時に旧localStorageの会話を、控え（threads-backup/）を取ってから移行する（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。
+`lib/storage.ts` は会話をアプリ専用フォルダの `threads/<id>.json` へ保存し、会話が変わるたびに書き戻す。起動時に旧localStorageの会話をこのフォルダへ移し、全部移せて控え（threads-backup/）も取れたあとで元を消す（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。
 確認後の削除は対象の会話だけに適用し、旧worktreeやチェックポイントは削除しない。
 
 ## 7. 検証

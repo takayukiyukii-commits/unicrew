@@ -252,7 +252,7 @@ export function PushToTalk() {
       if (r === false || r === "waiting" || r === "changed") {
         // 送れなかった言葉は捨てない＝クリップボードに残す
         let copied = false;
-        try { await writeClipboardText(text); copied = true; } catch { copied = false; }
+        try { copied = await writeClipboardText(text); } catch { copied = false; }
         if (r === "changed") { note("warn", tRef.current(copied ? "ptt.changedCopied" : "ptt.changed"), 8000); return; }
         if (r === "waiting") { note("warn", tRef.current(copied ? "ptt.waitingCopied" : "ptt.waiting", { target: target.label }), 8000); return; }
         note("warn", copied ? tRef.current("ptt.notReadyCopied", { target: target.label }) : tRef.current("ptt.notReady", { target: target.label }), 7000);

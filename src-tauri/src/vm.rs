@@ -421,6 +421,28 @@ fn push_latest(room: &str) -> Result<(), String> {
     push_egress_conf(room)
 }
 
+/// PC の番号が途中で増えたとき（VPN・Tailscale につないだ など）も、部屋の関所が PC 自身へつながないように、
+/// 部屋を使っている間は30秒ごとに PC の番号を見直し、変わっていたら決め方を渡し直す（2026-12-05 監査 第1回 HIGH）。
+fn start_pc_addr_watch() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut last = crate::egress::pc_addrs();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !IN_USE.load(Ordering::Relaxed) {
+                continue;
+            }
+            let now = crate::egress::pc_addrs();
+            if now != last && push_latest(&room_name()).is_ok() {
+                last = now;
+            }
+        }
+    });
+}
+
 /// 関所の決め方を変えたとき、部屋を使っていれば部屋にも渡し、渡せたかを返す（画面に結果を出すため）。
 pub fn push_if_in_use() -> Result<(), String> {
     if !IN_USE.load(Ordering::Relaxed) {
@@ -476,6 +498,7 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     }
     // 先に「使っている」を立ててから決め方を渡す（この間に決め方が変わっても取りこぼさない）
     IN_USE.store(true, Ordering::Relaxed);
+    start_pc_addr_watch();
     // 🚨 決め方を渡せなかったら起動しない（部屋に古い「記録だけ」が残ったまま AI が動いてしまう）
     push_latest(&name).map_err(|e| crate::trf!("通信の決め方を部屋へ渡せなかったので、AI を起動しませんでした（{e}）", "AI was not started because the connection rules couldn't be passed to the room ({e})"))?;
     prepare_ai_home(&name);

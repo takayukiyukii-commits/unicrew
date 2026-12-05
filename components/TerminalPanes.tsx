@@ -464,6 +464,8 @@ export function TerminalPanes({
   const paneLabelsRef = useRef<Map<string, string>>(new Map());
   /** ペインの key → 最近の出力の末尾（確認画面の見張り用・lib/terminal-model.ts） */
   const tailsRef = useRef<Map<string, string>>(new Map());
+  // ペインの中の CLI が終わった回数（押して話す：押してから送るまでに CLI が終わって開き直されたら、新しい相手へは届けない・監査 2026-12-05 第1回）
+  const ptyGenRef = useRef<Map<string, number>>(new Map());
   /**
    * タイトルで終わりを取れるペイン（Claude Code）。ここに入ったペインは
    * 出力量による推測（WorkDetector）では鳴らさない＝誤報を出さない
@@ -983,7 +985,9 @@ export function TerminalPanes({
       return registerPttTarget(
         `pane:${key}`,
         "terminal",
-        async (text, send) => {
+        async (text, send, mark) => {
+          const gen = () => ptyGenRef.current.get(key) ?? 0;
+          if (mark !== undefined && mark !== gen()) return "changed";
           // AI が許可の確認（はい／いいえ）を待っている＝文字も Enter も入れない（Enter が「はい」を押してしまう・利用者のふりの回 F2）
           if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "waiting";
           const line = oneLine(text);
@@ -992,6 +996,8 @@ export function TerminalPanes({
             await ptyWriteText(ptyIdForPane(key), line);
             if (!send || plainShell) return "inserted";
             await new Promise((r) => setTimeout(r, 120));
+            // 待っている間に CLI が終わって開き直された＝新しい相手へ Enter を送らない
+            if (mark !== undefined && mark !== gen()) return "changed";
             // 待っている間に許可の確認が出た＝Enter は押さない（入れただけで止める・監査 ptt-r6）
             if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "inserted";
             await ptyWriteText(ptyIdForPane(key), "\r");
@@ -1001,7 +1007,7 @@ export function TerminalPanes({
             return false;
           }
         },
-        undefined,
+        () => ptyGenRef.current.get(key) ?? 0,
         () => {
           const n = paneNumberOf(paneLabelsRef.current.get(key));
           return n === null ? null : t("ptt.target.terminalN", { n });
@@ -1745,6 +1751,7 @@ export function TerminalPanes({
                       effort={pane.effort}
                       visible={isActivePage}
                       onActivity={(k) => markPageActivity(pg.id, k)}
+                      onExited={() => ptyGenRef.current.set(pane.key, (ptyGenRef.current.get(pane.key) ?? 0) + 1)}
                       onWorkOutput={
                         // AI のペインだけ見分ける（シェルは常駐サーバーのログで鳴りっぱなしになる）
                         pane.kind === "claude" || pane.cliId

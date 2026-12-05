@@ -56,6 +56,8 @@ export interface HostStat {
   fixed?: number;
   /** 社内の番号なので止めた回数（「社内の行き先」に足すと通る） */
   lan?: number;
+  /** この行き先を通している「社内の行き先」（あれば「止める」ではなく「社内の行き先から外す」を出す） */
+  lan_via?: string[];
   sent: number;
   received: number;
   last_ts: number;

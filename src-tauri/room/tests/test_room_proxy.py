@@ -78,6 +78,14 @@ class Rules(unittest.TestCase):
         self.dns["rebind.corp.example"] = ["127.0.0.1"]
         self.assertEqual(rp.resolve_target("rebind.corp.example", conf(lan=["corp.example"])), (None, "pc"))
 
+    def test_internal_blocked_when_own_addrs_unknown(self):
+        """ip コマンドが失敗して部屋自身・出口の番号が分からないときは、足してあっても社内へつながない（監査 第1回 HIGH）"""
+        rp._own_cache.update(at=time.time() + 3600, addrs=set())
+        c = conf(lan=["172.24.0.0/16", "10.0.5.20"])
+        self.assertEqual(rp.literal_block("172.24.16.1", c), "pc")
+        self.assertEqual(rp.literal_block("10.0.5.20", c), "pc")
+        self.assertEqual(rp.resolve_target("93.184.216.34", c), ("93.184.216.34", None), "外へは今までどおり")
+
     def test_mixed_answers(self):
         self.dns["mixed.example"] = ["93.184.216.34", "10.0.5.20"]
         self.assertEqual(rp.resolve_target("mixed.example", conf()), (None, "lan"), "足していない社内の番号が1つでも混ざれば止める")

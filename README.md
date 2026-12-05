@@ -278,13 +278,13 @@ Codex は任意です。使う場合は設定で導入・ログインを確認�
 
 - **会社の名簿・選択中の会社・会社ごとの「いま」**：WebViewのlocalStorage（`unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`）。書きかけの返事とツールの中身は保存しません
 - **アプリ設定・定期実行・表示言語**：localStorage（`unicrew.settings.v2` / `unicrew.routines.v1` / `unicrew.locale`）
-- **過去の会話**：上記アプリ専用フォルダの `threads/<id>.json` と、旧localStorageの `unicrew.threads.v2` をその場で読みます。起動時の移行・新規保存・書き戻しはしません。確認して削除した会話だけ元の保存先から消します
+- **会話**：上記アプリ専用フォルダの `threads/<id>.json` に保存し、会話が変わるたびに書き戻します。旧localStorageの `unicrew.threads.v2` は起動時にこのフォルダへ移し、全部移せて控え（`threads-backup/`）も取れたあとで元を消します。削除は確認した会話だけです
 - **成果物**：会社で選んだ作業フォルダ。会社を削除しても作業フォルダのファイルは削除しません
 - **配布アプリから登録するAPIキー**：OSの資格情報ストア（`src-tauri/src/lib.rs` のkeyring経路）
 - **CLIの認証・セッション履歴**：各CLIが管理します。オフィスは再開に使うCLIセッションIDを記録します
 
 - AI との会話は、あなたが選んだプロバイダ（Claude / Codex / ローカルの Ollama など）へ直接送られます。UNICREW を経由して当社に届くことはありません
-- Free モード（Ollama）で使う場合、会話はあなたのPCから外に出ません
+- Free モードの準備は、Ollama・AI の本体・OpenCode を入れるところまでです。OpenCode がどの AI に話すかは OpenCode の設定で決まり、いまの版は自動では Ollama に切り替えません（PC の中の AI だけで使うときは、OpenCode の設定で Ollama を選んでください）
 - 当社へ送るのは、**何台で使われているかを知るための匿名の起動情報だけ**です。設定でオフにできます（[PRIVACY.md](./PRIVACY.md)）
 
 ## アンインストール
@@ -331,7 +331,7 @@ AIオフィスへの指示は通常の入力欄から送れます。CLIの導入
 <details>
 <summary><b>前の会話の続きを書けますか？</b></summary>
 
-過去の会話は読むだけです。「AIオフィスを開く」から新たに指示してください。過去の会話が自動でオフィスの指示に引き継がれることはありません。
+書けます。左の一覧から会話を開くと、チャットで続きを書けます。チャットの会話が AIオフィスの指示に自動で引き継がれることはありません。
 </details>
 
 <details>

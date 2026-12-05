@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Shield, X, Loader2, FolderOpen, Check, Ban, RotateCcw } from "lucide-react";
-import { useTranslation } from "@/lib/i18n";
+import { syncRustLocale, useTranslation } from "@/lib/i18n";
 import {
   egressAllowHost,
   egressClear,
@@ -39,7 +39,7 @@ const TEXT = {
     running: "記録しています",
     stopped: "記録していません",
     modeRecord: "記録だけ（おすすめ）",
-    modeRecordHint: "通信は止めずに、どこへ・どれだけ送ったかを残します（部屋の中の AI は、どの決め方でも PC の中のサービスへはつなげません）",
+    modeRecordHint: "外への通信は止めずに、どこへ・どれだけ送ったかを残します（部屋の中の AI は、どの決め方でも PC の中へはつなげず、会社のネットワークの中へは下の「社内の行き先」に足したところにだけつなぎます）",
     modeAllow: "決めた行き先だけ通す",
     modeAllowHint: "AI の会社やコードの置き場など、決めた行き先以外は止めます。止めたものは下の一覧に出て、1回押せば通せます",
     modeOff: "記録しない",
@@ -64,7 +64,7 @@ const TEXT = {
     roomTitle: "② AI 専用の部屋",
     roomBullets: [
       "AI に見せるのは、その仕事の作業フォルダ1つだけです（PC のほかのファイルは見えません）",
-      "AI は外へ直接つながれず、通信は必ず①で記録されます（①で「決めた行き先だけ通す」も選べます）",
+      "AI は外へ直接つながれず、通信は必ず部屋の関所を通ります。記録するかと、どこへ通すかは①の選び方で決まります",
       "AI から Windows のプログラムは呼べません",
       "会社のネットワークの中（10.x・192.168.x など）へは、下の「社内の行き先」に足したところにだけつなぎます",
     ],
@@ -75,17 +75,17 @@ const TEXT = {
     remove: "部屋を消す",
     removeConfirm: "部屋を消しますか？ 部屋の中に入れた道具・記録と、部屋の中のログインが消えます（次に部屋を作ったら、部屋の中でもう一度ログインします）。作業フォルダのファイル、PC のログイン、PC 側の通信の記録は残ります。",
     useRoom: "ターミナルの Claude Code と Codex を部屋で動かす",
-    useRoomHint: "オンにすると、次に開くターミナルから部屋で動きます。対象は、ターミナルの種類で「Claude Code」「Codex」を選んで開いたものです。シェル（PowerShell など）の中で claude や codex と打った場合は、PC の上で動きます。部屋の守りを確かめられないときは、AI を起動しません。",
+    useRoomHint: "オンにすると、次に開くターミナルから部屋で動きます（オフにしても、いま開いているものは閉じるまで部屋で動きます）。対象は、ターミナルの種類で「Claude Code」「Codex」を選んで開いたものです。シェル（PowerShell など）の中で claude や codex と打った場合は、PC の上で動きます。部屋の守りを確かめられないときは、AI を起動しません。",
     loginNote: "部屋の中では、最初に1回だけログインが要ります。ターミナルに出る案内（Claude Code はログインの画面、Codex は表示されるコードの入力）に従ってください。ログインは部屋の中の Claude Code・Codex が自分で持ち、UNICREW は読みません。",
     checking: "確かめています…",
     statusFailed: "部屋の状態を確かめられませんでした。",
     retry: "もう一度確かめる",
-    emptyBlocked: "止めた通信はありません（「記録だけ」のときは何も止めません）。",
+    emptyBlocked: "止めた通信はありません。",
     allowedHint: "「通す」を押したら、AI にもう一度同じことを頼むと通ります。赤い「○回止めた」は、それまでの記録です。",
     installing: "部屋に要る機能（WSL）の入れ方の画面を開いています…",
     installed: "管理者の確認で「はい」を押すと、別の窓で部屋に要る機能（WSL）が入ります。その窓が閉じたら PC を再起動して、この画面を開き直してください。うまくいかなかったときは、もう一度同じボタンを押してください。",
     lanTitle: "社内の行き先（会社のネットワークの中）",
-    lanLead: "部屋の AI は守りのため、会社のネットワークの中（10.x・172.16〜31.x・192.168.x など）にはつなぎません。社内のコードの置き場などを AI に使わせるときだけ、その名前か番号をここに足してください。この PC 自身へは、足してもつなぎません。",
+    lanLead: "部屋の AI は守りのため、会社のネットワークの中（10.x・172.16〜31.x・192.168.x など）にはつなぎません。社内のコードの置き場などを AI に使わせるときだけ、その名前か番号をここに足してください。名前を足すと、その下の名前（例：corp.example なら wiki.corp.example も）が社内の番号を指すときに通ります。範囲は /16 と同じ広さか、それより狭くしてください。この PC 自身へは、足してもつなぎません。",
     lanPlaceholder: "例：git.corp.example・10.0.5.20・10.0.5.0/24",
     lanAdd: "足す",
     lanRemove: "外す",
@@ -93,6 +93,7 @@ const TEXT = {
     lanAdded: "足しました。AI にもう一度同じことを頼むと通ります。",
     lanRow: "社内の行き先に足す",
     lanRowListed: "社内の行き先に入っています",
+    lanRowRemove: (v: string) => `社内の行き先から外す（${v}）`,
     removing: "部屋を消しています…",
     saveFailed: "設定を保存できませんでした。アプリを開き直してから、もう一度選んでください。",
     close: "閉じる",
@@ -104,7 +105,7 @@ const TEXT = {
     running: "Recording",
     stopped: "Not recording",
     modeRecord: "Record only (recommended)",
-    modeRecordHint: "Nothing is blocked by the list; where and how much is kept (AI in the room can never reach services on your PC)",
+    modeRecordHint: "Outside connections aren't blocked; where and how much is kept (AI in the room never reaches your PC, and reaches your company network only at Internal destinations below)",
     modeAllow: "Allow listed destinations only",
     modeAllowHint: "Blocks everything except listed destinations. Blocked ones show below and can be allowed with one click",
     modeOff: "Don't record",
@@ -129,7 +130,7 @@ const TEXT = {
     roomTitle: "2. AI-only room",
     roomBullets: [
       "AI sees only the work folder of the task",
-      "AI cannot connect out directly; every connection is recorded in 1 (you can also allow listed destinations only)",
+      "AI cannot connect out directly; every connection goes through the room's gate. Whether it is recorded and where it may go follow your choice in 1",
       "AI cannot run Windows programs",
       "AI connects inside your company network (10.x, 192.168.x, etc.) only to places added under Internal destinations below",
     ],
@@ -140,17 +141,17 @@ const TEXT = {
     remove: "Delete room",
     removeConfirm: "Delete the room? Tools, logs and the sign-in inside the room are removed (you sign in again in a new room). Your work files, PC sign-in and the PC-side network log stay.",
     useRoom: "Run Claude Code and Codex in the terminal inside the room",
-    useRoomHint: "Applies to terminals opened next as \"Claude Code\" or \"Codex\". Typing claude or codex inside a shell (PowerShell etc.) runs on the PC. If the room's protection can't be confirmed, AI is not started.",
+    useRoomHint: "Applies to terminals opened next (turning it off doesn't move terminals already open; they stay in the room until closed) as \"Claude Code\" or \"Codex\". Typing claude or codex inside a shell (PowerShell etc.) runs on the PC. If the room's protection can't be confirmed, AI is not started.",
     loginNote: "Sign in once inside the room: follow the prompt in the terminal (Claude Code shows its sign-in screen; Codex shows a code to enter). The sign-in stays with Claude Code / Codex inside the room; UNICREW never reads it.",
     checking: "Checking…",
     statusFailed: "Couldn't check the room.",
     retry: "Check again",
-    emptyBlocked: "Nothing was blocked (Record only never blocks).",
+    emptyBlocked: "Nothing was blocked.",
     allowedHint: "After Allow, ask the AI again and it will go through. The red \"blocked\" count is past history.",
     installing: "Opening the installer for the feature the room needs (WSL)…",
     installed: "Choose Yes in the admin prompt; the feature the room needs (WSL) installs in another window. When it closes, restart the PC and reopen this window. If it didn't work, press the same button again.",
     lanTitle: "Internal destinations (inside your company network)",
-    lanLead: "For safety, AI in the room doesn't connect inside your company network (10.x, 172.16–31.x, 192.168.x, etc.). Add a name or address here only when AI needs something internal, such as your company's code server. AI never connects to this PC itself, even if you add it.",
+    lanLead: "For safety, AI in the room doesn't connect inside your company network (10.x, 172.16–31.x, 192.168.x, etc.). Add a name or address here only when AI needs something internal, such as your company's code server. A name also covers the names under it (corp.example also covers wiki.corp.example) when they point inside the network. Ranges must be /16 or narrower. AI never connects to this PC itself, even if you add it.",
     lanPlaceholder: "e.g. git.corp.example, 10.0.5.20, 10.0.5.0/24",
     lanAdd: "Add",
     lanRemove: "Remove",
@@ -158,6 +159,7 @@ const TEXT = {
     lanAdded: "Added. Ask the AI again and it will go through.",
     lanRow: "Add to internal destinations",
     lanRowListed: "In internal destinations",
+    lanRowRemove: (v: string) => `Remove from internal destinations (${v})`,
     removing: "Deleting the room…",
     saveFailed: "Couldn't save the setting. Reopen the app and try again.",
     close: "Close",
@@ -198,6 +200,17 @@ export function AiGuardModal({ open, onClose }: Props) {
       /* 開発用のブラウザでは Rust が無い */
     }
   }, []);
+
+  // 言語を切り替えたら、Rust から受け取った前の言語の文（エラー・状態）を消し、Rust へ言語を渡し終えてから取り直す（監査 第2回）
+  const firstLocale = useRef(true);
+  useEffect(() => {
+    if (firstLocale.current) { firstLocale.current = false; return; }
+    setError("");
+    setLanNote("");
+    setProgress("");
+    if (!open) return;
+    void syncRustLocale(locale === "en" ? "en" : "ja").then(() => { checkRoom(); void refresh(); });
+  }, [locale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) return;
@@ -413,6 +426,11 @@ export function AiGuardModal({ open, onClose }: Props) {
                           <td className="py-1 text-right">
                             {fixed ? (
                               <span className="text-[11px] text-[var(--color-muted)]">{L.fixedNote}</span>
+                            ) : (h.lan_via?.length ?? 0) > 0 ? (
+                              // 社内の行き先で通している行：「止める」（ふつうの一覧から外す）では止まらないので、社内の行き先から外すボタンを出す
+                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(async () => { for (const v of h.lan_via ?? []) await egressLanRemove(v); })}>
+                                <Ban size={12} />{L.lanRowRemove((h.lan_via ?? []).join("・"))}
+                              </button>
                             ) : lanBlocked ? (
                               lanSet.has(h.host.toLowerCase()) ? (
                                 <span className="text-[11px] text-[var(--color-muted)]">{L.lanRowListed}</span>

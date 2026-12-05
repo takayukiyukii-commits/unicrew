@@ -87,18 +87,19 @@ export function setLocale(locale: Locale): void {
   listeners.forEach((cb) => {
     try { cb(); } catch { /* noop */ }
   });
-  syncRustLocale(locale);
+  void syncRustLocale(locale);
 }
 
 /**
  * Rust 側（エラーや部屋の進み具合の文）にも言語を伝える（2026-12-05 引継ぎの残り3）。
  * デスクトップアプリの中でだけ送る。届かなくても画面は動く（Rust の文が日本語のままになるだけ）。
  */
-export function syncRustLocale(locale: Locale): void {
-  if (typeof window === "undefined") return;
-  if (!("__TAURI_INTERNALS__" in window)) return;
-  void import("@tauri-apps/api/core")
+export function syncRustLocale(locale: Locale): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (!("__TAURI_INTERNALS__" in window)) return Promise.resolve();
+  return import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_ui_locale", { locale }))
+    .then(() => undefined)
     .catch(() => { /* 古い版の Rust には無い命令。日本語のまま */ });
 }
 
@@ -296,7 +297,7 @@ const ja: Dict = {
   "tool.todoCompletedSuffix": " 完了",
 
   // ----- Voice input -----
-  "voice.noKey": "OpenAI API キーが未設定です。設定 → 接続 → 音声入力 から登録してください。",
+  "voice.noKey": "OpenAI API キーが未設定です。設定の「音声入力（任意）」に入れてください。",
   "voice.noKeyTitle": "OpenAI API キーが未設定です（設定から登録してください）",
   "voice.stopAndTranscribe": "録音停止して書き起こす",
   "voice.transcribing": "書き起こし中…",
@@ -320,7 +321,7 @@ const ja: Dict = {
   "ptt.inserted": "入れました（送っていません）：「{text}」",
   "ptt.empty": "声が聞き取れませんでした。もう一度、右Alt を押しながら話してください",
   "ptt.noTarget": "送り先が決まっていません。送りたいペイン（ターミナル・AI オフィスの指示の欄・RUNner の仕事の欄）を一度クリックしてから、右Alt を押しながら話してください",
-  "ptt.noEngine": "右Alt で話すには、文字起こしの準備が要ります：RUNner につないだパソコン（ランナー 0.8.7 以降）にするか、設定 → 接続 → 音声入力 に OpenAI の鍵を入れてください。いまはペインのマイクのボタン（Windows の音声入力）が使えます",
+  "ptt.noEngine": "右Alt で話すには、文字起こしの準備が要ります：RUNner につないだパソコン（ランナー 0.8.7 以降）にするか、設定の「音声入力（任意）」に OpenAI の鍵を入れてください。いまはペインのマイクのボタン（Windows の音声入力）が使えます",
   "ptt.runnerOff": "RUNner のランナーが返事をしませんでした。ランナーが動いているか確かめて、もう一度話してください",
   "ptt.failed": "文字にできませんでした：{reason}",
   "ptt.notReady": "このペインには、いまは送れません（{target}）",
@@ -664,7 +665,7 @@ const ja: Dict = {
   "character.avatar.youInitial": "あ",
 
   // ----- Free mode wizard -----
-  "freeMode.title": "1分で始める — 完全自動セットアップ",
+  "freeMode.title": "かんたんに始める — 完全自動セットアップ",
   "freeMode.subtitle": "申し込みや合言葉（API キー）なしで、無料の AI を使える状態まで自動で進めます。",
   "freeMode.step.ollama.title": "AI を動かす土台（Ollama）を入れる",
   "freeMode.step.ollama.desc": "あなたの PC の中で AI を動かすための土台です。",
@@ -682,7 +683,7 @@ const ja: Dict = {
   "freeMode.errorLog": "[{key}] エラー: {error}",
   "freeMode.logDetails": "詳細ログ（{lines}行）",
   "freeMode.logEmpty": "（ログはまだありません）",
-  "freeMode.hasError": "うまくいかなかった手順があります。下の「詳細ログ」に理由が出ています。ネットにつながっているか確かめて、もう一度お試しください。",
+  "freeMode.hasError": "うまくいかなかった手順があります。上の「詳細ログ」を開くと理由が出ています。ネットにつながっているか確かめて、もう一度お試しください。",
   "freeMode.running": "実行中… ウィンドウを閉じないでください。",
   "freeMode.allDone": "無料のAIを使う準備ができました。元の画面で作業フォルダを選び、頼みたいことを書いてください。",
   "freeMode.closeCta": "閉じる",
@@ -1869,7 +1870,7 @@ const en: Dict = {
   "tool.todoCompletedSuffix": " done",
 
   // ----- Voice input -----
-  "voice.noKey": "OpenAI API key is not set. Register one in Settings → Connections → Voice input.",
+  "voice.noKey": "OpenAI API key is not set. Add one under \"Voice input (optional)\" in Settings.",
   "voice.noKeyTitle": "OpenAI API key not set (register from Settings)",
   "voice.stopAndTranscribe": "Stop recording and transcribe",
   "voice.transcribing": "Transcribing…",
@@ -1893,7 +1894,7 @@ const en: Dict = {
   "ptt.inserted": "Inserted (not sent): \"{text}\"",
   "ptt.empty": "Couldn't hear anything. Hold Right Alt and speak again",
   "ptt.noTarget": "No destination yet. Click the pane you want to send to (terminal, AI office instruction box, or RUNner job) once, then hold Right Alt and speak",
-  "ptt.noEngine": "Push-to-talk needs transcription: connect this PC to RUNner (runner 0.8.7 or later) or add an OpenAI key in Settings → Connections → Voice input. For now you can use the pane's mic button (Windows voice typing)",
+  "ptt.noEngine": "Push-to-talk needs transcription: connect this PC to RUNner (runner 0.8.7 or later) or add an OpenAI key under \"Voice input (optional)\" in Settings. For now you can use the pane's mic button (Windows voice typing)",
   "ptt.runnerOff": "The RUNner runner did not answer. Check that it is running and speak again",
   "ptt.failed": "Couldn't convert to text: {reason}",
   "ptt.notReady": "This pane can't receive text right now ({target})",
@@ -2237,7 +2238,7 @@ const en: Dict = {
   "character.avatar.youInitial": "Y",
 
   // ----- Free mode wizard -----
-  "freeMode.title": "Start in a minute — fully automatic setup",
+  "freeMode.title": "Easy start — fully automatic setup",
   "freeMode.subtitle": "Sets up a free AI automatically — no sign-up or API key needed.",
   "freeMode.step.ollama.title": "Install the base that runs AI (Ollama)",
   "freeMode.step.ollama.desc": "The base that lets AI run inside your own PC.",
@@ -2255,7 +2256,7 @@ const en: Dict = {
   "freeMode.errorLog": "[{key}] error: {error}",
   "freeMode.logDetails": "Detail log ({lines} lines)",
   "freeMode.logEmpty": "(no log entries yet)",
-  "freeMode.hasError": "Some steps didn't work. The reason is in the detail log below. Check your internet connection and try again.",
+  "freeMode.hasError": "Some steps didn't work. Open the detail log above to see the reason. Check your internet connection and try again.",
   "freeMode.running": "Running… please don't close this window.",
   "freeMode.allDone": "Your free AI is ready. In your previous view, choose a working folder and write what you would like it to do.",
   "freeMode.closeCta": "Close",
@@ -3313,7 +3314,7 @@ export function useLocaleInit() {
   useEffect(() => {
     const loc = getLocale();
     try { document.documentElement.lang = loc; } catch { /* noop */ }
-    syncRustLocale(loc);
+    void syncRustLocale(loc);
     setReady(true);
   }, []);
   return ready;
