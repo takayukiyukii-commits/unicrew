@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
-pub const ROOM_VERSION: &str = "7";
+pub const ROOM_VERSION: &str = "8";
 static IN_USE: AtomicBool = AtomicBool::new(false);
 /// 関所の決め方を部屋へ渡す処理を1本ずつにする（古い決め方が後から上書きしないように）。
 static CONF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -436,7 +436,16 @@ fn start_pc_addr_watch() {
                 continue;
             }
             let now = crate::egress::pc_addrs();
-            if now != last && push_latest(&room_name()).is_ok() {
+            if now == last {
+                continue;
+            }
+            // 止まっている部屋は起こさない（利用者が止めた部屋をネットの切り替えで動かし直さない・監査 第3回）。
+            // 次に部屋を使うときは、準備（prepare）が最新の決め方を渡す
+            let name = room_name();
+            if !room_running(&name) {
+                continue;
+            }
+            if push_latest(&name).is_ok() {
                 last = now;
             }
         }
@@ -505,6 +514,13 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     let work = work_name(workspace);
     let win = workspace.replace('/', "\\");
     Ok(LaunchSpec { program: "wsl.exe".into(), args: launch_args(&name, &win, &work, &prog, args), work_dir: format!("/work/{work}") })
+}
+
+/// 部屋がいま動いているか（調べるだけで、部屋を起こさない）
+fn room_running(name: &str) -> bool {
+    let mut lc = wsl();
+    lc.args(["-l", "--running", "-q"]);
+    matches!(run(lc, None), Ok(o) if list_has(&o.text, name))
 }
 
 /// 部屋の時計のいま（ミリ秒）。部屋が動いていなければ None（起こさない）。

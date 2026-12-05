@@ -37,7 +37,7 @@ class Rules(unittest.TestCase):
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in self.dns[host]]
 
         socket.getaddrinfo = fake
-        rp._own_cache.update(at=time.time() + 3600, addrs={ipaddress.ip_address(ROOM_GW), ipaddress.ip_address("172.24.20.7")})
+        rp._own_cache.update(at=time.time() + 3600, addrs={ipaddress.ip_address(ROOM_GW), ipaddress.ip_address("172.24.20.7")}, complete=True)
 
     def tearDown(self):
         socket.getaddrinfo = self._gai
@@ -80,11 +80,47 @@ class Rules(unittest.TestCase):
 
     def test_internal_blocked_when_own_addrs_unknown(self):
         """ip コマンドが失敗して部屋自身・出口の番号が分からないときは、足してあっても社内へつながない（監査 第1回 HIGH）"""
-        rp._own_cache.update(at=time.time() + 3600, addrs=set())
+        rp._own_cache.update(at=time.time() + 3600, addrs=set(), complete=False)
         c = conf(lan=["172.24.0.0/16", "10.0.5.20"])
         self.assertEqual(rp.literal_block("172.24.16.1", c), "pc")
         self.assertEqual(rp.literal_block("10.0.5.20", c), "pc")
         self.assertEqual(rp.resolve_target("93.184.216.34", c), ("93.184.216.34", None), "外へは今までどおり")
+
+    def test_internal_blocked_when_gateway_unknown(self):
+        """部屋の番号は取れたが出口（route）が取れないときも、社内へつながない（監査 第3回 HIGH）"""
+        calls = {"addr": '[{"addr_info":[{"local":"127.0.0.1"},{"local":"172.24.20.7"}]}]', "route": None}
+        def fake_run(args, **kw):
+            class R: pass
+            r = R()
+            if args[2] == "addr":
+                r.stdout = calls["addr"]
+            else:
+                raise OSError("route failed")
+            return r
+        old = rp.subprocess.run
+        rp.subprocess.run = fake_run
+        try:
+            rp._own_cache.update(at=0.0, addrs=set(), complete=False)
+            c = conf(lan=["172.24.0.0/16"])
+            self.assertEqual(rp.literal_block("172.24.16.1", c), "pc", "出口が分からないので社内の範囲でも止める")
+            self.assertFalse(rp._own_cache["complete"])
+        finally:
+            rp.subprocess.run = old
+        # 両方取れれば、足した社内の番号は通る
+        def ok_run(args, **kw):
+            class R: pass
+            r = R()
+            r.stdout = calls["addr"] if args[2] == "addr" else ('[{"dst":"default","gateway":"172.24.16.1"}]' if "-6" not in args else "[]")
+            return r
+        rp.subprocess.run = ok_run
+        try:
+            rp._own_cache.update(at=0.0, addrs=set(), complete=False)
+            c = conf(lan=["172.24.0.0/16"])
+            self.assertEqual(rp.literal_block("172.24.16.1", c), "pc", "出口そのものはいつも止める")
+            self.assertIsNone(rp.literal_block("172.24.30.9", c), "社内の別の番号は通る")
+        finally:
+            rp.subprocess.run = old
+            rp._own_cache.update(at=time.time() + 3600, addrs={ipaddress.ip_address(ROOM_GW), ipaddress.ip_address("172.24.20.7")}, complete=True)
 
     def test_mixed_answers(self):
         self.dns["mixed.example"] = ["93.184.216.34", "10.0.5.20"]

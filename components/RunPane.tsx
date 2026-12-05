@@ -78,7 +78,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           // そのときは前の依頼を引き継がない（別の依頼に変わっていたのに前の依頼として止める・映すのを防ぐ）
           const prevSize = lastSizeRef.current;
           const grew = got.size - prevSize;
-          const missed = prevSize > 0 && (grew > RUN_TAIL_BYTES || grew < 0);
+          // 最初の1回も、記録が末尾の読み幅より長ければ広く読む（RUNner の画面で前の一覧から開き直したとき、
+          // 長く動いている仕事の始まりが末尾に無く「終わった」と誤って出していた・監査 第4回）
+          const missed = prevSize > 0 ? grew > RUN_TAIL_BYTES || grew < 0 : got.size > RUN_TAIL_BYTES;
           lastSizeRef.current = got.size;
           let v: RunView;
           if (missed) {

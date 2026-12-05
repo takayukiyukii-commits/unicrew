@@ -1837,6 +1837,7 @@ export function TerminalPanes({
                       visible={isActivePage}
                       onActivity={(k) => markPageActivity(pg.id, k)}
                       onExited={() => ptyGenRef.current.set(pane.key, (ptyGenRef.current.get(pane.key) ?? 0) + 1)}
+                      onRestart={() => ptyGenRef.current.set(pane.key, (ptyGenRef.current.get(pane.key) ?? 0) + 1)}
                       onWorkOutput={
                         // AI のペインだけ見分ける（シェルは常駐サーバーのログで鳴りっぱなしになる）
                         pane.kind === "claude" || pane.cliId

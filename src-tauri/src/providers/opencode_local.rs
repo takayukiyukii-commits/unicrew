@@ -144,18 +144,31 @@ pub fn pick_model(tags_json: &str) -> Option<String> {
 
 /// OPENCODE_CONFIG_CONTENT に入れる中身（Ollama を OpenAI 互換でつなぎ、そのモデルを既定にする）
 pub fn config_content(model: &str) -> String {
-    serde_json::json!({
-        "model": format!("ollama/{model}"),
-        "provider": {
-            "ollama": {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Ollama",
-                "options": { "baseURL": format!("{OLLAMA_BASE}/v1") },
-                "models": { model: { "name": model } }
-            }
-        }
-    })
-    .to_string()
+    merged_config_content(None, model)
+}
+
+/// 利用者が OPENCODE_CONFIG_CONTENT にモデル以外の設定を入れていれば、それを残したまま Ollama を足す（監査 第3回 HIGH）
+pub fn merged_config_content(base: Option<&str>, model: &str) -> String {
+    let mut v = base
+        .and_then(|b| serde_json::from_str::<serde_json::Value>(&strip_jsonc(b)).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let obj = v.as_object_mut().expect("object");
+    obj.insert("model".into(), serde_json::json!(format!("ollama/{model}")));
+    let provider = obj.entry("provider").or_insert_with(|| serde_json::json!({}));
+    if !provider.is_object() {
+        *provider = serde_json::json!({});
+    }
+    provider.as_object_mut().expect("object").insert(
+        "ollama".into(),
+        serde_json::json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Ollama",
+            "options": { "baseURL": format!("{OLLAMA_BASE}/v1") },
+            "models": { model: { "name": model } }
+        }),
+    );
+    v.to_string()
 }
 
 /// OpenCode が読む設定ファイルの候補（全体・OPENCODE_CONFIG・作業フォルダとその親）
@@ -185,8 +198,11 @@ fn config_candidates(workspace: Option<&Path>) -> Vec<PathBuf> {
 
 /// 利用者が OpenCode のモデルを自分で選んでいるか
 pub fn user_chose_model(workspace: Option<&Path>) -> bool {
-    if std::env::var("OPENCODE_CONFIG_CONTENT").map(|s| !s.trim().is_empty()).unwrap_or(false) {
-        return true;
+    // 環境変数の中身も、モデルを選んでいるかで見る（{} のような中身だけでは選んだことにしない・監査 第3回 HIGH）
+    if let Ok(env) = std::env::var("OPENCODE_CONFIG_CONTENT") {
+        if !env.trim().is_empty() && config_has_model(&env) {
+            return true;
+        }
     }
     config_candidates(workspace)
         .iter()
@@ -208,7 +224,10 @@ pub async fn choose(workspace: Option<&Path>) -> LocalChoice {
         _ => return LocalChoice::NoOllama,
     };
     match pick_model(&body) {
-        Some(model) => LocalChoice::Local { config: config_content(&model), model },
+        Some(model) => {
+            let env = std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|e| !e.trim().is_empty());
+            LocalChoice::Local { config: merged_config_content(env.as_deref(), &model), model }
+        }
         None => LocalChoice::NoOllama,
     }
 }
@@ -252,6 +271,20 @@ mod tests {
         assert_eq!(v["model"], "ollama/qwen2.5:7b");
         assert_eq!(v["provider"]["ollama"]["options"]["baseURL"], "http://127.0.0.1:11434/v1");
         assert_eq!(v["provider"]["ollama"]["models"]["qwen2.5:7b"]["name"], "qwen2.5:7b");
+    }
+
+    #[test]
+    fn env_content_without_model_is_merged_not_skipped() {
+        // {} やテーマだけの中身は「選んでいない」
+        assert!(!config_has_model("{}"));
+        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some(r#"{"theme":"dark","provider":{"x":{"a":1}}}"#), "qwen2.5:7b")).unwrap();
+        assert_eq!(v["theme"], "dark", "利用者の設定は残す");
+        assert_eq!(v["provider"]["x"]["a"], 1);
+        assert_eq!(v["model"], "ollama/qwen2.5:7b");
+        assert_eq!(v["provider"]["ollama"]["options"]["baseURL"], "http://127.0.0.1:11434/v1");
+        // 読めない中身・配列は捨てて作り直す
+        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some("[1]"), "m")).unwrap();
+        assert_eq!(v["model"], "ollama/m");
     }
 
     #[test]

@@ -141,6 +141,7 @@ export function InteractiveTerminal({
   command,
   onOutput,
   onExited,
+  onRestart,
   onCwd,
   visible = true,
   onActivity,
@@ -175,6 +176,8 @@ export function InteractiveTerminal({
   onOutput?: (text: string) => void;
   /** PTY プロセス終了時に親へ通知（remote-control の状態表示用）。 */
   onExited?: () => void;
+  /** 「再起動」で開き直すとき（押して話すの送り先の世代を進める・監査 第3回 HIGH） */
+  onRestart?: () => void;
   /**
    * PTY を実際に開いた作業ディレクトリを親へ通知（ペインヘッダーの表示用）。
    * workspace 切替でも PTY は維持されるため、表示は「実際の cwd」を正とする。
@@ -258,6 +261,8 @@ export function InteractiveTerminal({
   onOutputRef.current = onOutput;
   const onExitedRef = useRef<typeof onExited>(onExited);
   onExitedRef.current = onExited;
+  const onRestartRef = useRef<typeof onRestart>(onRestart);
+  onRestartRef.current = onRestart;
   const onCwdRef = useRef<typeof onCwd>(onCwd);
   onCwdRef.current = onCwd;
   /**
@@ -583,6 +588,8 @@ export function InteractiveTerminal({
     setFindIndex(-1);
     lastHitRef.current = null;
     setHasSelection(false);
+    // 終わった後に押して話すで取った送り先の印を、開き直した新しい相手に使わせない
+    onRestartRef.current?.();
     setRestartNonce((n) => n + 1);
   }, []);
 

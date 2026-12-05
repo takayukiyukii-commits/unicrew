@@ -140,7 +140,7 @@ def _inner(a):
     return a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
 
 
-_own_cache = {"at": 0.0, "addrs": set()}
+_own_cache = {"at": 0.0, "addrs": set(), "complete": False}
 
 
 def own_addrs():
@@ -149,14 +149,23 @@ def own_addrs():
     if time.time() - _own_cache["at"] < 30:
         return _own_cache["addrs"]
     found = set()
+    # 部屋自身の番号（addr）と出口（IPv4 の route の gateway）の両方が取れたときだけ「調べられた」とする。
+    # 片方だけ取れて出口が分からないと、出口（＝PC）を社内の行き先として通してしまう（監査 第3回 HIGH）
+    addr_ok = False
+    gateway_ok = False
     for args in (["ip", "-j", "addr"], ["ip", "-j", "route"], ["ip", "-j", "-6", "route"]):
         try:
             out = subprocess.run(args, capture_output=True, text=True, timeout=3).stdout
-            for item in json.loads(out or "[]"):
+            items = json.loads(out or "[]")
+            for item in items:
                 for x in item.get("addr_info", []) or []:
                     found.add(x.get("local"))
+                    if args[2] == "addr" and x.get("local"):
+                        addr_ok = True
                 found.add(item.get("gateway"))
                 found.add(item.get("prefsrc"))
+                if args[2] == "route" and item.get("gateway"):
+                    gateway_ok = True
         except Exception:
             pass
     addrs = set()
@@ -165,7 +174,7 @@ def own_addrs():
             addrs.add(_plain(ipaddress.ip_address(str(x).split("%")[0])))
         except ValueError:
             pass
-    _own_cache.update(at=time.time(), addrs=addrs)
+    _own_cache.update(at=time.time(), addrs=addrs, complete=addr_ok and gateway_ok)
     return addrs
 
 
@@ -177,7 +186,7 @@ def classify(a, conf):
         return "pc"
     if _lanable(a):
         # 部屋自身と出口の番号を調べられなかったときは、社内の番号を全部止める（出口＝PC かどうか分からないため）
-        return "lan" if mine else "pc"
+        return "lan" if mine and _own_cache.get("complete") else "pc"
     if _inner(a):
         return "pc"
     return "out"

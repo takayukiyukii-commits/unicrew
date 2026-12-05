@@ -46,6 +46,12 @@ export function addRunnerItem(list: RunnerItem[], req: RunPaneRequest, at: numbe
   return [item, ...list.filter((r) => r.key !== req.key)].slice(0, KEEP);
 }
 
+/** 選んでいる仕事が一覧から外れたら（30件を超えた・消した）、残っている先頭を選ぶ（右が空にならないように・監査 第3回） */
+export function keepSelection(list: RunnerItem[], selected: string | null): string | null {
+  if (selected && list.some((r) => r.key === selected)) return selected;
+  return list[0]?.key ?? null;
+}
+
 interface Props {
   active: boolean;
   /** まだ見ていない新しい仕事の数（サイドバーに出す） */
@@ -93,6 +99,11 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
       showToast(tRef.current("runner.started", { title: req.title.slice(0, 30) || req.key }));
     });
   }, []);
+
+  // 選んでいる仕事が一覧から外れたら、残っている先頭を選ぶ
+  useEffect(() => {
+    setSelected((s) => keepSelection(items, s));
+  }, [items]);
 
   // 開いたら「まだ見ていない」を消す
   useEffect(() => {
@@ -160,7 +171,8 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
       <div className="flex-1 min-w-0 min-h-0 relative">
         {/* 全部の仕事を置いたまま、選んだものだけ見せる（押して話すの送り先・届いたかの見張りを切らさない） */}
         {items.map((r) => (
-          <div key={r.key} data-ptt-id={`run:${r.key}`} className={selected === r.key ? "absolute inset-0 flex flex-col" : "hidden"}>
+          // 🚨 鍵にフォルダも入れる：同じゴールが別のフォルダで始まったら、前の表示・止める先を引き継がずに作り直す（監査 第3回）
+          <div key={`${r.key}|${r.folder}`} data-ptt-id={`run:${r.key}`} className={selected === r.key ? "absolute inset-0 flex flex-col" : "hidden"}>
             <RunPane goalKey={r.key} folder={r.folder} title={r.title} />
           </div>
         ))}
