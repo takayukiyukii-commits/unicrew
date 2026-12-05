@@ -2,18 +2,19 @@
 
 ## 1. 目的と画面
 
-UNICREW は、AIオフィスで仕事を分担し、ターミナルでCLIを操作するデスクトップアプリ。
+UNICREW は、チャットで AI と話し、AIオフィスで仕事を分担し、ターミナルでCLIを操作するデスクトップアプリ。
 Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 
 `app/page.tsx` が次の画面を切り替える。
 
 | 画面 | 実装 | 用途 |
 |---|---|---|
-| AIオフィス | `components/office/OfficeView.tsx` | 会社の作成・社員設定・指示・確認・納品 |
+| チャット（既定） | `components/ChatPane.tsx` | 起動時の画面。会話一覧から過去の会話を開いて続けて書く |
+| AIオフィス | `components/office/OfficeView.tsx` | 会社の作成・社員設定・指示・確認・納品（左下の「AIオフィス表示」で切り替え） |
 | ターミナル | `components/TerminalPanes.tsx` | 最大6ペインでCLIを操作 |
-| 過去の会話 | `components/PastConversation.tsx` | 保存済み会話を読む。再開・追記なし |
 
-旧チャットの並列6ペイン・議論モード・サイドチャット・チェックポイント・タスクキュー・差分ビュー・相互監査・キャラクター人格・スラッシュコマンドは廃止。ターミナルの6分割は別機能として残る。
+2026-12-05 にチャットを既定に戻し、並列・議論モード・サイドチャット・チェックポイント・タスクキュー・差分ビュー・相互監査・キャラクター人格・スラッシュコマンドを復元した。ターミナルの6分割は別機能として残る。
+`components/PastConversation.tsx`（読むだけの過去の会話）はどこからも使われていない（2026-12-05 時点）。
 
 ## 2. アーキテクチャ
 
@@ -29,7 +30,7 @@ app/page.tsx
   │       └─ terminal-link → オフィスの表示用状態
   ├─ RUNnerのローカル記録 → run-link → オフィスの表示用状態
   ├─ 定期実行 / ターミナルの「AI に渡す」 → boss-bus → 取りまとめ役
-  └─ PastConversation ← storage.ts ← 旧会話ファイル / 旧localStorage
+  └─ ChatPane ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は控えを取ってから移行）
 ```
 
 ### Pure CLI Conductorの制約
@@ -151,9 +152,8 @@ RUNnerへ指示・承認を書き込まない。動いている仕事の入口�
 `lib/office/store.ts` は書きかけの返事とツールの中身を保存しない。ただし、許可の札の説明（`permissions[].text`）と自動で通した操作の記録（`autoLog`）には、道具に渡す中身（コマンドなど）が入る。
 記録は200件・通知60件・納品100件・相談30件に制限する。開き直すと実行中だった仕事を停止状態に戻し、続きの指示を待つ。
 
-`lib/storage.ts` は過去の会話をその場で読む。起動時の移行・新規会話の保存・書き戻しは行わない。
-ファイルと旧localStorageに同じIDで異なる記録があれば両方表示する。確認後の削除は対象の保存元だけに適用し、旧worktreeやチェックポイントは削除しない。
-`PastConversation.tsx` は本文・日時・添付名を表示し、入力欄や再開操作を持たない。
+`lib/storage.ts` は会話をアプリ専用フォルダの `threads/<id>.json` へ保存し、会話が変わるたびに書き戻す。起動時に旧localStorageの会話を、控え（threads-backup/）を取ってから移行する（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。
+確認後の削除は対象の会話だけに適用し、旧worktreeやチェックポイントは削除しない。
 
 ## 7. 検証
 

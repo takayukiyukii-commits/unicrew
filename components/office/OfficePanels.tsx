@@ -227,20 +227,23 @@ export function BossDesk({
     setText("");
   };
   // 押して話す（右Alt・2026-12-05）の送り先：社長の指示として送る（送らない指定なら欄に足すだけ）。作業フォルダが無ければ受けない
-  const pttRef = useRef({ hasWorkspace: !!office.workspace, onSend });
-  pttRef.current = { hasWorkspace: !!office.workspace, onSend };
+  const pttRef = useRef({ hasWorkspace: !!office.workspace, onSend, officeId: office.id });
+  pttRef.current = { hasWorkspace: !!office.workspace, onSend, officeId: office.id };
   useEffect(
     () =>
-      registerPttTarget("office", "office", (spoken, doSend) => {
+      registerPttTarget("office", "office", (spoken, doSend, mark) => {
         const cur = pttRef.current;
         if (!cur.hasWorkspace) return false;
+        // 話している間（文字にするのを待つ間も）に会社を切り替えた＝前の会社への指示を、いまの会社へ渡さない。
+        // 送らずに知らせる（言葉はクリップボードに残る）。2026-12-05 引継ぎの残り5
+        if (mark !== undefined && mark !== cur.officeId) return "changed";
         if (doSend) {
           cur.onSend(spoken.trim());
           return true;
         }
         setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken.trim()}` : spoken.trim()).slice(0, 4000));
         return "inserted";
-      }),
+      }, () => pttRef.current.officeId),
     [],
   );
   const placeholder = !lead

@@ -136,6 +136,21 @@ describe("押して話す：押したときの相手の印と無音", () => {
     expect(await deliverPtt("run:g", "x", true, mark)).toBe(false);
     expect(snapPtt("nothing")).toBeUndefined();
   });
+  it("文字にするのを待つ間に会社を切り替えたら、いまの会社へは届けず changed を返す（引継ぎの残り5）", async () => {
+    let officeId = "co-A";
+    const got: string[] = [];
+    registerPttTarget("office", "office", (t, _s, mark) => {
+      if (mark !== undefined && mark !== officeId) return "changed";
+      got.push(`${officeId}:${t}`);
+      return true;
+    }, () => officeId);
+    const mark = snapPtt("office");
+    officeId = "co-B";
+    expect(await deliverPtt("office", "見積もりを出して", true, mark)).toBe("changed");
+    expect(got).toEqual([]);
+    expect(await deliverPtt("office", "見積もりを出して", true, snapPtt("office"))).toBe(true);
+    expect(got).toEqual(["co-B:見積もりを出して"]);
+  });
   it("無音の判定（二乗平均の平方根）", () => {
     expect(rmsOf([])).toBe(0);
     expect(rmsOf(new Float32Array(1000))).toBeLessThan(SILENCE_RMS);

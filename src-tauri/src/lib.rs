@@ -9,6 +9,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+// 画面の言語（Rust から出す文を日本語／英語で選ぶ）。trf! を下のモジュールで使うので先に置く
+#[macro_use]
+pub mod ui_lang;
 pub mod providers;
 pub mod trust;
 pub mod observability;
@@ -6337,11 +6340,14 @@ pub fn run() {
             attention::notify_work_done,
             attention::notify_with_actions,
             voice::start_voice_typing,
+            ui_lang::set_ui_locale,
             egress::egress_overview,
             egress::egress_set_mode,
             egress::egress_allow_host,
             egress::egress_remove_host,
             egress::egress_reset_allow,
+            egress::egress_lan_add,
+            egress::egress_lan_remove,
             egress::egress_clear,
             vm::room_status,
             vm::room_create,

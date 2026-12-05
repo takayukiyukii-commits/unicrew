@@ -52,10 +52,11 @@ export function pttOverdue(s: PttState, now: number): boolean {
 
 export type PttTargetKind = "terminal" | "office" | "run";
 /**
- * 送った結果：true＝送った（Enter まで）／"inserted"＝入れただけ（送っていない）／"waiting"＝AI が許可の確認を待っているので入れなかった／false＝いまは受けられない
+ * 送った結果：true＝送った（Enter まで）／"inserted"＝入れただけ（送っていない）／"waiting"＝AI が許可の確認を待っているので入れなかった／
+ * "changed"＝押してから送るまでに相手が変わった（会社を切り替えた・仕事の回が変わった）ので入れなかった／false＝いまは受けられない
  * 画面の知らせは「実際にどうなったか」で選ぶ（送るつもりだったか、ではない・利用者のふりの回 F4）
  */
-export type PttResult = boolean | "inserted" | "waiting";
+export type PttResult = boolean | "inserted" | "waiting" | "changed";
 /** 送る。mark＝押したときに snap が返した値（押してから送るまでに相手が変わっていないかを見る） */
 export type PttDeliver = (text: string, send: boolean, mark?: unknown) => Promise<PttResult> | PttResult;
 type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean };
@@ -132,7 +133,7 @@ export async function deliverPtt(id: string, text: string, send: boolean, mark?:
   if (!t) return false;
   try {
     const r = await t.deliver(text, send, mark);
-    return r === "inserted" || r === "waiting" ? r : !!r;
+    return r === "inserted" || r === "waiting" || r === "changed" ? r : !!r;
   } catch {
     return false;
   }

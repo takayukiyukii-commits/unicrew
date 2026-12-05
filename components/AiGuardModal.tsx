@@ -6,6 +6,8 @@ import { useTranslation } from "@/lib/i18n";
 import {
   egressAllowHost,
   egressClear,
+  egressLanAdd,
+  egressLanRemove,
   egressOverview,
   egressRemoveHost,
   egressResetAllow,
@@ -62,10 +64,11 @@ const TEXT = {
     roomTitle: "② AI 専用の部屋",
     roomBullets: [
       "AI に見せるのは、その仕事の作業フォルダ1つだけです（PC のほかのファイルは見えません）",
-      "AI は外へ直接出られず、通信は必ず①の関所を通ります",
+      "AI は外へ直接つながれず、通信は必ず①で記録されます（①で「決めた行き先だけ通す」も選べます）",
       "AI から Windows のプログラムは呼べません",
+      "会社のネットワークの中（10.x・192.168.x など）へは、下の「社内の行き先」に足したところにだけつなぎます",
     ],
-    install: "WSL を入れる（PC の再起動が要ります）",
+    install: "部屋に要る Windows の機能（WSL）を入れる（PC の再起動が要ります）",
     create: "部屋を作る",
     recreate: "部屋を整え直す",
     creating: "部屋を用意しています…",
@@ -79,8 +82,17 @@ const TEXT = {
     retry: "もう一度確かめる",
     emptyBlocked: "止めた通信はありません（「記録だけ」のときは何も止めません）。",
     allowedHint: "「通す」を押したら、AI にもう一度同じことを頼むと通ります。赤い「○回止めた」は、それまでの記録です。",
-    installing: "WSL の入れ方の画面を開いています…",
-    installed: "管理者の確認で「はい」を押すと、別の窓で WSL が入ります。その窓が閉じたら PC を再起動して、この画面を開き直してください。うまくいかなかったときは、もう一度「WSL を入れる」を押してください。",
+    installing: "部屋に要る機能（WSL）の入れ方の画面を開いています…",
+    installed: "管理者の確認で「はい」を押すと、別の窓で部屋に要る機能（WSL）が入ります。その窓が閉じたら PC を再起動して、この画面を開き直してください。うまくいかなかったときは、もう一度同じボタンを押してください。",
+    lanTitle: "社内の行き先（会社のネットワークの中）",
+    lanLead: "部屋の AI は守りのため、会社のネットワークの中（10.x・172.16〜31.x・192.168.x など）にはつなぎません。社内のコードの置き場などを AI に使わせるときだけ、その名前か番号をここに足してください。この PC 自身へは、足してもつなぎません。",
+    lanPlaceholder: "例：git.corp.example・10.0.5.20・10.0.5.0/24",
+    lanAdd: "足す",
+    lanRemove: "外す",
+    lanEmpty: "まだありません（会社のネットワークの中へは、どこへもつなぎません）。",
+    lanAdded: "足しました。AI にもう一度同じことを頼むと通ります。",
+    lanRow: "社内の行き先に足す",
+    lanRowListed: "社内の行き先に入っています",
     removing: "部屋を消しています…",
     saveFailed: "設定を保存できませんでした。アプリを開き直してから、もう一度選んでください。",
     close: "閉じる",
@@ -117,10 +129,11 @@ const TEXT = {
     roomTitle: "2. AI-only room",
     roomBullets: [
       "AI sees only the work folder of the task",
-      "AI cannot connect out directly; everything goes through the gate in 1",
+      "AI cannot connect out directly; every connection is recorded in 1 (you can also allow listed destinations only)",
       "AI cannot run Windows programs",
+      "AI connects inside your company network (10.x, 192.168.x, etc.) only to places added under Internal destinations below",
     ],
-    install: "Install WSL (restart required)",
+    install: "Install the Windows feature the room needs (WSL; restart required)",
     create: "Create room",
     recreate: "Repair room",
     creating: "Preparing room…",
@@ -134,8 +147,17 @@ const TEXT = {
     retry: "Check again",
     emptyBlocked: "Nothing was blocked (Record only never blocks).",
     allowedHint: "After Allow, ask the AI again and it will go through. The red \"blocked\" count is past history.",
-    installing: "Opening the WSL installer…",
-    installed: "Choose Yes in the admin prompt; WSL installs in another window. When it closes, restart the PC and reopen this window. If it didn't work, press Install WSL again.",
+    installing: "Opening the installer for the feature the room needs (WSL)…",
+    installed: "Choose Yes in the admin prompt; the feature the room needs (WSL) installs in another window. When it closes, restart the PC and reopen this window. If it didn't work, press the same button again.",
+    lanTitle: "Internal destinations (inside your company network)",
+    lanLead: "For safety, AI in the room doesn't connect inside your company network (10.x, 172.16–31.x, 192.168.x, etc.). Add a name or address here only when AI needs something internal, such as your company's code server. AI never connects to this PC itself, even if you add it.",
+    lanPlaceholder: "e.g. git.corp.example, 10.0.5.20, 10.0.5.0/24",
+    lanAdd: "Add",
+    lanRemove: "Remove",
+    lanEmpty: "None yet (AI doesn't connect anywhere inside your company network).",
+    lanAdded: "Added. Ask the AI again and it will go through.",
+    lanRow: "Add to internal destinations",
+    lanRowListed: "In internal destinations",
     removing: "Deleting the room…",
     saveFailed: "Couldn't save the setting. Reopen the app and try again.",
     close: "Close",
@@ -162,6 +184,8 @@ export function AiGuardModal({ open, onClose }: Props) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [statusFailed, setStatusFailed] = useState(false);
   const [installDone, setInstallDone] = useState(false);
+  const [lanInput, setLanInput] = useState("");
+  const [lanNote, setLanNote] = useState("");
   const checkRoom = useCallback(() => {
     setStatusFailed(false);
     void roomStatus().then(setRoom).catch(() => { setRoom(null); setStatusFailed(true); });
@@ -194,6 +218,21 @@ export function AiGuardModal({ open, onClose }: Props) {
 
   const rows = useMemo(() => (ov?.hosts ?? []).filter((h) => !onlyBlocked || h.blocked > 0), [ov, onlyBlocked]);
   const allowSet = useMemo(() => new Set((ov?.allow ?? []).map((a) => a.toLowerCase())), [ov]);
+  const lanList = ov?.lan ?? [];
+  const lanSet = useMemo(() => new Set((ov?.lan ?? []).map((a) => a.toLowerCase())), [ov]);
+  /** 社内の行き先に足す（成功したら欄を空にして、次にやることを出す） */
+  const addLan = async (entry: string) => {
+    setError("");
+    setLanNote("");
+    try {
+      await egressLanAdd(entry.trim());
+      setLanInput("");
+      setLanNote(L.lanAdded);
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh();
+  };
   /** その行き先を通している許可をすべて（同じ名前・親の名前）。止めるときは全部外さないと止まらない */
   const allowedBy = (host: string): string[] => {
     const h = host.toLowerCase();
@@ -359,6 +398,8 @@ export function AiGuardModal({ open, onClose }: Props) {
                       const via = allowedBy(h.host);
                       const parents = via.filter((a) => a !== h.host.toLowerCase());
                       const fixed = (h.fixed ?? 0) > 0;
+                      // 社内の番号なので止めた行：「通す」では通らないので、社内の行き先に足すボタンを出す
+                      const lanBlocked = !fixed && (h.lan ?? 0) > 0;
                       return (
                         <tr key={`${h.tag}|${h.host}`} className="border-t border-[var(--color-border)]">
                           <td className="py-1 pr-2 whitespace-nowrap">{tagLabel(h.tag, lang)}</td>
@@ -372,6 +413,14 @@ export function AiGuardModal({ open, onClose }: Props) {
                           <td className="py-1 text-right">
                             {fixed ? (
                               <span className="text-[11px] text-[var(--color-muted)]">{L.fixedNote}</span>
+                            ) : lanBlocked ? (
+                              lanSet.has(h.host.toLowerCase()) ? (
+                                <span className="text-[11px] text-[var(--color-muted)]">{L.lanRowListed}</span>
+                              ) : (
+                                <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-accent)] text-white" onClick={() => void addLan(h.host)}>
+                                  <Check size={12} />{L.lanRow}
+                                </button>
+                              )
                             ) : ov?.mode === "allowlist" && (via.length > 0 ? (
                               <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(async () => { for (const a of via) await egressRemoveHost(a); })}>
                                 <Ban size={12} />{parents.length === 0 ? L.block : L.blockVia(parents.join("・"))}
@@ -433,6 +482,43 @@ export function AiGuardModal({ open, onClose }: Props) {
                 <span className="block text-[11.5px] text-[var(--color-muted)]">{L.loginNote}</span>
               </span>
             </label>
+
+            <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
+              <h4 className="font-semibold">{L.lanTitle}</h4>
+              <p className="text-[11.5px] text-[var(--color-muted)]">{L.lanLead}</p>
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (lanInput.trim()) void addLan(lanInput);
+                }}
+              >
+                <input
+                  type="text"
+                  value={lanInput}
+                  onChange={(e) => setLanInput(e.target.value)}
+                  placeholder={L.lanPlaceholder}
+                  aria-label={L.lanTitle}
+                  className="flex-1 min-w-[220px] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12.5px]"
+                />
+                <button type="submit" disabled={!lanInput.trim()} className="px-3 py-1 rounded-md bg-[var(--color-accent)] text-white disabled:opacity-40">{L.lanAdd}</button>
+              </form>
+              {lanNote && <p className="text-[11.5px] text-emerald-700" role="status">{lanNote}</p>}
+              {lanList.length === 0 ? (
+                <p className="text-[11.5px] text-[var(--color-muted)]">{L.lanEmpty}</p>
+              ) : (
+                <ul className="space-y-1">
+                  {lanList.map((e) => (
+                    <li key={e} className="flex items-center gap-2 text-[12.5px]">
+                      <span className="flex-1 break-all font-mono">{e}</span>
+                      <button type="button" className="px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-red-50 hover:text-red-700" onClick={() => void act(() => egressLanRemove(e))}>
+                        {L.lanRemove}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
         </div>
       </div>

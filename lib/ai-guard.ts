@@ -54,6 +54,8 @@ export interface HostStat {
   blocked: number;
   /** 決め方に関係なく止めた回数（PC の中など）。「通す」を押しても通らない */
   fixed?: number;
+  /** 社内の番号なので止めた回数（「社内の行き先」に足すと通る） */
+  lan?: number;
   sent: number;
   received: number;
   last_ts: number;
@@ -77,6 +79,8 @@ export interface EgressOverview {
   port: number;
   mode: EgressMode;
   allow: string[];
+  /** 部屋の AI に使わせる社内の行き先（名前・番号・範囲） */
+  lan?: string[];
   hosts: HostStat[];
   recent: EgressEvent[];
   log_dir: string | null;
@@ -109,6 +113,8 @@ export const egressSetMode = (mode: EgressMode) => invoke<void>("egress_set_mode
 export const egressAllowHost = (host: string) => invoke<void>("egress_allow_host", { host });
 export const egressRemoveHost = (host: string) => invoke<void>("egress_remove_host", { host });
 export const egressResetAllow = () => invoke<void>("egress_reset_allow");
+export const egressLanAdd = (entry: string) => invoke<void>("egress_lan_add", { entry });
+export const egressLanRemove = (entry: string) => invoke<void>("egress_lan_remove", { entry });
 export const egressClear = () => invoke<void>("egress_clear");
 export const roomStatus = () => invoke<RoomStatus>("room_status");
 export const roomCreate = () => invoke<RoomStatus>("room_create");

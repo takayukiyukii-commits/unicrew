@@ -51,8 +51,10 @@ pub struct HostStat {
     pub host: String,
     pub count: u64,
     pub blocked: u64,
-    /// 決め方に関係なく止めた回数（PC の中・私用の番号）。「通す」を押しても通らない
+    /// 決め方に関係なく止めた回数（PC の中の番号）。「通す」を押しても通らない
     pub fixed: u64,
+    /// 社内の番号（10.x・192.168.x など）なので止めた回数。「社内の行き先」に足すと通る
+    pub lan: u64,
     pub sent: u64,
     pub received: u64,
     pub last_ts: u64,
@@ -70,6 +72,9 @@ pub enum Mode {
 struct SavedConfig {
     mode: Mode,
     allow: Vec<String>,
+    /// 部屋の AI に使わせる社内の行き先（利用者が足したものだけ。最初は空）
+    #[serde(default)]
+    lan: Vec<String>,
 }
 
 /// 最初から通してよい行き先（AI の会社・コードの置き場・部品の配布元）。
@@ -104,6 +109,7 @@ pub struct EgressState {
     pub disabled_reason: Option<String>,
     mode: RwLock<Mode>,
     allow: RwLock<Vec<String>>,
+    lan: RwLock<Vec<String>>,
     events: Mutex<VecDeque<EgressEvent>>,
     hosts: Mutex<HashMap<(String, String), HostStat>>,
     dir: Option<PathBuf>,
@@ -152,6 +158,101 @@ pub fn valid_allow_entry(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
         && !s.starts_with('.')
         && !s.contains("..")
+}
+
+// ---------------- 社内の行き先（部屋の AI だけに効く・2026-12-05 引継ぎの残り7） ----------------
+//
+// 部屋の関所は、守りのため社内の番号（10.x・172.16〜31.x・192.168.x・100.64〜127.x・fc00::/7）へはつながない。
+// 利用者が「社内の行き先」に足したものだけを通す。PC 自身・127.x・169.254.x などは、足しても通さない（room_proxy.py）。
+
+/// 社内の番号か（足してよい番号の範囲）
+fn is_lan_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => {
+            let o = a.octets();
+            o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168) || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(a) => (a.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+/// 画面から足す「社内の行き先」をそろえる。
+/// - 名前（git.example.local など）：その名前と、その下の名前だけを、社内の番号でも通す
+/// - 番号（10.0.5.20）か、番号の範囲（10.0.5.0/24。広すぎる範囲は断る＝IPv4 は /16 まで・IPv6 は /48 まで）
+pub fn lan_entry(s: &str) -> Result<String, String> {
+    use crate::ui_lang::tr;
+    let raw = s.trim();
+    let bad = || tr(
+        "社内の行き先として読めませんでした（例：git.corp.example・10.0.5.20・10.0.5.0/24）",
+        "That doesn't look like an internal destination (e.g. git.corp.example, 10.0.5.20, 10.0.5.0/24)",
+    );
+    if raw.is_empty() {
+        return Err(bad());
+    }
+    if let Some((addr, bits)) = raw.split_once('/') {
+        let ip: std::net::IpAddr = addr.trim().parse().map_err(|_| bad())?;
+        let bits: u8 = bits.trim().parse().map_err(|_| bad())?;
+        let (min, max) = if ip.is_ipv4() { (16, 32) } else { (48, 128) };
+        if bits > max {
+            return Err(bad());
+        }
+        if bits < min {
+            return Err(tr(
+                "範囲が広すぎます。/16 より狭い範囲（例：10.0.5.0/24。IPv6 は /48 より狭く）にしてください",
+                "The range is too wide. Use /16 or narrower (e.g. 10.0.5.0/24; /48 or narrower for IPv6)",
+            ));
+        }
+        if !is_lan_ip(ip) {
+            return Err(tr(
+                "社内の番号（10.x・172.16〜31.x・192.168.x など）ではありません。外の行き先は、上の一覧で「通す」にしてください",
+                "That isn't an internal address (10.x, 172.16–31.x, 192.168.x, etc.). Allow outside destinations from the list above",
+            ));
+        }
+        return Ok(format!("{ip}/{bits}"));
+    }
+    let h = normalize_host(raw);
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        if !is_lan_ip(ip) {
+            return Err(tr(
+                "社内の番号（10.x・172.16〜31.x・192.168.x など）ではありません。この PC 自身（127.0.0.1）や 169.254.x は、守りのため使えません",
+                "That isn't an internal address (10.x, 172.16–31.x, 192.168.x, etc.). This PC itself (127.0.0.1) and 169.254.x can't be used, for safety",
+            ));
+        }
+        return Ok(ip.to_string());
+    }
+    if h == "localhost" || h.ends_with(".localhost") || !valid_allow_entry(&h) || !h.contains('.') {
+        return Err(bad());
+    }
+    Ok(h)
+}
+
+/// この PC の番号（部屋の関所が、社内の行き先に入っていても PC 自身へはつながないように渡す）。
+/// 道具を足さずに取る：PC の名前を引く（Windows は全部の口の番号を返す）＋外へ出る口の番号。
+pub fn pc_addrs() -> Vec<String> {
+    use std::net::ToSocketAddrs;
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |ip: std::net::IpAddr| {
+        let s = ip.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    if let Ok(name) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
+        if let Ok(it) = (name.as_str(), 0u16).to_socket_addrs() {
+            it.for_each(|a| push(a.ip()));
+        }
+    }
+    for target in ["192.0.2.1:9", "[2001:db8::1]:9"] {
+        let bind = if target.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" };
+        if let Ok(u) = std::net::UdpSocket::bind(bind) {
+            if u.connect(target).is_ok() {
+                if let Ok(a) = u.local_addr() {
+                    push(a.ip());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 中継に届いた最初の行と見出しを読む。
@@ -314,15 +415,17 @@ impl EgressState {
     fn new(port: u16, disabled_reason: Option<String>, dir: Option<PathBuf>) -> Self {
         let saved = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok())
             .and_then(|s| serde_json::from_str::<SavedConfig>(&s).ok());
-        let (mode, allow) = match saved {
-            Some(c) => (c.mode, c.allow),
-            None => (Mode::Record, DEFAULT_ALLOW.iter().map(|s| s.to_string()).collect()),
+        let (mode, allow, lan) = match saved {
+            // 保存の後で決まりが変わっても、正しくない社内の行き先は読み込まない（守りを黙って緩めない）
+            Some(c) => (c.mode, c.allow, c.lan.into_iter().filter_map(|x| lan_entry(&x).ok()).collect()),
+            None => (Mode::Record, DEFAULT_ALLOW.iter().map(|s| s.to_string()).collect(), vec![]),
         };
         EgressState {
             port,
             disabled_reason,
             mode: RwLock::new(mode),
             allow: RwLock::new(allow),
+            lan: RwLock::new(lan),
             events: Mutex::new(VecDeque::new()),
             hosts: Mutex::new(HashMap::new()),
             dir,
@@ -339,11 +442,34 @@ impl EgressState {
         self.allow.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub fn lan_list(&self) -> Vec<String> {
+        self.lan.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 社内の行き先を足す（正しくなければ理由を返す）
+    pub fn add_lan(&self, entry: &str) -> Result<(), String> {
+        let e = lan_entry(entry)?;
+        {
+            let mut a = self.lan.write().unwrap_or_else(|e| e.into_inner());
+            if !a.iter().any(|x| *x == e) {
+                a.push(e);
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
+    pub fn remove_lan(&self, entry: &str) {
+        let e = lan_entry(entry).unwrap_or_else(|_| normalize_host(entry));
+        self.lan.write().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != e);
+        self.save();
+    }
+
     fn save(&self) {
         let Some(dir) = &self.dir else { return };
         // 中身はロックを取ってから読む（最後に保存した人が、いちばん新しい決め方を書く）
         let _g = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let cfg = SavedConfig { mode: self.mode(), allow: self.allow_list() };
+        let cfg = SavedConfig { mode: self.mode(), allow: self.allow_list(), lan: self.lan_list() };
         if let Ok(s) = serde_json::to_string_pretty(&cfg) {
             let _ = std::fs::create_dir_all(dir);
             let tmp = dir.join("settings.json.tmp");
@@ -409,7 +535,7 @@ impl EgressState {
 
     pub fn add_allow(&self, host: &str) -> Result<(), String> {
         if !valid_allow_entry(host) {
-            return Err("行き先の名前として読めませんでした（例：api.example.com）".into());
+            return Err(crate::ui_lang::tr("行き先の名前として読めませんでした（例：api.example.com）", "That doesn't look like a destination name (e.g. api.example.com)"));
         }
         let h = normalize_host(host);
         {
@@ -465,8 +591,10 @@ async fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<(String, Ve
 }
 
 fn blocked_body(host: &str) -> String {
+    // AI が読んで利用者に伝える文。どちらの言語の利用者にも伝わるよう、日本語と英語を両方書く
     let msg = format!(
-        "UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n"
+        "UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n\
+         UNICREW: connections to {host} are blocked. Allow this destination in UNICREW under File > AI safety.\n"
     );
     format!(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
@@ -742,6 +870,8 @@ pub struct EgressOverview {
     pub port: u16,
     pub mode: Mode,
     pub allow: Vec<String>,
+    /// 部屋の AI に使わせる社内の行き先
+    pub lan: Vec<String>,
     pub hosts: Vec<HostStat>,
     pub recent: Vec<EgressEvent>,
     pub log_dir: Option<String>,
@@ -754,6 +884,12 @@ pub fn is_fixed_block(ev: &EgressEvent) -> bool {
     !ev.allowed && ev.note.as_deref() == Some("PC の中への通信なので止めました")
 }
 
+/// 部屋の関所が「社内の番号なので」止めた記録か（room_proxy.py の note と同じ文。記録の文なので訳さない）
+pub const LAN_NOTE: &str = "社内の番号なので止めました";
+pub fn is_lan_block(ev: &EgressEvent) -> bool {
+    !ev.allowed && ev.note.as_deref() == Some(LAN_NOTE)
+}
+
 pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
     let mut m: HashMap<(String, String), HostStat> = HashMap::new();
     for ev in evs {
@@ -763,6 +899,8 @@ pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
             s.blocked += 1;
             if is_fixed_block(ev) {
                 s.fixed += 1;
+            } else if is_lan_block(ev) {
+                s.lan += 1;
             }
         }
         s.sent += ev.sent;
@@ -776,13 +914,13 @@ pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
 #[tauri::command]
 pub async fn egress_overview() -> EgressOverview {
     tauri::async_runtime::spawn_blocking(overview_blocking).await.unwrap_or_else(|_| EgressOverview {
-        running: false, disabled_reason: Some("記録を読めませんでした".into()), port: 0, mode: Mode::Record, allow: vec![], hosts: vec![], recent: vec![], log_dir: None,
+        running: false, disabled_reason: Some(crate::ui_lang::tr("記録を読めませんでした", "Couldn't read the log")), port: 0, mode: Mode::Record, allow: vec![], lan: vec![], hosts: vec![], recent: vec![], log_dir: None,
     })
 }
 
 fn overview_blocking() -> EgressOverview {
     let Some(st) = state() else {
-        return EgressOverview { running: false, disabled_reason: Some("まだ準備中です".into()), port: 0, mode: Mode::Record, allow: vec![], hosts: vec![], recent: vec![], log_dir: None };
+        return EgressOverview { running: false, disabled_reason: Some(crate::ui_lang::tr("まだ準備中です", "Still starting")), port: 0, mode: Mode::Record, allow: vec![], lan: vec![], hosts: vec![], recent: vec![], log_dir: None };
     };
     // 通信が無い日・記録を切った後でも、画面を開いたときに古い記録を片付ける
     if let Some(dir) = &st.dir {
@@ -809,14 +947,33 @@ fn overview_blocking() -> EgressOverview {
     hosts.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
     EgressOverview {
         running: st.disabled_reason.is_none() && st.port != 0,
-        disabled_reason: st.disabled_reason.clone(),
+        disabled_reason: st.disabled_reason.as_deref().map(reason_text),
         port: st.port,
         mode: st.mode(),
         allow: st.allow_list(),
+        lan: st.lan_list(),
         hosts,
         recent,
         log_dir: st.dir.as_ref().map(|d| d.to_string_lossy().to_string()),
     }
+}
+
+fn not_ready() -> String {
+    crate::ui_lang::tr("まだ準備中です", "Still starting")
+}
+
+/// 動かしていない理由を画面の言語で出す（理由は起動の最初に、言語が届く前に決まるので、ここで訳す）
+fn reason_text(r: &str) -> String {
+    if !crate::ui_lang::is_en() {
+        return r.to_string();
+    }
+    if r.starts_with("この PC にはすでに別の通信の中継") {
+        return "This PC already uses another proxy (such as a company proxy), so nothing is recorded to avoid breaking connections".into();
+    }
+    if let Some(rest) = r.strip_prefix("中継を開けませんでした") {
+        return format!("Couldn't open the recorder{}", rest.replace('（', " (").replace('）', ")"));
+    }
+    r.to_string()
 }
 
 /// 決め方を変えたあと、部屋を使っていれば部屋にも渡して、渡せたかを返す（wsl.exe を待つので裏の糸で）。
@@ -826,33 +983,46 @@ async fn apply_to_room() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn egress_set_mode(mode: Mode) -> Result<(), String> {
-    let st = state().ok_or("まだ準備中です")?;
+    let st = state().ok_or_else(not_ready)?;
     st.set_mode(mode);
     apply_to_room().await
 }
 
 #[tauri::command]
 pub async fn egress_allow_host(host: String) -> Result<(), String> {
-    state().ok_or("まだ準備中です")?.add_allow(&host)?;
+    state().ok_or_else(not_ready)?.add_allow(&host)?;
     apply_to_room().await
 }
 
 #[tauri::command]
 pub async fn egress_remove_host(host: String) -> Result<(), String> {
-    state().ok_or("まだ準備中です")?.remove_allow(&host);
+    state().ok_or_else(not_ready)?.remove_allow(&host);
+    apply_to_room().await
+}
+
+/// 社内の行き先を足す（部屋の AI だけに効く）
+#[tauri::command]
+pub async fn egress_lan_add(entry: String) -> Result<(), String> {
+    state().ok_or_else(not_ready)?.add_lan(&entry)?;
+    apply_to_room().await
+}
+
+#[tauri::command]
+pub async fn egress_lan_remove(entry: String) -> Result<(), String> {
+    state().ok_or_else(not_ready)?.remove_lan(&entry);
     apply_to_room().await
 }
 
 #[tauri::command]
 pub async fn egress_reset_allow() -> Result<(), String> {
-    state().ok_or("まだ準備中です")?.reset_allow();
+    state().ok_or_else(not_ready)?.reset_allow();
     apply_to_room().await
 }
 
 /// 部屋の時計を wsl.exe で読むので、画面を止めないよう裏の糸で動かす。
 #[tauri::command]
 pub async fn egress_clear() -> Result<(), String> {
-    let st = state().ok_or("まだ準備中です")?;
+    let st = state().ok_or_else(not_ready)?;
     tauri::async_runtime::spawn_blocking(move || st.clear()).await.map_err(|e| e.to_string())
 }
 
@@ -893,6 +1063,33 @@ mod tests {
         assert!(!host_allowed("evilanthropic.com", &a));
         assert!(!host_allowed("anthropic.com.evil.io", &a));
         assert!(host_allowed("localhost", &[]));
+    }
+
+    #[test]
+    fn lan_entries_only_internal_and_not_too_wide() {
+        assert_eq!(lan_entry(" 10.0.5.20 ").unwrap(), "10.0.5.20");
+        assert_eq!(lan_entry("192.168.1.0/24").unwrap(), "192.168.1.0/24");
+        assert_eq!(lan_entry("172.20.0.0/16").unwrap(), "172.20.0.0/16");
+        assert_eq!(lan_entry("100.101.1.2").unwrap(), "100.101.1.2");
+        assert_eq!(lan_entry("Git.Corp.Example.").unwrap(), "git.corp.example");
+        assert_eq!(lan_entry("fd00::5").unwrap(), "fd00::5");
+        // PC 自身・使ってはいけない番号・外の番号・広すぎる範囲・名前でないもの
+        for bad in ["127.0.0.1", "169.254.169.254", "8.8.8.8", "10.0.0.0/8", "172.15.0.1", "172.32.0.1", "::1", "fe80::1",
+            "localhost", "a.localhost", "intranet", "", "10.0.5.0/33", "10.0.5.0/x", "git corp.example", "http://10.0.0.1"] {
+            assert!(lan_entry(bad).is_err(), "{bad} を社内の行き先にしてはいけない");
+        }
+    }
+
+    #[test]
+    fn lan_blocks_are_counted_apart_from_fixed() {
+        let ev = |note: &str| EgressEvent { ts: 1, tag: "room-codex".into(), host: "10.0.5.20".into(), port: 443, allowed: false, sent: 0, received: 0, duration_ms: 0, note: Some(note.into()) };
+        let v = summarize(&[ev(LAN_NOTE), ev(LAN_NOTE), ev("PC の中への通信なので止めました")]);
+        assert_eq!((v[0].blocked, v[0].lan, v[0].fixed), (3, 2, 1));
+    }
+
+    #[test]
+    fn pc_addrs_does_not_panic() {
+        let _ = pc_addrs();
     }
 
     #[test]

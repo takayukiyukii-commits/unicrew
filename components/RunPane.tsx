@@ -226,7 +226,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         const cur = pttRef.current;
         if (!cur.running) return false;
         // 話している間に仕事の回が変わった（前の回が終わり、次の回が始まった）＝前の回への指示を次の回に渡さない（監査 ptt-r1）
-        if ((viewRef.current?.runId ?? null) !== mark) return false;
+        if ((viewRef.current?.runId ?? null) !== mark) return "changed";
         const v = text.trim().slice(0, RUN_NOTE_MAX);
         if (!send || cur.busy) {
           setNote((prev) => (prev.trim() ? `${prev.trim()} ${v}` : v).slice(0, RUN_NOTE_MAX));

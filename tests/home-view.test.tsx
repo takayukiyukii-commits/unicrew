@@ -79,7 +79,7 @@ function button(text: string): HTMLButtonElement {
   return found!;
 }
 
-describe("チャットを既定にし、初心者モードの選択だけを記憶する", () => {
+describe("チャットを既定にし、AIオフィス表示の選択だけを記憶する", () => {
   it("初回起動は chat", async () => {
     expect(loadSettings().homeView).toBe("chat");
     await mount();
@@ -98,7 +98,7 @@ describe("チャットを既定にし、初心者モードの選択だけを記�
     expect(visible("office")).toBe(true);
     expect(visible("chat-welcome")).toBe(false);
   });
-  it("初心者モードから戻るボタンで chat を表示し、次の起動にも記憶する", async () => {
+  it("AIオフィス表示から戻るボタンで chat を表示し、次の起動にも記憶する", async () => {
     saveSettings({ ...loadSettings(), homeView: "office" });
     await mount();
     await act(async () => button("いつもの画面（チャット）に戻る").click());
@@ -110,16 +110,16 @@ describe("チャットを既定にし、初心者モードの選択だけを記�
     await mount();
     expect(visible("chat-welcome")).toBe(true);
   });
-  it("サイドバーから初心者モードを1回で開け、端末に移っても起動設定は保つ", async () => {
+  it("サイドバーからAIオフィス表示を1回で開け、端末に移っても起動設定は保つ", async () => {
     await mount();
-    await act(async () => button("初心者モード（AIオフィス）").click());
+    await act(async () => button("AIオフィス表示").click());
     expect(visible("office")).toBe(true);
     expect(loadSettings().homeView).toBe("office");
     await act(async () => button("ターミナル").click());
     expect(visible("terminal")).toBe(true);
     expect(loadSettings().homeView).toBe("office");
   });
-  it("会話を押すと、初心者モードからチャットへ移って続きを開く", async () => {
+  it("会話を押すと、AIオフィス表示からチャットへ移って続きを開く", async () => {
     const thread = { ...createThread({}), title: "保存した相談" };
     localStorage.setItem("unicrew.threads.v2", JSON.stringify([thread]));
     saveSettings({ ...loadSettings(), homeView: "office" });

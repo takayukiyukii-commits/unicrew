@@ -16,6 +16,11 @@ if ! command -v iptables >/dev/null 2>&1; then
   apt-get update -qq >/dev/null 2>&1 || true
   apt-get install -y -qq --no-install-recommends iptables >/var/log/unicrew-apt.log 2>&1
 fi
+# 関所が部屋自身の番号と出口（PC）を調べるのに使う（社内の行き先に入っていても PC へはつながないため）
+if ! command -v ip >/dev/null 2>&1; then
+  apt-get update -qq >/dev/null 2>&1 || true
+  apt-get install -y -qq --no-install-recommends iproute2 >>/var/log/unicrew-apt.log 2>&1
+fi
 
 step node
 NODE_VER=v22.12.0
@@ -51,5 +56,5 @@ chmod 644 /var/lib/unicrew/egress.json
 systemctl enable unicrew-room.service >/dev/null 2>&1 || true
 
 step done
-echo "6" > /opt/unicrew/VERSION
+echo "7" > /opt/unicrew/VERSION
 echo provision-ok

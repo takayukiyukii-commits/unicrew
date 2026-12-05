@@ -25,8 +25,8 @@ UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（
 | 層 | 方式 | 通信プロトコル | 適用条件 | 例 |
 |---|---|---|---|---|
 | **L1** 外部 CLI subprocess | ユーザーが別途 install、UNICREW は spawn のみ | 各社独自 stream-json | 商用 SDK 禁止対象 / OAuth 絡み | Claude / Codex / Gemini / Antigravity (`agy`) |
-| **L2** 自動インストール | UNICREW が初回起動時に裏で `winget` / `npm i -g` 等を実行、以後は subprocess 方式 | 各社独自 stream-json | OSS だが ACP 未対応 | Qwen Code / Kimi |
-| **L3** **業界標準 ACP プロトコル経由** | 自動 install + `<agent> acp` を spawn、`agent-client-protocol` crate で型付き JSON-RPC over stdio | **Zed 主導の業界標準 ACP** | **ACP 対応エージェント全般** | **Goose / OpenCode / Codex-acp / Kiro** |
+| **L2** 自動インストール | UNICREW が初回起動時に裏で `winget` / `npm i -g` 等を実行、以後は subprocess 方式 | 各社独自 stream-json | OSS だが ACP 未対応 | Qwen Code |
+| **L3** **業界標準 ACP プロトコル経由** | 自動 install + `<agent> acp` を spawn、`agent-client-protocol` crate で型付き JSON-RPC over stdio | **Zed 主導の業界標準 ACP** | **ACP 対応エージェント全般** | **Goose / OpenCode / Codex-acp / Kiro / Kimi（`kimi acp`）** |
 
 > **L4（Rust crate 内蔵）は採用見送り**: 検討の結果、`goose-sdk` は ACP client であって embed SDK ではないことが判明。本物の embed には goose 本体 crate が必要だが V8 同梱・MSRV 1.91.1 強制・ビルド時間爆発でコスト対価値が悪い。詳細は 社内調査ノート（Goose L4 再評価・2026-05-10） 参照。
 
@@ -110,7 +110,7 @@ N人から3人選ぶUIは作らない。プリセット5〜6種を並べ、カ�
 
 詳細は [DESIGN.md](./DESIGN.md) 参照。要点:
 - VSCode との差別化軸: **AI を動かすことに特化**（コード編集は外部）
-- マルチAI対応の provider 抽象を Rust 側に置く（claude.rs / codex.rs / 将来 gemini.rs）
+- マルチAI対応の provider 抽象を Rust 側に置く（`src-tauri/src/providers/` に claude.rs / codex.rs / gemini.rs ほか11本）
 - React 側は NormalizedEvent を購読する設計（プロバイダ依存を漏らさない）
 
 ## 既存 unipilot/ との関係

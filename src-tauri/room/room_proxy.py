@@ -3,10 +3,13 @@
 
 - 部屋の AI（利用者 ai・uid 47100）は、仕事ごとに作る自分だけのネットワーク（run.sh）の中で動き、
   外への道はこの関所の Unix ソケット（fwd.py が中継）しか無い。万一その外で動いても firewall.sh が関所以外を塞ぐ。
-- 関所は PC の中（127.0.0.1・私用の番号）へはつながない（ほかの部屋や PC のサービスを踏み台にさせない）。
+- 関所は PC の中（127.0.0.1・169.254.x・PC 自身の番号）へはつながない（ほかの部屋や PC のサービスを踏み台にさせない）。
+- 社内の番号（10.x・172.16〜31.x・192.168.x・100.64〜127.x・fc00::/7）へも、最初はつながない。
+  利用者が「社内の行き先」（lan）に足した名前・番号・範囲だけを通す（2026-12-05 引継ぎの残り7）。
 - 関所は「いつ・どの AI が・どこへ・どれだけ」を /var/lib/unicrew/traffic/YYYY-MM-DD.jsonl に1行ずつ残す。
   中身（暗号化された本文・URL の道）は見ない。
-- 決め方は /var/lib/unicrew/egress.json（UNICREW 本体が書く）：{"mode": "record"|"allowlist"|"off", "allow": [...]}
+- 決め方は /var/lib/unicrew/egress.json（UNICREW 本体が書く）：
+  {"mode": "record"|"allowlist"|"off", "allow": [...], "lan": [社内の行き先], "pc_addrs": [PC の番号]}
   ファイルが無いときは「記録だけ」。あるのに読めない・壊れているときは全部止める（守りを黙って緩めない）。
 - 標準の道具だけで動く（python3 があれば足りる）。
 """
@@ -18,6 +21,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import time
 
 BASE = "/var/lib/unicrew"
@@ -28,14 +32,45 @@ LOGDIR = os.path.join(BASE, "traffic")
 KEEP_DAYS = 14
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
-_conf_cache = {"mtime": None, "mode": "record", "allow": []}
+_conf_cache = {"mtime": None, "mode": "record", "allow": [], "lan": [], "pc_addrs": set()}
+
+# 記録に残す理由（UNICREW 本体が同じ文で見分ける＝egress.rs。記録の文なので訳さない）
+NOTE_PC = "PC の中への通信なので止めました"
+NOTE_LAN = "社内の番号なので止めました"
+NOTE_UNRESOLVED = "名前を引けなかったので止めました"
+
+
+def _lan_entries(xs):
+    """社内の行き先をそろえる。読めないもの・社内の番号でないもの・広すぎる範囲は捨てる（守りを黙って緩めない）"""
+    out = []
+    for x in xs:
+        if not isinstance(x, str):
+            continue
+        x = norm(x)
+        try:
+            if "/" in x:
+                n = ipaddress.ip_network(x, strict=False)
+                if n.prefixlen < (16 if n.version == 4 else 48) or not _lanable(n.network_address) or not _lanable(n.broadcast_address):
+                    continue
+                out.append(n)
+                continue
+            a = ipaddress.ip_address(x)
+            if _lanable(a):
+                out.append(a)
+            continue
+        except ValueError:
+            pass
+        if re.fullmatch(r"[a-z0-9.\-]{1,253}", x) and "." in x and not x.startswith(".") and ".." not in x \
+                and x != "localhost" and not x.endswith(".localhost"):
+            out.append(x)
+    return out
 
 
 def load_conf():
     try:
         m = os.stat(CONF).st_mtime
     except OSError:
-        _conf_cache.update(mtime=None, mode="record", allow=[])
+        _conf_cache.update(mtime=None, mode="record", allow=[], lan=[], pc_addrs=set())
         return _conf_cache
     if m != _conf_cache["mtime"]:
         try:
@@ -44,10 +79,17 @@ def load_conf():
             if d.get("mode") not in ("record", "allowlist", "off"):
                 raise ValueError("mode")
             allow = [str(x) for x in d.get("allow", []) if isinstance(x, str)]
-            _conf_cache.update(mtime=m, mode=d["mode"], allow=allow)
+            lan = _lan_entries(d.get("lan", []) or [])
+            pcs = set()
+            for x in d.get("pc_addrs", []) or []:
+                try:
+                    pcs.add(_plain(ipaddress.ip_address(str(x).split("%")[0])))
+                except ValueError:
+                    pass
+            _conf_cache.update(mtime=m, mode=d["mode"], allow=allow, lan=lan, pc_addrs=pcs)
         except Exception:
             # 壊れた決め方で守りを緩めない：何も通さない
-            _conf_cache.update(mtime=m, mode="allowlist", allow=[])
+            _conf_cache.update(mtime=m, mode="allowlist", allow=[], lan=[], pc_addrs=set())
     return _conf_cache
 
 
@@ -75,44 +117,156 @@ def split_host_port(s, default):
 
 
 _SHARED = ipaddress.ip_network("100.64.0.0/10")
+# 社内の行き先に足してよい範囲（利用者が足したときだけ通す）
+_LANABLE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
+
+
+def _plain(a):
+    m = getattr(a, "ipv4_mapped", None)
+    return m if m else a
+
+
+def _lanable(a):
+    a = _plain(a)
+    return any(a.version == n.version and a in n for n in _LANABLE)
 
 
 def _inner(a):
-    if getattr(a, "ipv4_mapped", None):
-        a = a.ipv4_mapped
+    """外ではない番号か（PC の中・社内・そのほかの特別な番号）"""
+    a = _plain(a)
     # 100.64.0.0/10 は Tailscale などが PC や社内に付ける番号（is_private に入らない）
     if a.version == 4 and a in _SHARED:
         return True
     return a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
 
 
+_own_cache = {"at": 0.0, "addrs": set()}
+
+
+def own_addrs():
+    """部屋自身の番号と、部屋から見た PC（出口）の番号。社内の行き先に入っていても、ここへはつながない。
+    WSL の作りによっては部屋の番号＝PC の番号になる（ミラー）・出口＝PC（NAT）なので、両方を止める。30秒ごとに取り直す"""
+    if time.time() - _own_cache["at"] < 30:
+        return _own_cache["addrs"]
+    found = set()
+    for args in (["ip", "-j", "addr"], ["ip", "-j", "route"], ["ip", "-j", "-6", "route"]):
+        try:
+            out = subprocess.run(args, capture_output=True, text=True, timeout=3).stdout
+            for item in json.loads(out or "[]"):
+                for x in item.get("addr_info", []) or []:
+                    found.add(x.get("local"))
+                found.add(item.get("gateway"))
+                found.add(item.get("prefsrc"))
+        except Exception:
+            pass
+    addrs = set()
+    for x in found:
+        try:
+            addrs.add(_plain(ipaddress.ip_address(str(x).split("%")[0])))
+        except ValueError:
+            pass
+    _own_cache.update(at=time.time(), addrs=addrs)
+    return addrs
+
+
+def classify(a, conf):
+    """番号の種類：'pc'＝いつも止める（PC の中・特別な番号）／'lan'＝社内の番号（足していれば通す）／'out'＝外"""
+    a = _plain(a)
+    if a in conf["pc_addrs"] or a in own_addrs():
+        return "pc"
+    if _lanable(a):
+        return "lan"
+    if _inner(a):
+        return "pc"
+    return "out"
+
+
+def lan_name_listed(host, lan):
+    h = norm(host)
+    return any(isinstance(e, str) and (h == e or h.endswith("." + e)) for e in lan)
+
+
+def lan_permits(host, a, lan):
+    """社内の番号 a へ、行き先 host としてつないでよいか（利用者が足した名前・番号・範囲に当たるか）"""
+    a = _plain(a)
+    for e in lan:
+        if isinstance(e, str):
+            if lan_name_listed(host, [e]):
+                return True
+        elif isinstance(e, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+            if a.version == e.version and a in e:
+                return True
+        elif a == e:
+            return True
+    return False
+
+
+def _special_name(h):
+    return h == "localhost" or h.endswith(".localhost")
+
+
+def _internal_name(h):
+    return h.endswith(".local") or h.endswith(".internal")
+
+
+def literal_block(host, conf):
+    """名前を引かずに分かる、止める理由（無ければ None）"""
+    h = norm(host)
+    if _special_name(h):
+        return "pc"
+    try:
+        a = ipaddress.ip_address(h)
+    except ValueError:
+        # 社内でしか使わない名前（.local・.internal）は、社内の行き先に足した名前だけ
+        if _internal_name(h) and not lan_name_listed(h, conf["lan"]):
+            return "lan"
+        return None
+    c = classify(a, conf)
+    if c == "pc":
+        return "pc"
+    if c == "lan" and not lan_permits(h, a, conf["lan"]):
+        return "lan"
+    return None
+
+
 def literal_inner(host):
-    """番号そのもので書かれた、PC の中・私用の行き先か（名前は引かない）"""
+    """番号そのもので書かれた、外ではない行き先か（名前は引かない・試験の互換用）"""
     try:
         return _inner(ipaddress.ip_address(norm(host)))
     except ValueError:
         h = norm(host)
-        return h == "localhost" or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal")
+        return _special_name(h) or _internal_name(h)
 
 
-def resolve_outside(host):
-    """つないでよい番号を1つ返す。PC の中・私用の番号（127.x・10.x・192.168.x・169.254.x・::1 など）が
-    1つでも混ざる・引けないときは None。
+def resolve_target(host, conf):
+    """つないでよい番号を1つと、止める理由を返す：(番号, None) か (None, 'pc'|'lan'|'unresolved')。
+    PC の中の番号が1つでも混ざれば 'pc'、足していない社内の番号が混ざれば 'lan'。
     🚨 確かめた番号にそのままつなぐ（もう一度名前を引くと、その間に答えが変わって内側へつながる）。"""
     h = norm(host)
-    if h in ("localhost",) or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal"):
-        return None
+    if _special_name(h):
+        return None, "pc"
     try:
         addrs = [ipaddress.ip_address(h)]
     except ValueError:
         try:
             addrs = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)]
         except Exception:
-            return None
-    if not addrs or any(_inner(a) for a in addrs):
-        return None
+            return None, "unresolved"
+    if not addrs:
+        return None, "unresolved"
+    kinds = [classify(a, conf) for a in addrs]
+    if "pc" in kinds:
+        return None, "pc"
+    if any(k == "lan" and not lan_permits(h, a, conf["lan"]) for k, a in zip(kinds, addrs)):
+        return None, "lan"
     v4 = [a for a in addrs if a.version == 4]
-    return str((v4 or addrs)[0])
+    return str((v4 or addrs)[0]), None
+
+
+def resolve_outside(host):
+    """互換：社内の行き先なしで、外の番号だけを返す（無ければ None）"""
+    ip, _ = resolve_target(host, {"lan": [], "pc_addrs": set()})
+    return ip
 
 
 def tag_of(headers):
@@ -154,6 +308,34 @@ def prune():
                 os.remove(os.path.join(LOGDIR, n))
     except OSError:
         pass
+
+
+def _lan_literal_listed(host, lan):
+    try:
+        a = ipaddress.ip_address(norm(host))
+    except ValueError:
+        return False
+    return _lanable(a) and lan_permits(host, a, lan)
+
+
+def _msg(ja, en):
+    # AI が読んで利用者に伝える文。どちらの言語の利用者にも伝わるよう、日本語と英語を両方書く
+    return lambda host: f"UNICREW: {ja.format(host=host)}\nUNICREW: {en.format(host=host)}\n".encode()
+
+
+BODY = {
+    "pc": _msg("部屋の AI は PC の中のサービスへはつなげません（{host}）。", "AI in the room can't connect to services on your PC ({host})."),
+    "lan": _msg(
+        "{host} は社内の番号なので止めています。使うときは、UNICREW の「ファイル」メニュー →「AIの守り」の「社内の行き先」に足してください。",
+        "{host} is an internal address, so it is blocked. To use it, add it under \"Internal destinations\" in UNICREW: File > AI safety.",
+    ),
+    "list": _msg(
+        "{host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。",
+        "Connections to {host} are blocked. Allow this destination in UNICREW under File > AI safety.",
+    ),
+    "unresolved": _msg("{host} の名前を引けませんでした。名前が正しいか、ネットにつながっているか確かめてください。", "Couldn't look up {host}. Check the name and your internet connection."),
+}
+NOTES = {"pc": NOTE_PC, "lan": NOTE_LAN, "list": "通してよい行き先に入っていないため止めました", "unresolved": NOTE_UNRESOLVED}
 
 
 async def pipe(r, w, counter, key):
@@ -223,30 +405,28 @@ async def handle(cr, cw):
     host = norm(host)
     ev = {"ts": 0, "tag": tag, "host": host, "port": port, "allowed": True, "sent": 0, "received": 0, "duration_ms": 0}
     conf = load_conf()
-    # PC の中・私用の番号は、決め方に関係なく止める（「通す」を押しても通らないので、理由を分けて残す）
-    if literal_inner(host):
-        msg = "UNICREW: 部屋の AI は PC の中のサービスへはつなげません。\n".encode()
-        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
+    def refuse(why):
+        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(BODY[why](host)) + BODY[why](host))
         cw.close()
-        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信なので止めました")
+        ev.update(ts=int(time.time() * 1000), allowed=False, note=NOTES[why])
         record(ev)
+
+    # PC の中・特別な番号は、決め方に関係なく止める（「通す」を押しても通らないので、理由を分けて残す）。
+    # 足していない社内の番号も止める（「社内の行き先」に足すと通る）
+    why = literal_block(host, conf)
+    if why:
+        refuse(why)
         return
-    # 🚨 許可の照合は名前を引く前に行う（引くだけで、名前に混ぜた中身が外の DNS へ出ていく）
-    if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]):
-        msg = f"UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n".encode()
-        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
-        cw.close()
-        ev.update(ts=int(time.time() * 1000), allowed=False, note="通してよい行き先に入っていないため止めました")
-        record(ev)
+    # 🚨 許可の照合は名前を引く前に行う（引くだけで、名前に混ぜた中身が外の DNS へ出ていく）。
+    # 社内の行き先に足した名前・番号は、利用者がはっきり選んだものなので、通してよい一覧に入っているとみなす
+    if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]) and not lan_name_listed(host, conf["lan"]) \
+            and not _lan_literal_listed(host, conf["lan"]):
+        refuse("list")
         return
-    target_ip = await asyncio.get_running_loop().run_in_executor(None, resolve_outside, host)
+    target_ip, why = await asyncio.get_running_loop().run_in_executor(None, resolve_target, host, conf)
     if target_ip is None:
-        msg = "UNICREW: 部屋の AI は PC の中のサービスや、名前を引けない行き先へはつなげません。\n".encode()
-        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
-        cw.close()
-        # 名前が PC の中を指していたか、引けなかった（引けないのは一時的なこともあるので「いつも止める」には数えない）
-        ev.update(ts=int(time.time() * 1000), allowed=False, note="名前を引けないか、PC の中を指す行き先なので止めました")
-        record(ev)
+        # 引けないのは一時的なこともあるので「いつも止める」には数えない
+        refuse(why)
         return
     try:
         ur, uw = await asyncio.wait_for(asyncio.open_connection(target_ip, port), 15)

@@ -32,7 +32,7 @@ interface Props {
   onClose: () => void;
   /** 最後の手順で AIオフィスを開く。 */
   onOpenOffice: () => void;
-  /** 最後の手順の「チャットで始める」。初心者モードから開いたときもチャットへ戻す */
+  /** 最後の手順の「チャットで始める」。AIオフィス表示から開いたときもチャットへ戻す */
   onOpenChat?: () => void;
 }
 
@@ -329,7 +329,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
               <p className="text-[12.5px] text-[var(--color-muted)] leading-relaxed">
                 {t("walkthrough.step3Body")}
               </p>
-              {/* 2026-12-05：既定はチャット。初心者モード（AIオフィス）は2つ目の選択肢にする */}
+              {/* 2026-12-05：既定はチャット。AIオフィス表示は2つ目の選択肢にする */}
               <button
                 onClick={() => {
                   finish();

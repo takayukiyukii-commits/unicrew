@@ -87,6 +87,19 @@ export function setLocale(locale: Locale): void {
   listeners.forEach((cb) => {
     try { cb(); } catch { /* noop */ }
   });
+  syncRustLocale(locale);
+}
+
+/**
+ * Rust 側（エラーや部屋の進み具合の文）にも言語を伝える（2026-12-05 引継ぎの残り3）。
+ * デスクトップアプリの中でだけ送る。届かなくても画面は動く（Rust の文が日本語のままになるだけ）。
+ */
+export function syncRustLocale(locale: Locale): void {
+  if (typeof window === "undefined") return;
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  void import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke("set_ui_locale", { locale }))
+    .catch(() => { /* 古い版の Rust には無い命令。日本語のまま */ });
 }
 
 /** React 外から購読したい場合用。 */
@@ -136,11 +149,11 @@ const ja: Dict = {
   "languagePicker.continue": "続ける",
 
   // ----- Sidebar -----
-  "sidebar.office": "初心者モード（AIオフィス）",
+  "sidebar.office": "AIオフィス表示",
   "sidebar.pastConversations": "過去の会話",
   "past.updated": "更新: {date}",
   "past.continue": "この会話の続きは AIオフィスで頼めます",
-  "past.openOffice": "初心者モードを開く",
+  "past.openOffice": "AIオフィスを開く",
   "past.choose": "サイドバーの「過去の会話」から、読む会話を選んでください。",
   "past.you": "あなた",
   "past.assistant": "AIの返事",
@@ -161,7 +174,7 @@ const ja: Dict = {
   "officeDelivery.folderError": "フォルダを開けませんでした。場所とアクセス権を確認して、もう一度お試しください。",
   "officeDelivery.terminalPrompt": "ターミナル（{label}）の出力について相談します。\n作業フォルダ: {cwd}\n\n{text}\n\n何が起きているか、次に行う手順、追加で確かめたいことを、わかりやすく説明してください。",
   "sidebar.pastConversationsHint": "以前の版で作った会話です。新しい仕事は AIオフィスで頼めます。",
-  "sidebar.searchPlaceholder": "全スレッド検索…",
+  "sidebar.searchPlaceholder": "会話をさがす…",
   "sidebar.searchClear": "検索クリア",
   "sidebar.noResults": "該当するスレッドはありません。",
   "sidebar.noThreads": "会話はまだありません。\n「新しい会話」から始めましょう。",
@@ -198,9 +211,9 @@ const ja: Dict = {
   "walkthrough.step2Body": "Codex を入れると、AIオフィスの社員やターミナルで使えます。後から追加することもできます。",
   "walkthrough.step2Skip": "Codex は後で（スキップ）",
   "walkthrough.step3Title": "チャットで最初の指示を出す",
-  "walkthrough.step3Body": "チャットの入力欄に、頼みたいことを書いて送ってください。AI に仕事をまとめて任せたいときは、左下の「初心者モード（AIオフィス）」からいつでも始められます。",
+  "walkthrough.step3Body": "チャットの入力欄に、頼みたいことを書いて送ってください。AI に仕事をまとめて任せたいときは、左下の「AIオフィス表示」からいつでも始められます。",
   "walkthrough.startChat": "チャットで始める",
-  "walkthrough.openOffice": "初心者モード（AIオフィス）で始める",
+  "walkthrough.openOffice": "AIオフィスで始める",
   "walkthrough.skipOffice": "あとで始める（閉じる）",
   "walkthrough.footer": "初回案内はヘルプメニューからもう一度開けます。",
   "walkthrough.skipNext": "スキップして次へ →",
@@ -271,7 +284,7 @@ const ja: Dict = {
   "find.next": "次へ",
   "find.close": "閉じる",
   "palette.search.label": "会話を検索",
-  "palette.search.desc": "全スレッドの題名と本文を部分一致で検索して、そのメッセージへ飛ぶ（Ctrl+Shift+F）",
+  "palette.search.desc": "全部の会話の題名と本文から言葉をさがして、そのメッセージへ飛ぶ（Ctrl+Shift+F）",
 
   // ----- Tool use bubble -----
   "tool.statusPending": "確認待ち",
@@ -311,6 +324,8 @@ const ja: Dict = {
   "ptt.runnerOff": "RUNner のランナーが返事をしませんでした。ランナーが動いているか確かめて、もう一度話してください",
   "ptt.failed": "文字にできませんでした：{reason}",
   "ptt.notReady": "このペインには、いまは送れません（{target}）",
+  "ptt.changed": "話している間に送り先が変わった（会社を切り替えた、など）ので、送りませんでした",
+  "ptt.changedCopied": "話している間に送り先が変わった（会社を切り替えた、など）ので、送りませんでした。話した言葉はクリップボードに入れたので、送りたい所に貼り付けて使えます",
   "ptt.notReadyCopied": "このペインには、いまは送れませんでした（{target}）。話した言葉はクリップボードに入れたので、貼り付けて使えます",
   "ptt.micDenied": "マイクが使えませんでした。Windows の設定 → プライバシー → マイク で UNICREW を許可してください",
   "ptt.hint": "右Alt を押している間に話して、離すと送れます",
@@ -375,9 +390,9 @@ const ja: Dict = {
   "palette.aiGuard.open": "AIの守り（通信の記録・AI専用の部屋）",
   "palette.queue.hide": "タスクキューを隠す",
   "palette.queue.show": "タスクキューを表示",
-  "palette.beginner.off": "初心者モードを OFF にする",
-  "palette.beginner.on": "初心者モードを ON にする",
-  "palette.abort.all": "全スレッドを停止",
+  "palette.beginner.off": "チャットの返事をやさしい言葉にするのをやめる（作業の詳細も出す）",
+  "palette.beginner.on": "チャットの返事をやさしい言葉にする",
+  "palette.abort.all": "動いている会話を全部止める",
   "palette.feedback.open": "フィードバックを送る",
   "palette.walkthrough.replay": "セットアップを再生（Walkthrough）",
   "palette.walkthrough.replay.desc": "Claude / Codex のログイン手順をもう一度やり直す",
@@ -650,15 +665,15 @@ const ja: Dict = {
 
   // ----- Free mode wizard -----
   "freeMode.title": "1分で始める — 完全自動セットアップ",
-  "freeMode.subtitle": "API キーなしで UNICREW を体験できる状態まで自動で進めます。",
-  "freeMode.step.ollama.title": "Ollama を準備",
-  "freeMode.step.ollama.desc": "ローカル LLM ランタイム。あなたの PC で AI が動く土台。",
-  "freeMode.step.model.title": "モデルをダウンロード",
-  "freeMode.step.model.desc": "qwen2.5-coder:7b（コード特化・軽量）を取得します。",
-  "freeMode.step.opencode.title": "OpenCode CLI を準備",
-  "freeMode.step.opencode.desc": "ACP 経由で Ollama を呼び出す OSS エージェント。",
+  "freeMode.subtitle": "申し込みや合言葉（API キー）なしで、無料の AI を使える状態まで自動で進めます。",
+  "freeMode.step.ollama.title": "AI を動かす土台（Ollama）を入れる",
+  "freeMode.step.ollama.desc": "あなたの PC の中で AI を動かすための土台です。",
+  "freeMode.step.model.title": "AI の本体をダウンロード",
+  "freeMode.step.model.desc": "プログラムづくりが得意な、軽めの AI（qwen2.5-coder:7b）を取り寄せます。数 GB あるので、回線によっては時間がかかります。",
+  "freeMode.step.opencode.title": "AI に仕事を頼む道具（OpenCode）を入れる",
+  "freeMode.step.opencode.desc": "チャットから、上の無料の AI に仕事を頼むための道具です。",
   "freeMode.step.spawn.title": "会話を始める準備",
-  "freeMode.step.spawn.desc": "準備ができたら元の画面へ進みます。チャットと初心者モードのどちらでもOpenCodeを使えます。",
+  "freeMode.step.spawn.desc": "準備ができたら元の画面へ進みます。チャットとAIオフィスのどちらでもOpenCodeを使えます。",
   "freeMode.installFailed": "{provider} のインストールに失敗しました",
   "freeMode.pullFailed": "{model} のダウンロードに失敗しました",
   "freeMode.requireTauri": "FreeMode は Tauri デスクトップ起動時のみ動作します。`npm run tauri:dev` で起動してください。",
@@ -667,7 +682,7 @@ const ja: Dict = {
   "freeMode.errorLog": "[{key}] エラー: {error}",
   "freeMode.logDetails": "詳細ログ（{lines}行）",
   "freeMode.logEmpty": "（ログはまだありません）",
-  "freeMode.hasError": "失敗したステップがあります。詳細ログを確認してください。",
+  "freeMode.hasError": "うまくいかなかった手順があります。下の「詳細ログ」に理由が出ています。ネットにつながっているか確かめて、もう一度お試しください。",
   "freeMode.running": "実行中… ウィンドウを閉じないでください。",
   "freeMode.allDone": "無料のAIを使う準備ができました。元の画面で作業フォルダを選び、頼みたいことを書いてください。",
   "freeMode.closeCta": "閉じる",
@@ -1013,7 +1028,7 @@ const ja: Dict = {
   "settings.display.beginnerTitle": "チャットの返事をやさしい言葉にする",
   "settings.display.beginnerBody1": "専門用語を控え、できあがったものを中心に説明します。細かい作業の表示も隠します。",
   "settings.display.beginnerBodyStrong": "外すと作業の詳細を表示",
-  "settings.display.beginnerBody2": "します。初心者モードへの画面切替は、左下のボタンから行えます。",
+  "settings.display.beginnerBody2": "します。AIオフィスへの切り替えは、左下の「AIオフィス表示」から行えます。",
   "settings.display.autoCheckTitle": "起動時にアドオンの最新版を自動チェック（既定 ON）",
   "settings.display.autoCheckBody1": "Claude / Codex 本体、Claude プラグイン、git 連携されたスキル・Codex marketplace の最新版を ",
   "settings.display.autoCheckBody1Strong": "1 日 1 回",
@@ -1423,7 +1438,7 @@ const ja: Dict = {
   "audit.started": "{provider} が監査を始めました（{layer}・{depth}）",
   "audit.failed": "点検を始められませんでした。設定でAIの接続を確認して、もう一度お試しください。詳細: {message}",
   "search.title": "会話を検索",
-  "search.placeholder": "全スレッドの題名と本文を検索（部分一致）",
+  "search.placeholder": "全部の会話の題名と本文からさがす（言葉の一部でも見つかります）",
   "search.hint": "文字を入れると、新しいスレッドから上位20件を抜粋つきで出します",
   "search.empty": "見つかりませんでした",
   "search.close": "閉じる",
@@ -1707,11 +1722,11 @@ const en: Dict = {
   "languagePicker.continue": "Continue",
 
   // ----- Sidebar -----
-  "sidebar.office": "Beginner mode (AI Office)",
+  "sidebar.office": "AI Office view",
   "sidebar.pastConversations": "Past conversations",
   "past.updated": "Updated: {date}",
   "past.continue": "You can ask AI Office to continue this conversation.",
-  "past.openOffice": "Open beginner mode",
+  "past.openOffice": "Open AI Office",
   "past.choose": "Choose a conversation from Past conversations in the sidebar.",
   "past.you": "You",
   "past.assistant": "AI response",
@@ -1732,7 +1747,7 @@ const en: Dict = {
   "officeDelivery.folderError": "The folder could not be opened. Check its location and access permissions, then try again.",
   "officeDelivery.terminalPrompt": "Please help with this terminal output ({label}).\nWork folder: {cwd}\n\n{text}\n\nExplain what happened, the next steps, and what else needs checking in plain language.",
   "sidebar.pastConversationsHint": "Conversations from earlier versions. Ask for new work in the AI Office.",
-  "sidebar.searchPlaceholder": "Search all threads…",
+  "sidebar.searchPlaceholder": "Search conversations…",
   "sidebar.searchClear": "Clear search",
   "sidebar.noResults": "No matching threads.",
   "sidebar.noThreads": "No conversations yet.\nClick \"New conversation\" to begin.",
@@ -1769,9 +1784,9 @@ const en: Dict = {
   "walkthrough.step2Body": "Install Codex to use it for AI Office staff or in a terminal. You can also add it later.",
   "walkthrough.step2Skip": "Skip Codex for now",
   "walkthrough.step3Title": "Give your first instruction in chat",
-  "walkthrough.step3Body": "Type what you need in the chat box and send it. To hand whole jobs to AI staff, open Beginner mode (AI Office) from the bottom left at any time.",
+  "walkthrough.step3Body": "Type what you need in the chat box and send it. To hand whole jobs to AI staff, open \"AI Office view\" from the bottom left at any time.",
   "walkthrough.startChat": "Start in chat",
-  "walkthrough.openOffice": "Start in Beginner mode (AI Office)",
+  "walkthrough.openOffice": "Start in AI Office",
   "walkthrough.skipOffice": "Start later (close)",
   "walkthrough.footer": "You can reopen this guide from the Help menu.",
   "walkthrough.skipNext": "Skip and continue →",
@@ -1882,6 +1897,8 @@ const en: Dict = {
   "ptt.runnerOff": "The RUNner runner did not answer. Check that it is running and speak again",
   "ptt.failed": "Couldn't convert to text: {reason}",
   "ptt.notReady": "This pane can't receive text right now ({target})",
+  "ptt.changed": "The destination changed while you were speaking (for example, you switched companies), so nothing was sent",
+  "ptt.changedCopied": "The destination changed while you were speaking (for example, you switched companies), so nothing was sent. Your words are on the clipboard, so you can paste them where you want",
   "ptt.notReadyCopied": "Couldn't send to this pane ({target}). Your words are on the clipboard, so you can paste them",
   "ptt.micDenied": "Couldn't use the microphone. Allow UNICREW in Windows Settings → Privacy → Microphone",
   "ptt.hint": "Hold Right Alt to speak; release to send",
@@ -1946,8 +1963,8 @@ const en: Dict = {
   "palette.aiGuard.open": "AI safety (network log, AI-only room)",
   "palette.queue.hide": "Hide task queue",
   "palette.queue.show": "Show task queue",
-  "palette.beginner.off": "Turn off beginner mode",
-  "palette.beginner.on": "Turn on beginner mode",
+  "palette.beginner.off": "Stop using plain language in chat replies (show work details)",
+  "palette.beginner.on": "Use plain language in chat replies",
   "palette.abort.all": "Stop all threads",
   "palette.feedback.open": "Send feedback",
   "palette.walkthrough.replay": "Replay setup (Walkthrough)",
@@ -2221,15 +2238,15 @@ const en: Dict = {
 
   // ----- Free mode wizard -----
   "freeMode.title": "Start in a minute — fully automatic setup",
-  "freeMode.subtitle": "Auto-runs every step needed to use UNICREW without an API key.",
-  "freeMode.step.ollama.title": "Set up Ollama",
-  "freeMode.step.ollama.desc": "The local LLM runtime — the foundation that lets AI run on your PC.",
-  "freeMode.step.model.title": "Download model",
-  "freeMode.step.model.desc": "Fetches qwen2.5-coder:7b (code-tuned, lightweight).",
-  "freeMode.step.opencode.title": "Set up OpenCode CLI",
-  "freeMode.step.opencode.desc": "An OSS agent that talks to Ollama via ACP.",
+  "freeMode.subtitle": "Sets up a free AI automatically — no sign-up or API key needed.",
+  "freeMode.step.ollama.title": "Install the base that runs AI (Ollama)",
+  "freeMode.step.ollama.desc": "The base that lets AI run inside your own PC.",
+  "freeMode.step.model.title": "Download the AI itself",
+  "freeMode.step.model.desc": "Downloads a lightweight AI that is good at programming (qwen2.5-coder:7b). It is several GB, so it may take a while.",
+  "freeMode.step.opencode.title": "Install the tool for giving AI work (OpenCode)",
+  "freeMode.step.opencode.desc": "Lets you give work to the free AI above from the chat.",
   "freeMode.step.spawn.title": "Prepare to start",
-  "freeMode.step.spawn.desc": "When setup finishes, return to your previous view. OpenCode is available in chat and beginner mode.",
+  "freeMode.step.spawn.desc": "When setup finishes, return to your previous view. OpenCode is available in chat and AI Office.",
   "freeMode.installFailed": "Failed to install {provider}",
   "freeMode.pullFailed": "Failed to download {model}",
   "freeMode.requireTauri": "FreeMode only works in the Tauri desktop build. Launch with `npm run tauri:dev`.",
@@ -2238,7 +2255,7 @@ const en: Dict = {
   "freeMode.errorLog": "[{key}] error: {error}",
   "freeMode.logDetails": "Detail log ({lines} lines)",
   "freeMode.logEmpty": "(no log entries yet)",
-  "freeMode.hasError": "Some steps failed. Check the detail log.",
+  "freeMode.hasError": "Some steps didn't work. The reason is in the detail log below. Check your internet connection and try again.",
   "freeMode.running": "Running… please don't close this window.",
   "freeMode.allDone": "Your free AI is ready. In your previous view, choose a working folder and write what you would like it to do.",
   "freeMode.closeCta": "Close",
@@ -2583,7 +2600,7 @@ const en: Dict = {
   "settings.display.beginnerTitle": "Use plain language in chat replies",
   "settings.display.beginnerBody1": "Use fewer technical terms, focus on results, and hide detailed work steps. ",
   "settings.display.beginnerBodyStrong": "Turn this off to show detailed work steps",
-  "settings.display.beginnerBody2": ". Open beginner mode using the button near the bottom of the sidebar.",
+  "settings.display.beginnerBody2": ". To switch to AI Office, use \"AI Office view\" at the bottom left.",
   "settings.display.autoCheckTitle": "Auto-check addons for updates on launch (default ON)",
   "settings.display.autoCheckBody1": "Checks Claude / Codex itself, Claude plugins, git-linked skills, and Codex marketplaces ",
   "settings.display.autoCheckBody1Strong": "once a day",
@@ -3296,6 +3313,7 @@ export function useLocaleInit() {
   useEffect(() => {
     const loc = getLocale();
     try { document.documentElement.lang = loc; } catch { /* noop */ }
+    syncRustLocale(loc);
     setReady(true);
   }, []);
   return ready;
