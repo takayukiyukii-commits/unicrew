@@ -40,7 +40,8 @@ cp /opt/unicrew/wsl.conf /etc/wsl.conf
 cp /opt/unicrew/unicrew-room.service /etc/systemd/system/unicrew-room.service
 mkdir -p /var/lib/unicrew/traffic /var/lib/unicrew/sock /work
 chown -R unicrew-proxy:unicrew-proxy /var/lib/unicrew/traffic /var/lib/unicrew/sock
-chmod 700 /var/lib/unicrew/sock
+chmod 700 /var/lib/unicrew/sock /var/lib/unicrew/traffic
+find /var/lib/unicrew/traffic -type f -exec chmod 600 {} +
 chmod 755 /opt/unicrew/*.py
 chown root:root /opt/unicrew /opt/unicrew/*
 command -v unshare >/dev/null && command -v setpriv >/dev/null && command -v ip >/dev/null || { echo "STEP missing-unshare"; exit 1; }
@@ -50,5 +51,5 @@ chmod 644 /var/lib/unicrew/egress.json
 systemctl enable unicrew-room.service >/dev/null 2>&1 || true
 
 step done
-echo "4" > /opt/unicrew/VERSION
+echo "5" > /opt/unicrew/VERSION
 echo provision-ok

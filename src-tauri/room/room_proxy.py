@@ -146,11 +146,11 @@ _last_prune = [0.0]
 def prune():
     _last_prune[0] = time.time()
     try:
-        cut = time.time() - KEEP_DAYS * 86400
+        # 名前の日付で決める（更新時刻だと、同じ日に追記が続いた朝の記録が14日を超えて残る）
+        oldest = datetime.datetime.fromtimestamp(time.time() - KEEP_DAYS * 86400, JST).strftime("%Y-%m-%d") + ".jsonl"
         for n in os.listdir(LOGDIR):
-            p = os.path.join(LOGDIR, n)
-            if n.endswith(".jsonl") and os.stat(p).st_mtime < cut:
-                os.remove(p)
+            if n.endswith(".jsonl") and len(n) == len(oldest) and n < oldest:
+                os.remove(os.path.join(LOGDIR, n))
     except OSError:
         pass
 
@@ -274,6 +274,8 @@ async def handle(cr, cw):
 
 
 async def main():
+    # 記録は関所の利用者だけが読める（部屋の AI＝別の仕事から行き先や時刻を読ませない）
+    os.umask(0o077)
     os.makedirs(LOGDIR, exist_ok=True)
     prune()
     os.makedirs(os.path.dirname(SOCK), exist_ok=True)

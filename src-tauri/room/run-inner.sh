@@ -31,10 +31,16 @@ cd "/work/$NAME"
 P="http://$PROG:x@127.0.0.1:47180"
 RUN="$PROG"
 [ "$PROG" = "selftest" ] && RUN=/opt/unicrew/selftest.sh
+set -- "$RUN" "$@"
+# Codex：部屋の中でまだログインしていなければ、先に Codex 自身のログイン（端末にコードを出す方式）を動かす。
+# ログイン情報は Codex が部屋の中に持つ。UNICREW は読まない・写さない（AGENTS.md 絶対ルール2）
+if [ "$PROG" = "codex" ]; then
+  set -- /bin/sh -c 'codex login status >/dev/null 2>&1 || codex login --device-auth || exit 1; exec "$@"' codex "$@"
+fi
 setpriv --reuid=47100 --regid=47100 --init-groups --inh-caps=-all --no-new-privs \
   env -i HOME=/home/ai USER=ai LOGNAME=ai SHELL=/bin/bash \
   PATH=/usr/local/bin:/opt/node/bin:/usr/bin:/bin \
   TERM="${TERM:-xterm-256color}" COLORTERM=truecolor LANG=C.UTF-8 \
   HTTPS_PROXY="$P" HTTP_PROXY="$P" https_proxy="$P" http_proxy="$P" \
   NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 NODE_USE_ENV_PROXY=1 \
-  "$RUN" "$@"
+  "$@"

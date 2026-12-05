@@ -632,16 +632,12 @@ fn prune_old_logs(dir: &PathBuf) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     LAST_PRUNE.store(now, std::sync::atomic::Ordering::Relaxed);
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let keep_after = SystemTime::now() - Duration::from_secs(KEEP_DAYS * 86_400);
+    // ファイルの更新時刻ではなく、名前の日付で決める（同じ日に追記が続くと、朝の記録が14日を超えて残るため）
+    let oldest = log_file_name(now_ms().saturating_sub(KEEP_DAYS * 86_400_000));
     for e in rd.flatten() {
-        let p = e.path();
-        if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-            continue;
-        }
-        if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
-            if m < keep_after {
-                let _ = std::fs::remove_file(p);
-            }
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.len() == oldest.len() && name.ends_with(".jsonl") && name < oldest {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -700,8 +696,17 @@ fn start_with_env(dir: Option<PathBuf>) {
         Ok(l) => l,
         Err(_) => return fail(dir),
     };
-    let st = Arc::new(EgressState::new(port, None, dir));
+    let st = Arc::new(EgressState::new(port, None, dir.clone()));
     rt.spawn(serve(st.clone(), l));
+    // 通信が無い・画面を開かない日が続いても、1時間ごとに古い記録を片付ける
+    if let Some(d) = dir {
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                prune_old_logs(&d);
+            }
+        });
+    }
     let url = proxy_url(port, "other");
     for k in PROXY_VARS {
         std::env::set_var(k, &url);
@@ -731,7 +736,8 @@ pub struct EgressOverview {
 /// 記録の列を行き先ごとにまとめる。
 /// 部屋の関所が、決め方に関係なく止めた記録か（room_proxy.py の note の書き出しで見分ける）
 pub fn is_fixed_block(ev: &EgressEvent) -> bool {
-    !ev.allowed && ev.note.as_deref().map_or(false, |n| n.starts_with("PC の中"))
+    // 新しい書き方の理由だけで判定する（古い版の「PC の中への通信か、名前を引けない…」は一時的な失敗も含むので数えない）
+    !ev.allowed && ev.note.as_deref() == Some("PC の中への通信なので止めました")
 }
 
 pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
@@ -782,6 +788,10 @@ fn overview_blocking() -> EgressOverview {
         recent.sort_by(|a, b| b.ts.cmp(&a.ts));
         recent.truncate(200);
     }
+    // 画面にも14日より前の記録は出さない（ファイルを消したあとも、メモリに残っていたため）
+    let keep_from = now_ms().saturating_sub(KEEP_DAYS * 86_400_000);
+    hosts.retain(|h| h.last_ts >= keep_from);
+    recent.retain(|e| e.ts >= keep_from);
     hosts.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
     EgressOverview {
         running: st.disabled_reason.is_none() && st.port != 0,
@@ -795,39 +805,41 @@ fn overview_blocking() -> EgressOverview {
     }
 }
 
+/// 決め方を変えたあと、部屋を使っていれば部屋にも渡して、渡せたかを返す（wsl.exe を待つので裏の糸で）。
+async fn apply_to_room() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(crate::vm::push_if_in_use).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
-pub fn egress_set_mode(mode: Mode) -> Result<(), String> {
+pub async fn egress_set_mode(mode: Mode) -> Result<(), String> {
     let st = state().ok_or("まだ準備中です")?;
     st.set_mode(mode);
-    crate::vm::on_egress_changed();
-    Ok(())
+    apply_to_room().await
 }
 
 #[tauri::command]
-pub fn egress_allow_host(host: String) -> Result<(), String> {
+pub async fn egress_allow_host(host: String) -> Result<(), String> {
     state().ok_or("まだ準備中です")?.add_allow(&host)?;
-    crate::vm::on_egress_changed();
-    Ok(())
+    apply_to_room().await
 }
 
 #[tauri::command]
-pub fn egress_remove_host(host: String) -> Result<(), String> {
+pub async fn egress_remove_host(host: String) -> Result<(), String> {
     state().ok_or("まだ準備中です")?.remove_allow(&host);
-    crate::vm::on_egress_changed();
-    Ok(())
+    apply_to_room().await
 }
 
 #[tauri::command]
-pub fn egress_reset_allow() -> Result<(), String> {
+pub async fn egress_reset_allow() -> Result<(), String> {
     state().ok_or("まだ準備中です")?.reset_allow();
-    crate::vm::on_egress_changed();
-    Ok(())
+    apply_to_room().await
 }
 
+/// 部屋の時計を wsl.exe で読むので、画面を止めないよう裏の糸で動かす。
 #[tauri::command]
-pub fn egress_clear() -> Result<(), String> {
-    state().ok_or("まだ準備中です")?.clear();
-    Ok(())
+pub async fn egress_clear() -> Result<(), String> {
+    let st = state().ok_or("まだ準備中です")?;
+    tauri::async_runtime::spawn_blocking(move || st.clear()).await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

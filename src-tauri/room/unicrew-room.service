@@ -5,6 +5,7 @@ After=network.target
 [Service]
 Type=simple
 User=unicrew-proxy
+UMask=0077
 ExecStartPre=+/opt/unicrew/firewall.sh
 ExecStart=/usr/bin/python3 /opt/unicrew/room_proxy.py
 Restart=always

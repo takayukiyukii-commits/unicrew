@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
-pub const ROOM_VERSION: &str = "4";
+pub const ROOM_VERSION: &str = "5";
 static IN_USE: AtomicBool = AtomicBool::new(false);
 /// 関所の決め方を部屋へ渡す処理を1本ずつにする（古い決め方が後から上書きしないように）。
 static CONF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -114,8 +114,12 @@ fn wsl() -> Command {
 
 /// wsl の出力を読む（WSL_UTF8 が効かない古い版の UTF-16 も読む）。
 fn decode(b: &[u8]) -> String {
-    if b.len() >= 2 && b.iter().skip(1).step_by(2).take(16).all(|x| *x == 0) {
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    // UTF-8 の文字列に 0 のバイトは出てこない。BOM があるか、0 が混ざっていれば UTF-16LE として読む
+    // （先頭の数文字だけで決めると、日本語の名前が先に来たときに読み違えて「部屋が無い」と判断していた）
+    let utf16 = b.starts_with(&[0xFF, 0xFE]) || (b.len() % 2 == 0 && b.contains(&0));
+    if utf16 {
+        let body = if b.starts_with(&[0xFF, 0xFE]) { &b[2..] } else { b };
+        let u: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&u);
     }
     String::from_utf8_lossy(b).to_string()
@@ -283,6 +287,11 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
     c.args(["--terminate", &name]);
     let _ = run(c, None);
     emit("check", "守りが効いているかを確かめています");
+    // 確かめの通信の前に、いまの決め方（「記録しない」など）を渡す（新しい部屋は「記録だけ」で始まるため）
+    // （PC 側の関所が動いていないときは決め方が無いので、部屋の既定の「記録だけ」のまま確かめる。AI の起動時には改めて渡す）
+    if crate::egress::state().is_some() {
+        push_latest(&name)?;
+    }
     self_test(&name)?;
     emit("done", "部屋ができました");
     Ok(status_blocking())
@@ -375,23 +384,7 @@ pub async fn room_remove() -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// ログイン情報として形が正しいか（部屋の中で書き換えられた物を PC へ持ち帰らないための確かめ）。
-pub fn login_looks_valid(kind: &str, text: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return false };
-    // 長さだけでなく、決まった書き出しと文字の種類まで見る（部屋の AI が作った適当な値で PC の正しい情報を上書きしない）
-    let s = |p: &str, head: &str, min: usize| {
-        v.pointer(p).and_then(|x| x.as_str()).map_or(false, |x| {
-            x.len() >= min && x.starts_with(head) && x.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-    };
-    match kind {
-        "claude" => s("/claudeAiOauth/accessToken", "sk-ant-", 40) && s("/claudeAiOauth/refreshToken", "sk-ant-", 40),
-        "codex" => (s("/tokens/access_token", "", 40) && s("/tokens/refresh_token", "", 20)) || s("/OPENAI_API_KEY", "sk-", 40),
-        _ => false,
-    }
-}
-
-/// 部屋の利用者 ai として動かす（ログイン情報の読み書きは root でしない＝部屋の中のリンクで別のファイルを書かされない）。
+/// 部屋の利用者 ai として動かす（root でしない＝部屋の中のリンクで別のファイルを書かされない）。
 fn as_ai(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
     let mut c = wsl();
     // 部屋の AI が置いた FIFO などで止まり続けないよう、20秒で打ち切る
@@ -399,56 +392,12 @@ fn as_ai(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> 
     run(c, input)
 }
 
-/// ログイン情報の受け渡し（PC ⇔ 部屋）。新しいほうを正にする。
-/// 部屋から PC へ持ち帰るのは、形が正しく、時刻が未来でないときだけ。
-fn sync_login(room: &str) {
-    let Some(home) = dirs::home_dir() else { return };
-    let codex_home = std::env::var("CODEX_HOME").ok().map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-    let pairs = [
-        ("claude", home.join(".claude").join(".credentials.json"), ".claude", ".credentials.json"),
-        ("codex", codex_home.join("auth.json"), ".codex", "auth.json"),
-    ];
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    for (kind, host, dir, file) in pairs {
-        let inside = format!("$HOME/{dir}/{file}");
-        let host_mtime = std::fs::metadata(&host).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
-        let room_mtime = as_ai(room, &format!("stat -c %Y \"{inside}\" 2>/dev/null"), None).ok()
-            .and_then(|o| o.text.trim().parse::<u64>().ok())
-            .filter(|t| *t <= now + 300); // 未来の時刻は信じない
-        match (host_mtime, room_mtime) {
-            (Some(h), r) if r.map_or(true, |r| h >= r) => {
-                if let Ok(data) = std::fs::read(&host) {
-                    if login_looks_valid(kind, &String::from_utf8_lossy(&data)) {
-                        // 一時ファイルは毎回新しく作る（決まった名前だと、AI が先に FIFO を置いて止められる）
-                        let s = format!("umask 077; mkdir -p \"$HOME/{dir}\" && t=$(mktemp \"$HOME/{dir}/.unicrew-XXXXXX\") && cat > \"$t\" && mv -f \"$t\" \"{inside}\"");
-                        let _ = as_ai(room, &s, Some(&data));
-                    }
-                }
-            }
-            (_, Some(_)) => {
-                // 普通のファイルだけを読む（FIFO・リンクは読まない）
-                if let Ok(o) = as_ai(room, &format!("[ -f \"{inside}\" ] && [ ! -L \"{inside}\" ] && head -c 65536 \"{inside}\""), None) {
-                    let text = o.text.trim();
-                    if o.ok && login_looks_valid(kind, text) {
-                        if let Some(parent) = host.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        // 置き換える前に、いまの PC のログイン情報を控えておく（戻せるように）
-                        if host.exists() {
-                            let _ = std::fs::copy(&host, host.with_extension("json.unicrew-bak"));
-                        }
-                        let tmp = host.with_extension("json.unicrew-tmp");
-                        if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-                            let _ = std::fs::rename(&tmp, &host);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // Claude Code の最初の案内（色の選び方など）で止まらないようにする
+/// 部屋の AI の家を整える。
+/// 🚨 ログイン情報（OAuth トークン）は UNICREW が読まない・写さない（AGENTS.md 絶対ルール2）。
+/// 部屋の中の Claude Code・Codex が、自分のログイン機能で部屋の中に持つ（最初の1回だけログインが要る）。
+/// 2026-12-05 までの版は PC と部屋で写し合っていたが、ルール違反で、入れ替わるトークンを2か所で使うので PC のログインも壊しうるため外した。
+fn prepare_ai_home(room: &str) {
+    // Claude Code の最初の案内（色の選び方など）で止まらないようにする（ログイン情報ではない）
     let _ = as_ai(room, "[ -e \"$HOME/.claude.json\" ] || echo '{\"hasCompletedOnboarding\":true}' > \"$HOME/.claude.json\"", None);
 }
 
@@ -470,19 +419,20 @@ fn push_latest(room: &str) -> Result<(), String> {
     push_egress_conf(room)
 }
 
-/// 関所の決め方を変えたとき、部屋を使っていれば部屋にも渡す（裏で）。
-pub fn on_egress_changed() {
-    if IN_USE.load(Ordering::Relaxed) {
-        std::thread::spawn(|| {
-            // 渡せなかったら少し待って3回まで試す（次に AI を起動するときも必ず渡し直す）
-            for _ in 0..3 {
-                if push_latest(&room_name()).is_ok() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(2));
-            }
-        });
+/// 関所の決め方を変えたとき、部屋を使っていれば部屋にも渡し、渡せたかを返す（画面に結果を出すため）。
+pub fn push_if_in_use() -> Result<(), String> {
+    if !IN_USE.load(Ordering::Relaxed) {
+        return Ok(());
     }
+    let mut last = String::new();
+    for _ in 0..3 {
+        match push_latest(&room_name()) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err(format!("PC の設定は変えましたが、部屋の中へ反映できませんでした（{last}）。もう一度選び直してください"))
 }
 
 #[derive(Serialize)]
@@ -526,7 +476,7 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     IN_USE.store(true, Ordering::Relaxed);
     // 🚨 決め方を渡せなかったら起動しない（部屋に古い「記録だけ」が残ったまま AI が動いてしまう）
     push_latest(&name).map_err(|e| format!("通信の決め方を部屋へ渡せなかったので、AI を起動しませんでした（{e}）"))?;
-    sync_login(&name);
+    prepare_ai_home(&name);
     let work = work_name(workspace);
     let win = workspace.replace('/', "\\");
     Ok(LaunchSpec { program: "wsl.exe".into(), args: launch_args(&name, &win, &work, &prog, args), work_dir: format!("/work/{work}") })
@@ -596,7 +546,7 @@ mod tests {
     }
 
     /// 本物の部屋で「ターミナルから部屋で起動する」流れを通す（room_live の後に）。
-    /// 守りの穴が無いこと・変わった名前のフォルダでも開けること・関所の記録に room-claude が残ることまで見る。
+    /// 守りの穴が無いこと・変わった名前のフォルダでも開けること・関所の記録に名札つきで残ることまで見る。
     #[test]
     #[ignore]
     fn room_prepare_live() {
@@ -604,13 +554,14 @@ mod tests {
         crate::egress::init_for_test();
         let dir = std::env::var("UNICREW_ROOM_WORK").expect("UNICREW_ROOM_WORK");
         std::fs::create_dir_all(&dir).unwrap();
-        let spec = prepare_blocking(&dir, "claude", &["-p".into(), "「部屋のテスト」とだけ返して".into()]).expect("prepare");
+        // ログインは部屋の中で CLI が自分で行う（UNICREW は写さない）ので、ここでは起動できることだけを見る
+        let spec = prepare_blocking(&dir, "claude", &["--version".into()]).expect("prepare");
         eprintln!("spec: {} {:?}", spec.program, spec.args);
         let mut c = wsl();
         c.args(&spec.args);
         let o = run(c, None).unwrap();
         eprintln!("claude says: {}", o.text.trim());
-        assert!(o.ok, "claude failed: {}", o.text);
+        assert!(o.ok && o.text.contains("Claude Code"), "claude failed: {}", o.text);
         // 同じ作業フォルダで、AI と同じ空間・権限の確かめを走らせる（穴が無く、書けて、関所経由で出られる）
         let mut c = wsl();
         c.args(launch_args(&room_name(), &dir, &work_name(&dir), "selftest", &[]));
@@ -630,7 +581,7 @@ mod tests {
         // 関所の記録
         let evs = room_events();
         eprintln!("room events: {:?}", evs.iter().map(|e| (&e.tag, &e.host, e.sent, e.received)).collect::<Vec<_>>());
-        assert!(evs.iter().any(|e| e.tag == "room-claude" && e.host.contains("anthropic")));
+        assert!(evs.iter().any(|e| e.tag == "room-selftest" && e.host.contains("anthropic")));
     }
 
     #[test]
@@ -653,23 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn login_check_rejects_junk() {
-        assert!(!login_looks_valid("codex", "{}"));
-        assert!(!login_looks_valid("claude", "{\"claudeAiOauth\":{\"accessToken\":\"short\"}}"));
-        let long = "a".repeat(48);
-        let ant = format!("sk-ant-{}", "b".repeat(48));
-        // 片方だけ・長さだけの値は通さない（監査2回目の再現条件）
-        assert!(!login_looks_valid("codex", "{\"tokens\":{\"refresh_token\":\"abcdefghijklmnopqrstu\"}}"));
-        assert!(!login_looks_valid("codex", "{\"OPENAI_API_KEY\":\"0000000000000000\"}"));
-        assert!(login_looks_valid("codex", &format!("{{\"tokens\":{{\"access_token\":\"{long}\",\"refresh_token\":\"{long}\"}}}}")));
-        assert!(login_looks_valid("codex", &format!("{{\"OPENAI_API_KEY\":\"sk-{long}\"}}")));
-        assert!(!login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{long}\",\"refreshToken\":\"{long}\"}}}}")));
-        assert!(login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{ant}\",\"refreshToken\":\"{ant}\"}}}}")));
-        assert!(!login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{ant} x\",\"refreshToken\":\"{ant}\"}}}}")));
-        assert!(!login_looks_valid("claude", "not json"));
-    }
-
-    #[test]
     fn list_has_reads_wsl_output() {
         assert!(list_has("Ubuntu\r\nUNICREW-AI\r\n", "UNICREW-AI"));
         assert!(list_has("\u{feff}unicrew-ai\n", "UNICREW-AI"));
@@ -681,6 +615,12 @@ mod tests {
         let s: Vec<u8> = "Ubuntu\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(decode(&s), "Ubuntu\n");
         assert_eq!(decode("部屋".as_bytes()), "部屋");
+        // 日本語の名前が先に来る UTF-16、BOM つき（監査5回目の再現条件）
+        let j: Vec<u8> = "開発\r\nUNICREW-AI\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        assert!(list_has(&decode(&j), "UNICREW-AI"));
+        let mut bom = vec![0xFF, 0xFE];
+        bom.extend("UNICREW-AI\n".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert!(list_has(&decode(&bom), "UNICREW-AI"));
     }
 
     #[test]

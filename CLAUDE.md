@@ -29,7 +29,7 @@
 
 ## AIの守り（AI専用の部屋と通信の記録・2026-12-05）
 
-- 設定の「AIの守り」がオンなら、Windows で Claude Code／Codex を開くと WSL2 の部屋（既定 `UNICREW-AI`・置き場 %LOCALAPPDATA%）で動かす。判定＝`lib/ai-guard.ts`、準備＝`src-tauri/src/vm.rs` の `prepare_blocking`、部屋の中＝`src-tauri/room/*`
+- 「ファイル」メニューの「AIの守り」で部屋で動かすをオンにすると、Windows で Claude Code／Codex を開くと WSL2 の部屋（既定 `UNICREW-AI`・置き場 %LOCALAPPDATA%）で動かす。判定＝`lib/ai-guard.ts`、準備＝`src-tauri/src/vm.rs` の `prepare_blocking`、部屋の中＝`src-tauri/room/*`
 - 🚨 部屋の守りが確かめられないときは AI を起動しない（PC 上へ逃がさない）。通信の決め方を部屋へ渡せなかったときも起動しない
 - 部屋の中の起動は `run.sh`（root）→ `run-inner.sh mount`（作業フォルダ1つだけ drvfs・/run と /tmp 類を仕事ごとに隠す）→ `run-inner.sh exec`（ネットとプロセスを分け、uid 47100・権限なしで AI を起動）。🚨 drvfs は `--pid` の空間の中でつなぐと失敗するので、mount 段を先に済ませる
 - 通信は部屋の関所 `room_proxy.py`（Unix ソケット）だけを通る。許可の照合は名前を引く前に行い、確かめた番号へそのままつなぐ（引き直すと内側へつながる）。PC の中・私用・100.64/10 は止める
@@ -38,6 +38,9 @@
 - `\\wsl.localhost` から読めない部屋がある。記録は部屋の中で tail して受け取る
 - 部屋の試験は重いので普段は動かさない：`UNICREW_ROOM_NAME=UNICREW-AI-TEST … cargo test --lib room_live -- --ignored`（使い捨ての部屋で。利用者の部屋では試さない）
 - PC 上で動く AI の関所（`egress.rs`）は記録用で、抜け道を塞ぐ役ではない
+- 🚨 部屋のログインは、部屋の中の Claude Code・Codex が自分で行う（Codex は未ログインなら `codex login --device-auth` を先に動かす）。UNICREW は OAuth トークンを読まない・写さない（AGENTS.md 絶対ルール2）。2026-12-05 に PC と部屋で写し合う作りを入れて、監査6回目でルール違反として外した（入れ替わるトークンを2か所で使うので、PC のログインも壊しうる）
+- 🚨 `wsl.exe -- …` は命令をログインシェルに通す（`$(…)` が外側で先に展開される）。道具から呼ぶときは必ず `-e`
+- 通信の記録は14日（ファイル名の日付で消す）。部屋側の記録は関所の利用者だけが読める（700/600）
 
 ## 共通ルール（要遵守）
 - デプロイとコミットはワンセット（未コミット残し禁止）。git add は個別ファイル指定
