@@ -196,6 +196,23 @@ pub fn split_host_port(s: &str, default_port: u16) -> Option<(String, u16)> {
     }
 }
 
+/// 宛先は「名前か番号と、ポート」だけ。? = @ などが混ざった宛先（秘密が入りうる）は断り、記録にも残さない。
+fn authority_ok(a: &str) -> bool {
+    !a.is_empty() && a.len() <= 300 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']' | '_'))
+}
+
+/// CONNECT の宛先 host:port を分ける（文字を確かめてから）。
+pub fn split_connect_target(s: &str) -> Option<(String, u16)> {
+    if !authority_ok(s) {
+        return None;
+    }
+    let (h, p) = split_host_port(s, 443)?;
+    if h.is_empty() || p == 0 {
+        return None;
+    }
+    Some((h, p))
+}
+
 /// http://host[:port]/path を (host, port, /path) に分ける。
 pub fn split_absolute_url(url: &str) -> Option<(String, u16, String)> {
     let rest = url.strip_prefix("http://")?;
@@ -210,7 +227,7 @@ pub fn split_absolute_url(url: &str) -> Option<(String, u16, String)> {
         "/".to_string()
     };
     let authority = authority.rsplit('@').next().unwrap_or(authority);
-    if !authority.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']' | '_')) {
+    if !authority_ok(authority) {
         return None;
     }
     let (h, p) = split_host_port(authority, 80)?;
@@ -459,7 +476,7 @@ async fn handle(st: Arc<EgressState>, mut client: TcpStream) {
     let tag = tag_from_headers(&req.headers);
     let is_connect = req.method.eq_ignore_ascii_case("CONNECT");
     let parsed = if is_connect {
-        split_host_port(&req.target, 443).map(|(h, p)| (h, p, String::new()))
+        split_connect_target(&req.target).map(|(h, p)| (h, p, String::new()))
     } else {
         split_absolute_url(&req.target)
     };
@@ -725,6 +742,13 @@ fn overview_blocking() -> EgressOverview {
     let Some(st) = state() else {
         return EgressOverview { running: false, disabled_reason: Some("まだ準備中です".into()), port: 0, mode: Mode::Record, allow: vec![], hosts: vec![], recent: vec![], log_dir: None };
     };
+    // 通信が無い日・記録を切った後でも、画面を開いたときに古い記録を片付ける
+    if let Some(dir) = &st.dir {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if now.saturating_sub(LAST_PRUNE.load(std::sync::atomic::Ordering::Relaxed)) > 3600 {
+            prune_old_logs(dir);
+        }
+    }
     let mut hosts: Vec<HostStat> = st.hosts.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
     let mut recent: Vec<EgressEvent> = st.events.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().take(200).cloned().collect();
     // AI 専用の部屋の関所の記録（今日と昨日）を足す
@@ -945,4 +969,14 @@ mod tests {
         let ng = hosts.get(&("other".into(), "blocked.example".into())).expect("止めた記録");
         assert_eq!(ng.blocked, 1);
     }
+
+    #[test]
+    fn connect_target_rejects_secret_chars() {
+        assert_eq!(split_connect_target("example.com:443"), Some(("example.com".into(), 443)));
+        assert_eq!(split_connect_target("[::1]:8443"), Some(("::1".into(), 8443)));
+        assert_eq!(split_connect_target("example.com?token=audit_secret_42:443"), None);
+        assert_eq!(split_connect_target("user:pw@example.com:443"), None);
+        assert_eq!(split_connect_target(""), None);
+    }
+
 }

@@ -8,6 +8,7 @@ command -v cmd.exe >/dev/null 2>&1 && echo "INTEROP-ON"
 [ -e /run/dbus/system_bus_socket ] && echo "DBUS-VISIBLE"
 [ -e /mnt/wsl/resolv.conf ] && echo "SHARED-WSL-VISIBLE"
 grep -q run-inner /proc/1/cmdline 2>/dev/null || echo "PID-SHARED"
+for d in /tmp /var/tmp /dev/shm; do [ -d "$d" ] && { mountpoint -q "$d" || echo "TMP-SHARED($d)"; }; done
 [ -w /var/lib/unicrew/egress.json ] && echo "CONF-WRITABLE"
 curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo "DIRECT-OPEN"
 getent hosts example.com >/dev/null 2>&1 && echo "DNS-OPEN"

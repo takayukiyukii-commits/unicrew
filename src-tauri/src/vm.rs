@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
-pub const ROOM_VERSION: &str = "3";
+pub const ROOM_VERSION: &str = "4";
 static IN_USE: AtomicBool = AtomicBool::new(false);
 /// 関所の決め方を部屋へ渡す処理を1本ずつにする（古い決め方が後から上書きしないように）。
 static CONF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -299,6 +299,7 @@ pub fn self_test(room: &str) -> Result<(), String> {
         ("DBUS-VISIBLE", "部屋の AI から部屋の管理の窓口が見えてしまいます"),
         ("SHARED-WSL-VISIBLE", "部屋の AI からほかの Linux と共有の場所が見えてしまいます"),
         ("PID-SHARED", "部屋の AI からほかの仕事の AI が見えてしまいます"),
+        ("TMP-SHARED", "部屋の AI の一時の置き場がほかの仕事と共有になっています"),
         ("CONF-WRITABLE", "部屋の AI が関所の決め方を書き換えられてしまいます"),
         ("DIRECT-OPEN", "部屋の AI が関所を通らずに外へ出られてしまいます"),
         ("DNS-OPEN", "部屋の AI が名前引き（DNS）で外とやり取りできてしまいます"),
@@ -356,10 +357,15 @@ pub async fn room_remove() -> Result<(), String> {
 /// ログイン情報として形が正しいか（部屋の中で書き換えられた物を PC へ持ち帰らないための確かめ）。
 pub fn login_looks_valid(kind: &str, text: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return false };
-    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).map_or(false, |x| x.len() >= 16);
+    // 長さだけでなく、決まった書き出しと文字の種類まで見る（部屋の AI が作った適当な値で PC の正しい情報を上書きしない）
+    let s = |p: &str, head: &str, min: usize| {
+        v.pointer(p).and_then(|x| x.as_str()).map_or(false, |x| {
+            x.len() >= min && x.starts_with(head) && x.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    };
     match kind {
-        "claude" => s("/claudeAiOauth/accessToken") && s("/claudeAiOauth/refreshToken"),
-        "codex" => s("/tokens/access_token") || s("/tokens/refresh_token") || s("/OPENAI_API_KEY"),
+        "claude" => s("/claudeAiOauth/accessToken", "sk-ant-", 40) && s("/claudeAiOauth/refreshToken", "sk-ant-", 40),
+        "codex" => (s("/tokens/access_token", "", 40) && s("/tokens/refresh_token", "", 20)) || s("/OPENAI_API_KEY", "sk-", 40),
         _ => false,
     }
 }
@@ -367,7 +373,8 @@ pub fn login_looks_valid(kind: &str, text: &str) -> bool {
 /// 部屋の利用者 ai として動かす（ログイン情報の読み書きは root でしない＝部屋の中のリンクで別のファイルを書かされない）。
 fn as_ai(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
     let mut c = wsl();
-    c.args(["-d", room, "-u", "ai", "--", "sh", "-c", script]);
+    // 部屋の AI が置いた FIFO などで止まり続けないよう、20秒で打ち切る
+    c.args(["-d", room, "-u", "ai", "--", "timeout", "20", "sh", "-c", script]);
     run(c, input)
 }
 
@@ -392,17 +399,23 @@ fn sync_login(room: &str) {
             (Some(h), r) if r.map_or(true, |r| h >= r) => {
                 if let Ok(data) = std::fs::read(&host) {
                     if login_looks_valid(kind, &String::from_utf8_lossy(&data)) {
-                        let s = format!("umask 077; mkdir -p \"$HOME/{dir}\" && cat > \"{inside}.unicrew-tmp\" && mv -f \"{inside}.unicrew-tmp\" \"{inside}\"");
+                        // 一時ファイルは毎回新しく作る（決まった名前だと、AI が先に FIFO を置いて止められる）
+                        let s = format!("umask 077; mkdir -p \"$HOME/{dir}\" && t=$(mktemp \"$HOME/{dir}/.unicrew-XXXXXX\") && cat > \"$t\" && mv -f \"$t\" \"{inside}\"");
                         let _ = as_ai(room, &s, Some(&data));
                     }
                 }
             }
             (_, Some(_)) => {
-                if let Ok(o) = as_ai(room, &format!("cat \"{inside}\""), None) {
+                // 普通のファイルだけを読む（FIFO・リンクは読まない）
+                if let Ok(o) = as_ai(room, &format!("[ -f \"{inside}\" ] && [ ! -L \"{inside}\" ] && head -c 65536 \"{inside}\""), None) {
                     let text = o.text.trim();
                     if o.ok && login_looks_valid(kind, text) {
                         if let Some(parent) = host.parent() {
                             let _ = std::fs::create_dir_all(parent);
+                        }
+                        // 置き換える前に、いまの PC のログイン情報を控えておく（戻せるように）
+                        if host.exists() {
+                            let _ = std::fs::copy(&host, host.with_extension("json.unicrew-bak"));
                         }
                         let tmp = host.with_extension("json.unicrew-tmp");
                         if std::fs::write(&tmp, text.as_bytes()).is_ok() {
@@ -419,27 +432,35 @@ fn sync_login(room: &str) {
 }
 
 /// 関所の決め方（記録だけ／通してよい行き先だけ）を部屋へ渡す。
-pub fn push_egress_conf(room: &str) {
-    let Some(st) = crate::egress::state() else { return };
+pub fn push_egress_conf(room: &str) -> Result<(), String> {
+    let Some(st) = crate::egress::state() else { return Err("関所がまだ準備中です".into()) };
     let mode = match st.mode() {
         crate::egress::Mode::Record => "record",
         crate::egress::Mode::Allowlist => "allowlist",
         crate::egress::Mode::Off => "off",
     };
     let body = serde_json::json!({ "mode": mode, "allow": st.allow_list() }).to_string();
-    let _ = put_file(room, "/var/lib/unicrew/egress.json", body.as_bytes(), "644");
+    put_file(room, "/var/lib/unicrew/egress.json", body.as_bytes(), "644")
 }
 
 /// いまの決め方を部屋へ渡す（1本ずつ・渡す直前の決め方を読む）。
-fn push_latest(room: &str) {
+fn push_latest(room: &str) -> Result<(), String> {
     let _g = CONF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    push_egress_conf(room);
+    push_egress_conf(room)
 }
 
 /// 関所の決め方を変えたとき、部屋を使っていれば部屋にも渡す（裏で）。
 pub fn on_egress_changed() {
     if IN_USE.load(Ordering::Relaxed) {
-        std::thread::spawn(|| push_latest(&room_name()));
+        std::thread::spawn(|| {
+            // 渡せなかったら少し待って3回まで試す（次に AI を起動するときも必ず渡し直す）
+            for _ in 0..3 {
+                if push_latest(&room_name()).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
     }
 }
 
@@ -482,7 +503,8 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     }
     // 先に「使っている」を立ててから決め方を渡す（この間に決め方が変わっても取りこぼさない）
     IN_USE.store(true, Ordering::Relaxed);
-    push_latest(&name);
+    // 🚨 決め方を渡せなかったら起動しない（部屋に古い「記録だけ」が残ったまま AI が動いてしまう）
+    push_latest(&name).map_err(|e| format!("通信の決め方を部屋へ渡せなかったので、AI を起動しませんでした（{e}）"))?;
     sync_login(&name);
     let work = work_name(workspace);
     let win = workspace.replace('/', "\\");
@@ -496,6 +518,12 @@ pub fn room_events() -> Vec<crate::egress::EgressEvent> {
         return vec![];
     }
     let name = room_name();
+    // 止まっている部屋は起こさない（画面を開いているだけで部屋が動き出さないように）
+    let mut lc = wsl();
+    lc.args(["-l", "--running", "-q"]);
+    if !matches!(run(lc, None), Ok(o) if list_has(&o.text, &name)) {
+        return vec![];
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let days: Vec<String> = [1u64, 0].iter().map(|b| crate::egress::log_file_name_pub(now.saturating_sub(b * 86_400_000))).collect();
     // 名前は日付だけ（数字と - と .jsonl）なので、そのまま並べてよい
@@ -550,7 +578,7 @@ mod tests {
         let t = run(c, None).unwrap().text;
         eprintln!("selftest: {}", t.trim());
         assert!(t.contains("WORK-WRITABLE") && t.contains("PROXY-OK"), "{t}");
-        for k in ["NOT-AI-USER", "DRIVE-VISIBLE", "OTHER-WORK-VISIBLE", "INTEROP-ON", "DBUS-VISIBLE", "SHARED-WSL-VISIBLE", "PID-SHARED", "CONF-WRITABLE", "DIRECT-OPEN", "DNS-OPEN", "LOOPBACK-RELAY"] {
+        for k in ["NOT-AI-USER", "DRIVE-VISIBLE", "OTHER-WORK-VISIBLE", "INTEROP-ON", "DBUS-VISIBLE", "SHARED-WSL-VISIBLE", "PID-SHARED", "TMP-SHARED", "CONF-WRITABLE", "DIRECT-OPEN", "DNS-OPEN", "LOOPBACK-RELAY"] {
             assert!(!t.contains(k), "{k}: {t}");
         }
         // 引用符・$ を含むフォルダ名でも、命令として読まれずそのフォルダが開く
@@ -589,8 +617,16 @@ mod tests {
     fn login_check_rejects_junk() {
         assert!(!login_looks_valid("codex", "{}"));
         assert!(!login_looks_valid("claude", "{\"claudeAiOauth\":{\"accessToken\":\"short\"}}"));
-        assert!(login_looks_valid("codex", "{\"tokens\":{\"refresh_token\":\"abcdefghijklmnopqrstu\"}}"));
-        assert!(login_looks_valid("claude", "{\"claudeAiOauth\":{\"accessToken\":\"abcdefghijklmnopqrstu\",\"refreshToken\":\"abcdefghijklmnopqrstu\"}}"));
+        let long = "a".repeat(48);
+        let ant = format!("sk-ant-{}", "b".repeat(48));
+        // 片方だけ・長さだけの値は通さない（監査2回目の再現条件）
+        assert!(!login_looks_valid("codex", "{\"tokens\":{\"refresh_token\":\"abcdefghijklmnopqrstu\"}}"));
+        assert!(!login_looks_valid("codex", "{\"OPENAI_API_KEY\":\"0000000000000000\"}"));
+        assert!(login_looks_valid("codex", &format!("{{\"tokens\":{{\"access_token\":\"{long}\",\"refresh_token\":\"{long}\"}}}}")));
+        assert!(login_looks_valid("codex", &format!("{{\"OPENAI_API_KEY\":\"sk-{long}\"}}")));
+        assert!(!login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{long}\",\"refreshToken\":\"{long}\"}}}}")));
+        assert!(login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{ant}\",\"refreshToken\":\"{ant}\"}}}}")));
+        assert!(!login_looks_valid("claude", &format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{ant} x\",\"refreshToken\":\"{ant}\"}}}}")));
         assert!(!login_looks_valid("claude", "not json"));
     }
 

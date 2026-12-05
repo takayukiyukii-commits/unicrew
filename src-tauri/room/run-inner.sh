@@ -14,7 +14,9 @@ if [ "$PHASE" = "mount" ]; then
   # 共有の場所を隠す：/run（D-Bus・名前引きの窓口など）・ほかの部屋と共有の /mnt/wsl・画面の窓口（WSLg）
   mount -t tmpfs -o mode=755 unicrew-run /run
   mkdir -p /run/user
-  for d in /mnt/wsl /mnt/wslg /tmp/.X11-unix; do if [ -d "$d" ]; then mount -t tmpfs -o mode=755 unicrew-hide "$d"; fi; done
+  for d in /mnt/wsl /mnt/wslg; do if [ -d "$d" ]; then mount -t tmpfs -o mode=755 unicrew-hide "$d"; fi; done
+  # 一時の置き場は仕事ごとに別にする（共有のままだと、名前つきの Unix ソケットで別の仕事とつながれる。画面の窓口 /tmp/.X11-unix もこれで消える）
+  for d in /tmp /var/tmp /dev/shm; do if [ -d "$d" ]; then mount -t tmpfs -o mode=1777,nosuid,nodev unicrew-tmp "$d"; fi; done
   exec unshare --net --pid --fork --mount-proc /opt/unicrew/run-inner.sh exec "$WIN" "$NAME" "$PROG" "$@"
 fi
 [ "$PHASE" = "exec" ] || exit 2

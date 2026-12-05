@@ -48,5 +48,5 @@ chmod 644 /var/lib/unicrew/egress.json
 systemctl enable unicrew-room.service >/dev/null 2>&1 || true
 
 step done
-echo "3" > /opt/unicrew/VERSION
+echo "4" > /opt/unicrew/VERSION
 echo provision-ok

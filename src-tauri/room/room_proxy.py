@@ -74,19 +74,36 @@ def split_host_port(s, default):
     return s, default
 
 
-def inner_address(host):
-    """PC の中・私用の番号（127.x・10.x・192.168.x・169.254.x・::1 など）なら True。名前なら引いて確かめる。"""
+_SHARED = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _inner(a):
+    if getattr(a, "ipv4_mapped", None):
+        a = a.ipv4_mapped
+    # 100.64.0.0/10 は Tailscale などが PC や社内に付ける番号（is_private に入らない）
+    if a.version == 4 and a in _SHARED:
+        return True
+    return a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved
+
+
+def resolve_outside(host):
+    """つないでよい番号を1つ返す。PC の中・私用の番号（127.x・10.x・192.168.x・169.254.x・::1 など）が
+    1つでも混ざる・引けないときは None。
+    🚨 確かめた番号にそのままつなぐ（もう一度名前を引くと、その間に答えが変わって内側へつながる）。"""
     h = norm(host)
     if h in ("localhost",) or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal"):
-        return True
+        return None
     try:
         addrs = [ipaddress.ip_address(h)]
     except ValueError:
         try:
-            addrs = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(h, None)]
+            addrs = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)]
         except Exception:
-            return False
-    return any(a.is_loopback or a.is_private or a.is_link_local or a.is_unspecified or a.is_multicast or a.is_reserved for a in addrs)
+            return None
+    if not addrs or any(_inner(a) for a in addrs):
+        return None
+    v4 = [a for a in addrs if a.version == 4]
+    return str((v4 or addrs)[0])
 
 
 def tag_of(headers):
@@ -173,7 +190,7 @@ async def handle(cr, cw):
     is_connect = method.upper() == "CONNECT"
     try:
         if is_connect:
-            host, port = split_host_port(target, 443)
+            auth = target
             path = ""
         else:
             if not target.startswith("http://"):
@@ -182,9 +199,13 @@ async def handle(cr, cw):
             cut = min([i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0], default=len(rest))
             auth, tail = rest[:cut], rest[cut:]
             path = tail if tail.startswith("/") else "/" + tail.split("#", 1)[0] if tail else "/"
-            host, port = split_host_port(auth.rsplit("@", 1)[-1], 80)
-            if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", auth.rsplit("@", 1)[-1]):
-                raise ValueError("host")
+            auth = auth.rsplit("@", 1)[-1]
+        # 宛先は「名前か番号と、ポート」だけ。ほかの文字（? = @ など。秘密が混ざりうる）は記録せずに断る
+        if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]_]{1,300}", auth):
+            raise ValueError("host")
+        host, port = split_host_port(auth, 443 if is_connect else 80)
+        if not (0 < port < 65536):
+            raise ValueError("port")
     except Exception:
         cw.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
         cw.close()
@@ -192,13 +213,7 @@ async def handle(cr, cw):
     host = norm(host)
     ev = {"ts": 0, "tag": tag, "host": host, "port": port, "allowed": True, "sent": 0, "received": 0, "duration_ms": 0}
     conf = load_conf()
-    if await asyncio.get_running_loop().run_in_executor(None, inner_address, host):
-        msg = "UNICREW: 部屋の AI は PC の中のサービスへはつなげません。\n".encode()
-        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
-        cw.close()
-        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信なので止めました")
-        record(ev)
-        return
+    # 🚨 許可の照合は名前を引く前に行う（引くだけで、名前に混ぜた中身が外の DNS へ出ていく）
     if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]):
         msg = f"UNICREW: {host} への通信は止めています。UNICREW の「AIの通信」で、この行き先を「通す」にすると使えます。\n".encode()
         cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
@@ -206,8 +221,16 @@ async def handle(cr, cw):
         ev.update(ts=int(time.time() * 1000), allowed=False, note="通してよい行き先に入っていないため止めました")
         record(ev)
         return
+    target_ip = await asyncio.get_running_loop().run_in_executor(None, resolve_outside, host)
+    if target_ip is None:
+        msg = "UNICREW: 部屋の AI は PC の中のサービスや、名前を引けない行き先へはつなげません。\n".encode()
+        cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
+        cw.close()
+        ev.update(ts=int(time.time() * 1000), allowed=False, note="PC の中への通信か、名前を引けない行き先なので止めました")
+        record(ev)
+        return
     try:
-        ur, uw = await asyncio.wait_for(asyncio.open_connection(host, port), 15)
+        ur, uw = await asyncio.wait_for(asyncio.open_connection(target_ip, port), 15)
     except Exception as e:
         cw.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
         cw.close()
@@ -240,6 +263,13 @@ async def main():
         os.unlink(SOCK)
     except FileNotFoundError:
         pass
+    async def prune_loop():
+        # 通信が無い日・記録を切った後でも、古い記録を消す
+        while True:
+            await asyncio.sleep(3600)
+            prune()
+
+    asyncio.get_running_loop().create_task(prune_loop())
     server = await asyncio.start_unix_server(handle, SOCK)
     os.chmod(SOCK, 0o600)
     async with server:
