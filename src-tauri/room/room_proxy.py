@@ -215,7 +215,7 @@ async def handle(cr, cw):
     conf = load_conf()
     # 🚨 許可の照合は名前を引く前に行う（引くだけで、名前に混ぜた中身が外の DNS へ出ていく）
     if conf["mode"] == "allowlist" and not host_allowed(host, conf["allow"]):
-        msg = f"UNICREW: {host} への通信は止めています。UNICREW の「AIの通信」で、この行き先を「通す」にすると使えます。\n".encode()
+        msg = f"UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n".encode()
         cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(msg) + msg)
         cw.close()
         ev.update(ts=int(time.time() * 1000), allowed=False, note="通してよい行き先に入っていないため止めました")

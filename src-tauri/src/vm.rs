@@ -215,7 +215,7 @@ fn status_blocking() -> RoomStatus {
     if ready {
         mk(true, true, true, true, "部屋は使える状態です。AI は作業フォルダの中だけを見て、通信は関所を通ります")
     } else {
-        mk(true, true, true, false, "部屋の準備が途中で止まっています。「部屋を作る」をもう一度押すと続きから整えます")
+        mk(true, true, true, false, "部屋の準備が途中で止まっています。「部屋を整え直す」を押すと続きから整えます")
     }
 }
 
@@ -266,9 +266,15 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
     let o = root(&name, "/opt/unicrew/provision.sh", None)?;
     if !o.ok || !o.text.contains("provision-ok") {
         let last: Vec<&str> = o.text.lines().filter(|l| l.starts_with("STEP ")).collect();
+        let step = last.last().map(|s| s.trim_start_matches("STEP ")).unwrap_or("最初");
+        // 容量不足はネットの問題ではない。空きを増やさないと何度押しても同じところで止まる
+        let full = o.text.contains("No space left") || o.text.contains("ENOSPC")
+            || root(&name, "grep -l -E 'ENOSPC|No space left' /var/log/unicrew-*.log 2>/dev/null | head -1", None).map(|x| !x.text.trim().is_empty()).unwrap_or(false);
+        if full {
+            return Err(format!("部屋の準備が途中で止まりました（{step}）。部屋の置き場のドライブの空きが足りません。2GB 以上空けてから「部屋を整え直す」を押してください"));
+        }
         return Err(format!(
-            "部屋の準備が途中で止まりました（{}）。ネットにつながっているか確かめて、もう一度「部屋を作る」を押してください",
-            last.last().map(|s| s.trim_start_matches("STEP ")).unwrap_or("最初")
+            "部屋の準備が途中で止まりました（{step}）。ネットにつながっているか確かめて、「部屋を整え直す」を押してください。くり返し止まるときは、部屋の中の /var/log/unicrew-npm.log に詳しい理由があります"
         ));
     }
     emit("restart", "設定を効かせるため、部屋を入れ直しています");
@@ -285,7 +291,7 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
 pub fn self_test(room: &str) -> Result<(), String> {
     let o = root(room, "systemctl start unicrew-room.service; i=0; until /opt/unicrew/check.sh >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 30 ] && break; sleep 0.5; done; /opt/unicrew/check.sh", None)?;
     if !o.text.contains("ready") {
-        return Err(format!("部屋の守りが効いていません（{}）。「部屋を作る」をもう一度押してください", o.text.trim()));
+        return Err(format!("部屋の守りが効いていません（{}）。「部屋を整え直す」を押してください", o.text.trim()));
     }
     let dir = room_location().ok_or("部屋の置き場を決められませんでした")?.join("selftest-work");
     std::fs::create_dir_all(&dir).map_err(|e| format!("確かめ用のフォルダを作れませんでした（{e}）"))?;
@@ -309,11 +315,11 @@ pub fn self_test(room: &str) -> Result<(), String> {
     ];
     for (k, msg) in holes {
         if t.contains(k) {
-            return Err(format!("{msg}。「部屋を作る」をもう一度押してください"));
+            return Err(format!("{msg}。「部屋を整え直す」を押してください"));
         }
     }
     if !t.contains("WORK-WRITABLE") {
-        return Err(format!("部屋の AI が作業フォルダに書けませんでした（{}）。「部屋を作る」をもう一度押してください", t.trim()));
+        return Err(format!("部屋の AI が作業フォルダに書けませんでした（{}）。「部屋を整え直す」を押してください", t.trim()));
     }
     if !t.contains("PROXY-OK") {
         return Err("部屋から外へつながりませんでした。ネットにつながっているか確かめてください".into());
@@ -322,7 +328,7 @@ pub fn self_test(room: &str) -> Result<(), String> {
     let mut c = wsl();
     c.args(["-d", room, "-u", "ai", "-e", "sh", "-c", "curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN; true"]);
     if run(c, None)?.text.contains("DIRECT-OPEN") {
-        return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を作る」をもう一度押してください".into());
+        return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を整え直す」を押してください".into());
     }
     Ok(())
 }
@@ -489,7 +495,7 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     }
     let name = room_name();
     if !room_exists(&name) {
-        return Err("まだ部屋がありません。設定の「AIの守り」で「部屋を作る」を押してください".into());
+        return Err("まだ部屋がありません。「ファイル」メニューの「AIの守り」で「部屋を作る」を押してください（部屋を使わないときは、同じ画面で「部屋で動かす」をオフにします）".into());
     }
     let prog = crate::egress::tag_for_program(program);
     if !["claude", "codex"].contains(&prog.as_str()) {
@@ -497,11 +503,11 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     }
     let ver = root(&name, "cat /opt/unicrew/VERSION 2>/dev/null", None)?;
     if ver.text.trim() != ROOM_VERSION {
-        return Err("部屋が古いか準備の途中です。設定の「AIの守り」で「部屋を作る」を押して整えてください".into());
+        return Err("部屋が古いか準備の途中です（アプリの更新で部屋の作りが変わったときも出ます）。「ファイル」メニューの「AIの守り」で「部屋を整え直す」を押してください".into());
     }
     let o = root(&name, "systemctl start unicrew-room.service >/dev/null 2>&1; i=0; until /opt/unicrew/check.sh >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 20 ] && break; sleep 0.5; done; /opt/unicrew/check.sh", None)?;
     if !o.text.contains("ready") {
-        return Err(format!("部屋の守りを確かめられなかったので、AI を起動しませんでした（{}）。設定の「AIの守り」で「部屋を作る」を押し直してください", o.text.trim()));
+        return Err(format!("部屋の守りを確かめられなかったので、AI を起動しませんでした（{}）。「ファイル」メニューの「AIの守り」で「部屋を整え直す」を押してください", o.text.trim()));
     }
     // 先に「使っている」を立ててから決め方を渡す（この間に決め方が変わっても取りこぼさない）
     IN_USE.store(true, Ordering::Relaxed);

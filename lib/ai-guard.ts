@@ -50,6 +50,8 @@ export interface HostStat {
   host: string;
   count: number;
   blocked: number;
+  /** 決め方に関係なく止めた回数（PC の中など）。「通す」を押しても通らない */
+  fixed?: number;
   sent: number;
   received: number;
   last_ts: number;

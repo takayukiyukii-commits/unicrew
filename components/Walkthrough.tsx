@@ -327,22 +327,23 @@ export function Walkthrough({ open, onClose, onOpenOffice }: Props) {
               <p className="text-[12.5px] text-[var(--color-muted)] leading-relaxed">
                 {t("walkthrough.step3Body")}
               </p>
+              {/* 2026-12-05：既定はチャット。初心者モード（AIオフィス）は2つ目の選択肢にする */}
+              <button
+                onClick={finish}
+                className="w-full flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent)] text-white py-2.5 text-[13px] font-medium hover:opacity-90 transition"
+              >
+                {t("walkthrough.startChat")}
+                <ArrowRight size={14} />
+              </button>
               <button
                 onClick={() => {
                   markWalkthroughDone();
                   onClose();
                   onOpenOffice();
                 }}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent)] text-white py-2.5 text-[13px] font-medium hover:opacity-90 transition"
-              >
-                {t("walkthrough.openOffice")}
-                <ArrowRight size={14} />
-              </button>
-              <button
-                onClick={finish}
                 className="w-full text-[11.5px] text-[var(--color-muted)] hover:text-[var(--color-text)] py-1"
               >
-                {t("walkthrough.skipOffice")}
+                {t("walkthrough.openOffice")}
               </button>
             </div>
           )}

@@ -51,6 +51,8 @@ pub struct HostStat {
     pub host: String,
     pub count: u64,
     pub blocked: u64,
+    /// 決め方に関係なく止めた回数（PC の中・私用の番号・名前を引けない行き先）。「通す」を押しても通らない
+    pub fixed: u64,
     pub sent: u64,
     pub received: u64,
     pub last_ts: u64,
@@ -107,6 +109,8 @@ pub struct EgressState {
     dir: Option<PathBuf>,
     /// 部屋（WSL）の中から使う中継の口（部屋を作ったときだけ開く）
     pub room_port: Mutex<Option<(String, u16)>>,
+    /// 「一覧を空にする」を押した時刻（ミリ秒）。これより前の部屋の記録は一覧に戻さない
+    cleared_at: std::sync::atomic::AtomicU64,
 }
 
 static STATE: OnceLock<Arc<EgressState>> = OnceLock::new();
@@ -321,6 +325,7 @@ impl EgressState {
             hosts: Mutex::new(HashMap::new()),
             dir,
             room_port: Mutex::new(None),
+            cleared_at: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -427,6 +432,7 @@ impl EgressState {
     pub fn clear(&self) {
         self.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.hosts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.cleared_at.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -454,7 +460,7 @@ async fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<(String, Ve
 
 fn blocked_body(host: &str) -> String {
     let msg = format!(
-        "UNICREW: {host} への通信は止めています。UNICREW の「AIの通信」で、この行き先を「通す」にすると使えます。\n"
+        "UNICREW: {host} への通信は止めています。UNICREW の「ファイル」メニュー →「AIの守り」の一覧で、この行き先を「通す」にすると使えます。\n"
     );
     format!(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
@@ -721,6 +727,11 @@ pub struct EgressOverview {
 }
 
 /// 記録の列を行き先ごとにまとめる。
+/// 部屋の関所が、決め方に関係なく止めた記録か（room_proxy.py の note の書き出しで見分ける）
+pub fn is_fixed_block(ev: &EgressEvent) -> bool {
+    !ev.allowed && ev.note.as_deref().map_or(false, |n| n.starts_with("PC の中"))
+}
+
 pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
     let mut m: HashMap<(String, String), HostStat> = HashMap::new();
     for ev in evs {
@@ -728,6 +739,9 @@ pub fn summarize(evs: &[EgressEvent]) -> Vec<HostStat> {
         s.count += 1;
         if !ev.allowed {
             s.blocked += 1;
+            if is_fixed_block(ev) {
+                s.fixed += 1;
+            }
         }
         s.sent += ev.sent;
         s.received += ev.received;
@@ -758,7 +772,8 @@ fn overview_blocking() -> EgressOverview {
     let mut hosts: Vec<HostStat> = st.hosts.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
     let mut recent: Vec<EgressEvent> = st.events.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().take(200).cloned().collect();
     // AI 専用の部屋の関所の記録（今日と昨日）を足す
-    let room = crate::vm::room_events();
+    let cut = st.cleared_at.load(std::sync::atomic::Ordering::Relaxed);
+    let room: Vec<EgressEvent> = crate::vm::room_events().into_iter().filter(|e| e.ts > cut).collect();
     if !room.is_empty() {
         hosts.extend(summarize(&room));
         recent.extend(room.iter().rev().take(200).cloned());
@@ -983,6 +998,15 @@ mod tests {
         assert_eq!(split_connect_target("example.com?token=audit_secret_42:443"), None);
         assert_eq!(split_connect_target("user:pw@example.com:443"), None);
         assert_eq!(split_connect_target(""), None);
+    }
+
+
+    #[test]
+    fn fixed_blocks_are_counted_apart() {
+        let ev = |allowed: bool, note: Option<&str>| EgressEvent { ts: 1, tag: "room-claude".into(), host: "192.168.1.20".into(), port: 80, allowed, sent: 0, received: 0, duration_ms: 0, note: note.map(String::from) };
+        let v = summarize(&[ev(false, Some("PC の中への通信か、名前を引けない行き先なので止めました")), ev(false, Some("通してよい行き先に入っていないため止めました")), ev(true, None)]);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].count, v[0].blocked, v[0].fixed), (3, 2, 1));
     }
 
 }

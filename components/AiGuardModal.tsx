@@ -37,13 +37,16 @@ const TEXT = {
     running: "記録しています",
     stopped: "記録していません",
     modeRecord: "記録だけ（おすすめ）",
-    modeRecordHint: "通信は止めずに、どこへ・どれだけ送ったかを残します",
+    modeRecordHint: "通信は止めずに、どこへ・どれだけ送ったかを残します（部屋の中の AI は、どの決め方でも PC の中のサービスへはつなげません）",
     modeAllow: "決めた行き先だけ通す",
     modeAllowHint: "AI の会社やコードの置き場など、決めた行き先以外は止めます。止めたものは下の一覧に出て、1回押せば通せます",
     modeOff: "記録しない",
     modeOffHint: "何も残しません",
     roomOnlyNote: "PC の上で動く AI は、記録を見ないで直接つなぐこともできます。必ず守りたいときは、下の②の部屋で動かしてください。",
-    empty: "まだ通信はありません。ターミナルなどで AI を動かすと、ここに出ます。",
+    empty: "このアプリを開いてからの通信は、まだありません。ターミナルなどで AI を動かすと、ここに出ます（それより前の記録は「記録のフォルダを開く」で見られます。14日分を残します）。",
+    stoppedRoomNote: "PC の上の AI の通信は記録していません。部屋の中の AI の通信は、下の決め方のとおりに記録します。",
+    blockVia: (a: string) => `${a} ごと止める`,
+    fixedNote: "PC の中への通信のため、いつも止めます",
     colAi: "AI",
     colHost: "行き先",
     colCount: "回数",
@@ -53,7 +56,7 @@ const TEXT = {
     allow: "通す",
     block: "止める",
     onlyBlocked: "止めたものだけ見る",
-    clear: "一覧を空にする",
+    clear: "一覧を空にする（記録のファイルは消えません）",
     openFolder: "記録のフォルダを開く",
     resetAllow: "通す行き先を最初の状態に戻す",
     roomTitle: "② AI 専用の部屋",
@@ -67,11 +70,18 @@ const TEXT = {
     recreate: "部屋を整え直す",
     creating: "部屋を用意しています…",
     remove: "部屋を消す",
-    removeConfirm: "部屋を消しますか？ 部屋の中に入れた道具と記録が消えます（作業フォルダのファイルは消えません）。",
+    removeConfirm: "部屋を消しますか？ 部屋の中に入れた道具・記録と、部屋の中のログイン情報が消えます。作業フォルダのファイルと、PC のログイン情報は残ります。",
     useRoom: "ターミナルの Claude Code と Codex を部屋で動かす",
-    useRoomHint: "オンにすると、次に開くターミナルから部屋で動きます。部屋の守りを確かめられないときは、AI を起動しません。",
-    loginNote: "ログインは PC のものを部屋へ写すので、部屋でログインし直す必要はありません。",
+    useRoomHint: "オンにすると、次に開くターミナルから部屋で動きます。対象は、ターミナルの種類で「Claude Code」「Codex」を選んで開いたものです。シェル（PowerShell など）の中で claude や codex と打った場合は、PC の上で動きます。部屋の守りを確かめられないときは、AI を起動しません。",
+    loginNote: "ログイン情報は PC と部屋で新しいほうに合わせます（部屋でログインし直すと、PC 側も同じログインに変わります）。部屋でログインし直す必要はありません。",
     checking: "確かめています…",
+    statusFailed: "部屋の状態を確かめられませんでした。",
+    retry: "もう一度確かめる",
+    emptyBlocked: "止めた通信はありません（「記録だけ」のときは何も止めません）。",
+    allowedHint: "「通す」を押したら、AI にもう一度同じことを頼むと通ります。赤い「○回止めた」は、それまでの記録です。",
+    installing: "WSL を入れています…（数分かかります。終わったら PC を再起動してから、この画面を開き直してください）",
+    installed: "WSL を入れました。PC を再起動してから、この画面を開き直してください。",
+    removing: "部屋を消しています…",
     close: "閉じる",
   },
   en: {
@@ -81,13 +91,16 @@ const TEXT = {
     running: "Recording",
     stopped: "Not recording",
     modeRecord: "Record only (recommended)",
-    modeRecordHint: "Nothing is blocked; where and how much is kept",
+    modeRecordHint: "Nothing is blocked by the list; where and how much is kept (AI in the room can never reach services on your PC)",
     modeAllow: "Allow listed destinations only",
     modeAllowHint: "Blocks everything except listed destinations. Blocked ones show below and can be allowed with one click",
     modeOff: "Don't record",
     modeOffHint: "Nothing is kept",
     roomOnlyNote: "AI running on the PC can bypass the log. Use the room (2) when you must enforce it.",
-    empty: "No connections yet. They appear here when AI runs.",
+    empty: "No connections since the app opened. They appear here when AI runs (older logs: Open log folder; 14 days are kept).",
+    stoppedRoomNote: "Connections of AI on the PC are not recorded. AI in the room is still recorded by the setting below.",
+    blockVia: (a: string) => `Block all of ${a}`,
+    fixedNote: "Always blocked (a service on your PC)",
     colAi: "AI",
     colHost: "Destination",
     colCount: "Count",
@@ -97,7 +110,7 @@ const TEXT = {
     allow: "Allow",
     block: "Block",
     onlyBlocked: "Show blocked only",
-    clear: "Clear list",
+    clear: "Clear list (log files stay)",
     openFolder: "Open log folder",
     resetAllow: "Reset allowed destinations",
     roomTitle: "2. AI-only room",
@@ -111,11 +124,18 @@ const TEXT = {
     recreate: "Repair room",
     creating: "Preparing room…",
     remove: "Delete room",
-    removeConfirm: "Delete the room? Tools and logs inside are removed (your work files stay).",
+    removeConfirm: "Delete the room? Tools, logs and the login inside the room are removed. Your work files and your PC login stay.",
     useRoom: "Run Claude Code and Codex in the terminal inside the room",
-    useRoomHint: "Applies to terminals opened next. If the room's protection can't be confirmed, AI is not started.",
-    loginNote: "Your PC login is copied into the room; no need to sign in again.",
+    useRoomHint: "Applies to terminals opened next as \"Claude Code\" or \"Codex\". Typing claude or codex inside a shell (PowerShell etc.) runs on the PC. If the room's protection can't be confirmed, AI is not started.",
+    loginNote: "The login is kept the same on the PC and in the room, whichever is newer (signing in again in the room changes the PC login too). No need to sign in again.",
     checking: "Checking…",
+    statusFailed: "Couldn't check the room.",
+    retry: "Check again",
+    emptyBlocked: "Nothing was blocked (Record only never blocks).",
+    allowedHint: "After Allow, ask the AI again and it will go through. The red \"blocked\" count is past history.",
+    installing: "Installing WSL… (takes a few minutes; then restart the PC and reopen this window)",
+    installed: "WSL is installed. Restart the PC, then reopen this window.",
+    removing: "Deleting the room…",
     close: "Close",
   },
 };
@@ -138,6 +158,12 @@ export function AiGuardModal({ open, onClose }: Props) {
   const [onlyBlocked, setOnlyBlocked] = useState(false);
   const [useRoom, setUseRoom] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [statusFailed, setStatusFailed] = useState(false);
+  const [installDone, setInstallDone] = useState(false);
+  const checkRoom = useCallback(() => {
+    setStatusFailed(false);
+    void roomStatus().then(setRoom).catch(() => { setRoom(null); setStatusFailed(true); });
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -152,7 +178,7 @@ export function AiGuardModal({ open, onClose }: Props) {
     setUseRoom(loadRoomEnabled());
     void refresh();
     const t = setInterval(() => void refresh(), 2000);
-    void roomStatus().then(setRoom).catch(() => setRoom(null));
+    checkRoom();
     let un: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) => listen<{ step: string; text: string }>("room://progress", (e) => setProgress(e.payload.text)))
@@ -162,14 +188,16 @@ export function AiGuardModal({ open, onClose }: Props) {
       clearInterval(t);
       un?.();
     };
-  }, [open, refresh]);
+  }, [open, refresh, checkRoom]);
 
   const rows = useMemo(() => (ov?.hosts ?? []).filter((h) => !onlyBlocked || h.blocked > 0), [ov, onlyBlocked]);
   const allowSet = useMemo(() => new Set((ov?.allow ?? []).map((a) => a.toLowerCase())), [ov]);
-  const isAllowed = (host: string) => {
+  /** その行き先を通している許可（親の名前で通っているときは親）。無ければ null */
+  const allowedBy = (host: string): string | null => {
     const h = host.toLowerCase();
-    for (const a of allowSet) if (h === a || h.endsWith(`.${a}`)) return true;
-    return false;
+    for (const a of allowSet) if (h === a) return a;
+    for (const a of allowSet) if (h.endsWith(`.${a}`)) return a;
+    return null;
   };
 
   const act = async (f: () => Promise<unknown>) => {
@@ -182,13 +210,56 @@ export function AiGuardModal({ open, onClose }: Props) {
     await refresh();
   };
 
+  const toggleUseRoom = (on: boolean) => {
+    saveRoomEnabled(on);
+    setUseRoom(on);
+  };
+
+  const removeRoom = async () => {
+    setConfirmRemove(false);
+    setError("");
+    setRoomBusy(true);
+    setProgress(L.removing);
+    try {
+      await roomRemove();
+      // 消せたときだけ「部屋で動かす」を外す（消せなかったのに外すと、次の AI が PC の上で動いてしまう）
+      toggleUseRoom(false);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRoomBusy(false);
+      setProgress("");
+    }
+    checkRoom();
+  };
+
+  const installWsl = async () => {
+    setError("");
+    setRoomBusy(true);
+    setProgress(L.installing);
+    try {
+      await roomInstallWsl();
+      setProgress("");
+      setError("");
+      setInstallDone(true);
+    } catch (e) {
+      setProgress("");
+      setError(String(e));
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
   const createRoom = async () => {
     setRoomBusy(true);
     setError("");
     setProgress(L.creating);
     try {
-      setRoom(await roomCreate());
+      const r = await roomCreate();
+      setRoom(r);
       setProgress("");
+      // 作り終えたら、そのまま部屋で動かす（作ったのに使われていない、を起こさない）
+      if (r.ready) toggleUseRoom(true);
     } catch (e) {
       setError(String(e));
       setProgress("");
@@ -198,10 +269,6 @@ export function AiGuardModal({ open, onClose }: Props) {
     }
   };
 
-  const toggleUseRoom = (on: boolean) => {
-    saveRoomEnabled(on);
-    setUseRoom(on);
-  };
 
   if (!open) return null;
   const modes: { id: EgressMode; label: string; hint: string }[] = [
@@ -231,12 +298,13 @@ export function AiGuardModal({ open, onClose }: Props) {
                 {ov?.running && ov.mode !== "off" ? L.running : L.stopped}
               </span>
             </div>
+            {!ov?.running && room?.exists && <p className="text-[11.5px] text-[var(--color-muted)]">{L.stoppedRoomNote}</p>}
             {ov?.disabled_reason && <p className="text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{ov.disabled_reason}</p>}
             <div className="grid gap-2 sm:grid-cols-3">
               {modes.map((m) => (
                 <label key={m.id} className={`border rounded-lg p-2 cursor-pointer ${ov?.mode === m.id ? "border-[var(--color-accent)] bg-[var(--color-surface)]" : "border-[var(--color-border)]"}`}>
                   <span className="flex items-center gap-1.5 font-semibold">
-                    <input type="radio" name="egress-mode" checked={ov?.mode === m.id} disabled={!ov?.running} onChange={() => void act(() => egressSetMode(m.id))} />
+                    <input type="radio" name="egress-mode" checked={ov?.mode === m.id} disabled={!ov?.running && !room?.exists} onChange={() => void act(() => egressSetMode(m.id))} />
                     {m.label}
                   </span>
                   <span className="block text-[11.5px] text-[var(--color-muted)] mt-1">{m.hint}</span>
@@ -244,6 +312,7 @@ export function AiGuardModal({ open, onClose }: Props) {
               ))}
             </div>
             <p className="text-[11.5px] text-[var(--color-muted)]">{L.roomOnlyNote}</p>
+            {ov?.mode === "allowlist" && <p className="text-[11.5px] text-[var(--color-muted)]">{L.allowedHint}</p>}
 
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <label className="flex items-center gap-1">
@@ -268,7 +337,7 @@ export function AiGuardModal({ open, onClose }: Props) {
             </div>
 
             {rows.length === 0 ? (
-              <p className="text-[var(--color-muted)] py-3 text-center">{L.empty}</p>
+              <p className="text-[var(--color-muted)] py-3 text-center">{onlyBlocked && (ov?.hosts.length ?? 0) > 0 ? L.emptyBlocked : L.empty}</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-[12px]">
@@ -284,7 +353,8 @@ export function AiGuardModal({ open, onClose }: Props) {
                   </thead>
                   <tbody>
                     {rows.slice(0, 300).map((h) => {
-                      const allowed = isAllowed(h.host);
+                      const via = allowedBy(h.host);
+                      const fixedOnly = (h.fixed ?? 0) > 0 && (h.fixed ?? 0) >= h.blocked && h.blocked >= h.count;
                       return (
                         <tr key={`${h.tag}|${h.host}`} className="border-t border-[var(--color-border)]">
                           <td className="py-1 pr-2 whitespace-nowrap">{tagLabel(h.tag, lang)}</td>
@@ -296,9 +366,11 @@ export function AiGuardModal({ open, onClose }: Props) {
                           <td className="py-1 pr-2 text-right whitespace-nowrap">{formatBytes(h.sent)} / {formatBytes(h.received)}</td>
                           <td className="py-1 pr-2 whitespace-nowrap">{timeLabel(h.last_ts)}</td>
                           <td className="py-1 text-right">
-                            {ov?.mode === "allowlist" && (allowed ? (
-                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(() => egressRemoveHost(h.host))}>
-                                <Ban size={12} />{L.block}
+                            {fixedOnly ? (
+                              <span className="text-[11px] text-[var(--color-muted)]">{L.fixedNote}</span>
+                            ) : ov?.mode === "allowlist" && (via ? (
+                              <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]" onClick={() => void act(() => egressRemoveHost(via))}>
+                                <Ban size={12} />{via === h.host.toLowerCase() ? L.block : L.blockVia(via)}
                               </button>
                             ) : (
                               <button type="button" className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--color-accent)] text-white" onClick={() => void act(() => egressAllowHost(h.host))}>
@@ -320,11 +392,16 @@ export function AiGuardModal({ open, onClose }: Props) {
             <ul className="list-disc pl-5 space-y-0.5 text-[12.5px]">
               {L.roomBullets.map((b) => <li key={b}>{b}</li>)}
             </ul>
-            <p className="rounded-lg bg-[var(--color-surface)] px-3 py-2">{room ? room.message : L.checking}</p>
+            <p className="rounded-lg bg-[var(--color-surface)] px-3 py-2">
+              {installDone ? L.installed : room ? room.message : statusFailed ? L.statusFailed : L.checking}
+              {statusFailed && !room && (
+                <button type="button" className="ml-2 px-2 py-0.5 rounded border border-[var(--color-border)] bg-white" onClick={checkRoom}>{L.retry}</button>
+              )}
+            </p>
             {progress && <p className="flex items-center gap-2 text-[var(--color-accent)]"><Loader2 size={14} className="animate-spin" />{progress}</p>}
             <div className="flex flex-wrap gap-2">
               {room && room.supported && !room.wsl_ok && (
-                <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" onClick={() => void act(roomInstallWsl)}>{L.install}</button>
+                <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" disabled={roomBusy || installDone} onClick={() => void installWsl()}>{L.install}</button>
               )}
               {room && room.wsl_ok && (
                 <button type="button" disabled={roomBusy} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white disabled:opacity-50" onClick={() => void createRoom()}>
@@ -339,7 +416,7 @@ export function AiGuardModal({ open, onClose }: Props) {
               <div className="rounded-lg border border-red-200 bg-red-50 p-3 space-y-2" role="alertdialog">
                 <p>{L.removeConfirm}</p>
                 <div className="flex gap-2">
-                  <button type="button" className="px-3 py-1 rounded bg-red-600 text-white" onClick={() => { setConfirmRemove(false); toggleUseRoom(false); void act(async () => { await roomRemove(); setRoom(await roomStatus()); }); }}>{L.remove}</button>
+                  <button type="button" className="px-3 py-1 rounded bg-red-600 text-white" onClick={() => void removeRoom()}>{L.remove}</button>
                   <button type="button" className="px-3 py-1 rounded border border-[var(--color-border)] bg-white" onClick={() => setConfirmRemove(false)}>{L.close}</button>
                 </div>
               </div>
