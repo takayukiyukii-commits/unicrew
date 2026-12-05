@@ -12,6 +12,10 @@
  *   インストーラが Linux/Darwin 限定）。Windows では一覧から除外する
  * - grok は TUI として素の `grok` を起動する（ユーザーの Grok 設定どおり動く）。
  *   構造化チャット側（providers/grok.rs）とは違い、設定輸入の無効化はしない
+ * - Antigravity CLI（Google）は `agy`。Windows もそのまま動く（2026-12-06 社長指示で追加・公式 codelab で確認）
+ * - Muse Code（Meta）は `muse`。公式は macOS／Linux だけで、Windows は WSL の中でだけ動く。
+ *   Windows では既定の WSL の中で `muse` を起動する（WSL に入れていなければ「見つからない」がペインに出る）
+ * - SpaceXAI の「Grok Bot」は窓で開くデスクトップアプリで、ターミナルの中では動かない。ターミナルの Grok は上の grok
  */
 
 export interface TerminalCli {
@@ -25,6 +29,8 @@ export interface TerminalCli {
   args?: string[];
   /** Windows では起動できない CLI（メニューから除外） */
   noWindows?: boolean;
+  /** Windows では別の起動のしかたをする（例：WSL の中で動かす） */
+  windows?: { program: string; args?: string[] };
 }
 
 export const TERMINAL_CLIS: TerminalCli[] = [
@@ -36,6 +42,14 @@ export const TERMINAL_CLIS: TerminalCli[] = [
   { id: "qwen", label: "Qwen Code", program: "qwen" },
   { id: "kimi", label: "Kimi CLI", program: "kimi" },
   { id: "goose", label: "Goose", program: "goose", args: ["session"] },
+  { id: "antigravity", label: "Antigravity CLI", program: "agy" },
+  {
+    id: "muse",
+    label: "Muse Code",
+    program: "muse",
+    // 🚨 wsl.exe は -e で呼ぶ（-- だと命令がログインシェルを通る＝CLAUDE.md の AIの守り）。bash -lic で利用者の PATH（~/.local/bin など）を読む
+    windows: { program: "wsl.exe", args: ["-e", "bash", "-lic", "muse"] },
+  },
   {
     id: "cursor",
     label: "Cursor Agent",
@@ -51,4 +65,15 @@ export function availableTerminalClis(isWindows: boolean): TerminalCli[] {
 
 export function terminalCliById(id: string): TerminalCli | undefined {
   return TERMINAL_CLIS.find((c) => c.id === id);
+}
+
+/** 実際に起動するプログラムと引数（Windows で別の起動のしかたがある CLI はそちら） */
+export function terminalLaunchDef(
+  id: string,
+  isWindows: boolean,
+): { program: string; args?: string[] } | undefined {
+  const c = terminalCliById(id);
+  if (!c) return undefined;
+  if (isWindows && c.windows) return c.windows;
+  return { program: c.program, args: c.args };
 }

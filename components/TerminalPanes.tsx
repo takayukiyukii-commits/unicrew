@@ -30,6 +30,7 @@ import { InteractiveTerminal } from "./InteractiveTerminal";
 import {
   availableTerminalClis,
   terminalCliById,
+  terminalLaunchDef,
   TERMINAL_CLIS,
   type TerminalCli,
 } from "@/lib/terminal-clis";
@@ -399,6 +400,11 @@ export function TerminalPanes({
    * prop の workspace ではなく実際の cwd を表示して嘘をつかない。
    */
   const [paneCwds, setPaneCwds] = useState<Record<string, string | null>>({});
+  const paneCwdsRef = useRef(paneCwds);
+  paneCwdsRef.current = paneCwds;
+  /** 「このペインで切り替える」メニューを開いているペインの鍵 */
+  const [switchFor, setSwitchFor] = useState<string | null>(null);
+  const switchMenuRef = useRef<HTMLDivElement | null>(null);
   /**
    * 見ていないページで起きたこと（タブのバッジ）。
    * "output" = 新しい出力が来た / "exit" = プロセスが終了した（こちらが優先）。
@@ -610,6 +616,16 @@ export function TerminalPanes({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [aiMenuFor]);
 
+  // 外側クリックで「このペインで切り替える」メニューを閉じる
+  useEffect(() => {
+    if (!switchFor) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!switchMenuRef.current?.contains(e.target as Node)) setSwitchFor(null);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [switchFor]);
+
   // アンマウント時に二度押しタイマーを掃除
   useEffect(
     () => () => {
@@ -657,7 +673,9 @@ export function TerminalPanes({
    */
   const paneCommand = useCallback(
     (pane: Pane): { program: string; args?: string[] } | undefined =>
-      paneLaunchCommand(pane.kind, pane.cliId, pane.effort, terminalCliById),
+      paneLaunchCommand(pane.kind, pane.cliId, pane.effort, (id) =>
+        terminalLaunchDef(id, typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")),
+      ),
     [],
   );
 
@@ -945,6 +963,46 @@ export function TerminalPanes({
       setMaximized((prev) =>
         prev[pageId] === key ? { ...prev, [pageId]: null } : prev,
       );
+    },
+    [forgetPaneCwds],
+  );
+
+  /**
+   * 開いているペインの中で AI を切り替える（2026-12-06 社長「新規ペインで開くんじゃなくて、すでに開いてるペインの中で切り替え」）。
+   * 同じ場所・同じ作業フォルダで、選んだ AI を開き直す。いまのペインの会話は終わる（PTY は閉じる）。
+   * 🚨 鍵（key）は新しくする。同じ鍵のまま中身だけ替えると、押して話すの送り先・作業の見分け・世代が前の AI のまま残る
+   */
+  const handleSwitchCli = useCallback(
+    (pageId: string, key: string, cli: TerminalCli | null) => {
+      const closedNumber = paneNumberOf(paneLabelsRef.current.get(key));
+      if (closedNumber !== null) publishTerminal({ pane: closedNumber, key, kind: "stop", at: Date.now() });
+      paneLabelsRef.current.delete(key);
+      detectorsRef.current.delete(key);
+      tailsRef.current.delete(key);
+      titleAwareRef.current.delete(key);
+      const cwd = paneCwdsRef.current[key];
+      const fresh =
+        cli === null
+          ? newPane("shell")
+          : cli.id === "claude"
+            ? newPane("claude", "claude")
+            : newPane("shell", cli.id);
+      setPages((prev) =>
+        prev.map((pg) => {
+          if (pg.id !== pageId) return pg;
+          return {
+            ...pg,
+            panes: pg.panes.map((p) =>
+              p.key === key ? { ...fresh, savedCwd: cwd ?? p.savedCwd ?? null } : p,
+            ),
+          };
+        }),
+      );
+      forgetPaneCwds([key]);
+      setMaximized((prev) =>
+        prev[pageId] === key ? { ...prev, [pageId]: fresh.key } : prev,
+      );
+      setSwitchFor(null);
     },
     [forgetPaneCwds],
   );
@@ -1499,15 +1557,63 @@ export function TerminalPanes({
                         {pane.effort}
                       </span>
                     )}
-                    {cli ? (
-                      <span className="shrink-0 px-1 rounded bg-[var(--color-surface)] border border-[var(--color-border)] font-mono text-[10px]">
-                        {cli.label}
+                    {!pane.run && (
+                      <span className="relative shrink-0">
+                        {/* いまの AI の名前。押すと、このペインの中で別の AI に切り替えられる */}
+                        <button
+                          type="button"
+                          onClick={() => setSwitchFor((cur) => (cur === pane.key ? null : pane.key))}
+                          className="px-1 rounded bg-[var(--color-surface)] border border-[var(--color-border)] font-mono text-[10px] inline-flex items-center gap-0.5 hover:text-[var(--color-text)] hover:border-[var(--color-accent)]"
+                          title={t("terminal.switchTitle")}
+                          aria-label={t("terminal.switchTitle")}
+                          aria-haspopup="menu"
+                          aria-expanded={switchFor === pane.key}
+                        >
+                          {cli?.label ?? (pane.kind === "shell" ? t("terminal.shellBadge") : "Claude Code")}
+                          <ChevronDown size={9} className="opacity-60" />
+                        </button>
+                        {switchFor === pane.key && (
+                          <div
+                            ref={switchMenuRef}
+                            className="absolute left-0 top-full mt-1 min-w-[200px] rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg z-50 py-1"
+                            role="menu"
+                          >
+                            <div className="px-3 py-1 text-[10.5px] text-[var(--color-muted)]">
+                              {t("terminal.switchHeading")}
+                            </div>
+                            {clis.map((c) => {
+                              const current = (pane.cliId ?? (pane.kind === "claude" ? "claude" : "")) === c.id;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  disabled={current}
+                                  onClick={() => handleSwitchCli(pg.id, pane.key, c)}
+                                  className="w-full px-3 py-1.5 text-left text-[12px] hover:bg-[var(--color-surface)] disabled:opacity-50 disabled:cursor-default"
+                                  role="menuitem"
+                                >
+                                  {c.label}
+                                  {current && <span className="ml-2 text-[10.5px] text-[var(--color-muted)]">{t("terminal.switchCurrent")}</span>}
+                                </button>
+                              );
+                            })}
+                            <div className="my-1 border-t border-[var(--color-border)]" />
+                            <button
+                              type="button"
+                              disabled={pane.kind === "shell" && !pane.cliId}
+                              onClick={() => handleSwitchCli(pg.id, pane.key, null)}
+                              className="w-full px-3 py-1.5 text-left text-[12px] hover:bg-[var(--color-surface)] disabled:opacity-50 disabled:cursor-default"
+                              role="menuitem"
+                            >
+                              {t("terminal.menuShell")}
+                            </button>
+                            <div className="px-3 pt-1 pb-0.5 text-[10px] text-[var(--color-muted)] max-w-[240px]">
+                              {t("terminal.switchNote")}
+                            </div>
+                          </div>
+                        )}
                       </span>
-                    ) : pane.kind === "shell" ? (
-                      <span className="shrink-0 px-1 rounded bg-[var(--color-surface)] border border-[var(--color-border)] font-mono text-[10px]">
-                        {t("terminal.shellBadge")}
-                      </span>
-                    ) : null}
+                    )}
                     <span className="ml-auto flex items-center gap-0.5 shrink-0">
                       {canSplit && (
                         <span className="relative">
