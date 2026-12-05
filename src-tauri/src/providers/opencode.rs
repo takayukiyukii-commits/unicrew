@@ -60,6 +60,21 @@ impl CliProvider for OpenCodeProvider {
         if let Some(ws) = &opts.workspace {
             cmd.current_dir(ws);
         }
+        // このPCの Ollama につなぐ（利用者が OpenCode でモデルを選んでいればそのまま・2026-12-06）
+        let choice = crate::providers::opencode_local::choose(opts.workspace.as_deref().map(std::path::Path::new)).await;
+        let mut notice: Option<String> = None;
+        match &choice {
+            crate::providers::opencode_local::LocalChoice::Local { config, .. } => {
+                cmd.env("OPENCODE_CONFIG_CONTENT", config);
+            }
+            crate::providers::opencode_local::LocalChoice::NoOllama => {
+                notice = Some(crate::ui_lang::tr(
+                    "（UNICREW より）このPCの Ollama が見つからないため、OpenCode はネットの無料のAIで動きます（会話はPCの外へ送られます）。PCの中だけで動かすには、設定の「無料で始める」で Ollama を入れて起動してください。\n\n",
+                    "(From UNICREW) Ollama wasn't found on this PC, so OpenCode will use its free online AI (your conversation is sent outside this PC). To keep it on this PC, install and start Ollama from \"Easy start\" in Settings.\n\n",
+                ));
+            }
+            crate::providers::opencode_local::LocalChoice::UserChosen => {}
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -93,6 +108,8 @@ impl CliProvider for OpenCodeProvider {
         let event_sender_for_notif = event_sender.clone();
         let event_sender_for_perm = event_sender.clone();
         let event_sender_for_turn = event_sender.clone();
+        let event_sender_for_notice = event_sender.clone();
+        let session_id_for_notice = session_id.clone();
 
         let broker = acp_transport::PermissionBroker::new();
         let broker_for_perm = broker.clone();
@@ -152,7 +169,15 @@ impl CliProvider for OpenCodeProvider {
                         cx.build_session_cwd()?
                             .block_task()
                             .run_until(async move |mut session| {
+                                let mut notice = notice;
                                 while let Some(prompt) = prompt_rx.recv().await {
+                                    // ネットのAIで動くときは、最初の返事の頭で知らせる（だまってPCの外へ送らない）
+                                    if let Some(text) = notice.take() {
+                                        let _ = event_sender_for_notice.send(NormalizedEvent::AssistantText {
+                                            session_id: session_id_for_notice.clone(),
+                                            text,
+                                        });
+                                    }
                                     if let Err(e) = session.send_prompt(&prompt) {
                                         eprintln!(
                                             "[unicrew/opencode] send_prompt error: {e:?}"

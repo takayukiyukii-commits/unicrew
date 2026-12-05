@@ -31,6 +31,7 @@ pub mod images;
 pub mod kimi;
 pub mod kiro;
 pub mod opencode;
+pub mod opencode_local;
 pub mod qwen;
 pub mod stream_parser;
 pub mod types;
