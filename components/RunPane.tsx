@@ -142,7 +142,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
     async (req: { stop: true } | { note: string; runId?: string | null }): Promise<boolean> => {
       const id = newControlId();
       const path = controlPath(folder, goalKey, id);
-      // 追加の指示には、いま見ている回の番号を付ける（右Ctrl は押したときの回）
+      // 追加の指示には、いま見ている回の番号を付ける（右Alt は押したときの回）
       const body = controlBody("note" in req ? { note: req.note, runId: req.runId !== undefined ? req.runId : viewRef.current?.runId ?? null } : req);
       const temp = controlTempName(id);
       if (!path || !body || !temp) return false;
@@ -217,7 +217,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;
-  // 押して話す（右Ctrl・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
+  // 押して話す（右Alt・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
   const pttRef = useRef({ running, busy, put });
   pttRef.current = { running, busy, put };
   useEffect(

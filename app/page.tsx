@@ -496,7 +496,7 @@ export default function Page() {
       <UniMcpModal open={uniMcpOpen} onClose={() => setUniMcpOpen(false)} />
       <RoutinesModal open={routinesOpen} onRunNow={(text) => deliverToOffice(text)} onClose={() => setRoutinesOpen(false)} />
       <RemoteControlModal open={rcOpen} onClose={() => setRcOpen(false)} workspace={workspace} />
-      {/* 押して話す（右Ctrl・2026-12-05）：最後に触ったペインへ送る */}
+      {/* 押して話す（右Alt・2026-12-05）：最後に触ったペインへ送る */}
       <PushToTalk />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
       <LanguagePickerModal open={languagePickerOpen} onClose={() => {

@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * 押して話す（右Ctrl）— 画面全体に1つだけ置く（2026-12-05・ペインを選んでボタンを押すと録音、離すと送る）。
- * 右Ctrl を押している間だけマイクで録音し、離したら文字にして、押したときの送り先（最後に触ったペイン・lib/push-to-talk.ts）へ送る。
+ * 押して話す（右Alt）— 画面全体に1つだけ置く（2026-12-05・ペインを選んでボタンを押すと録音、離すと送る）。
+ * 右Alt を押している間だけマイクで録音し、離したら文字にして、押したときの送り先（最後に触ったペイン・lib/push-to-talk.ts）へ送る。
  * 決まり＝lib/push-to-talk.ts／文字にする＝lib/voice-transcribe.ts
  *
  * 監査 ptt-r1 で直したこと：
@@ -275,6 +275,8 @@ export function PushToTalk() {
       st.current = next;
       // 押している途中で Shift も押した＝離すと入れるだけ。表示も変える（利用者のふりの回 F5）
       if (step.do === "none" && next.phase === "holding" && next.noSend && !prevNoSend) setView((v) => (v.kind === "listening" ? { ...v, insert: true } : v));
+      // 右Alt を押して離すだけで窓のメニューに焦点が移らないよう、聞き始めた押し方は既定の動きを止める（右側の Ctrl から変更・2026-12-05）
+      if (step.do === "start") e.preventDefault();
       if (step.do === "start") {
         gen.current++;
         whyNot.current = null;
@@ -284,7 +286,7 @@ export function PushToTalk() {
         // 相手の印（RUNner の仕事の回）は押した瞬間に取る（手段の見直しを待つ間に回が替わっても、押したときの回にしか送らない・監査 ptt-r6）
         const mark = snapPtt(target.id);
         const myGen = gen.current;
-        // Ctrl のショートカット（右Ctrl+C など）でマイクを一瞬開かないよう、少しだけ待ってから録音を始める
+        // Alt のショートカット（右Alt+Tab など）でマイクを一瞬開かないよう、少しだけ待ってから録音を始める
         const begin = () => {
           // 「入れます（送りません）」と出した回は、あとで送り先が送れる状態になっても送らない（監査 ptt-r7）
           pressed.current = { id: target.id, label, mark, insertOnly: target.insertOnly };
@@ -314,6 +316,7 @@ export function PushToTalk() {
     const onUp = (e: KeyboardEvent) => {
       const [next, step] = pttUp(st.current, e, Date.now());
       st.current = next;
+      if (step.do !== "none") e.preventDefault();
       if (step.do === "cancel") { discard(); setView({ kind: "idle" }); flushLate(); return; }
       if (step.do !== "finish") return;
       if (!pressed.current) {

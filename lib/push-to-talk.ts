@@ -1,13 +1,13 @@
 /**
- * 押して話す（右Ctrl）の決まり（2026-12-05・ペインを選んでボタンを押すと録音、離すと送る）。
+ * 押して話す（右Alt）の決まり（2026-12-05・右側の Ctrl から右Alt に変更・ペインを選んでボタンを押すと録音、離すと送る）。
  * 画面・音声・ファイルを持たない（試験＝lib/push-to-talk.test.ts）。UNIHUB・RUNner（Web）と同じ決まり（unichat/src/lib/push-to-talk-core.ts）。
  *
- * - 右Ctrl を押している間だけ録音。離したら文字にして、最後に触ったペインへ送る
- * - 0.5秒未満は押し間違いとして捨てる／押している途中で他のキー＝いつものショートカットとして通し、録音は捨てる／Esc で取り消し
+ * - 右Alt を押している間だけ録音。離したら文字にして、最後に触ったペインへ送る
+ * - 0.5秒未満は押し間違いとして捨てる／押している途中で他のキー＝いつもの Alt のショートカット（右Alt+Tab など）として通し、録音は捨てる／Esc で取り消し
  * - Shift も押していたら、送らずに入れるだけ／窓から焦点が外れたら取り消し
  */
 
-export const PTT_CODE = "ControlRight";
+export const PTT_CODE = "AltRight";
 export const PTT_MIN_MS = 500;
 /** 押しっぱなしの上限（費用が膨らまないように）。超えたら止めて、送らずに入れるだけ */
 export const PTT_MAX_MS = 5 * 60 * 1000;
@@ -16,7 +16,7 @@ export type PttPhase = "idle" | "holding";
 export type PttState = { phase: PttPhase; startedAt: number; noSend: boolean };
 export const pttInitial: PttState = { phase: "idle", startedAt: 0, noSend: false };
 
-export type PttKey = { code: string; key: string; repeat: boolean; isComposing: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
+export type PttKey = { code: string; key: string; repeat: boolean; isComposing: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean };
 export type PttStep =
   | { do: "none" }
   | { do: "start" }
@@ -25,7 +25,7 @@ export type PttStep =
 
 export function pttDown(s: PttState, k: PttKey, now: number, eligible: boolean): [PttState, PttStep] {
   if (k.code === PTT_CODE) {
-    if (s.phase !== "idle" || k.repeat || k.isComposing || k.altKey || k.metaKey || !eligible) return [s, { do: "none" }];
+    if (s.phase !== "idle" || k.repeat || k.isComposing || k.ctrlKey || k.metaKey || !eligible) return [s, { do: "none" }];
     return [{ phase: "holding", startedAt: now, noSend: k.shiftKey }, { do: "start" }];
   }
   if (s.phase !== "holding") return [s, { do: "none" }];

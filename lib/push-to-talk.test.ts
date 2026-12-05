@@ -26,19 +26,25 @@ import {
   oneLine,
 } from "./push-to-talk";
 
-const k = (code: string, key = "", o: Partial<{ repeat: boolean; isComposing: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => ({
-  code, key, repeat: false, isComposing: false, shiftKey: false, altKey: false, metaKey: false, ...o,
+const k = (code: string, key = "", o: Partial<{ repeat: boolean; isComposing: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }> = {}) => ({
+  code, key, repeat: false, isComposing: false, shiftKey: false, ctrlKey: false, metaKey: false, ...o,
 });
-const R = k("ControlRight", "Control");
+const R = k("AltRight", "Alt");
 
 describe("押して話す：キーの決まり", () => {
-  it("右Ctrl で始まり、離すと送る", () => {
+  it("右Alt で始まり、離すと送る", () => {
     let [s, st] = pttDown(pttInitial, R, 0, true);
     expect(st.do).toBe("start");
     [s, st] = pttDown(s, { ...R, repeat: true }, 100, true);
     expect(st.do).toBe("none");
     [, st] = pttUp(s, R, 2000);
     expect(st).toEqual({ do: "finish", send: true });
+  });
+  it("本物の右Alt（keydown では altKey が立つ）で始まる・AltGr／Ctrl+右Alt・左Alt では始まらない（右Ctrl から変更・2026-12-05）", () => {
+    const real = Object.assign({}, R, { altKey: true });
+    expect(pttDown(pttInitial, real, 0, true)[1].do).toBe("start");
+    expect(pttDown(pttInitial, { ...R, ctrlKey: true }, 0, true)[1].do).toBe("none");
+    expect(pttDown(pttInitial, k("AltLeft", "Alt"), 0, true)[1].do).toBe("none");
   });
   it("左Ctrl・聞いてよくない状態・変換中では始まらない", () => {
     expect(pttDown(pttInitial, k("ControlLeft", "Control"), 0, true)[1].do).toBe("none");
@@ -65,7 +71,7 @@ describe("押して話す：キーの決まり", () => {
     expect(st.do).toBe("none");
     expect(pttUp(s, R, 2000)[1]).toEqual({ do: "finish", send: false });
     [s] = pttDown(pttInitial, R, 0, true);
-    expect(pttUp(s, { code: "ControlRight", shiftKey: true }, 2000)[1]).toEqual({ do: "finish", send: false });
+    expect(pttUp(s, { code: "AltRight", shiftKey: true }, 2000)[1]).toEqual({ do: "finish", send: false });
   });
   it("窓から焦点が外れたら取り消し・押しっぱなしは上限で止める", () => {
     const [s] = pttDown(pttInitial, R, 0, true);

@@ -226,7 +226,7 @@ export function BossDesk({
     onSend(v);
     setText("");
   };
-  // 押して話す（右Ctrl・2026-12-05）の送り先：社長の指示として送る（送らない指定なら欄に足すだけ）。作業フォルダが無ければ受けない
+  // 押して話す（右Alt・2026-12-05）の送り先：社長の指示として送る（送らない指定なら欄に足すだけ）。作業フォルダが無ければ受けない
   const pttRef = useRef({ hasWorkspace: !!office.workspace, onSend });
   pttRef.current = { hasWorkspace: !!office.workspace, onSend };
   useEffect(
