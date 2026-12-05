@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn tag_for_program_names() {
-        assert_eq!(tag_for_program("C:\\Users\\a\\AppData\\Roaming\\npm\\claude.cmd"), "claude");
+        assert_eq!(tag_for_program("C:\\Users\\foo\\AppData\\Roaming\\npm\\claude.cmd"), "claude");
         assert_eq!(tag_for_program("/usr/local/bin/codex"), "codex");
         assert_eq!(tag_for_program("pwsh.exe"), "terminal");
         assert_eq!(tag_for_program("python"), "other");

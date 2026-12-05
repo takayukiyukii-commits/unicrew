@@ -1,6 +1,6 @@
-import { t } from "./i18n";
 "use client";
 
+import { t } from "./i18n";
 import { nanoid } from "nanoid";
 import type { AiTeam, ParticipantSlot } from "./types";
 import { PROVIDER_LABELS, normalizeModelId, type Provider } from "./types";

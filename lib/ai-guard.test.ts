@@ -4,7 +4,7 @@ import { formatBytes, roomProgramOf, shouldUseRoom, tagLabel } from "./ai-guard"
 describe("AIの守り：部屋に入れるかの判断", () => {
   it("Claude Code と Codex だけを部屋で動かす（パス・拡張子つきでも読む）", () => {
     expect(roomProgramOf("claude")).toBe("claude");
-    expect(roomProgramOf("C:\\Users\\a\\AppData\\Roaming\\npm\\codex.cmd")).toBe("codex");
+    expect(roomProgramOf("C:\\Users\\foo\\AppData\\Roaming\\npm\\codex.cmd")).toBe("codex");
     expect(roomProgramOf("gemini")).toBeNull();
     expect(roomProgramOf("pwsh.exe")).toBeNull();
   });

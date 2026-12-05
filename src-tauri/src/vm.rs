@@ -586,8 +586,8 @@ mod tests {
 
     #[test]
     fn work_name_is_stable_and_safe() {
-        let a = work_name("D:\\company\\My Project");
-        assert_eq!(a, work_name("d:/company/my project/"));
+        let a = work_name("D:\\work\\My Project");
+        assert_eq!(a, work_name("d:/work/my project/"));
         assert!(a.starts_with("myproject-"));
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_ne!(a, work_name("D:\\other\\My Project"));
