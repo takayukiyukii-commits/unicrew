@@ -638,6 +638,12 @@ fn prune_old_logs(dir: &PathBuf) {
     }
 }
 
+/// 試験用：記録をどこにも書かない関所の状態だけを用意する（利用者の記録フォルダに触らない）。
+#[cfg(test)]
+pub fn init_for_test() {
+    let _ = STATE.set(Arc::new(EgressState::new(0, Some("試験".into()), None)));
+}
+
 /// アプリの起動の最初に1回だけ呼ぶ。中継を立て、子プロセスが受け継ぐ環境変数を向ける。
 /// 失敗しても本体は動かす（記録しないだけ）。
 pub fn init() {

@@ -146,9 +146,11 @@ fn run(mut c: Command, input: Option<&[u8]>) -> Result<Out, String> {
     Ok(Out { ok: o.status.success(), code: o.status.code().unwrap_or(-1), text })
 }
 
+/// 🚨 `wsl.exe --` は命令を一度ログインシェルに通すので、`$(…)` や `$i` が外側で先に展開される
+/// （2026-12-05 実測：一時ファイル名 `$t` が空になり、ログイン情報が部屋へ写らなかった）。必ず `-e` でシェルを通さずに渡す。
 fn root(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
     let mut c = wsl();
-    c.args(["-d", room, "-u", "root", "--", "sh", "-c", script]);
+    c.args(["-d", room, "-u", "root", "-e", "sh", "-c", script]);
     run(c, input)
 }
 
@@ -318,7 +320,7 @@ pub fn self_test(room: &str) -> Result<(), String> {
     }
     // 二重の守り：万一 AI が仕事の空間の外で動いても、関所以外へは出られない
     let mut c = wsl();
-    c.args(["-d", room, "-u", "ai", "--", "sh", "-c", "curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN; true"]);
+    c.args(["-d", room, "-u", "ai", "-e", "sh", "-c", "curl -sS -o /dev/null --max-time 6 --noproxy '*' https://api.anthropic.com/ >/dev/null 2>&1 && echo DIRECT-OPEN; true"]);
     if run(c, None)?.text.contains("DIRECT-OPEN") {
         return Err("部屋の AI が関所を通らずに外へ出られてしまいます。「部屋を作る」をもう一度押してください".into());
     }
@@ -374,7 +376,7 @@ pub fn login_looks_valid(kind: &str, text: &str) -> bool {
 fn as_ai(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
     let mut c = wsl();
     // 部屋の AI が置いた FIFO などで止まり続けないよう、20秒で打ち切る
-    c.args(["-d", room, "-u", "ai", "--", "timeout", "20", "sh", "-c", script]);
+    c.args(["-d", room, "-u", "ai", "-e", "timeout", "20", "sh", "-c", script]);
     run(c, input)
 }
 
@@ -532,7 +534,7 @@ pub fn room_events() -> Vec<crate::egress::EgressEvent> {
     }
     let script = days.iter().map(|d| format!("tail -n 500 /var/lib/unicrew/traffic/{d} 2>/dev/null;")).collect::<String>() + " true";
     let mut c = wsl();
-    c.args(["-d", &name, "-u", "root", "--", "sh", "-c", &script]);
+    c.args(["-d", &name, "-u", "root", "-e", "sh", "-c", &script]);
     match run(c, None) {
         Ok(o) => o.text.split('\n').filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str::<crate::egress::EgressEvent>(l.trim()).ok()).collect(),
         Err(_) => vec![],
@@ -563,6 +565,7 @@ mod tests {
     #[ignore]
     fn room_prepare_live() {
         assert_ne!(room_name(), "UNICREW-AI");
+        crate::egress::init_for_test();
         let dir = std::env::var("UNICREW_ROOM_WORK").expect("UNICREW_ROOM_WORK");
         std::fs::create_dir_all(&dir).unwrap();
         let spec = prepare_blocking(&dir, "claude", &["-p".into(), "「部屋のテスト」とだけ返して".into()]).expect("prepare");
@@ -643,4 +646,13 @@ mod tests {
         assert_eq!(decode(&s), "Ubuntu\n");
         assert_eq!(decode("部屋".as_bytes()), "部屋");
     }
+
+    #[test]
+    fn push_conf_fails_without_state() {
+        // 関所の状態が無ければ「渡せた」にしない（古い決め方のまま AI を起動しない）
+        if crate::egress::state().is_none() {
+            assert!(push_egress_conf("UNICREW-AI-NOPE").is_err());
+        }
+    }
+
 }
