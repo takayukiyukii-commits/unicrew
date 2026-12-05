@@ -115,6 +115,8 @@ pub struct EgressState {
 
 static STATE: OnceLock<Arc<EgressState>> = OnceLock::new();
 /// 古い記録を最後に片付けた時刻（秒）。動かしっぱなしでも1時間ごとに片付ける。
+/// 設定ファイルの保存を1本ずつにする（古い内容が後から書かれて、再起動後に古い決め方へ戻らないように）。
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static LAST_PRUNE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn state() -> Option<Arc<EgressState>> {
@@ -339,6 +341,8 @@ impl EgressState {
 
     fn save(&self) {
         let Some(dir) = &self.dir else { return };
+        // 中身はロックを取ってから読む（最後に保存した人が、いちばん新しい決め方を書く）
+        let _g = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = SavedConfig { mode: self.mode(), allow: self.allow_list() };
         if let Ok(s) = serde_json::to_string_pretty(&cfg) {
             let _ = std::fs::create_dir_all(dir);
@@ -633,13 +637,26 @@ fn prune_old_logs(dir: &PathBuf) {
     LAST_PRUNE.store(now, std::sync::atomic::Ordering::Relaxed);
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     // ファイルの更新時刻ではなく、名前の日付で決める（同じ日に追記が続くと、朝の記録が14日を超えて残るため）
+    // 今日を含めて14日分を残す＝14日前の日付の分から消す
     let oldest = log_file_name(now_ms().saturating_sub(KEEP_DAYS * 86_400_000));
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.len() == oldest.len() && name.ends_with(".jsonl") && name < oldest {
+        if is_log_name(&name) && name <= oldest {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// 記録のファイル名（YYYY-MM-DD.jsonl）か。利用者が置いた別のファイルを消さないため。
+fn is_log_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 16
+        && name.ends_with(".jsonl")
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| b[i].is_ascii_digit())
+        && (1..=12).contains(&name[5..7].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&name[8..10].parse::<u32>().unwrap_or(0))
 }
 
 /// 試験用：記録をどこにも書かない関所の状態だけを用意する（利用者の記録フォルダに触らない）。
@@ -659,6 +676,12 @@ pub fn init() {
     let dir = log_dir();
     if let Some(d) = &dir {
         prune_old_logs(d);
+        // 中継が動いていない（会社のプロキシがある・開けなかった）ときも、1時間ごとに古い記録を片付ける
+        let d = d.clone();
+        let _ = std::thread::Builder::new().name("egress-prune".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(3600));
+            prune_old_logs(&d);
+        });
     }
     if existing.is_some() {
         let _ = STATE.set(Arc::new(EgressState::new(
@@ -696,17 +719,8 @@ fn start_with_env(dir: Option<PathBuf>) {
         Ok(l) => l,
         Err(_) => return fail(dir),
     };
-    let st = Arc::new(EgressState::new(port, None, dir.clone()));
+    let st = Arc::new(EgressState::new(port, None, dir));
     rt.spawn(serve(st.clone(), l));
-    // 通信が無い・画面を開かない日が続いても、1時間ごとに古い記録を片付ける
-    if let Some(d) = dir {
-        rt.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
-                prune_old_logs(&d);
-            }
-        });
-    }
     let url = proxy_url(port, "other");
     for k in PROXY_VARS {
         std::env::set_var(k, &url);
@@ -844,6 +858,27 @@ pub async fn egress_clear() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prune_keeps_14_days_and_only_log_names() {
+        // 今日を含めて14日分だけ残し、記録の名前でないファイルは消さない（監査7回目）
+        let d = std::env::temp_dir().join(format!("unicrew-prune-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let day = |n: u64| log_file_name(now_ms() - n * 86_400_000);
+        for n in [0u64, 13, 14, 20] {
+            std::fs::write(d.join(day(n)), "{}").unwrap();
+        }
+        for f in ["000-backup.jsonl", "notes.jsonl", "2026-13-01.jsonl"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        prune_old_logs(&d);
+        assert!(d.join(day(0)).exists() && d.join(day(13)).exists());
+        assert!(!d.join(day(14)).exists() && !d.join(day(20)).exists());
+        for f in ["000-backup.jsonl", "notes.jsonl", "2026-13-01.jsonl"] {
+            assert!(d.join(f).exists(), "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     fn allow(v: &[&str]) -> Vec<String> {

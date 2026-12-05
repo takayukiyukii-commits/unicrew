@@ -147,9 +147,10 @@ def prune():
     _last_prune[0] = time.time()
     try:
         # 名前の日付で決める（更新時刻だと、同じ日に追記が続いた朝の記録が14日を超えて残る）
+        # 今日を含めて14日分を残す＝14日前の日付の分から消す。記録の名前（YYYY-MM-DD.jsonl）だけを対象にする
         oldest = datetime.datetime.fromtimestamp(time.time() - KEEP_DAYS * 86400, JST).strftime("%Y-%m-%d") + ".jsonl"
         for n in os.listdir(LOGDIR):
-            if n.endswith(".jsonl") and len(n) == len(oldest) and n < oldest:
+            if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])\.jsonl", n) and n <= oldest:
                 os.remove(os.path.join(LOGDIR, n))
     except OSError:
         pass

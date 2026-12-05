@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
-pub const ROOM_VERSION: &str = "5";
+pub const ROOM_VERSION: &str = "6";
 static IN_USE: AtomicBool = AtomicBool::new(false);
 /// 関所の決め方を部屋へ渡す処理を1本ずつにする（古い決め方が後から上書きしないように）。
 static CONF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
