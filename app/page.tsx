@@ -206,6 +206,7 @@ import { BeginnerMode } from "@/components/BeginnerMode";
 import { initialHomeView } from "@/lib/home-view";
 import { sendBossInstruction, type BossDelivery } from "@/lib/office/boss-bus";
 import { loadOffices } from "@/lib/office/store";
+import { PushToTalk } from "@/components/PushToTalk";
 import { onResumePane } from "@/lib/office/run-resume";
 
 interface PendingSend {
@@ -4617,6 +4618,8 @@ ${command}
           }
         }}
       />
+      {/* 押して話す（右Alt・2026-12-05）：最後に触ったペインへ送る */}
+      <PushToTalk />
       <Walkthrough
         open={walkthroughOpen}
         onClose={() => setWalkthroughOpen(false)}

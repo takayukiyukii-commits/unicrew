@@ -14,9 +14,11 @@ import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLo
 import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { enterMark, markEntered } from "@/lib/office/run-done";
 import { writeDoneHowto } from "@/lib/office/run-done-io";
-import { openExternal } from "@/lib/preview-window";
+import { openExternal, openPreviewWindow } from "@/lib/preview-window";
+import { previewLabel, runPreviews, type RunPreview } from "@/lib/office/run-preview";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
+import { registerPttTarget } from "@/lib/push-to-talk";
 
 interface Sent {
   id: string;
@@ -40,6 +42,9 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   const { t } = useTranslation();
   const [view, setView] = useState<RunView | null>(null);
   const viewRef = useRef<RunView | null>(null);
+  /** AI が作ったページ（開発中のサイトの URL・書いた .html）＝［見る］で UNICREW のプレビューの窓に開く */
+  const [previews, setPreviews] = useState<RunPreview[]>([]);
+  const previewsRef = useRef<RunPreview[]>([]);
   /** 前の回に読んだときの記録の大きさ（あいだの区切りを読み逃したかを見る） */
   const lastSizeRef = useRef(0);
   const [readFailed, setReadFailed] = useState(false);
@@ -49,6 +54,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   /** ［止める］を1回押した依頼（2回目で止める）。別の依頼に変わったら取り消す */
   const [stopArmed, setStopArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const tRef = useRef(t);
+  tRef.current = t;
   const sentRef = useRef(sent);
   sentRef.current = sent;
   const listRef = useRef<HTMLDivElement>(null);
@@ -87,9 +94,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             if (wide) lastSizeRef.current = wide.size;
             const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null };
             v = runLogView(wide?.text ?? got.text, carry);
+            previewsRef.current = runPreviews(wide?.text ?? got.text, folder, keepRun ? previewsRef.current : []);
           } else {
             v = runLogView(got.text, viewRef.current);
+            previewsRef.current = runPreviews(got.text, folder, previewsRef.current);
           }
+          setPreviews(previewsRef.current);
           viewRef.current = v;
           setView(v);
           setModifiedMs(got.modified_ms);
@@ -112,7 +122,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       alive = false;
       window.clearInterval(id);
     };
-  }, [log]);
+  }, [log, folder]);
 
   // 別の依頼に変わったら、1回目の［止める］を取り消す（前の依頼への確認で次の依頼を止めない）
   const currentRunId = view?.runId ?? null;
@@ -129,10 +139,11 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [lineCount]);
 
   const put = useCallback(
-    async (req: { stop: true } | { note: string }): Promise<boolean> => {
+    async (req: { stop: true } | { note: string; runId?: string | null }): Promise<boolean> => {
       const id = newControlId();
       const path = controlPath(folder, goalKey, id);
-      const body = controlBody(req);
+      // 追加の指示には、いま見ている回の番号を付ける（右Alt は押したときの回）
+      const body = controlBody("note" in req ? { note: req.note, runId: req.runId !== undefined ? req.runId : viewRef.current?.runId ?? null } : req);
       const temp = controlTempName(id);
       if (!path || !body || !temp) return false;
       try {
@@ -206,6 +217,32 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [folder, goalKey, log, t]);
 
   const running = !!view?.running;
+  // 押して話す（右Alt・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
+  const pttRef = useRef({ running, busy, put });
+  pttRef.current = { running, busy, put };
+  useEffect(
+    () =>
+      registerPttTarget(`run:${goalKey}`, "run", async (text, send, mark) => {
+        const cur = pttRef.current;
+        if (!cur.running) return false;
+        // 話している間に仕事の回が変わった（前の回が終わり、次の回が始まった）＝前の回への指示を次の回に渡さない（監査 ptt-r1）
+        if ((viewRef.current?.runId ?? null) !== mark) return false;
+        const v = text.trim().slice(0, RUN_NOTE_MAX);
+        if (!send || cur.busy) {
+          setNote((prev) => (prev.trim() ? `${prev.trim()} ${v}` : v).slice(0, RUN_NOTE_MAX));
+          return "inserted";
+        }
+        setBusy(true);
+        const ok = await cur.put({ note: v, runId: typeof mark === "string" ? mark : null });
+        setBusy(false);
+        return ok;
+      }, () => viewRef.current?.runId ?? null, () => {
+        // 送り先の名前に仕事の題を出す（ほかの仕事のペインと区別できるように・利用者のふりの回 F6）
+        const name = (viewRef.current?.title || "").trim();
+        return name ? tRef.current("ptt.target.runNamed", { title: name.length > 24 ? `${name.slice(0, 24)}…` : name }) : null;
+      }, () => pttRef.current.busy),
+    [goalKey],
+  );
   // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
   const stopping = running && sent.some((s) => s.kind === "stop" && s.runId === view?.runId);
   const now = Date.now();
@@ -234,6 +271,22 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           ))
         )}
       </div>
+
+      {previews.length > 0 && (
+        <div className="px-3 py-1.5 border-t border-slate-200 bg-sky-50 flex flex-wrap items-center gap-1.5 text-[12px]" title={t("runPane.previewHint")}>
+          <span className="text-slate-600 shrink-0">{t("runPane.previewTitle")}</span>
+          {previews.map((p) => (
+            <button
+              key={p.kind === "url" ? p.url : p.file}
+              type="button"
+              onClick={() => void openPreviewWindow(p.kind === "url" ? { url: p.url } : { file: p.file }).catch(() => showToast(t("runPane.previewFailed"), "error"))}
+              className="rounded border border-sky-300 bg-white px-2 py-0.5 font-semibold text-sky-800 hover:bg-sky-100 max-w-[18em] truncate"
+            >
+              {t("runPane.previewOpen", { name: previewLabel(p) })}
+            </button>
+          ))}
+        </div>
+      )}
 
       {(readFailed || stale) && (
         <p className="px-3 py-1.5 border-t border-amber-200 bg-amber-50 text-[12px] text-amber-900">

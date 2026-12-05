@@ -35,6 +35,7 @@ import {
 } from "@/lib/terminal-clis";
 import { useTranslation } from "@/lib/i18n";
 import { ptyWriteText, ptyIdForPane } from "@/lib/pty";
+import { oneLine, registerPttTarget } from "@/lib/push-to-talk";
 import { WorkDetector } from "@/lib/work-detector";
 import { paneNumberOf, publishTerminal, ToolLineWatcher } from "@/lib/office/terminal-link";
 import { onResumePane } from "@/lib/office/run-resume";
@@ -968,6 +969,49 @@ export function TerminalPanes({
    */
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
+  // 押して話す（右Alt・2026-12-05）の送り先：ターミナルのペインごとに登録する（RUNner の仕事を映すペインは RunPane が自分で登録する）。
+  //   文を打ってから少し待って Enter（同じ書き込みに Enter を混ぜると、Claude の入力欄が貼り付けの改行として受けて送られない）
+  //   ふつうのシェル（AI の CLI ではない）には Enter を押さない＝話した言葉がそのままコマンドとして動かないように、入れるだけ
+  const paneKeysSig = pages
+    .flatMap((pg) => pg.panes.filter((pn) => !pn.run).map((pn) => `${pn.key}${pn.kind === "shell" && !pn.cliId ? "!" : ""}`))
+    .join("|");
+  useEffect(() => {
+    const keys = paneKeysSig ? paneKeysSig.split("|") : [];
+    const offs = keys.map((sig) => {
+      const plainShell = sig.endsWith("!");
+      const key = plainShell ? sig.slice(0, -1) : sig;
+      return registerPttTarget(
+        `pane:${key}`,
+        "terminal",
+        async (text, send) => {
+          // AI が許可の確認（はい／いいえ）を待っている＝文字も Enter も入れない（Enter が「はい」を押してしまう・利用者のふりの回 F2）
+          if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "waiting";
+          const line = oneLine(text);
+          if (!line) return false;
+          try {
+            await ptyWriteText(ptyIdForPane(key), line);
+            if (!send || plainShell) return "inserted";
+            await new Promise((r) => setTimeout(r, 120));
+            // 待っている間に許可の確認が出た＝Enter は押さない（入れただけで止める・監査 ptt-r6）
+            if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "inserted";
+            await ptyWriteText(ptyIdForPane(key), "\r");
+            return true;
+          } catch {
+            // まだ一度も表示していないペイン（PTY が開いていない）
+            return false;
+          }
+        },
+        undefined,
+        () => {
+          const n = paneNumberOf(paneLabelsRef.current.get(key));
+          return n === null ? null : t("ptt.target.terminalN", { n });
+        },
+        // ふつうのシェルは入れるだけ（Enter は押さない）
+        () => plainShell,
+      );
+    });
+    return () => offs.forEach((off) => off());
+  }, [paneKeysSig, t]);
   useEffect(() => {
     return onResumePane((req) => {
       const pane: Pane = { ...newPane("shell"), savedCwd: req.cwd, initialInput: req.command };
@@ -1428,6 +1472,7 @@ export function TerminalPanes({
                 <div
                   key={pane.key}
                   data-pane-key={pane.key}
+                  data-ptt-id={pane.run ? `run:${pane.run.key}` : `pane:${pane.key}`}
                   style={cellStyle}
                   className={`min-w-0 min-h-0 flex flex-col ${
                     !isMax && col > 1

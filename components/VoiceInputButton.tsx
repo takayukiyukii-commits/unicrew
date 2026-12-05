@@ -51,7 +51,7 @@ export function VoiceInputButton({ focusTarget, disabled, size = 16, className }
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void start()}
       disabled={disabled}
-      title={t("voice.mic")}
+      title={`${t("voice.mic")}\n${t("ptt.hint")}`}
       aria-label={t("voice.mic")}
       data-testid="voice-input"
       className={

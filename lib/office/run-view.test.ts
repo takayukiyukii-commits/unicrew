@@ -135,6 +135,8 @@ describe("受け箱（.run-control）", () => {
     expect(JSON.parse(controlBody({ stop: true })!)).toEqual({ stop: true });
     expect(JSON.parse(controlBody({ note: "  見出しを短く  " })!)).toEqual({ note: "見出しを短く" });
     expect(controlBody({ note: "   " })).toBeNull();
+    expect(JSON.parse(controlBody({ note: "止めて", runId: "run-A" })!)).toEqual({ note: "止めて", run_id: "run-A" });
+    expect(JSON.parse(controlBody({ note: "止めて", runId: null })!)).toEqual({ note: "止めて" });
     expect(controlBody({ note: "あ".repeat(RUN_NOTE_MAX + 1) })).toBeNull();
     // 上限ちょうどでも 8KB（ランナーが読む上限）を超えない
     expect(new TextEncoder().encode(controlBody({ note: "あ".repeat(RUN_NOTE_MAX) })!).length).toBeLessThanOrEqual(8192);

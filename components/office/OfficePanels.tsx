@@ -27,6 +27,7 @@ import { LookFace, OfficeAvatarContext } from "./OfficeCrew";
 import type { OfficeTheme } from "@/lib/office/themes";
 import type { AutoLevel, Office, OfficeRun, Staff } from "@/lib/office/types";
 import { showToast } from "@/lib/toast";
+import { registerPttTarget } from "@/lib/push-to-talk";
 import { readTextFile, writeClipboardText } from "@/lib/tauri";
 
 const card = (dark: boolean) =>
@@ -225,6 +226,23 @@ export function BossDesk({
     onSend(v);
     setText("");
   };
+  // 押して話す（右Alt・2026-12-05）の送り先：社長の指示として送る（送らない指定なら欄に足すだけ）。作業フォルダが無ければ受けない
+  const pttRef = useRef({ hasWorkspace: !!office.workspace, onSend });
+  pttRef.current = { hasWorkspace: !!office.workspace, onSend };
+  useEffect(
+    () =>
+      registerPttTarget("office", "office", (spoken, doSend) => {
+        const cur = pttRef.current;
+        if (!cur.hasWorkspace) return false;
+        if (doSend) {
+          cur.onSend(spoken.trim());
+          return true;
+        }
+        setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken.trim()}` : spoken.trim()).slice(0, 4000));
+        return "inserted";
+      }),
+    [],
+  );
   const placeholder = !lead
     ? ""
     : run.approval
@@ -241,6 +259,7 @@ export function BossDesk({
     <section
       className={`pointer-events-auto flex max-h-full w-[380px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl ${card(theme.dark)} ${waiting > 0 ? "ring-2 ring-amber-400" : ""}`}
       aria-label={t("boss.title")}
+      data-ptt-id="office"
     >
       <header className={`flex items-center gap-2 border-b px-4 py-2.5 ${theme.dark ? "border-white/10" : "border-slate-200"}`}>
         <MessageSquare size={16} className="text-indigo-500" aria-hidden="true" />
