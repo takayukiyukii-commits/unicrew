@@ -843,12 +843,35 @@ pub fn init_for_test() {
     let _ = STATE.set(Arc::new(EgressState::new(0, Some("試験".into()), None)));
 }
 
+/// UNICREW 自身が作る中継の値（`proxy_url` の形＝`http://<名札>:x@127.0.0.1:<番号>`）か。
+fn is_own_proxy_value(v: &str) -> bool {
+    let Some(rest) = v.trim().strip_prefix("http://") else { return false };
+    let Some((tag, rest)) = rest.split_once(":x@127.0.0.1:") else { return false };
+    let port = rest.trim_end_matches('/');
+    (tag == "other" || KNOWN_TAGS.contains(&tag)) && !port.is_empty() && port.parse::<u16>().is_ok()
+}
+
+/// 中継の変数が「全部」自分の形の残りなら消す。1つでも別の値（会社の中継など）があれば何もしない。
+fn clear_own_leftover_proxy_vars() {
+    let vals: Vec<String> = EXISTING_PROXY_VARS.iter().filter_map(|k| std::env::var(k).ok()).filter(|v| !v.trim().is_empty()).collect();
+    if vals.is_empty() || !vals.iter().all(|v| is_own_proxy_value(v)) {
+        return;
+    }
+    for k in EXISTING_PROXY_VARS {
+        std::env::remove_var(k);
+    }
+}
+
 /// アプリの起動の最初に1回だけ呼ぶ。中継を立て、子プロセスが受け継ぐ環境変数を向ける。
 /// 失敗しても本体は動かす（記録しないだけ）。
 pub fn init() {
     if STATE.get().is_some() {
         return;
     }
+    // 前の UNICREW が向けた変数の残り（自動更新の再起動は古いアプリが新しいアプリを起動するので受け継ぐ）は、
+    // もう誰も待っていない番号を指している。会社の中継と見なすと AI が全部 ECONNREFUSED で動かなくなる
+    // （2026-12-07 実測・0.9.1→0.9.2 の更新直後）。自分の形の値だけなら消して、改めて中継を立てる。
+    clear_own_leftover_proxy_vars();
     // 会社などの中継がすでにある PC では触らない（通信を壊さないことを優先）
     let existing = EXISTING_PROXY_VARS.iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
     let dir = log_dir();
@@ -1104,6 +1127,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn own_proxy_value_is_recognized_and_company_proxy_is_not() {
+        // 自分の形（前の UNICREW の残り）は消してよい
+        assert!(is_own_proxy_value(&proxy_url(51234, "other")));
+        assert!(is_own_proxy_value(&proxy_url(1, "claude")));
+        assert!(is_own_proxy_value("http://codex:x@127.0.0.1:60000/"));
+        // 会社の中継・形の違うものは残す（壊さない）
+        for v in [
+            "http://proxy.example.co.jp:8080",
+            "http://127.0.0.1:8080",
+            "http://user:x@127.0.0.1:8080",
+            "http://other:x@10.0.0.1:8080",
+            "http://other:x@127.0.0.1:",
+            "http://other:x@127.0.0.1:99999",
+            "socks5://other:x@127.0.0.1:1080",
+        ] {
+            assert!(!is_own_proxy_value(v), "{v}");
+        }
+    }
 
     fn allow(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
