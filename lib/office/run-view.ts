@@ -110,6 +110,23 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
   const push = (l: RunViewLine) => {
     view.lines.push(l);
   };
+  // いま表示している依頼の番号（始まりの行が押し出されたら、前の回の依頼）。別の依頼の終わり・状態の行で、この依頼を終わらせない（監査 r10-3・r10-4）
+  const curId = () => view.runId ?? (marked ? null : prev?.runId ?? null);
+  // 会話の AI の依頼（target: chat）の状態・終わりの行から、始まりの行が無くても「どの依頼か・会話の依頼か」を戻す（r10-4）
+  const adopt = (o: Record<string, unknown>) => {
+    const id = s(o.run_id);
+    if (!id || o.target !== "chat" || curId() === id) return;
+    marked = true;
+    view.runId = id;
+    view.title = null;
+    view.target = "chat";
+    view.running = true;
+    view.state = "working";
+    view.reason = null;
+    view.code = null;
+    waiting = false;
+    ended = false;
+  };
   for (const raw of tail.split("\n")) {
     const line = raw.trim();
     if (!line || line[0] !== "{") continue;
@@ -138,6 +155,9 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
     }
     if (type === "run.status") {
       // 会話の AI が開いた依頼の、状態と一言（RUNner の report_run_status の文）
+      adopt(o);
+      if (s(o.run_id) && curId() && s(o.run_id) !== curId()) continue;
+      if (!ended) view.running = true;
       waiting = s(o.status) === "waiting_human";
       if (!ended) view.state = waiting ? "waiting" : "working";
       const m = oneLine(s(o.message), 300);
@@ -170,6 +190,11 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       continue;
     }
     if (type === "run.ended") {
+      // 別の依頼の終わり（前の依頼の終わりが、新しい依頼の後ろに来た）は、いまの依頼を終わらせない（監査 r10-3）
+      const eid = s(o.run_id), cur = curId();
+      if (eid && cur && eid !== cur) continue;
+      // 始まりの行が押し出されて、前の回も無い＝この終わりの行から、どの依頼か・会話の依頼かを戻す（r10-4）
+      if (eid && !cur) { view.runId = eid; if (o.target === "chat") view.target = "chat"; }
       marked = true;
       view.running = false;
       ended = true;

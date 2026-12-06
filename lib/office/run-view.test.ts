@@ -239,3 +239,33 @@ describe("runLogView：RUNner 側で起きたこと・会話の AI の依頼（�
   });
 });
 
+describe("監査 2026-12-06 第10回：別の依頼の終わり・始まりの行が無い会話の依頼", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  it("前の依頼の終わりが新しい依頼の後ろに来ても、新しい依頼は動いたまま（r10-3）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "c2", title: "2つ目", target: "chat" }),
+      J({ type: "run.status", run_id: "c2", target: "chat", status: "running", message: "調査中" }),
+      J({ type: "run.ended", run_id: "c1", target: "chat", stopped: true, code: 0 }),
+    ].join("\n"));
+    expect(v.runId).toBe("c2");
+    expect(v.running).toBe(true);
+    expect(v.state).toBe("working");
+  });
+  it("始まりの行が無くても、状態の行から会話の依頼と分かる（r10-4）", () => {
+    const v = runLogView(J({ type: "run.status", run_id: "c1", target: "chat", status: "running", message: "調査中" }));
+    expect(v.target).toBe("chat");
+    expect(v.runId).toBe("c1");
+    expect(v.running).toBe(true);
+  });
+  it("始まりの行が無くても、終わりの行から会話の依頼と分かる（r10-4）", () => {
+    const v = runLogView(J({ type: "run.ended", run_id: "c1", target: "chat", stopped: false, code: 0 }));
+    expect(v.target).toBe("chat");
+    expect(v.running).toBe(false);
+  });
+  it("前の回が PC の依頼でも、会話の依頼の状態の行が来たら会話の依頼に切り替える", () => {
+    const prev = runLogView([J({ type: "run.started", run_id: "p1", title: "PC" }), J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 })].join("\n"));
+    const v = runLogView(J({ type: "run.status", run_id: "c9", target: "chat", status: "running", message: "x" }), prev);
+    expect(v.target).toBe("chat");
+    expect(v.runId).toBe("c9");
+  });
+});
