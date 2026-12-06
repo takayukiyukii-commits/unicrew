@@ -188,3 +188,54 @@ describe("監査 2026-12-03：末尾から押し出された行・0 以外の終
     expect(latestRunOpen(CL_TEXT("a"))).toBeNull();
   });
 });
+
+describe("runLogView：RUNner 側で起きたこと・会話の AI の依頼（ランナー 0.8.8〜・段4）", () => {
+  it("画面からの指示・受け取った時刻・承認・検査を info の行にする", () => {
+    const v = runLogView([
+      START("r1"),
+      J({ type: "note.web", run_id: "r1", id: "w1", text: "見出しも直して", at: "2026-12-06T10:00:00Z" }),
+      J({ type: "note.given", run_id: "r1", id: "w1", from: "web", at: "2026-12-06T10:02:00Z" }),
+      J({ type: "note.given", run_id: "r1", id: "n-123", from: "pc", at: "2026-12-06T10:03:00Z" }),
+      J({ type: "approval", run_id: "r1", id: "a1", state: "pending", what: "メールを送る", at: "2026-12-06T10:04:00Z" }),
+      J({ type: "checks", run_id: "r1", total: 3, ok: 3, ng: 0, unknown: 0, at: "2026-12-06T10:05:00Z" }),
+    ].join("\n"));
+    const info = v.lines.filter((l) => l.kind === "info").map((l) => l.text);
+    expect(info).toEqual(["webNote", "givenWeb", "givenPc", "approval.pending", "checksPass"]);
+    expect(v.lines.find((l) => l.text === "webNote")?.params?.text).toBe("見出しも直して");
+    expect(v.given["n-123"]).toBe("2026-12-06T10:03:00Z");
+    expect(v.target).toBe("pc");
+  });
+  it("承認待ちのまま終わったら「返事を待っています」", () => {
+    const v = runLogView([START("r1"), J({ type: "approval", id: "a1", state: "pending", what: "送る" }), END("r1")].join("\n"));
+    expect(v.state).toBe("waiting");
+  });
+  it("検査が全部は通っていなければ checks（件数つき）", () => {
+    const v = runLogView([START("r1"), J({ type: "checks", total: 3, ok: 1, ng: 1, unknown: 1, at: "x" })].join("\n"));
+    expect(v.lines.at(-1)).toEqual({ kind: "info", text: "checks", params: { ok: "1", total: "3", ng: "1", unknown: "1" } });
+  });
+  it("形の違う行（番号の形・知らない状態・時刻なし）は出さない", () => {
+    const v = runLogView([START("r1"), J({ type: "note.given", id: "../x", from: "pc", at: "2026-12-06T10:00:00Z" }), J({ type: "note.given", id: "ok1", from: "pc" }), J({ type: "approval", id: "a", state: "maybe", what: "x" })].join("\n"));
+    expect(v.lines.filter((l) => l.kind === "info")).toEqual([]);
+    expect(v.given).toEqual({});
+  });
+  it("会話の AI の依頼（target: chat）は印を付け、run.status の一言と状態を出す", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "c1", goal_id: "1a2b3c4d-0000", title: "LPを直す", agent: "chat", target: "chat", at: "2026-12-06T10:00:00Z" }),
+      J({ type: "run.status", run_id: "c1", target: "chat", status: "running", message: "見出しを直しています" }),
+      J({ type: "run.status", run_id: "c1", target: "chat", status: "waiting_human", message: "どちらの案にしますか" }),
+    ].join("\n"));
+    expect(v.target).toBe("chat");
+    expect(v.running).toBe(true);
+    expect(v.state).toBe("waiting");
+    expect(v.lines.map((l) => l.kind)).toEqual(["start", "info", "text", "text"]);
+  });
+  it("始まりの行が押し出されても、会話の AI の依頼だったことを引き継ぐ", () => {
+    const first = runLogView(J({ type: "run.started", run_id: "c1", title: "LP", target: "chat" }));
+    const next = runLogView(J({ type: "run.status", status: "running", message: "続き" }), first);
+    expect(next.target).toBe("chat");
+  });
+  it("古いランナー（target が無い run.started）は pc", () => {
+    expect(runLogView(START("r1")).target).toBe("pc");
+  });
+});
+

@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { clockOf, controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
 import { enterMark, markEntered } from "@/lib/office/run-done";
 import { writeDoneHowto } from "@/lib/office/run-done-io";
 import { openExternal, openPreviewWindow } from "@/lib/preview-window";
@@ -94,7 +94,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             // 🚨 判定は読み直した時点の大きさで（読み直すまでに足された分も含めて、前の回の位置から後ろを全部読めているか）
             const keepRun = !!wide && got.size >= prevSize && wide.size >= got.size && wide.size - prevSize <= new TextEncoder().encode(wide.text).length;
             if (wide) lastSizeRef.current = wide.size;
-            const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null };
+            const carry: RunView | null = !prev ? null : keepRun ? prev : { title: null, runId: null, state: "idle", running: false, lines: [], notes: prev.notes, reason: null, code: null, target: "pc", given: prev.given };
             v = runLogView(wide?.text ?? got.text, carry);
             previewsRef.current = runPreviews(wide?.text ?? got.text, folder, keepRun ? previewsRef.current : []);
           } else {
@@ -267,8 +267,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           <p className="text-slate-500 font-sans">{t("runPane.empty")}</p>
         ) : (
           view.lines.map((l, i) => (
-            <p key={i} className={l.kind === "start" ? "font-sans font-semibold text-indigo-700 pt-1" : l.kind === "end" ? "font-sans text-slate-500 pb-1" : l.kind === "tool" ? "text-slate-500" : "text-slate-800 whitespace-pre-wrap"}>
-              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? (["done", "waiting", "stopped"].includes(l.text) ? t(`runPane.lineEnd.${l.text}`) : /^code:-?\d+$/.test(l.text) ? t("runPane.lineEnd.failedCode", { code: l.text.slice(5) }) : t("runPane.lineEnd.failed", { reason: l.text })) : l.kind === "tool" ? `▸ ${l.text}` : l.text}
+            <p key={i} className={l.kind === "start" ? "font-sans font-semibold text-indigo-700 pt-1" : l.kind === "end" ? "font-sans text-slate-500 pb-1" : l.kind === "tool" ? "text-slate-500" : l.kind === "info" ? "font-sans text-sky-800" : "text-slate-800 whitespace-pre-wrap"}>
+              {l.kind === "start" ? t("runPane.lineStart", { title: l.text || goalKey }) : l.kind === "end" ? (["done", "waiting", "stopped"].includes(l.text) ? t(`runPane.lineEnd.${l.text}`) : /^code:-?\d+$/.test(l.text) ? t("runPane.lineEnd.failedCode", { code: l.text.slice(5) }) : t("runPane.lineEnd.failed", { reason: l.text })) : l.kind === "tool" ? `▸ ${l.text}` : l.kind === "info" ? `• ${t(`runPane.info.${l.text}`, l.params ?? {})}` : l.text}
             </p>
           ))
         )}
@@ -301,10 +301,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
           {sent.slice(-3).map((s) => {
             const o = noteOutcome(s.id, s.gone, view);
             const slow = o === "waiting" && running && now - s.at > SENT_SLOW_MS;
-            const key = o === "missed" ? "runPane.sentMissed" : o === "stopped" ? "runPane.sentDropped" : o === "refused" ? "runPane.sentRefused" : o === "not_sent" ? "runPane.sentNotSent" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : slow ? "runPane.sentSlow" : "runPane.sentWaiting";
+            // AI が受け取った時刻（ランナー 0.8.8〜の note.given）があれば、それを出す（「RUNner に届けた」と「AI が受け取った」を分ける・段4）
+            const gotAt = s.kind === "note" && view?.given[s.id] ? clockOf(view.given[s.id]) : "";
+            const key = gotAt ? "runPane.sentNoteGiven" : o === "missed" ? "runPane.sentMissed" : o === "stopped" ? "runPane.sentDropped" : o === "refused" ? "runPane.sentRefused" : o === "not_sent" ? "runPane.sentNotSent" : o === "delivered" ? (s.kind === "stop" ? "runPane.sentStopDone" : "runPane.sentNoteDone") : slow ? "runPane.sentSlow" : "runPane.sentWaiting";
             return (
               <li key={s.id} className={o !== "delivered" && o !== "waiting" ? "text-red-600" : o === "delivered" ? "text-emerald-700" : "text-slate-500"}>
-                {t(key, { text: s.text.slice(0, 30) })}
+                {t(key, { text: s.text.slice(0, 30), at: gotAt })}
               </li>
             );
           })}
@@ -312,7 +314,15 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       )}
 
       <div className="px-3 py-2 border-t border-slate-200 bg-slate-50">
-        {running ? (
+        {running && view?.target === "chat" ? (
+          // 会話の AI が開いた依頼：この PC のランナーは進めない＝受け箱は読まれない。指示はその会話か RUNner の画面で（段4）
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
+            <span className="flex-1 min-w-[12em]">{t("runPane.chatHint")}</span>
+            <button type="button" onClick={() => void openExternal(RUN_SITE_URL).catch(() => {})} className="rounded border border-indigo-300 bg-white px-3 py-1 font-semibold text-indigo-700">
+              {t("runPane.openRunner")}
+            </button>
+          </div>
+        ) : running ? (
           <div className="flex items-end gap-2">
             <textarea
               value={note}
@@ -343,7 +353,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
             <button type="button" onClick={() => void openExternal(RUN_SITE_URL).catch(() => {})} className="rounded border border-indigo-300 bg-white px-3 py-1 font-semibold text-indigo-700">
               {t("runPane.openRunner")}
             </button>
-            {view && view.state !== "idle" && (
+            {view && view.state !== "idle" && view.target !== "chat" && (
               <button type="button" onClick={() => void enter()} className="rounded border border-amber-300 bg-amber-50 px-3 py-1 font-semibold text-amber-800" title={t("runPane.enterHint")}>
                 {t("runPane.enter")}
               </button>

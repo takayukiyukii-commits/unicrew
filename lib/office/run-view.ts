@@ -13,6 +13,12 @@
  *   delivered:false の reason＝"stopped"（止まった・終わった。reason が無いときも同じ）／"refused"（この鍵では PC の画面からの指示を受けない）／
  *   "not_sent"（前の仕事のあいだに RUNner に届けられなかった・次の仕事の始めに書く・run_id は null）
  * - AI の起動に失敗したときも run.ended が出る（"code":-1・"reason":"AI を起動できませんでした：…"）
+ * - ランナー 0.8.8〜（2026-12-06 段4）：RUNner 側で起きたことも1行ずつ入る（知らない行は読み飛ばす＝古い UNICREW でも壊れない）
+ *   {"type":"note.web","id","text","at"}＝RUNner の画面から追加の指示／{"type":"note.given","id","from":"web"|"pc","at"}＝AI がその指示を受け取った時刻
+ *   （from:"pc" の id はこちらが置いたファイルの番号）／{"type":"approval","id","state":"pending"|"approved"|"rejected","what","at"}／
+ *   {"type":"checks","total","ok","ng","unknown","at"}
+ * - 会話の AI（Claude Code など）が開いた依頼も並ぶ：run.started に "target":"chat"。途中は {"type":"run.status","status","message"}、終わりは run.ended。
+ *   ランナーは進めない＝受け箱は読まれない（［止める］［追加の指示］・「この仕事に入る」は出さない。指示はその会話か RUNner の画面で）
  */
 
 /** 追加の指示の行き先：AI に渡る／止まった・終わったので渡さなかった／この鍵では受け付けない／RUNner に届けられなかった */
@@ -21,8 +27,11 @@ export type NoteResult = "delivered" | "stopped" | "refused" | "not_sent";
 export type RunViewState = "idle" | "working" | "waiting" | "done" | "stopped" | "failed";
 
 export interface RunViewLine {
-  kind: "start" | "text" | "tool" | "end";
+  kind: "start" | "text" | "tool" | "end" | "info";
+  /** info のときは文言の番号（runPane.info.<text>）。ほかは出す文 */
   text: string;
+  /** info の差し込み（{text}・{at} など） */
+  params?: Record<string, string>;
 }
 
 export interface RunView {
@@ -39,6 +48,18 @@ export interface RunView {
   reason: string | null;
   /** 0 以外で終わったときの終了コード（止めたとき・理由があるときは null） */
   code: number | null;
+  /** pc＝この PC のランナーが進める依頼／chat＝会話の AI が開いた依頼（ランナーは並べるだけ・受け箱は読まない） */
+  target: "pc" | "chat";
+  /** 追加の指示ごとの「AI が受け取った時刻」（note.given の行・ISO） */
+  given: Record<string, string>;
+}
+
+/** 時刻（ISO）を「12:34」（この PC の時刻）に。読めなければ空 */
+export function clockOf(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 /** ペインに残す行の数 */
@@ -82,7 +103,7 @@ function toolName(name: string): string {
  * - 一度読めた pc.note の結果は忘れない（行が押し出されたあと「届けました」に戻らない）
  */
 export function runLogView(tail: string, prev?: RunView | null): RunView {
-  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: { ...(prev?.notes ?? {}) }, reason: null, code: null };
+  const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: { ...(prev?.notes ?? {}) }, reason: null, code: null, target: prev?.target ?? "pc", given: { ...(prev?.given ?? {}) } };
   let waiting = false;
   let ended = false;
   let marked = false;
@@ -108,9 +129,44 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       view.running = true;
       view.state = "working";
       view.reason = null;
+      view.target = o.target === "chat" ? "chat" : "pc";
       waiting = false;
       ended = false;
       push({ kind: "start", text: view.title ?? "" });
+      if (view.target === "chat") push({ kind: "info", text: "chatRun" });
+      continue;
+    }
+    if (type === "run.status") {
+      // 会話の AI が開いた依頼の、状態と一言（RUNner の report_run_status の文）
+      waiting = s(o.status) === "waiting_human";
+      if (!ended) view.state = waiting ? "waiting" : "working";
+      const m = oneLine(s(o.message), 300);
+      if (m) push({ kind: "text", text: m });
+      continue;
+    }
+    if (type === "note.web") {
+      const t = oneLine(s(o.text), 300);
+      if (t) push({ kind: "info", text: "webNote", params: { text: t } });
+      continue;
+    }
+    if (type === "note.given") {
+      const id = s(o.id), at = s(o.at);
+      if (!CONTROL_ID.test(id) || !at) continue;
+      view.given[id] = at;
+      push({ kind: "info", text: o.from === "pc" ? "givenPc" : "givenWeb", params: { at: clockOf(at) } });
+      continue;
+    }
+    if (type === "approval") {
+      const st = s(o.state);
+      if (!["pending", "approved", "rejected"].includes(st)) continue;
+      if (st === "pending") waiting = true;
+      push({ kind: "info", text: `approval.${st}`, params: { text: oneLine(s(o.what), 200) } });
+      continue;
+    }
+    if (type === "checks") {
+      const n = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+      const all = n(o.total) > 0 && n(o.ok) === n(o.total);
+      push({ kind: "info", text: all ? "checksPass" : "checks", params: { ok: String(n(o.ok)), total: String(n(o.total)), ng: String(n(o.ng)), unknown: String(n(o.unknown)) } });
       continue;
     }
     if (type === "run.ended") {
@@ -167,6 +223,7 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
     view.running = prev.running;
     view.reason = prev.reason;
     view.code = prev.code;
+    view.target = prev.target;
     if (!prev.running) view.state = prev.state;
     else if (view.state === "idle") view.state = prev.state;
   }
