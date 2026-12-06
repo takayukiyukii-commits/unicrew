@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
 import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { clockOf, controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, type RunView } from "@/lib/office/run-view";
+import { clockOf, controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, runTakesNote, type RunView } from "@/lib/office/run-view";
 import { enterMark, markEntered } from "@/lib/office/run-done";
 import { writeDoneHowto } from "@/lib/office/run-done-io";
 import { openExternal, openPreviewWindow } from "@/lib/preview-window";
@@ -227,6 +227,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
       registerPttTarget(`run:${goalKey}`, "run", async (text, send, mark) => {
         const cur = pttRef.current;
         if (!cur.running) return false;
+        // 会話の AI の依頼は、この PC のランナーが読まない＝［追加の指示］のボタンと同じく受けない（監査 r15-1）
+        if (!runTakesNote(viewRef.current)) return false;
         // 話している間に仕事の回が変わった（前の回が終わり、次の回が始まった）＝前の回への指示を次の回に渡さない（監査 ptt-r1）
         if ((viewRef.current?.runId ?? null) !== mark) return "changed";
         const v = text.trim().slice(0, RUN_NOTE_MAX);

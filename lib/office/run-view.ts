@@ -42,6 +42,8 @@ export interface RunView {
   /** ランナーが依頼を動かしている最中か（run.started のあと run.ended がまだ）＝受け箱を読んでいる間 */
   running: boolean;
   lines: RunViewLine[];
+  /** まだ返事の無い承認の番号（いまの依頼の分。行が末尾から押し出されても次の回へ引き継ぐ・監査 r16-2） */
+  approvals?: string[];
   /** 追加の指示ごとの行き先（pc.note の行） */
   notes: Record<string, NoteResult>;
   /** 終わりの理由（AI を起動できなかったときなど。run.ended の reason） */
@@ -102,11 +104,20 @@ function toolName(name: string): string {
  *   （🚨 AI の出力が多いと run.started が末尾の外に出て、動いているのに［止める］が消えていた＝監査 2026-12-03）
  * - 一度読めた pc.note の結果は忘れない（行が押し出されたあと「届けました」に戻らない）
  */
+/** この PC から［追加の指示］を送ってよい仕事か（会話の AI の依頼はランナーが読まないので送らない・監査 r15-1） */
+export function runTakesNote(v: Pick<RunView, "running" | "target"> | null | undefined): boolean {
+  return !!v?.running && v.target !== "chat";
+}
+
 export function runLogView(tail: string, prev?: RunView | null): RunView {
   const view: RunView = { title: null, runId: null, state: "idle", running: false, lines: [], notes: { ...(prev?.notes ?? {}) }, reason: null, code: null, target: prev?.target ?? "pc", given: { ...(prev?.given ?? {}) } };
   let waiting = false;
   let ended = false;
   let marked = false;
+  // まだ返事の無い承認（番号ごと）。承認・却下で外す（監査 r15-3）
+  const pendingAp = new Set<string>(prev?.approvals ?? []);
+  // 待ちの出どころ（承認のお願いの道具か、人への質問か）。承認の返事で下ろすのは前者だけ（r17-1）
+  let waitByApproval = false;
   const push = (l: RunViewLine) => {
     view.lines.push(l);
   };
@@ -125,7 +136,9 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
     view.reason = null;
     view.code = null;
     waiting = false;
+    waitByApproval = false;
     ended = false;
+    pendingAp.clear();
   };
   for (const raw of tail.split("\n")) {
     const line = raw.trim();
@@ -148,7 +161,9 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       view.reason = null;
       view.target = o.target === "chat" ? "chat" : "pc";
       waiting = false;
+      waitByApproval = false;
       ended = false;
+      pendingAp.clear();
       push({ kind: "start", text: view.title ?? "" });
       if (view.target === "chat") push({ kind: "info", text: "chatRun" });
       continue;
@@ -159,6 +174,7 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       if (s(o.run_id) && curId() && s(o.run_id) !== curId()) continue;
       if (!ended) view.running = true;
       waiting = s(o.status) === "waiting_human";
+      waitByApproval = false;
       if (!ended) view.state = waiting ? "waiting" : "working";
       const m = oneLine(s(o.message), 300);
       if (m) push({ kind: "text", text: m });
@@ -178,8 +194,20 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
     }
     if (type === "approval") {
       const st = s(o.state);
-      if (!["pending", "approved", "rejected"].includes(st)) continue;
-      if (st === "pending") waiting = true;
+      if (!(["pending", "approved", "rejected"].includes(st))) continue;
+      // 別の依頼の承認の行（前の依頼の心拍が遅れて書いた）は、いまの依頼に数えない（r17-2）
+      if (s(o.run_id) && curId() && s(o.run_id) !== curId()) continue;
+      // ランナーは承認の行に必ず番号を書く（run-runner.mjs）。番号の無い行は数えない（r16-1）
+      const apId = s(o.id);
+      if (apId && st === "pending") pendingAp.add(apId);
+      else if (apId) {
+        pendingAp.delete(apId);
+        // 承認のお願い（request_approval）で立った待ちは、返事が来て残りが無ければ下ろす（r16-3）
+        if (pendingAp.size === 0 && waitByApproval) {
+          waiting = false;
+          waitByApproval = false;
+        }
+      }
       push({ kind: "info", text: `approval.${st}`, params: { text: oneLine(s(o.what), 200) } });
       continue;
     }
@@ -202,7 +230,9 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       view.reason = oneLine(s(o.reason), 300) || null;
       // 0 以外で終わった（AI が途中で落ちた・利用上限で止められた 等）。理由が無くても「終わりました」にしない（監査 2026-12-03）
       view.code = !stopped && typeof o.code === "number" && o.code !== 0 ? o.code : null;
-      view.state = stopped ? "stopped" : view.reason || view.code !== null ? "failed" : waiting ? "waiting" : "done";
+      // 会話の依頼は終わりの行が正（途中の waiting_human を持ち越さない・r15-2）。承認は返事が無いものが残っていれば待ち（r15-3）
+      const waitAtEnd = (view.target === "chat" ? false : waiting) || pendingAp.size > 0;
+      view.state = stopped ? "stopped" : view.reason || view.code !== null ? "failed" : waitAtEnd ? "waiting" : "done";
       push({ kind: "end", text: view.state === "failed" ? view.reason ?? `code:${view.code}` : view.state });
       continue;
     }
@@ -217,6 +247,7 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
       const short = name.replace(/^mcp__run__/, "");
       if (short === "report_run_status") waiting = WAIT_STATUS.test(s(input?.status));
       else waiting = WAIT_TOOLS.test(short);
+      waitByApproval = waiting && short === "request_approval";
       if (!ended) view.state = "working";
       const d = toolDetail(input);
       push({ kind: "tool", text: d ? `${toolName(name)}（${d}）` : toolName(name) });
@@ -253,6 +284,7 @@ export function runLogView(tail: string, prev?: RunView | null): RunView {
     else if (view.state === "idle") view.state = prev.state;
   }
   if (view.lines.length > RUN_VIEW_MAX_LINES) view.lines = view.lines.slice(-RUN_VIEW_MAX_LINES);
+  view.approvals = [...pendingAp];
   return view;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, RunStartSeen } from "./run-view";
+import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, runTakesNote, RunStartSeen } from "./run-view";
 
 const J = (o: unknown) => JSON.stringify(o);
 const START = (run_id: string, title = "見出しを直す") => J({ type: "run.started", run_id, goal_id: "1a2b3c4d-0000", title, agent: "claude", at: "2026-12-03T10:00:00Z" });
@@ -267,5 +267,100 @@ describe("監査 2026-12-06 第10回：別の依頼の終わり・始まりの�
     const v = runLogView(J({ type: "run.status", run_id: "c9", target: "chat", status: "running", message: "x" }), prev);
     expect(v.target).toBe("chat");
     expect(v.runId).toBe("c9");
+  });
+});
+
+describe("監査 2026-12-07 第15回：0.9.1 の上に載せた段4", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  it("会話の依頼には、音声でも追加の指示を送らない（r15-1）", () => {
+    const chat = runLogView(J({ type: "run.started", run_id: "c1", target: "chat" }));
+    expect(chat.running).toBe(true);
+    expect(runTakesNote(chat)).toBe(false);
+    expect(runTakesNote(runLogView(J({ type: "run.started", run_id: "p1" })))).toBe(true);
+    expect(runTakesNote(null)).toBe(false);
+  });
+  it("会話の依頼は、途中で返事待ちになっても終われば「終わりました」（r15-2）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "c1", target: "chat" }),
+      J({ type: "run.status", run_id: "c1", target: "chat", status: "waiting_human" }),
+      J({ type: "run.ended", run_id: "c1", target: "chat", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(v.state).toBe("done");
+  });
+  it("返事の済んだ承認は、終わりに待ちとして残らない（r15-3）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "approved", what: "投稿" }),
+      J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(v.state).toBe("done");
+  });
+  it("返事の無い承認が残ったまま終われば待ち・前の依頼の承認は持ち越さない（r15-3）", () => {
+    const pend = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(pend.state).toBe("waiting");
+    const next = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      J({ type: "run.started", run_id: "p2" }),
+      J({ type: "run.ended", run_id: "p2", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(next.state).toBe("done");
+  });
+});
+
+describe("監査 2026-12-07 第16回：承認の直しの直し", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  it("承認の行が末尾から押し出されても、返事の無い承認を覚えている（r16-2）", () => {
+    const first = runLogView([J({ type: "run.started", run_id: "p1" }), J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" })].join("\n"));
+    const mid = runLogView(J({ type: "assistant", message: { content: [{ type: "text", text: "作業中" }] } }), first);
+    const end = runLogView(J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }), mid);
+    expect(end.state).toBe("waiting");
+  });
+  it("承認のお願いの道具で立った待ちは、返事が来れば下りる（r16-3）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__run__request_approval", input: { title: "投稿" } }] } }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "rejected", what: "投稿" }),
+      J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(v.state).toBe("done");
+  });
+  it("新しい依頼が始まったら、前の依頼の承認は引き継がない", () => {
+    const first = runLogView([J({ type: "run.started", run_id: "p1" }), J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" })].join("\n"));
+    const v = runLogView([J({ type: "run.started", run_id: "p2" }), J({ type: "run.ended", run_id: "p2", stopped: false, code: 0 })].join("\n"), first);
+    expect(v.state).toBe("done");
+  });
+});
+
+describe("監査 2026-12-07 第17回：待ちの出どころと別の依頼の承認", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  const tool = (name: string, input: unknown) => J({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
+  it("承認の返事では、人への質問の待ちは下ろさない（r17-1）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      tool("mcp__run__report_run_status", { status: "waiting_human", question: "予算は？" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "approved", what: "投稿" }),
+      J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(v.state).toBe("waiting");
+  });
+  it("遅れて届いた前の依頼の承認は、新しい依頼に数えない（r17-2）", () => {
+    const v = runLogView([
+      J({ type: "run.started", run_id: "p1" }),
+      J({ type: "run.ended", run_id: "p1", stopped: false, code: 0 }),
+      J({ type: "run.started", run_id: "p2" }),
+      J({ type: "approval", run_id: "p1", id: "a1", state: "pending", what: "投稿" }),
+      tool("Read", { file_path: "index.html" }),
+      J({ type: "run.ended", run_id: "p2", stopped: false, code: 0 }),
+    ].join("\n"));
+    expect(v.state).toBe("done");
+    expect(v.approvals).toEqual([]);
   });
 });
