@@ -844,17 +844,29 @@ pub fn init_for_test() {
 }
 
 /// UNICREW 自身が作る中継の値（`proxy_url` の形＝`http://<名札>:x@127.0.0.1:<番号>`）か。
+#[cfg(test)]
 fn is_own_proxy_value(v: &str) -> bool {
-    let Some(rest) = v.trim().strip_prefix("http://") else { return false };
-    let Some((tag, rest)) = rest.split_once(":x@127.0.0.1:") else { return false };
-    let port = rest.trim_end_matches('/');
-    (tag == "other" || KNOWN_TAGS.contains(&tag)) && !port.is_empty() && port.parse::<u16>().is_ok()
+    own_proxy_port(v).is_some()
 }
 
-/// 中継の変数が「全部」自分の形の残りなら消す。1つでも別の値（会社の中継など）があれば何もしない。
+/// 自分の形なら番号を返す。
+fn own_proxy_port(v: &str) -> Option<u16> {
+    let rest = v.trim().strip_prefix("http://")?;
+    let (tag, rest) = rest.split_once(":x@127.0.0.1:")?;
+    if !(tag == "other" || KNOWN_TAGS.contains(&tag)) {
+        return None;
+    }
+    let port = rest.trim_end_matches('/').parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+/// 中継の変数が「全部」自分の形なら消す（新しく自分の中継を立てるため）。1つでも別の値があれば何もしない。
+/// 🚨 番号が生きているかでは決めない。自動更新の再起動では、新しいアプリの起動時に古いアプリがまだ
+///    生きていることがあり、「生きているから残す」とすると古いアプリが終わった瞬間に全部つながらなくなる
+///    （監査 第2回）。形が UNICREW と完全に同じ会社の中継（名札:x@127.0.0.1）だけは見分けられない＝受け入れる。
 fn clear_own_leftover_proxy_vars() {
     let vals: Vec<String> = EXISTING_PROXY_VARS.iter().filter_map(|k| std::env::var(k).ok()).filter(|v| !v.trim().is_empty()).collect();
-    if vals.is_empty() || !vals.iter().all(|v| is_own_proxy_value(v)) {
+    if vals.is_empty() || !vals.iter().all(|v| own_proxy_port(v).is_some()) {
         return;
     }
     for k in EXISTING_PROXY_VARS {

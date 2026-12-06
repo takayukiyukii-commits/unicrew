@@ -25,6 +25,11 @@ on:
       version_tag:
         description: "Tag to release (e.g. v0.2.3). Leave empty to use commit SHA"
         required: false
+      windows_only:
+        description: "Windows だけビルドする（急ぎの直しを Windows 版だけ出すとき）"
+        type: boolean
+        required: false
+        default: false
 
 # 同じタグの多重実行をブロック
 concurrency:
@@ -77,25 +82,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # ── 一時的に 3OS 再有効化（macOS install 修正の検証/配布のため）。
-          #    macOS は ×10 課金。検証後は Windows のみへ戻すか、5/21 の
-          #    public 化（Actions 無料）以降に常時 3OS へ。
-          - platform: "macos-latest"
-            args: "--target universal-apple-darwin"
-            rust-targets: "aarch64-apple-darwin,x86_64-apple-darwin"
-            label: "macOS (universal)"
-            allow-failure: false
-          - platform: "windows-latest"
-            args: ""
-            rust-targets: ""
-            label: "Windows"
-            allow-failure: false
-          - platform: "ubuntu-22.04"
-            args: ""
-            rust-targets: ""
-            label: "Linux"
-            allow-failure: true
+        # 手動実行で windows_only を選んだときは Windows だけ。タグ push では従来どおり3OS（Linux は失敗してもよい）。
+        # 🚨 Windows だけで出すと latest.json に macOS・Linux が載らない＝その版ではそれらの自動更新は来ない。
+        include: ${{ fromJSON(inputs.windows_only && '[{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows","allow-failure":false}]' || '[{"platform":"macos-latest","args":"--target universal-apple-darwin","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin","label":"macOS (universal)","allow-failure":false},{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows","allow-failure":false},{"platform":"ubuntu-22.04","args":"","rust-targets":"","label":"Linux","allow-failure":true}]') }}
     runs-on: ${{ matrix.platform }}
     continue-on-error: ${{ matrix.allow-failure }}
 
