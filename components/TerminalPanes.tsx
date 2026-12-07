@@ -1071,6 +1071,8 @@ export function TerminalPanes({
         },
         // ふつうのシェルは入れるだけ（Enter は押さない）
         () => plainShell,
+        // 右Alt を1回押す形（Windows の音声入力・2026-12-07）：このペインのターミナルに焦点を当て、話した言葉を直接打ち込ませる
+        () => focusPaneForVoice(key),
       );
     });
     return () => offs.forEach((off) => off());

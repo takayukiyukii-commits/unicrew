@@ -14,6 +14,7 @@ import { isTauri } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
 import { useTranslation } from "@/lib/i18n";
 import { armVoiceSend } from "@/lib/voice-send";
+import { pttLiveOn } from "@/components/PushToTalk";
 
 interface Props {
   /** 入力先にフォーカスを当てる。当てられなかったら false を返す */
@@ -51,7 +52,7 @@ export function VoiceInputButton({ focusTarget, disabled, size = 16, className }
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void start()}
       disabled={disabled}
-      title={`${t("voice.mic")}\n${t("ptt.hint")}`}
+      title={`${t("voice.mic")}\n${t(pttLiveOn() ? "ptt.hintLive" : "ptt.hint")}`}
       aria-label={t("voice.mic")}
       data-testid="voice-input"
       className={

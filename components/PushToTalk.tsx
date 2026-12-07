@@ -20,7 +20,24 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { isTauri, writeClipboardText } from "@/lib/tauri";
-import { clip, currentPttTarget, deliverPtt, notePttFocus, pttBlur, pttDown, pttInitial, pttOverdue, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState } from "@/lib/push-to-talk";
+import { clip, currentPttTarget, deliverPtt, focusPtt, notePttFocus, pttBlur, pttDown, pttInitial, pttOverdue, pttTapDown, pttTapInitial, pttTapUp, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState, type PttTap } from "@/lib/push-to-talk";
+import { armVoiceSend } from "@/lib/voice-send";
+
+/**
+ * 右Alt を1回押す形（Windows の音声入力）を使うか。"0"＝使わない（押している間に録音して、離してから文字にする）
+ * Windows の既定は使う（2026-12-07 結城さん「前みたいに喋ってる間に文字が入力されるようにできない？今は話し終わってから文章化するから使いにくいんだよね」）
+ * 🚨 押している間だけ開いて離したら自動で送る形は作らない（Windows の音声入力が開いているかを外から確かめられず、
+ *    開いたまま残る・別のペインや別のアプリに声や Enter が入るのを塞ぎきれなかった＝監査 uc1 で重大7件・2026-12-07 結城さんが1回押す形を選んだ）。
+ *    送るのは本人が Enter を押すか「送信」と言ったとき（マイクのボタンと同じ）
+ */
+export const PTT_LIVE_KEY = "unicrew.ptt.live";
+export function pttLiveOn(): boolean {
+  return wantLive();
+}
+function wantLive(): boolean {
+  if (typeof navigator === "undefined" || !/Windows/i.test(navigator.userAgent)) return false;
+  try { return localStorage.getItem(PTT_LIVE_KEY) !== "0"; } catch { return true; }
+}
 import { findVoiceEngine, transcribeVoice, VoiceError, type VoiceEngine } from "@/lib/voice-transcribe";
 
 type View =
@@ -264,7 +281,51 @@ export function PushToTalk() {
       note(sent ? "ok" : wantSend ? "warn" : "info", tRef.current(sent ? "ptt.sent" : "ptt.inserted", { text: clip(text) }), sent ? 2500 : wantSend ? 6000 : 4000);
     };
 
+    /** 右Alt を1回押して離した＝その送り先に焦点を当てて、Windows の音声入力を開く（話すそばから文字が入る） */
+    /** 焦点がいま、送り先のペインの中か、どこにも無いか（設定の画面・ほかのモーダルの中ではない） */
+    const tapPlaceOk = () => {
+      const active = document.activeElement;
+      const insideTarget = !!active && !!active.closest?.("[data-ptt-id]");
+      const modal = !!document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]');
+      const free = !active || active === document.body || active === document.documentElement;
+      return !modal && (insideTarget || free);
+    };
+    const openVoiceTyping = async () => {
+      // 押してから離すまでに、設定の画面を開いた・別の所へ焦点を移した＝開かない（離したときにも確かめる・監査 uc3-1）
+      if (!tapPlaceOk()) return;
+      const target = currentPttTarget();
+      if (!target) { note("warn", tRef.current("ptt.tapNoTarget"), 6000); return; }
+      if (!isTauri()) { note("warn", tRef.current("voice.appOnly"), 5000); return; }
+      const before = document.activeElement;
+      if (!focusPtt(target.id)) { note("warn", tRef.current("ptt.tapNoFocus", { target: target.label ?? tRef.current(`ptt.target.${target.kind}`) }), 7000); return; }
+      // 打っていた欄（ペインの中の検索の欄など）から、別の欄へ焦点が移った＝その欄で話すつもりの言葉が別の所に入る。元に戻して開かない（監査 uc2-5）
+      if (before instanceof HTMLElement && isEditable(before) && document.activeElement !== before) {
+        before.focus();
+        note("warn", tRef.current("ptt.tapOtherBox"), 7000);
+        return;
+      }
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("start_voice_typing");
+        // ここから一定時間、「送信」と言ったら送る（マイクのボタンと同じ。キーボードで打った「送信」では送らない）
+        armVoiceSend();
+        note("info", tRef.current("ptt.tapStarted"), 6000);
+      } catch (err) {
+        note("error", err instanceof Error ? err.message : String(err), 7000);
+      }
+    };
+    const tap = { current: pttTapInitial as PttTap };
     const onDown = (e: KeyboardEvent) => {
+      // 押した方式は離すまで変えない（押している途中に設定を切り替えても、録音が残ったり開いたりしない・監査 uc2-1）
+      if (tap.current.down || (st.current.phase !== "holding" && wantLive())) {
+        // 開くのは、焦点が送り先のペインの中か、どこにも無いときだけ（設定の画面のボタン・チェックボックスの上で押しても、背後のペインに入れない・監査 uc2-4）
+        if (e.code === "AltRight" && !tap.current.down && !tapPlaceOk()) return;
+        const [next, first] = pttTapDown(tap.current, e);
+        tap.current = next;
+        // 右Alt を押して離すだけで窓のメニューに焦点が移らないよう、既定の動きを止める
+        if (first || e.code === "AltRight") e.preventDefault();
+        return;
+      }
       const active = document.activeElement;
       const target = currentPttTarget();
       const insideTarget = !!active && !!active.closest?.("[data-ptt-id]");
@@ -315,6 +376,13 @@ export function PushToTalk() {
       }
     };
     const onUp = (e: KeyboardEvent) => {
+      if (tap.current.down) {
+        const [next, open] = pttTapUp(tap.current, e);
+        tap.current = next;
+        if (e.code === "AltRight") e.preventDefault();
+        if (open) void openVoiceTyping();
+        return;
+      }
       const [next, step] = pttUp(st.current, e, Date.now());
       st.current = next;
       if (step.do !== "none") e.preventDefault();
@@ -331,6 +399,8 @@ export function PushToTalk() {
       void finish(step.send);
     };
     const onBlur = () => {
+      // 窓を離れたら、押しかけの右Alt は忘れる（戻ってきて離しても開かない）
+      tap.current = pttTapInitial;
       const [next, step] = pttBlur(st.current);
       st.current = next;
       if (step.do === "cancel") { discard(); setView({ kind: "idle" }); flushLate(); }

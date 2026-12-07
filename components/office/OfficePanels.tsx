@@ -243,7 +243,12 @@ export function BossDesk({
         }
         setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken.trim()}` : spoken.trim()).slice(0, 4000));
         return "inserted";
-      }, () => pttRef.current.officeId),
+      }, () => pttRef.current.officeId, undefined, undefined, () => {
+        // 右Alt を1回押す形（Windows の音声入力・2026-12-07）：指示の欄に焦点を当てる。作業フォルダが無ければ当てない
+        if (!pttRef.current.hasWorkspace) return false;
+        boxRef.current?.focus();
+        return document.activeElement === boxRef.current;
+      }),
     [],
   );
   const placeholder = !lead

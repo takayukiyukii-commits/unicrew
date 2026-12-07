@@ -73,6 +73,7 @@ import {
   type ProviderCategory,
 } from "@/lib/providerCategories";
 import { useTranslation, type Locale } from "@/lib/i18n";
+import { PTT_LIVE_KEY } from "@/components/PushToTalk";
 import { UNICREW_VERSION } from "@/lib/whatsnew";
 
 interface Props {
@@ -126,6 +127,12 @@ export function SettingsModal({
   // 匿名の起動情報を送るか。localStorage はSSR時に読めないので、
   // 既定（オン）で描いてからマウント後に実際の値へ合わせる
   const [usagePing, setUsagePing] = useState<boolean>(true);
+  // 押して話す：話しながら文字が入る形（Windows の音声入力・2026-12-07）。既定は ON。localStorage は描画の後に読む
+  const [pttLive, setPttLive] = useState<boolean>(true);
+  const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  useEffect(() => {
+    try { setPttLive(localStorage.getItem(PTT_LIVE_KEY) !== "0"); } catch { /* 読めない＝既定 */ }
+  }, []);
   useEffect(() => {
     setUsagePing(isUsagePingEnabled());
   }, []);
@@ -1565,6 +1572,27 @@ export function SettingsModal({
               </span>
             </label>
           </section>
+
+          {isWindows && (
+            <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3" data-testid="settings-ptt-live">
+              <h4 className="font-semibold text-[13px]">{tr("ptt.settingsTitle")}</h4>
+              <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={pttLive}
+                  onChange={(e) => {
+                    try { localStorage.setItem(PTT_LIVE_KEY, e.target.checked ? "1" : "0"); } catch { /* 保存できない */ }
+                    setPttLive(e.target.checked);
+                  }}
+                  className="w-4 h-4 mt-0.5"
+                />
+                <span className="flex-1">
+                  <span className="font-medium">{tr("ptt.settingsLive")}</span>
+                  <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">{tr("ptt.settingsLiveDesc")}</span>
+                </span>
+              </label>
+            </section>
+          )}
 
           <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} />
 

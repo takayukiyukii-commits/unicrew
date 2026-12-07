@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  pttTapDown,
+  pttTapInitial,
+  pttTapUp,
+  focusPtt,
   clip,
   currentPttTarget,
   deliverPtt,
@@ -194,5 +198,35 @@ describe("押して話す：ランナーの声の受け箱", () => {
     expect(extOfMime("audio/webm;codecs=opus")).toBe("webm");
     expect(extOfMime("audio/ogg;codecs=opus")).toBe("ogg");
     expect(clip("あ".repeat(100), 10)).toBe(`${"あ".repeat(10)}…`);
+  });
+});
+
+describe("右Alt を1回押す形（Windows の音声入力・2026-12-07）", () => {
+  const AR = { code: "AltRight", repeat: false, ctrlKey: false, metaKey: false };
+  it("右Alt だけを押して離したら開く", () => {
+    const [s1, first] = pttTapDown(pttTapInitial, AR);
+    expect(first).toBe(true);
+    const [s2, open] = pttTapUp(s1, { code: "AltRight" });
+    expect(open).toBe(true);
+    expect(s2).toEqual(pttTapInitial);
+  });
+  it("右Alt+Tab などのショートカットでは開かない", () => {
+    const [s1] = pttTapDown(pttTapInitial, AR);
+    const [s2] = pttTapDown(s1, { code: "Tab", repeat: false, ctrlKey: false, metaKey: false });
+    expect(pttTapUp(s2, { code: "AltRight" })[1]).toBe(false);
+  });
+  it("AltGr（Ctrl が付いた右Alt）では開かない", () => {
+    const [s1] = pttTapDown(pttTapInitial, { ...AR, ctrlKey: true });
+    expect(pttTapUp(s1, { code: "AltRight" })[1]).toBe(false);
+  });
+  it("押しっぱなしの繰り返しは1回と数え、押していない離しでは開かない", () => {
+    const [s1] = pttTapDown(pttTapInitial, AR);
+    const [s2, again] = pttTapDown(s1, { ...AR, repeat: true });
+    expect(again).toBe(false);
+    expect(pttTapUp(s2, { code: "AltRight" })[1]).toBe(true);
+    expect(pttTapUp(pttTapInitial, { code: "AltRight" })[1]).toBe(false);
+  });
+  it("焦点を当てられない送り先は false（例外も false）", () => {
+    expect(focusPtt("無い送り先")).toBe(false);
   });
 });

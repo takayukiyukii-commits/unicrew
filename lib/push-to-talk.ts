@@ -59,7 +59,11 @@ export type PttTargetKind = "terminal" | "office" | "run";
 export type PttResult = boolean | "inserted" | "waiting" | "changed";
 /** 送る。mark＝押したときに snap が返した値（押してから送るまでに相手が変わっていないかを見る） */
 export type PttDeliver = (text: string, send: boolean, mark?: unknown) => Promise<PttResult> | PttResult;
-type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean };
+/**
+ * focus＝入力先に焦点を当てる（当てられなければ false）。右Alt を1回押す形（Windows の音声入力・2026-12-07）で、話した言葉を直接打ち込む先
+ * （2026-12-07 結城さん「前みたいに喋ってる間に文字が入力されるようにできない？今は話し終わってから文章化するから使いにくい」）
+ */
+type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean; focus?: () => boolean };
 
 const targets = new Map<string, Target>();
 let lastId: string | null = null;
@@ -69,8 +73,8 @@ let lastId: string | null = null;
  * snap＝押したときの相手の印（RUNner の仕事なら、いま動いている回の番号）／label＝画面に出す送り先の名前（例「2番のターミナル」。無ければ種類の名前）
  * insertOnly＝いま送ると入れるだけになる（ふつうのシェル等）。聞いている間の表示を「入れます」にする（利用者のふりの回 F4）
  */
-export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver, snap?: () => unknown, label?: () => string | null, insertOnly?: () => boolean): () => void {
-  const t: Target = { kind, deliver, snap, label, insertOnly };
+export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver, snap?: () => unknown, label?: () => string | null, insertOnly?: () => boolean, focus?: () => boolean): () => void {
+  const t: Target = { kind, deliver, snap, label, insertOnly, focus };
   targets.set(id, t);
   return () => {
     if (targets.get(id) === t) targets.delete(id);
@@ -137,6 +141,32 @@ export async function deliverPtt(id: string, text: string, send: boolean, mark?:
   } catch {
     return false;
   }
+}
+
+/** 入力先に焦点を当てる（当てる手段が無い・当てられないときは false） */
+export function focusPtt(id: string): boolean {
+  try {
+    return !!targets.get(id)?.focus?.();
+  } catch {
+    return false;
+  }
+}
+
+/** 右Alt を1回押す形（Windows の音声入力）：押してから離すまでに、ほかのキーを押したか（右Alt+Tab などのショートカットなら開かない） */
+export type PttTap = { down: boolean; other: boolean };
+export const pttTapInitial: PttTap = { down: false, other: false };
+/** キーを押した。返す＝次の状態と、右Alt を押した瞬間か（既定の動き＝窓のメニューへの焦点を止める） */
+export function pttTapDown(s: PttTap, k: Pick<PttKey, "code" | "repeat" | "ctrlKey" | "metaKey">): [PttTap, boolean] {
+  if (k.code === PTT_CODE) {
+    if (k.repeat || s.down) return [s, false];
+    return [{ down: true, other: !!(k.ctrlKey || k.metaKey) }, true];
+  }
+  return s.down ? [{ ...s, other: true }, false] : [s, false];
+}
+/** キーを離した。返す＝次の状態と、音声入力を開くか（右Alt だけを押して離した） */
+export function pttTapUp(s: PttTap, k: Pick<PttKey, "code">): [PttTap, boolean] {
+  if (k.code !== PTT_CODE || !s.down) return [s, false];
+  return [pttTapInitial, !s.other];
 }
 
 /** 試験用：登録と覚えた送り先を空にする */

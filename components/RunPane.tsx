@@ -221,6 +221,8 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   const running = !!view?.running;
   // 押して話す（右Alt・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
   const pttRef = useRef({ running, busy, put });
+  /** 追加の指示の欄（右Alt を1回押す形で、話した言葉を直接入れる先・2026-12-07） */
+  const noteBoxRef = useRef<HTMLTextAreaElement | null>(null);
   pttRef.current = { running, busy, put };
   useEffect(
     () =>
@@ -244,7 +246,13 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         // 送り先の名前に仕事の題を出す（ほかの仕事のペインと区別できるように・利用者のふりの回 F6）
         const name = (viewRef.current?.title || "").trim();
         return name ? tRef.current("ptt.target.runNamed", { title: name.length > 24 ? `${name.slice(0, 24)}…` : name }) : null;
-      }, () => pttRef.current.busy),
+      }, () => pttRef.current.busy, () => {
+        // 右Alt を1回押す形（Windows の音声入力）：追加の指示の欄に焦点を当てる。欄が出ていない（仕事が動いていない・会話の AI の依頼）なら当てない
+        const box = noteBoxRef.current;
+        if (!box || !box.isConnected) return false;
+        box.focus();
+        return document.activeElement === box;
+      }),
     [goalKey],
   );
   // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
@@ -327,6 +335,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         ) : running ? (
           <div className="flex items-end gap-2">
             <textarea
+              ref={noteBoxRef}
               value={note}
               onChange={(e) => setNote(e.target.value.slice(0, RUN_NOTE_MAX))}
               onKeyDown={(e) => {

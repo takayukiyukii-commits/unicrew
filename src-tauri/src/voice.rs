@@ -74,6 +74,10 @@ pub async fn start_voice_typing(window: tauri::WebviewWindow) -> Result<(), Stri
         }
         // 画面側でフォーカスを当てた直後に呼ばれるので、少しだけ待ってから押す
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // 待っている間に別のアプリへ移っていたら押さない（話した言葉が別のアプリに入るのを防ぐ・監査 uc1-7・2026-12-07）
+        if !win::is_foreground(hwnd) {
+            return Err("UNICREW が前から外れたため、音声入力を始めませんでした（別のアプリに文字が入るのを防ぐため）。もう一度押してください。".into());
+        }
         win::press_win_h();
         Ok(())
     }
