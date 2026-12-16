@@ -11,11 +11,6 @@
 import type { ModelId, Provider } from "../types";
 import type { Artifact } from "../turn-artifacts";
 
-/** 社員の見た目。builtin＝最初から入っている見本／image＝利用者が差し替えた絵。 */
-export type StaffLook =
-  | { kind: "builtin"; sample: string }
-  | { kind: "image"; path: string };
-
 export interface Department {
   id: string;
   name: string;
@@ -24,22 +19,40 @@ export interface Department {
 }
 
 export interface Staff {
+  taskKind?: import("./agents").TaskKind;
   id: string;
-  /** 名前（例: 森田 圭介） */
-  name: string;
-  /** 担当の呼び名（例: デザイン担当） */
-  role: string;
+  /** 番号は同じ AI が重なった場合だけ表示する。 */
+  assignment?: { provider: string; number: number };
   deptId: string | null;
   /** true＝取りまとめ役。会社に1人だけ。社長と話すのはこの人だけ */
   lead: boolean;
   provider: Provider;
   model: ModelId;
+  /** 固定版を明示した場合だけ保存する。旧版の別名の扱いは変えない。 */
+  modelChoice?: import("./model-options").ModelChoice;
   /** 仕事のやり方（普通の日本語。AI への指示としてそのまま渡る） */
   manual: string;
-  look: StaffLook;
 }
 
 export interface Office {
+  importedKey?: string;
+  agentNumbers?: Record<string, number>;
+  /** 別の相談の開始元。元の会話本文や AI の接続番号は引き継がない。 */
+  sideOrigin?: { id: string; createdAt: number; folderVisit?: string };
+  /** 旧画面の名簿と会話は従来の保存先に読み取り専用で残す。 */
+  legacy?: boolean;
+  /** 作成直後の状態と、作成後の変更が取り込まれた状態を見分ける。 */
+  worktreeStart?: { folderId?: string; start: string; sourceBranch: string | null; modules?: import("../worktree-modules").ModuleSetup };
+  /** 分離した作業先でも元のプロジェクトの下に表示する。 */
+  worktree?: { source: string; branch: string; root: string };
+  /** 元の場所に会話を戻しても、別フォルダそのものは残す。 */
+  parkedWorktree?: import("./handoff").WorktreePair;
+  /** 通常のフォルダで最初に使っていたブランチと、最後に確認したブランチ。 */
+  localBranch?: { original: string; current: string };
+  /** フォルダの選び直しで、元の場所を指定した予定が別のブランチで動かないようにする。 */
+  previousBranches?: { workspace: string; original: string; current: string; visit?: string }[];
+  /** 未確認のフォルダを再選択したら、前回の予定を自動で有効にしない。 */
+  folderVisit?: string;
   id: string;
   name: string;
   /** 会社名の下に出す一言（例: SNS運用代行） */
@@ -68,6 +81,11 @@ export type AutoLevel = "ask" | "tools" | "full";
 export type StaffStatus = "idle" | "working" | "waiting" | "done";
 
 export interface StaffRuntime {
+  /** 直近の入力の見積もり。仕事の累計とは分ける。 */
+  latestInput?: number;
+  latestCacheMinutes?: 5 | 60;
+  context?: import("./context-sample").ContextSample;
+  placement?: import("./organize").Placement;
   status: StaffStatus;
   /** 頭の上に出す一言（いまやっていること）。無ければ null */
   bubble: string | null;
@@ -77,28 +95,46 @@ export interface StaffRuntime {
   draft: string;
   /** このターンで使っている道具（tool_use_id → 中身） */
   tools: Record<string, { name: string; input: Record<string, unknown>; done: boolean; error: boolean; result?: string }>;
+  /** このターンで許可を断られ、その後に返事の文がまだ来ていない */
+  denied?: boolean;
   /** この仕事で動いた回数 */
   turns: number;
   inputTokens: number;
   outputTokens: number;
+  /** 入出力の内訳が届かなかったトークン数。 */
+  unsplitTokens?: number;
   /** CLI 側のセッション ID（続きから再開するため） */
   cliSessionId: string | null;
+  /** その番号が、この PC の中の AI で話した会話の物（取り込んだ会話では、その可能性がある物も）。外の AI に続きとして渡す前に確かめる。 */
+  onThisPc?: boolean;
   /** AI を起動済みか（アプリを開き直すと false に戻る） */
   started: boolean;
   /** 最後の報告・返事の出だし（部屋の中の会話の吹き出しに出す）。古い保存には無い */
   said?: string | null;
   /** いまのセッションを起動したときの AI と作業フォルダ（変わったら、前の続きからは始めない） */
   sessionKey?: string;
+  /** いまの会話の Codex を動かした WSL の名前。無ければこの PC（場所が違えば、前の続きからは始めない） */
+  cliPlace?: string;
+  /** 作業場所を変えて前の会話をやめた。次に始めるとき、前の話を知らないことを伝える。 */
+  forgot?: boolean;
+  /** 新しい会話で起動してから最初の返事が届くまで持つ、前の会話の控え。届かないまま元の AI に戻せば、こちらに戻す。key は新しい会話の印。 */
+  before?: Pick<StaffRuntime, "cliSessionId" | "onThisPc" | "sessionKey" | "cliPlace" | "context" | "latestInput"> & { key: string };
   /** この時刻に「出社」した（表示だけ。RUNner の仕事を受け取った社員が扉から入ってくる）。保存しない */
   arrive?: number;
   /** いまのターンで数え済みのトークン（実況の数字は同じターンの中で増えていくので差分だけ足す） */
+  /** 返事の途中で設定が変わっても、送った時点の AI の使用量として記録する。 */
+  turnSource?: Pick<Staff, "provider" | "model" | "modelChoice">;
   turnIn: number;
   turnOut: number;
+  /** いまのターンで最初に返事か道具が来た時刻（「○秒作業しました」に使う）。ターンが終われば消す */
+  turnAt?: number | null;
 }
 
 export type BossMessageKind = "boss" | "lead" | "question" | "system";
 
 export interface BossMessage {
+  publication?: import("./conversation-tools").Publication;
+  agent?: import("./agents").AgentStamp;
   id: string;
   kind: BossMessageKind;
   /** 発言した社員（boss・system は null） */
@@ -107,6 +143,32 @@ export interface BossMessage {
   at: number;
   /** question だけ：答え済みか */
   answered?: boolean;
+  /** lead だけ：この返事までにした作業（かかった時間と、使った道具。T3 の「○秒作業しました」） */
+  work?: TurnWork;
+  workOnly?: boolean;
+  /** 書き終わる前に人が止めた返事。完成した返事として扱わない。古い保存には無い */
+  stopped?: true;
+  steering?: "sending" | "sent" | "unknown";
+  /** 枝分かれ直後の案内から、引用した下書きを取り出す。自動では送らない。 */
+  handoffDraft?: string;
+  /** 取りまとめ役へその場で入力した指示。承認の記録や、預かったままの文とは分ける。 */
+  instruction?: boolean;
+  /** 利用者が添付してその場で送った依頼。本文だけで再送しない。 */
+  manualAttachment?: boolean;
+  filePoint?: import("./rewind").FilePoint;
+  rewindDraft?: string;
+  /** system だけ：AI が止まった理由の種類。次の一手のボタンを選ぶのに使う */
+  failure?: import("./agent-failure").FailureKind;
+}
+
+/** 1回の返事までにした作業 */
+export interface TurnWork {
+  total?: number;
+  failures?: number;
+  /** 最初に返事か道具が来てから返事が終わるまで（ミリ秒） */
+  ms: number;
+  /** 使った道具（人の言葉にしたもの・失敗したか）。多すぎる分は切る */
+  tools: { text: string; error: boolean }[];
 }
 
 export interface Approval {
@@ -130,6 +192,7 @@ export interface PermissionAsk {
 }
 
 export interface Delivery {
+  agent?: import("./agents").AgentStamp;
   id: string;
   staffId: string;
   artifact: Artifact;
@@ -138,6 +201,9 @@ export interface Delivery {
 
 export interface Notice {
   id: string;
+  /** 通知を作った時点のAIと、旧版の定型文にだけ必要な表示文。text は原文。 */
+  agent?: import("./agents").AgentStamp;
+  display?: string;
   staffId: string | null;
   text: string;
   at: number;
@@ -154,18 +220,49 @@ export interface Inquiry {
 }
 
 export interface JobUsage {
+  /** 仕事の開始時に固定。0 は制限なし。会話を開き直しても引き継ぐ。 */
+  tokenBudget?: number;
+  budgetStopped?: boolean;
   leadTurns: number;
   staffTurns: number;
   inputTokens: number;
   outputTokens: number;
+  unsplitTokens?: number;
   startedAt: number | null;
+  /** この仕事の題（最初の指示）。RUNner に「済んだ」と書くときの見出し */
+  title?: string;
   /** 動いていた時間の合計（ミリ秒）。動いている間は startedAt からの経過を足して出す */
   activeMs: number;
   activeSince: number | null;
 }
 
+/**
+ * 社員（子の会話）の1行（2026-12-13 段3・束ね役のチャット）。
+ * in＝取りまとめ役から渡された仕事／out＝社員の返事／tool＝使った道具の一覧／system＝止まった等の知らせ
+ */
+export interface ThreadLine {
+  publication?: import("./conversation-tools").Publication;
+  agent?: import("./agents").AgentStamp;
+  id: string;
+  role: "in" | "direct" | "out" | "tool" | "system";
+  sender?: import("./agents").AgentStamp;
+  text: string;
+  at: number;
+  /** out だけ：書き終わる前に人が止めた返事。古い保存には無い */
+  stopped?: true;
+}
+
 /** 会社1つの「いま」。保存して開き直しても続きが見える。 */
 export interface OfficeRun {
+  importedChat?: import("./imported-chat").ImportedChat;
+  reviewRoster?: string;
+  rewind?: import("./rewind").RewindCopy;
+  /** この会話で出した、道具の画面の番号。会話を消すときに保存も消す。 */
+  screens?: { id: string }[];
+  routineResults?: import("./routine-history").RoutineResult[];
+  history?: import("./usage").UsageRow[];
+  limits?: import("./usage").Limit[];
+  limitWait?: import("./limit-wait").LimitWait;
   officeId: string;
   staff: Record<string, StaffRuntime>;
   log: BossMessage[];
@@ -181,7 +278,7 @@ export interface OfficeRun {
   /** 取りまとめ役が返事を待っている社員（報告がそろったらまとめて渡す） */
   awaiting: string[];
   /** そろうまで預かっている報告 */
-  reports: { staffId: string; text: string; files: string[]; failed: boolean }[];
+  reports: { staffId: string; text: string; files: string[]; failed: boolean; directAttachment?: boolean }[];
   /** 仕事が進行中か（社長の番でない） */
   busy: boolean;
   /** 取りまとめ役の手が空くのを待っている指示（作業中・確認待ちの間に届いたもの） */
@@ -194,41 +291,56 @@ export interface OfficeRun {
   autoApprovals?: number;
   /** 自動で通した道具の許可の記録（新しいものが先。あとで何を通したか確かめられるように、省略せずに残す）。古い保存には無い */
   autoLog?: AutoLogEntry[];
+  /** 社員ごとの会話（子の会話）。取りまとめ役との会話は log。古い保存には無い */
+  threads?: Record<string, ThreadLine[]>;
 }
 
 /** 画面や AI から届く出来事。engine.step に渡す。 */
 export type OfficeInput =
-  | { t: "boss"; text: string; at: number }
+  | { t: "organize"; staffId: string; choice: import("./organize").Choice; reminders?: import("./organize").Reminders; at: number }
+  | { t: "idle_stopped"; staffId: string }
+  | { t: "direct"; staffId: string; text: string; at: number; attached?: boolean }
+  | { t: "boss"; text: string; at: number; attached?: boolean; filePoint?: import("./rewind").FilePoint; routine?: import("./routine-history").RoutineStart }
+  | { t: "steer"; text: string; at: number }
+  | { t: "steer_result"; id: string; sent: boolean }
+  | { t: "revise_queue"; queue: string[]; index: number; change: "up" | "down" | "remove" | "edit"; text?: string; at: number }
   | { t: "inquiry"; text: string; at: number }
   | { t: "approve"; ok: boolean; comment: string; at: number; /** 通知のボタンから届いたとき：どの確認への答えか（いまの確認と違えば何もしない） */ approvalId?: string }
   | { t: "permission"; askId: string; allow: boolean; at: number }
-  | { t: "stop"; at: number }
+  | { t: "stop"; at: number; budget?: boolean }
   /** 「最後まで自動で進める」に切り替えた：いま待っている許可・確認・質問を自動で進める */
   | { t: "auto"; at: number }
   | { t: "agent"; staffId: string; ev: OfficeAgentEvent; at: number }
-  | { t: "started"; staffId: string; sessionKey?: string; /** 前の会話の続きではない（前の会話の番号は捨てる） */ fresh?: boolean }
+  | { t: "starting_fresh"; staffId: string; sessionKey: string; place?: string; at: number }
+  /** 新しい会話で一度も返事をもらえていないので、前の会話に戻す */
+  | { t: "fresh_undo"; staffId: string }
+  | { t: "started"; staffId: string; sessionKey?: string; place?: string; /** 前の会話の続きではない（前の会話の番号は捨てる） */ fresh?: boolean }
   /** 社員を消した・設定を変えたあとに、待ち合わせをそろえ直す */
   | { t: "sync"; at: number }
   /** 会社を切り替える・消すとき：動いている AI を全部止める（確認待ちの札は残す） */
-  | { t: "suspend"; at: number }
-  | { t: "start_failed"; staffId: string; message: string; at: number }
-  /** 完全自動の返事を送る直前に、自動が切られていた：送らずに、社長の判断待ちへ戻す */
+  | { t: "suspend"; at: number; /** 利用者が別の会話へ移ったため。止めた仕事があれば、会話にそう残す（場所の引っ越しやブランチの切り替えでは付けない） */ moved?: boolean }
+  | { t: "start_failed"; staffId: string; message: string; at: number; attached?: boolean; /** この起動で新しい会話を始めた */ fresh?: boolean; toolSettingsBlocked?: boolean; /** message を言葉に直した後でも分かるように、元の失敗の種類を渡す */ failure?: import("./agent-failure").FailureKind }
+  /** 完全自動の返事を送る直前に、自動が切られていた：送らずに、利用者の判断待ちへ戻す */
   | { t: "auto_revoked"; staffId: string; auto: AutoReply; at: number };
 
 /** lib/tauri.ts の AgentEvent から session_id を外したもの（誰のものかは staffId で渡す）。 */
 export type OfficeAgentEvent =
   | { kind: "ready" }
-  | { kind: "cli_session_id"; cli_session_id: string }
+  | { kind: "cli_session_id"; cli_session_id: string; on_this_pc?: boolean }
+  | { kind: "resume_lost" }
   | { kind: "assistant_text"; text: string }
   | { kind: "tool_use"; tool_use_id: string; tool_name: string; tool_input: Record<string, unknown> }
   | { kind: "tool_result"; tool_use_id: string; is_error: boolean; content: unknown }
-  | { kind: "permission_request"; request_id: string; tool_name: string; input: Record<string, unknown> }
-  | { kind: "usage_delta"; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; cache_creation_tokens?: number }
-  | { kind: "result"; subtype: string }
+  | { kind: "permission_request"; request_id: string; tool_name: string; input: Record<string, unknown> | null } // null＝何をするのかの中身が届いていない
+  | { kind: "usage_delta"; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; cache_creation_tokens?: number; cache_ttl_minutes?: number; iteration_input_tokens?: number }
+  | { kind: "rate_limit"; source?: "codex"; observed_at?: number; window: import("./usage").LimitWindow; utilization: number; resets_at: number }
+  | { kind: "result"; subtype: string; cost_usd?: number | null; usage?: unknown }
+  | { kind: "notice"; code: string }
   | { kind: "error"; message: string };
 
 /** 自動で通した道具の許可1件。 */
 export interface AutoLogEntry {
+  agent?: import("./agents").AgentStamp;
   id: string;
   staffId: string;
   /** 何をしようとしていたか（コマンドは省略しない） */
@@ -244,18 +356,18 @@ export interface AttentionAsk {
 
 /** engine.step が「外でやってほしいこと」として返すもの。 */
 /**
- * 「完全自動」の設定で、社長の代わりに送る返事（確認の OK・質問へのおすすめ）。
- * 送る直前にまだ完全自動かを確かめ、切られていたら送らずに社長の判断待ちへ戻すために、元の確認・質問を持たせる。
+ * 「完全自動」の設定で、利用者の代わりに送る返事（確認の OK・質問へのおすすめ）。
+ * 送る直前にまだ完全自動かを確かめ、切られていたら送らずに利用者の判断待ちへ戻すために、元の確認・質問を持たせる。
  */
 export type AutoReply =
   | { kind: "approval"; approval: Approval }
   | { kind: "answer"; questionId: string | null };
 
 export type OfficeEffect =
-  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で社長の代わりに送る返事 */ auto?: AutoReply }
+  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply }
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean }
   | { t: "attention"; title: string; body: string; /** 通知に付けるボタン（押されたら tag と id が戻ってくる）。無ければ知らせるだけ */ ask?: AttentionAsk }
   | { t: "preview"; artifacts: Artifact[] }
-  /** 取りまとめ役が仕事を完了にした：ランナー経由で RUNner に「済んだタスク」として書き込む（run-done）。jobKey＝この仕事の始まりの時刻（同じ仕事で2回書かない） */
+  /** 依頼を受ける AI が仕事を完了にした：ランナー経由で RUNner に「済んだタスク」として書き込む（run-done）。jobKey＝この仕事の始まりの時刻（同じ仕事で2回書かない） */
   | { t: "runner_done"; title: string; summary: string; jobKey: number };

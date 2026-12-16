@@ -47,15 +47,15 @@ pub const MAX_TOTAL_IMAGE_BYTES: u64 = 12_000_000;
 
 /// フロントから受け取る添付画像1件。
 ///
-/// base64 ではなく **パス** を受け取る。IPC に数MBの文字列を流さずに済むうえ、
-/// 画像は必ず `save_avatar_image` / `save_avatar_bytes` が AppData に置いた
-/// ものなので、Rust 側から読めることが保証されている。
+/// 従来のパス指定と、送る前に確認した画像を区別する。後者は検査を通った後だけ作る。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputImage {
     pub path: String,
     /// 画面側が持っている MIME。拡張子から判定できなかったときだけ使う。
     #[serde(default)]
     pub mime: Option<String>,
+    #[serde(skip)]
+    pub snapshot: Option<Vec<u8>>,
 }
 
 /// 拡張子 → Anthropic の image ブロックが受け付ける media_type。
@@ -125,6 +125,14 @@ pub fn encode_images(images: &[InputImage]) -> EncodedImages {
                 continue;
             }
         };
+        if let Some(bytes) = &img.snapshot {
+            out.blocks.push(serde_json::json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": media_type,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes) }
+            }));
+            continue;
+        }
         let meta = match std::fs::metadata(&img.path) {
             Ok(m) => m,
             Err(_) => {
@@ -275,6 +283,7 @@ mod tests {
         InputImage {
             path: path.to_string(),
             mime: None,
+            ..Default::default()
         }
     }
 
@@ -300,12 +309,14 @@ mod tests {
         let a = InputImage {
             path: "no-ext-file".into(),
             mime: Some("image/png".into()),
+            ..Default::default()
         };
         assert_eq!(resolve_media_type(&a), Some("image/png"));
         // 拡張子が分かるときは拡張子が勝つ
         let b = InputImage {
             path: "x.gif".into(),
             mime: Some("image/png".into()),
+            ..Default::default()
         };
         assert_eq!(resolve_media_type(&b), Some("image/gif"));
     }

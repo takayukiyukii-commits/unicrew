@@ -31,8 +31,11 @@ import {
   writeClipboardText,
   copyTextSync,
 } from "@/lib/tauri";
+import { findHiddenChars, stripHiddenChars } from "@/lib/hidden-chars";
+import { askPasteGuard } from "@/components/PasteGuardDialog";
 import {
   ptyOpen,
+  registerPendingTask,
   ptyWriteText,
   ptyResize,
   ptyKill,
@@ -42,7 +45,7 @@ import {
   type PtyExitInfo,
 } from "@/lib/pty";
 import { findPathMatches, findUrlMatches } from "@/lib/file-link";
-import { readLogicalLine, matchToBufferRange, classifyOscLink, toOpenFileArg } from "@/lib/terminal-links";
+import { readLogicalLine, matchToBufferRange, classifyOscLink } from "@/lib/terminal-links";
 import { findCompositionOverride } from "@/lib/terminal-ime";
 import { cleanTerminalCopy } from "@/lib/terminal-copy";
 import {
@@ -57,6 +60,7 @@ import {
   appendTail,
 } from "@/lib/terminal-status";
 import { feedInput, EMPTY_ECHO, type EchoState } from "@/lib/terminal-input-echo";
+import { failureText, startFailure } from "@/lib/terminal-start-error";
 import {
   ClaudeTitleTracker,
   CLAUDE_BLINK_WINDOW_MS,
@@ -64,22 +68,23 @@ import {
   classifyClaudeTitle,
   looksLikeWaiting,
 } from "@/lib/claude-title";
-import { isAwaitingChoice } from "@/lib/terminal-model";
+import { isAwaitingChoice, showsChoiceMenu, showsNumberedAsk } from "@/lib/terminal-model";
 import { showsDefaultEffortBadge } from "@/lib/terminal-effort";
 import {
   parseShellEvents,
   splitPendingOsc,
 } from "@/lib/terminal-shell-integration";
 import { useTerminalTheme } from "@/lib/terminal-theme";
-import {
-  loadTerminalFontSize,
-  setTerminalFontSize,
-  subscribeTerminalFontSize,
-  clampFontSize,
-} from "@/lib/terminal-prefs";
+import { clampFontSize } from "@/lib/terminal-prefs";
+import { updateSettings } from "@/lib/settings-store";
+import { showToast } from "@/lib/toast";
+import { notify } from "@/lib/notices";
+import { currentPttTarget } from "@/lib/push-to-talk";
+import { useTerminalText } from "./ReadingProvider";
 import { openFileSmart } from "@/lib/open-file";
 import { openExternal } from "@/lib/preview-window";
-import { armVoiceSend, cutVoiceSend, isVoiceSendArmed, VOICE_TAIL_MAX } from "@/lib/voice-send";
+import { registerTerminalVoice } from "@/lib/voice/terminal";
+import { armVoiceSend, cutVoiceSend, HAND_INPUT_MS, isHandKey, isVoiceSendArmed, VOICE_TAIL_MAX } from "@/lib/voice-send";
 
 /** 検索で使う xterm バッファ行の最小インターフェース（lib/terminal-search と接続する）。 */
 interface TermBufferLine {
@@ -148,11 +153,14 @@ export function InteractiveTerminal({
   onActivity,
   onWorkOutput,
   onWorkInput,
+  onSent,
   onClaudeStop,
+  onClaudeIdle,
   onClaudeTitleSeen,
   onClaudeWork,
   onSendToAi,
   initialCwd = null,
+  verifyOwner,
   initialInput,
   cliId,
   effort,
@@ -208,11 +216,18 @@ export function InteractiveTerminal({
   onWorkOutput?: (text: string) => void;
   /** 利用者がこのペインに文字を打ったとき（打鍵の表示を「AI の作業」と数えないため） */
   onWorkInput?: () => void;
+  /** AI に指示を1つ送った（文字のある行を Enter で確定した）。スターのお願いの回数に使う（4.13） */
+  onSent?: () => void;
   /**
    * Claude Code が止まった瞬間（タイトルが作業中→✳・lib/claude-title.ts）。
    * waiting = 画面が許可の確認になっている／instruction = 最後に送った指示
    */
   onClaudeStop?: (ev: { workedMs: number; waiting: boolean; instruction: string | null }) => void;
+  /**
+   * Claude Code のタイトルが手の空いた状態に落ち着いたとき（作業の長さを問わず毎回）。
+   * onClaudeStop は短い作業（3秒未満）では呼ばれないので、「作業中」の印を外すのはこちらで行う
+   */
+  onClaudeIdle?: () => void;
   /** このペインで Claude Code の作業中タイトルを初めて見たとき（以後はタイトルで判定する） */
   onClaudeTitleSeen?: () => void;
   /** Claude Code が動き出した瞬間（タイトルが作業中になった）。instruction = 最後に送った指示。AIオフィスとの連動に使う */
@@ -228,6 +243,8 @@ export function InteractiveTerminal({
    * workspace → 既定ワークスペースの順に倒す。
    */
   initialCwd?: string | null;
+  /** 担当用に開く場所がなくなった場合、別の作業場所で開かない。 */
+  verifyOwner?: () => boolean;
   /**
    * 開いた直後に 1 回だけ流す入力（タスクランナー用）。末尾に Enter を付けて送る。
    * 🚨 1 回きり。再起動ボタンでは流し直さない（破壊的なコマンドを勝手に
@@ -252,7 +269,9 @@ export function InteractiveTerminal({
   const themeRef = useRef(theme);
   themeRef.current = theme;
   /** ターミナルの文字サイズ（Ctrl+ホイールで変更・端末ごとに永続化）。 */
-  const [fontSize, setFontSize] = useState<number>(() => loadTerminalFontSize());
+  const { fontSize, fontFamily } = useTerminalText();
+  const familyRef = useRef(fontFamily);
+  familyRef.current = fontFamily;
   const fontSizeRef = useRef(fontSize);
   fontSizeRef.current = fontSize;
   const ref = useRef<HTMLDivElement>(null);
@@ -280,6 +299,8 @@ export function InteractiveTerminal({
   const commandRef = useRef(command);
   // 復元 cwd も同様にマウント時固定（開き直しのたびに前回値へ戻す）
   const initialCwdRef = useRef(initialCwd);
+  const verifyOwnerRef = useRef(verifyOwner);
+  verifyOwnerRef.current = verifyOwner;
   /** 開いた直後に流す入力（使ったら消す＝1 回きり）。 */
   const pendingInputRef = useRef(initialInput);
   // ── 右端ドラッグ・スクロールバー（設計書①）──────────────────────────
@@ -295,7 +316,7 @@ export function InteractiveTerminal({
         getLine(row: number): TermBufferLine | undefined;
       };
     };
-    options: { theme?: unknown; fontSize?: number };
+    options: { theme?: unknown; fontSize?: number; fontFamily?: string };
     scrollToLine(line: number): void;
     select(column: number, row: number, length: number): void;
     clearSelection(): void;
@@ -400,8 +421,12 @@ export function InteractiveTerminal({
   onWorkOutputRef.current = onWorkOutput;
   const onWorkInputRef = useRef(onWorkInput);
   onWorkInputRef.current = onWorkInput;
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
   const onClaudeStopRef = useRef(onClaudeStop);
   onClaudeStopRef.current = onClaudeStop;
+  const onClaudeIdleRef = useRef(onClaudeIdle);
+  onClaudeIdleRef.current = onClaudeIdle;
   const onClaudeTitleSeenRef = useRef(onClaudeTitleSeen);
   onClaudeTitleSeenRef.current = onClaudeTitleSeen;
   const onClaudeWorkRef = useRef(onClaudeWork);
@@ -426,22 +451,21 @@ export function InteractiveTerminal({
     }
   }, [theme]);
 
-  // 文字サイズの変更を購読して自分にも反映する（どのペインで拡大しても全部に効く）。
-  useEffect(() => subscribeTerminalFontSize(setFontSize), []);
-
-  // 文字サイズを反映し、行数・桁数を測り直す。
+  // 開いたまま文字の変更を反映し、行数・桁数を測り直す。
   // 🚨 fit は PTY へ resize を伝える（onResize → pty_resize）。ここを省くと
   // 表示は大きくなるのに CLI 側は古い桁数のままで、折り返しがズレる。
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
     try {
+      term.options.fontFamily = fontFamily;
       term.options.fontSize = fontSize;
-    } catch {
+    } catch (error) {
+      console.error("ターミナルに書体を反映できませんでした", error);
       return;
     }
     refitRef.current?.();
-  }, [fontSize]);
+  }, [fontFamily, fontSize]);
 
   /** いまのバッファ全体から一致位置を集める。 */
   const collectHits = useCallback(
@@ -705,6 +729,9 @@ export function InteractiveTerminal({
   useEffect(() => {
     if (!isTauri() || !ref.current) return;
     let disposed = false;
+    /** いま開いている端末の回の番号（起動するまで無い） */
+    let generation: number | undefined;
+    let finished = false;
     const id = paneKey
       ? ptyIdForPane(paneKey)
       : ptyIdForPane(`${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -715,9 +742,62 @@ export function InteractiveTerminal({
     let ro: ResizeObserver | undefined;
     let io: IntersectionObserver | undefined;
     let linkProvider: { dispose(): void } | undefined;
+    let unPasteGuard: (() => void) | undefined;
+    // 見えない文字の確認を出している間は、ターミナルに打った文字を待たせる（貼り付けより先に届いて順番が入れ替わらないように）
+    // 見えない文字の確認を出している間は、貼り付けと打った文字を1本の列に並べ、来た順に送る。
+    // 確認が閉じた貼り付けから順に流し、まだ閉じていない貼り付けの後ろは待たせる
+    // （打った文字が貼り付けを追い越したり、後の貼り付けが先に打った文字を追い越したりしない＝2026-12-13 監査）
+    type PasteSlot = { kind: "paste"; done: boolean; run: (() => void) | null };
+    type InputSlot = { kind: "text"; d: string } | PasteSlot;
+    const inputQueue: InputSlot[] = [];
+    let feedData: ((d: string) => void) | undefined;
+    /** 貼り付けそのものを流すとき（term.paste は onData を同じ流れの中で呼ぶ）は列に入れない */
+    let bypassHold = false;
+    /** 手で打った・貼り付けた時刻（音声入力の文字と見分ける） */
+    let handAt = -Infinity;
+    // 最初のプロンプトを待つ間に人が入力したり端末が終了したりしたら、
+    // その入力や再起動後のシェルへ、前のタスクを続けて送らない。
+    const cancelPendingTask = () => {
+      if (inputTimerRef.current !== undefined) clearTimeout(inputTimerRef.current);
+      inputTimerRef.current = undefined;
+      if (pendingInputRef.current) {
+        pendingInputRef.current = undefined;
+        term?.write("\r\n" + tRef.current("terminalDock.taskCanceled") + "\r\n");
+      }
+    };
+    const pasteNow = (text: string) => {
+      bypassHold = true;
+      try {
+        term.paste(text);
+      } finally {
+        bypassHold = false;
+      }
+    };
+    const drainInput = () => {
+      while (inputQueue.length > 0) {
+        const head = inputQueue[0];
+        if (head.kind === "paste" && !head.done) return;
+        inputQueue.shift();
+        if (head.kind === "text") feedData?.(head.d);
+        else head.run?.();
+      }
+    };
+    const holdStart = (): PasteSlot => {
+      cancelPendingTask();
+      const slot: PasteSlot = { kind: "paste", done: false, run: null };
+      inputQueue.push(slot);
+      return slot;
+    };
+    /** 確認が閉じた。run＝貼り付けを流す関数（取り消し・空なら null） */
+    const finishSlot = (slot: PasteSlot, run: (() => void) | null) => {
+      slot.done = true;
+      slot.run = run;
+      drainInput();
+    };
     let fitTimer: ReturnType<typeof setTimeout> | undefined;
     const inputTimerRef: { current: ReturnType<typeof setTimeout> | undefined } =
       { current: undefined };
+    const releaseTask = pendingInputRef.current ? registerPendingTask(id, cancelPendingTask) : undefined;
     /** シェル統合の読み取り用（effect ローカル）。 */
     const oscCarry = { value: "" };
     const shellCwd: { value: string | null } = { value: null };
@@ -855,8 +935,7 @@ export function InteractiveTerminal({
         // 長時間セッションで「ドラッグ選択が勝手に終わる」直接原因になっていた。
         scrollback: 50000,
         windowsPty,
-        fontFamily:
-          'ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace',
+        fontFamily: familyRef.current,
         // 文字サイズは Ctrl+ホイールで変えられる（既定 13 = 従来値）。
         fontSize: fontSizeRef.current,
         // 配色は画面の外観プリセットに追従する。明るいテーマでは従来と同じ値。
@@ -891,9 +970,52 @@ export function InteractiveTerminal({
       }
       term.open(ref.current);
 
+      // ── Ctrl+V 以外の貼り付け（Shift+Insert・右クリックの「貼り付け」など）も見張る ──
+      // これらは xterm 自身が paste イベントで受けて PTY へ送るため、Ctrl+V の経路を通らない。
+      // 捕捉段階で先に読み、見えない文字があるときだけ止めて、聞いてから貼る。
+      {
+        const host = ref.current;
+        const onNativePaste = (ev: ClipboardEvent) => {
+          const text = ev.clipboardData?.getData("text/plain") ?? "";
+          if (!text) return;
+          handAt = performance.now();
+          cancelPendingTask();
+          const hidden = findHiddenChars(text);
+          if (hidden.length === 0) return; // ふつうの貼り付けは xterm に任せる
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          const slot = holdStart();
+          void (async () => {
+            let run: (() => void) | null = null;
+            try {
+              const choice = await askPasteGuard(text, hidden);
+              if (disposed || choice === "cancel") return;
+              const out = choice === "strip" ? stripHiddenChars(text) : text;
+              if (out) run = () => pasteNow(out);
+            } finally {
+              if (!disposed) finishSlot(slot, run);
+            }
+          })();
+        };
+        host.addEventListener("paste", onNativePaste, true);
+        unPasteGuard = () => host.removeEventListener("paste", onNativePaste, true);
+      }
+
       // ── Claude Code の「止まった瞬間」をタイトルで取る（lib/claude-title.ts）──
       // 出力の量で推測するより正確。止まったときの画面が許可の確認なら「確認待ち」として知らせる
       const titleTracker = new ClaudeTitleTracker();
+      // 確認待ちのまま「作業中」にしているペインで、利用者が答えた（Esc で取り消した等）あと、
+      // タイトルが変わらないと手が空いた知らせが来ない。打鍵のあと少し置いて見直す
+      let idleRecheck: ReturnType<typeof setTimeout> | null = null;
+      const recheckIdleSoon = () => {
+        if (!titleTracker.seen) return;
+        if (idleRecheck) clearTimeout(idleRecheck);
+        idleRecheck = setTimeout(() => {
+          idleRecheck = null;
+          if (disposed) return;
+          if (!titleTracker.isWorking() && !showsChoiceMenu(readScreen())) onClaudeIdleRef.current?.();
+        }, 3000);
+      };
       let titleSeenSent = false;
       let settleTimer: ReturnType<typeof setTimeout> | null = null;
       const readScreen = (): string => {
@@ -922,6 +1044,8 @@ export function InteractiveTerminal({
           settleTimer = null;
           if (disposed) return;
           const worked = titleTracker.settle(Date.now());
+          // 確認待ち（許可の選択肢が出ている）は「作業中」側に数える（設計 R10）。手が空いたときだけ知らせる
+          if (!titleTracker.isWorking() && !showsChoiceMenu(readScreen())) onClaudeIdleRef.current?.();
           if (worked === null) return;
           // 止まった後も出力が続くか少し見る（確認待ちは「●」の点滅で出力が続く）
           const before = outputCountRef.current;
@@ -1067,8 +1191,12 @@ export function InteractiveTerminal({
               /* noop */
             }
             const dir = e.deltaY > 0 ? -1 : 1;
-            // 保存＋全ペインへ配布（購読側で各ターミナルの state が更新される）
-            setTerminalFontSize(clampFontSize(fontSizeRef.current + dir));
+            const size = clampFontSize(fontSizeRef.current + dir);
+            if (size !== fontSizeRef.current) {
+              // 連続したホイールでも直前に保存できた大きさから次の値を決める。
+              if (updateSettings({ terminalSize: size }).ok) fontSizeRef.current = size;
+              else showToast(tRef.current("settings.saveFailed"), "error");
+            }
             return false;
           }
           if (!appMouseRequested) return true; // 通常時は xterm がバッファをスクロール
@@ -1246,7 +1374,7 @@ export function InteractiveTerminal({
               /* 開けない場合は無視 */
             });
           } else {
-            void openFileSmart(toOpenFileArg(target.path), ptyCwd, ptyCwd).catch(() => {
+            void openFileSmart(target.path, ptyCwd, ptyCwd).catch(() => {
               /* openFileSmart 内でトースト表示済み */
             });
           }
@@ -1268,6 +1396,7 @@ export function InteractiveTerminal({
       //   claude/readline でも貼り付けが壊れない。^V(0x16) は return false で送らせない。
       term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
         if (e.type !== "keydown") return true;
+        if (isHandKey(e)) handAt = performance.now();
         const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
         // Ctrl/⌘+F: ターミナル内検索を開く。
         // 🚨 stopPropagation が要る理由: document 側（app/page.tsx）にチャット検索の
@@ -1312,10 +1441,20 @@ export function InteractiveTerminal({
           // preventDefault でネイティブ paste を止めるため二重貼り付けにはならない。
           // ^V(0x16) も return false で PTY に送らせない。
           e.preventDefault();
+          const slot = holdStart();
           void (async () => {
+            let run: (() => void) | null = null;
             try {
-              const text = await readClipboardText();
+              let text = await readClipboardText();
               if (!text) return;
+              // 見えない文字（AI への隠れた指示に使われることがある）が入っていたら、貼る前に聞く
+              const hidden = findHiddenChars(text);
+              if (hidden.length > 0) {
+                const choice = await askPasteGuard(text, hidden);
+                if (choice === "cancel") return;
+                if (choice === "strip") text = stripHiddenChars(text);
+                if (!text) return;
+              }
               // 【2026-08-14 修正】複数行ペーストの崩れ対策。
               // claude(Ink) は起動時に ?2004h（ブラケットペースト）を有効化するが、
               // Windows の ConPTY はこのモード変更を端末側へ通さないことがあり、
@@ -1327,23 +1466,29 @@ export function InteractiveTerminal({
               //   claude CLI 自身はマーカーを解釈して「1 個の貼り付けブロック」として
               //   受け取るため、どちらの環境でも同じ挙動になる。
               //   （shell ターミナルは cmd がマーカー未対応のため従来どおり term.paste()）
-              const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
-              const bracketed = (() => {
-                try {
-                  return term.modes?.bracketedPasteMode === true;
-                } catch {
-                  return false;
+              // 貼り付けは列の順番が来たときに流す（finally の finishSlot）
+              const pasted = text;
+              run = () => {
+                const normalized = pasted.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+                const bracketed = (() => {
+                  try {
+                    return term.modes?.bracketedPasteMode === true;
+                  } catch {
+                    return false;
+                  }
+                })();
+                if (!bracketed && kind === "claude" && normalized.includes("\r")) {
+                  // onData を経由しない経路なので、ここでも写し取る
+                  setEcho((prev) => feedInput(prev, normalized));
+                  void ptyWriteText(id, "\x1b[200~" + normalized + "\x1b[201~");
+                } else {
+                  pasteNow(pasted);
                 }
-              })();
-              if (!bracketed && kind === "claude" && normalized.includes("\r")) {
-                // onData を経由しない経路なので、ここでも写し取る
-                setEcho((prev) => feedInput(prev, normalized));
-                void ptyWriteText(id, "\x1b[200~" + normalized + "\x1b[201~");
-              } else {
-                term.paste(text);
-              }
+              };
             } catch {
               /* クリップボード取得不可時は何もしない */
+            } finally {
+              if (!disposed) finishSlot(slot, run);
             }
           })();
           return false;
@@ -1351,6 +1496,7 @@ export function InteractiveTerminal({
         return true;
       });
 
+      term.onKey(cancelPendingTask);
       const outputDecoder = new TextDecoder();
       unData = await onPtyData(id, (bytes) => {
         term?.write(bytes);
@@ -1361,7 +1507,10 @@ export function InteractiveTerminal({
             inputTimerRef.current = undefined;
             const text = pendingInputRef.current;
             pendingInputRef.current = undefined; // 1 回きり
-            if (text) void ptyWriteText(id, text + "\r");
+            if (text && !disposed) void ptyWriteText(id, text + "\r").catch((error) => {
+              console.warn("タスクをターミナルに渡せませんでした", error);
+              if (!disposed) term?.write("\r\n" + tRef.current("terminalDock.taskCanceled") + "\r\n");
+            });
           }, 250);
         }
         // 見えていない間に出力が来たことだけを 1 回通知する（タブのバッジ用）。
@@ -1450,6 +1599,9 @@ export function InteractiveTerminal({
         }
       });
       unExit = await onPtyExit(id, (info) => {
+        if (disposed) return;
+        cancelPendingTask();
+        finished = true;
         onExitedRef.current?.();
         setExitInfo(info);
         // 終了コードは「取れたときだけ」出す。取れなければ 0 で埋めずに黙る
@@ -1490,9 +1642,19 @@ export function InteractiveTerminal({
       const savedRaw = initialCwdRef.current;
       const savedCwd = savedRaw ? hostCwd(savedRaw, typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")) : savedRaw;
       if (savedCwd && savedCwd.trim()) {
-        cwd = (await pathExists(savedCwd)) ? savedCwd : null;
+        cwd = (await pathExists(savedCwd, !!verifyOwnerRef.current || !!pendingInputRef.current)) ? savedCwd : null;
       }
       if (disposed) return;
+      if (verifyOwnerRef.current && !cwd) {
+        term.write("\r\n" + tRef.current("terminal.staffMissing") + "\r\n");
+        return;
+      }
+      if (pendingInputRef.current && !cwd) {
+        // タスクを選んだ場所がなくなっても、別のフォルダで同じ命令を実行しない。
+        pendingInputRef.current = undefined;
+        term.write("\r\n" + tRef.current("terminal.taskFolderMissing") + "\r\n");
+        return;
+      }
       const wsAtOpen = workspaceRef.current;
       if (!cwd) cwd = wsAtOpen && wsAtOpen.trim() ? wsAtOpen : null;
       if (!cwd) {
@@ -1535,44 +1697,68 @@ export function InteractiveTerminal({
         } catch (err) {
           // 無言で失敗させない（③と同方針）。Git Bash 等が無い環境で明示する。
           term.write(
-            "\r\n\x1b[31m[シェルが見つかりません] " +
-              String(err) +
-              "\x1b[0m\r\n",
+            "\r\n\x1b[31m" + tRef.current("terminalDock.noShell", { reason: failureText(err) }) + "\x1b[0m\r\n",
           );
           return;
         }
       }
       if (disposed) return;
 
+      // 初回と再起動のどちらでも、場所の確認やシェル選択を待った後の最新の担当を照合する。
+      if (verifyOwnerRef.current && !verifyOwnerRef.current()) {
+        term.write("\r\n" + tRef.current("terminal.staffStale") + "\r\n");
+        return;
+      }
+      const focusAtStart = document.activeElement;
       try {
-        await ptyOpen({
-          id,
-          program,
-          args,
-          cwd,
-          cols: term.cols,
-          rows: term.rows,
-        });
-      } catch (err) {
-        // 起動できなかった理由を端末に出す（AI 専用の部屋の守りを確かめられなかったとき等）
-        term.write("\r\n\x1b[31m[起動できませんでした] " + String(err) + "\x1b[0m\r\n");
-        // ［再起動］を出して、同じペインからやり直せるようにする（更新で部屋の版が上がり「部屋を整え直して」と断られたあと、
-        // 整え直して戻っても動かないペインが残っていた・監査 第8回）
-        if (!disposed) setExitInfo({ code: null, success: false });
+        const opened = await ptyOpen({ id, program, args, cwd, cols: term.cols, rows: term.rows, closed: () => disposed });
+        if (opened === null) return;
+        generation = opened;
+        if (disposed) {
+          // 起動を待つ間に閉じられた。片付けのときはまだ端末が無かったので、ここで止める。
+          void ptyKill(id, opened);
+          return;
+        }
+      } catch (error) {
+        const task = !!pendingInputRef.current;
+        pendingInputRef.current = undefined;
+        console.warn("ターミナルを開けませんでした", error);
+        if (!disposed) {
+          term.write("\r\n\x1b[31m" + startFailure(error, task, tRef.current) + "\x1b[0m\r\n");
+          // ［再起動］を出して、同じペインからやり直せるようにする（AI の部屋を整え直したあとなど）
+          setExitInfo({ code: null, success: false });
+        }
         return;
       }
 
       // 音声入力で「送信」と言ったら Enter を送る（lib/voice-send.ts）。
       // 直前に流した文字の末尾を覚えておく（「送」「信」が別々に届くことがあるため）
       let voiceTail = "";
-      term.onData((d: string) => {
-        if (isVoiceSendArmed() && d && !d.startsWith("\x1b") && !/[\r\n]/.test(d)) {
+      // 送った回数を数えるための、確定前の行（画面の写しとは別に持つ＝setState の中で数えない）
+      let sentLine = "";
+      const countSent = (d: string) => {
+        if (!onSentRef.current) return;
+        const r = feedInput({ buffer: sentLine, last: null }, d);
+        sentLine = r.buffer;
+        if (r.last) {
+          try {
+            onSentRef.current();
+          } catch {
+            /* noop */
+          }
+        }
+      };
+      const handleData = (d: string) => {
+        recheckIdleSoon();
+        // 許可の確認が出ている間は「送信」を Enter に変えない（選択中の「はい」を押してしまう）
+        if (isVoiceSendArmed() && d && !d.startsWith("\x1b") && !/[\r\n]/.test(d) && !isAwaitingChoice(readScreen())) {
           const cut = cutVoiceSend(voiceTail, d);
           if (cut.send) {
             voiceTail = "";
             armVoiceSend(); // 続けて話せるように延長
             const out = "\x7f".repeat(cut.backspaces) + cut.forward + "\r";
             void ptyWriteText(id, out);
+            countSent(out);
             setEcho((prev) => feedInput(prev, out));
             setTuiThumbTop(TUI_THUMB_MAX_TOP);
             try {
@@ -1587,6 +1773,7 @@ export function InteractiveTerminal({
           voiceTail = "";
         }
         void ptyWriteText(id, d);
+        countSent(d);
         try {
           onWorkInputRef.current?.();
         } catch {
@@ -1597,6 +1784,29 @@ export function InteractiveTerminal({
         // 文字入力・Enter で claude(TUI) は自動的に最下部へ戻るため、
         // 推定つまみも最下部へ同期する（ESC始まりの制御列は除外）。
         if (d && !d.startsWith("\x1b")) setTuiThumbTop(TUI_THUMB_MAX_TOP);
+      };
+      feedData = handleData;
+      // 音声入力を開いたまま許可の確認が出たら、話した文字も入れない（数字の1文字でも答えになる）。
+      // 手で打った文字と貼り付けは通す＝答えられなくなるほうが困る
+      const spoken = (d: string) =>
+        isVoiceSendArmed() && !!d && !d.startsWith("\x1b") && !bypassHold && performance.now() - handAt > HAND_INPUT_MS;
+      term.onData((d: string) => {
+        const voice = spoken(d);
+        if (voice) armVoiceSend(); // 話している間は、聞き取りと下の守りを切らさない
+        if (voice && showsNumberedAsk(readScreen())) {
+          voiceTail = "";
+          const to = currentPttTarget();
+          const target = (to?.id === `pane:${paneKey}` && to.label) || tRef.current("ptt.target.terminal");
+          // 話している間に何度も届くので、1枚を書き換える
+          notify({ kind: "warning", body: tRef.current("ptt.waiting", { target }), key: "voice-waiting", timeoutMs: 8_000 });
+          return;
+        }
+        if (d && !d.startsWith("\x1b")) cancelPendingTask();
+        if (inputQueue.length > 0 && !bypassHold) {
+          inputQueue.push({ kind: "text", d });
+          return;
+        }
+        handleData(d);
       });
       let lastCols = term.cols;
       let lastRows = term.rows;
@@ -1734,6 +1944,13 @@ export function InteractiveTerminal({
       // フォールバック：フックできない環境では従来どおりイベントで後追い補正
       // （位置は合うが震えは残る）。
       const taEl = term.textarea as HTMLTextAreaElement | undefined;
+      if (taEl && !disposed && !finished) {
+        cleanups.push(registerTerminalVoice(taEl, (text) => {
+          if (disposed || finished || inputQueue.length || pendingInputRef.current) return false;
+          pasteNow(text);
+          return true;
+        }));
+      }
       if (!patched && taEl) {
         const onComp = () => setTimeout(fixComposition, 0);
         taEl.addEventListener("compositionstart", onComp);
@@ -1753,11 +1970,22 @@ export function InteractiveTerminal({
         }
       };
 
-      term.focus();
+      // 端末の起動を待つ間に会話へ入力し始めても、文字や Enter を横取りしない。
+      const host = ref.current;
+      if (!disposed && host?.getClientRects().length && !host.closest('[data-docked="true"]') &&
+          (document.activeElement === focusAtStart || document.activeElement === document.body)) {
+        term.focus();
+      }
     })();
 
     return () => {
       disposed = true;
+      releaseTask?.();
+      try {
+        unPasteGuard?.();
+      } catch {
+        /* noop */
+      }
       if (fitTimer !== undefined) clearTimeout(fitTimer);
       if (inputTimerRef.current !== undefined) {
         clearTimeout(inputTimerRef.current);
@@ -1807,7 +2035,8 @@ export function InteractiveTerminal({
       termRef.current = null;
       tuiInjectRef.current = null;
       refitRef.current = null;
-      void ptyKill(id);
+      // まだ起動していなければ、起動した側が止める（番号なしで止めると、同じ id で開き直した方を止めうる）
+      if (generation !== undefined) void ptyKill(id, generation);
       try {
         term?.dispose();
       } catch {

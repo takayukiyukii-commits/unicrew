@@ -8,6 +8,9 @@
  *   ＝RUNner の仕事に「この仕事に入る」で入り、UNICREW で仕上げた → そのゴールを完了にする（チェックを通さない）
  * - 中身 B：{"kind":"task_done","title":"…","summary":"…","at":"ISO時刻"}
  *   ＝RUNner を通さず AI オフィスで始めて終えた → RUNner に済んだタスクとして書く
+ *   🚨 書くのは RUNner につながっている PC だけ（noteRunLinked）。横の相談は仕事ではないので書かない（runner.ts）。
+ *      書くのは設定（recordDoneWork）で選んだ人だけ。オフにしたら送り待ちを捨て、まだ拾われていない分も受け箱から引き取る（run-done-io の withdrawTasks）
+ *      送り待ちには数の上限（TASK_UNSENT_MAX）と、題・報告の長さの上限がある
  * - 受け箱（_done）はランナーが作る（＝読むランナーがいる印）。UNICREW は作らない。無ければ A・B とも置かない
  * - ランナーは依頼が動いていない間も拾い、/api/run/runner/pc-done に送る（結び付けた鍵だけ）。
  *   結果は <作業の置き場>/.run-control/_done.log に {"type":"pc.done","id","ok","reason"?,"goal_id"?,"at"} の1行
@@ -17,6 +20,8 @@
  * 🚨 RUNner が自動で動かした AI が同じファイルを書いても送らない＝「この仕事に入る」を押した後に書かれ、
  *    そのあと RUNner の依頼が始まっていない物だけを受ける（入ったときの記録の大きさから後ろに run.started があれば、入った記録は無効）。
  */
+
+import { loadSettings } from "../storage";
 
 /** AI が仕上がったときに作業フォルダに書くファイル */
 export const DONE_NOTE_NAME = ".unicrew-done.json";
@@ -340,8 +345,10 @@ export function hasPendingDone(): boolean {
 const TASK_KEY = "unicrew.run.taskdone.v2";
 /** 送った物を覚えておく期間（同じ仕事を2回足さないため）。送っていない物は期限で消さない */
 const TASK_KEEP_MS = 30 * 24 * 60 * 60_000;
-/** 覚えておく送った物の上限（古い物から落とす。送っていない物は落とさない） */
+/** 覚えておく送った物の上限（古い物から落とす） */
 const TASK_MAX = 200;
+/** 送れないまま預かる数の上限。超えたら古い物から書き込むのをやめ、画面で知らせる（takeDroppedTasks） */
+export const TASK_UNSENT_MAX = 50;
 export interface QueuedTask {
   key: string;
   /** 受け箱に置く番号（足したときに決める） */
@@ -377,7 +384,7 @@ function writeTasks(list: QueuedTask[]): boolean {
   // 端末に覚え損ねた物（控えにだけある物）も一緒に書き直す（容量が戻ったら、次に書くときに取り戻す）
   const keys = new Set(list.map((x) => x.key));
   for (const x of taskMemo.values()) if (!keys.has(x.key)) list = [...list, x];
-  // 落とすのは送った物だけ（送っていない物は件数で切らない）
+  // ここで落とすのは送った物だけ（送っていない物の上限は queueTaskDone で見て、落とした数を知らせる）
   const unsent = list.filter((x) => !x.sent);
   const trimmed = [...unsent, ...list.filter((x) => x.sent).slice(-Math.max(0, TASK_MAX - unsent.length))];
   try {
@@ -402,20 +409,93 @@ export function loadTaskQueue(now = Date.now()): QueuedTask[] {
   return [...map.values()];
 }
 
+/** 上限を超えて書き込むのをやめた数（知らせに使う。取り出したら 0 に戻る） */
+let dropped = 0;
+export function takeDroppedTasks(): number {
+  const n = dropped;
+  dropped = 0;
+  return n;
+}
+
 /** 送り待ちに足す。同じ仕事がもうあれば足さない（false） */
 export function queueTaskDone(key: string, id: string, title: string, summary: string, at = Date.now()): boolean {
   const list = loadTaskQueue(at);
   if (list.some((x) => x.key === key)) return false;
-  const item: QueuedTask = { key, id, title, summary, at };
+  const item: QueuedTask = { key, id, title: trimTo(title.replace(/\s+/g, " "), DONE_TITLE_MAX), summary: trimTo(summary, DONE_SUMMARY_MAX), at };
   if (!isTask(item)) return false;
   taskMemo.set(key, item);
   unsaved = !writeTasks([...readTasks(at), item]);
+  const waiting = loadTaskQueue(at).filter((x) => !x.sent).sort((a, b) => a.at - b.at);
+  for (const old of waiting.slice(0, Math.max(0, waiting.length - TASK_UNSENT_MAX))) {
+    // 「送った」と同じ印にする＝もう書かない・同じ仕事を足し直さない
+    markTaskSent(old.key, at);
+    dropped += 1;
+  }
   return true;
+}
+
+/** チャットで終えた仕事を RUNner に書き込んでよいか。窓ごとの控えでなく、保存されている設定を毎回読む */
+export const recordsDoneWork = () => loadSettings().recordDoneWork === true;
+
+/** 取り消した物の結果は待たない */
+export function forgetDone(id: string): void {
+  pending.delete(id);
+}
+
+/** 設定がオフの間：まだ送っていない分を捨てる（あとでオンにしても、オフだった間の仕事は送らない） */
+export function dropWaitingTasks(now = Date.now()): void {
+  for (const x of loadTaskQueue(now)) if (!x.sent) markTaskSent(x.key, now);
+  undecided = [];
 }
 
 /** 置けたことを覚える（端末に覚えられなくても、この起動の間は控えで2回置かない） */
 export function markTaskSent(key: string, now = Date.now()): void {
+  // 送った後は同じ仕事を見分ける印だけが要る（題と報告の文は残さない）
   const cur = taskMemo.get(key) ?? readTasks(now).find((x) => x.key === key);
-  if (cur) taskMemo.set(key, { ...cur, sent: true });
-  unsaved = !writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: true } : x)));
+  if (cur) taskMemo.set(key, { ...cur, sent: true, title: "", summary: "" });
+  unsaved = !writeTasks(readTasks(now).map((x) => (x.key === key ? { ...x, sent: true, title: "", summary: "" } : x)));
+}
+
+// ── この PC が RUNner につながっているか（ランナーが作る受け箱を最近見たか）。つながっていない PC では、終えた仕事の文を残さない
+
+const LINK_KEY = "unicrew.run.linked.v1";
+/** ランナーを止めている・作業フォルダが一時的に見えない間も、つながっていると見る期間 */
+export const LINK_KEEP_MS = 30 * 24 * 60 * 60_000;
+/** この起動で受け箱を確かめた結果。null＝まだ確かめていない */
+let linked: boolean | null = null;
+let linkedAt = 0;
+/** 確かめる前に終わった仕事（保存しない。つながっていれば送り待ちへ移し、いなければ捨てる） */
+let undecided: { key: string; id: string; title: string; summary: string; at: number }[] = [];
+
+function linkedLately(now: number): boolean {
+  if (linkedAt && now - linkedAt < LINK_KEEP_MS) return true;
+  try {
+    const at = Number(localStorage.getItem(LINK_KEY));
+    return at > 0 && now - at < LINK_KEEP_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** オフィスの見張りが、受け箱（_done）があるかを確かめるたびに呼ぶ */
+export function noteRunLinked(ready: boolean, now = Date.now()): void {
+  if (ready) {
+    linkedAt = now;
+    try {
+      localStorage.setItem(LINK_KEY, String(now));
+    } catch {
+      // 覚えられなくても、この起動の間は linkedAt で動く
+    }
+  }
+  linked = ready || linkedLately(now);
+  const held = undecided;
+  undecided = [];
+  if (linked) for (const x of held) queueTaskDone(x.key, x.id, x.title, x.summary, x.at);
+}
+
+/** AI オフィスで終えた仕事を、RUNner につながっている PC でだけ送り待ちに足す */
+export function recordTaskDone(key: string, id: string, title: string, summary: string, at = Date.now()): boolean {
+  if (linked === true || linkedLately(at)) return queueTaskDone(key, id, title, summary, at);
+  if (linked === null && !undecided.some((x) => x.key === key)) undecided = [...undecided, { key, id, title, summary, at }].slice(-TASK_UNSENT_MAX);
+  return false;
 }

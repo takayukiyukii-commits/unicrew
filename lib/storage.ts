@@ -1,12 +1,12 @@
 "use client";
 
 import { nanoid } from "nanoid";
-import type { AppSettings, Message, Thread } from "./types";
-import { normalizeModelId } from "./types";
+import { DEFAULT_TERMINAL_FONT_SIZE, loadTerminalFontSize, mirrorTerminalFontSize } from "./terminal-prefs";
+import { normalizeModelId, type AppSettings, type Message, type Thread } from "./types";
 import { DEFAULT_CHARACTER_ID, getCharacter } from "./characters";
 
 const THREADS_KEY = "unicrew.threads.v2";
-const SETTINGS_KEY = "unicrew.settings.v2";
+export const SETTINGS_KEY = "unicrew.settings.v2";
 const LAST_WORKSPACE_KEY = "unicrew.lastWorkspace.v1";
 
 // ---------- last workspace ----------
@@ -447,30 +447,34 @@ export function makeThreadTitleFromPrompt(prompt: string): string {
 // ---------- settings ----------
 
 const DEFAULTS: AppSettings = {
-  homeView: "chat",
-  defaultCharacterId: DEFAULT_CHARACTER_ID,
   authMode: "subscription",
   showActivity: false,
   advancedMode: false,
   beginnerMode: true,
 };
 
+// 以前の設定を一括で書き換えず、読み書きの境界で AI の人物設定だけを除く。
+// defaultCharacterId は「前のチャット」がいまも使うので残す。
+function activeSettings(value: AppSettings): AppSettings {
+  const active = { ...value } as AppSettings & Record<string, unknown>;
+  for (const key of ["characterId", "characters", "splitCharacterIds", "personality",
+    "personalityId", "defaultPersonalityId", "persona", "tone", "rolePrompt", "systemPrompt"]) delete active[key];
+  return active;
+}
+
 export function loadSettings(): AppSettings {
   if (typeof window === "undefined") return DEFAULTS;
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULTS;
-    const merged = {
-      ...DEFAULTS,
-      ...(JSON.parse(raw) as Partial<AppSettings>),
-    };
-    // 旧デフォルト（秘書）のまま明示変更されていないユーザーは新デフォルト（Claude（normal））に揃える。
-    // 明示的に tmpl-secretary を選んだ人もここで上書きされるが、再選択できるので影響は許容範囲。
-    if (merged.defaultCharacterId === "tmpl-secretary") {
-      merged.defaultCharacterId = DEFAULT_CHARACTER_ID;
+    const merged = { ...DEFAULTS, ...(raw ? JSON.parse(raw) as Partial<AppSettings> : {}) };
+    // 以前の大きさがあるときだけ引き継ぐ。設定を戻した場合は明示した13pxを優先する。
+    if (merged.terminalSize === undefined) {
+      const old = loadTerminalFontSize();
+      if (old !== DEFAULT_TERMINAL_FONT_SIZE) merged.terminalSize = old;
     }
-    merged.homeView = merged.homeView === "office" ? "office" : "chat";
-    return merged;
+    // 旧デフォルト（秘書）のままの人は、いまの既定に揃える（「前のチャット」で使う）。
+    if (merged.defaultCharacterId === "tmpl-secretary") merged.defaultCharacterId = DEFAULT_CHARACTER_ID;
+    return activeSettings(merged);
   } catch {
     return DEFAULTS;
   }
@@ -478,5 +482,6 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings) {
   if (typeof window === "undefined") return;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(activeSettings(settings)));
+  mirrorTerminalFontSize(settings.terminalSize);
 }

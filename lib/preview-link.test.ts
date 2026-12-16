@@ -45,9 +45,11 @@ describe("classifyMarkdownLink", () => {
     expect(a).toEqual({ kind: "external", target: "https://example.com/x" });
   });
 
-  it("画像でもHTMLでもないローカルファイル(pdf) → external", () => {
+  it("PDFは別窓で表示し、未対応の拡張子は既定のアプリで開く", () => {
     const a = classifyMarkdownLink("report.pdf", WS);
-    expect(a).toEqual({ kind: "external", target: "D:\\work\\ナレッジ\\アイコン\\report.pdf" });
+    expect(a).toEqual({ kind: "preview-file", file: "D:\\work\\ナレッジ\\アイコン\\report.pdf" });
+    expect(classifyMarkdownLink("note.rtf", WS).kind).toBe("external");
+    expect(classifyMarkdownLink("https://example.test/a.pdf", WS).kind).toBe("external");
   });
 
   it("URLエンコードされたfile:// の日本語パス → デコードしてプレビュー", () => {
@@ -66,4 +68,11 @@ describe("classifyMarkdownLink", () => {
     const a = classifyMarkdownLink("/mnt/d/work/icons/phone.png", null);
     expect(a).toEqual({ kind: "preview-file", file: "/mnt/d/work/icons/phone.png" });
   });
+});
+
+it("文書、表、保存済みノートを別窓へ振り分け、通信先は従来どおりに扱う", () => {
+  for (const name of ["書類.IPYNB", "notes.MD", "帳簿.tsv", "記録.csv", "案.mmd", "見本.json"]) {
+    expect(classifyMarkdownLink(name, WS)).toEqual({ kind: "preview-file", file: WS + "\\" + name });
+    expect(classifyMarkdownLink("https://example.test/" + name, WS).kind).toBe("external");
+  }
 });

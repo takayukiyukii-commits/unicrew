@@ -14,11 +14,17 @@
 //! - 多ターン会話: 同じ session に `session/prompt` を繰り返し送信
 //! - turn 完了: agent から StopReason（end_turn / cancelled 等）が返る
 //!
-//! ## 現状（2026-05-10 Sprint 1 着手版）
-//!
-//! - SessionUpdate の網羅マッピングは TODO（最低限 AgentMessageChunk / ToolCall は対応）
-//! - 詳細な on_receive_request の dispatch は次 Sprint で拡充
-//! - cancel / interrupt の実装は kill による粗い実装で開始
+//! 使用量の通知と許可の返事は接続中のセッションと照合する。
+//! 返信本文と操作の開始を画面に渡す。操作中の細かな状態変更は表示しない。
+
+mod conversation;
+pub(crate) mod launch;
+pub(crate) mod manage;
+#[cfg(test)]
+mod tests;
+mod tools;
+mod usage;
+pub(crate) use conversation::{run_session, Model, SessionOpen, AUTH_METHOD_MISSING, LOGIN_NEEDED, NO_ANSWER};
 
 use crate::providers::types::NormalizedEvent;
 use std::collections::HashMap;
@@ -44,49 +50,9 @@ pub fn map_session_update(
             }),
             _ => None,
         },
-        SessionUpdate::ToolCall(tool_call) => Some(NormalizedEvent::ToolUse {
-            session_id: session_id.to_string(),
-            // ToolCallId は `pub struct ToolCallId(pub Arc<str>)` の tuple struct。
-            // &Arc<str> → String に変換して NormalizedEvent に詰める。
-            tool_use_id: tool_call.tool_call_id.0.to_string(),
-            tool_name: tool_call.title.clone(),
-            // raw_input が無い場合（agent が省略した場合）は Null を入れる。
-            tool_input: tool_call
-                .raw_input
-                .clone()
-                .unwrap_or(serde_json::Value::Null),
-        }),
-        SessionUpdate::ToolCallUpdate(_update) => {
-            // status 更新は現状 React 側に対応 UI が無いため捨てる。
-            // 将来 NormalizedEvent::ToolStatus を追加して流す。
-            None
-        }
+        // 道具の知らせは、番号ごとにまとめる（tools.rs）。
         _ => None,
     }
-}
-
-/// ACP プロバイダ用の turn 完了通知。
-///
-/// stream-json プロバイダ（Claude/Codex/Qwen 等）は CLI が `{"type":"result"}` を
-/// 出力するので `stream_parser::parse_result` で `NormalizedEvent::Result` が発火する。
-/// 一方 ACP プロバイダは SessionUpdate に turn 完了マーカーを持たないため、
-/// 各プロバイダの `session.read_to_string().await` 完了時にここを呼んで
-/// `NormalizedEvent::Result` を emit する。これを忘れると UI の「応答中」スピナーが
-/// 永久に止まらない（finalizeDraft が呼ばれないため）。
-///
-/// `subtype` は "success" / "error" / "interrupted" 等、表示には使わないが
-/// 既存の Claude stream-json の Result.subtype と shape を合わせる。
-pub fn emit_turn_complete(
-    session_id: &str,
-    subtype: &str,
-    event_sender: &tokio::sync::mpsc::UnboundedSender<NormalizedEvent>,
-) {
-    let _ = event_sender.send(NormalizedEvent::Result {
-        session_id: session_id.to_string(),
-        subtype: subtype.to_string(),
-        cost_usd: None,
-        usage: None,
-    });
 }
 
 /// ACP プロバイダ間で共有する許可要求ブローカー。
@@ -141,11 +107,20 @@ impl PermissionBroker {
     }
 }
 
-/// フロントから来る決断文字列を ACP の RequestPermissionOutcome に射影する。
+/// 「今回だけ許す」が2つ以上ある求めは、許可ではなく、どれかを選ぶ質問（Kimi の質問と、案が複数ある計画の確認）。
+/// 札では選べないので、1番目を利用者の答えにしない。
+/// 「いつも許す」もある求めは許可として札に出す（Qwen の計画の確認は「今回だけ許す」が2つある。断ると計画から先へ進めない）。
+pub(super) fn is_question(request: &agent_client_protocol::schema::RequestPermissionRequest) -> bool {
+    use agent_client_protocol::schema::PermissionOptionKind::{AllowAlways, AllowOnce};
+    let count = |kind| request.options.iter().filter(|o| o.kind == kind).count();
+    count(AllowOnce) > 1 && count(AllowAlways) == 0
+}
+
+/// フロントから来る決断文字列を ACP の RequestPermissionOutcome に射影する。質問には、どの決断でも断りを返す。
 ///
 /// ACP `PermissionOption.kind` は `allow_once` / `allow_always` / `reject_once` / `reject_always`。
 /// UNICREW は "allow" / "allow_once" / "deny" の3択を送ってくるので、
-/// kind が一致するものを優先選択し、見つからなければ first option / Cancelled に fallback。
+/// 一致するものがなければ許可を広げず、取り消しを返す。
 pub fn select_outcome_for_decision(
     request: &agent_client_protocol::schema::RequestPermissionRequest,
     decision: &str,
@@ -154,15 +129,13 @@ pub fn select_outcome_for_decision(
         PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome,
     };
 
+    let decision = if is_question(request) { "deny" } else { decision };
     let prefer_kinds: Vec<PermissionOptionKind> = match decision {
         "allow" => vec![
             PermissionOptionKind::AllowAlways,
             PermissionOptionKind::AllowOnce,
         ],
-        "allow_once" => vec![
-            PermissionOptionKind::AllowOnce,
-            PermissionOptionKind::AllowAlways,
-        ],
+        "allow_once" => vec![PermissionOptionKind::AllowOnce],
         "deny" => vec![
             PermissionOptionKind::RejectOnce,
             PermissionOptionKind::RejectAlways,
@@ -178,60 +151,20 @@ pub fn select_outcome_for_decision(
         }
     }
 
-    // 厳密マッチが取れなかった時の fallback。
-    if decision == "deny" {
-        // deny を allow フォールバックさせるのは危険。明示的に Cancelled に。
-        RequestPermissionOutcome::Cancelled
-    } else if let Some(first) = request.options.first() {
-        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(first.option_id.clone()))
-    } else {
-        RequestPermissionOutcome::Cancelled
-    }
+    RequestPermissionOutcome::Cancelled
 }
 
-/// 許可要求イベントをフロントに送るためのヘルパ。
-///
-/// ACP 0.11 の `RequestPermissionRequest.tool_call` は `ToolCallUpdate` で
-/// 直接 `title` / `raw_input` は持たない（fields 子オブジェクト経由になることが多い）。
-/// 構造差分に強い実装にするため一度 serde_json::Value に変換して動的に抽出する。
-/// 取れなかった場合は tool_name = "permission" / input = Null に fallback。
+/// 許可の確認には ACP の型から操作名をそのまま渡す。input は tools.rs が選んだ、札に出す中身。
 pub fn build_permission_request_event(
     session_id: &str,
     request_id: &str,
     request: &agent_client_protocol::schema::RequestPermissionRequest,
+    input: serde_json::Value,
 ) -> NormalizedEvent {
-    let tool_call_value: serde_json::Value =
-        serde_json::to_value(&request.tool_call).unwrap_or(serde_json::Value::Null);
-
-    fn pick_str<'a>(v: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-        for key in keys {
-            if let Some(s) = v.get(*key).and_then(|x| x.as_str()) {
-                return Some(s);
-            }
-        }
-        None
-    }
-
-    let tool_name = pick_str(&tool_call_value, &["title"])
-        .or_else(|| {
-            tool_call_value
-                .get("fields")
-                .and_then(|f| pick_str(f, &["title"]))
-        })
-        .unwrap_or("permission")
-        .to_string();
-
-    let input = tool_call_value
-        .get("fields")
-        .and_then(|f| f.get("raw_input"))
-        .cloned()
-        .or_else(|| tool_call_value.get("raw_input").cloned())
-        .unwrap_or(serde_json::Value::Null);
-
     NormalizedEvent::PermissionRequest {
         session_id: session_id.to_string(),
         request_id: request_id.to_string(),
-        tool_name,
+        tool_name: tools::asked_name(request),
         input,
     }
 }

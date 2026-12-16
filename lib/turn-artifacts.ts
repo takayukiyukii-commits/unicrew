@@ -12,6 +12,7 @@
  * 🚨 失敗した道具（status=errored / isError）は拾わない。作れていないものを開かない。
  */
 import type { ToolUseBlock } from "./types";
+import { documentType, textDocument } from "./documents/format";
 
 export type ArtifactKind = "web" | "html" | "doc" | "image" | "other";
 
@@ -25,9 +26,6 @@ export interface Artifact {
   dir: string;
 }
 
-const HTML = /\.(html?|xhtml)$/i;
-const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
-const DOC = /\.(md|markdown|mdx|txt|text|csv|json|ya?ml|log)$/i;
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/[^\s"'`)\]<>]*)?/gi;
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -35,9 +33,11 @@ const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const WRITE_HINTS = ["write", "edit", "patch", "create", "replace"];
 
 export function kindOf(path: string): ArtifactKind {
-  if (HTML.test(path)) return "html";
-  if (IMG.test(path)) return "image";
-  if (DOC.test(path)) return "doc";
+  const text = textDocument(path);
+  if (text === "html") return "html";
+  const kind = documentType(path);
+  if (kind === "image") return "image";
+  if (kind || text) return "doc";
   return "other";
 }
 

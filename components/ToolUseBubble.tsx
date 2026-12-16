@@ -43,15 +43,14 @@ function summary(toolName: string, input: Record<string, unknown>): string {
     case "Bash":
       return String(i.command ?? "");
     case "Read":
-      return String(i.file_path ?? "");
     case "Edit":
     case "Write":
     case "MultiEdit":
-      return String(i.file_path ?? "");
+      return String(i.file_path ?? i.path ?? i.filePath ?? i.text ?? "");
     case "Glob":
       return String(i.pattern ?? "");
     case "Grep":
-      return String(i.pattern ?? "");
+      return String(i.pattern ?? i.path ?? "");
     default:
       return JSON.stringify(i).slice(0, 120);
   }

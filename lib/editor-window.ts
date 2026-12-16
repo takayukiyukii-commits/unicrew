@@ -17,7 +17,39 @@
 
 import { isTauri } from "./tauri";
 
+/** Windows の同じファイルを、区切りや大文字の違いで別タブにしない。 */
+export function editorFileKey(path: string, windows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform)): string {
+  const native = windows ? path.replace(/^\/mnt\/([a-zA-Z])\//, "$1:/") : path;
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(native) ? native.replace(/\\/g, "/").toLowerCase() : native;
+}
+
 const EDITOR_WINDOW_LABEL = "editor";
+
+/** Tauri はこの窓の閉じる通知を購読している間、通常の終了を保留する。 */
+export async function listenEditorClose(request: (quitId?: number) => void) {
+  const { listen, TauriEvent } = await import("@tauri-apps/api/event");
+  const target = { kind: "Window" as const, label: EDITOR_WINDOW_LABEL };
+  const off = await listen(TauriEvent.WINDOW_CLOSE_REQUESTED, () => request(), { target });
+  try {
+    const offQuit = await listen<number>("editor://quit-requested", ({ payload }) => {
+      if (Number.isSafeInteger(payload) && payload > 0) return request(payload);
+    }, { target });
+    return () => { offQuit(); off(); };
+  } catch (error) {
+    off();
+    throw error;
+  }
+}
+
+export async function answerEditorQuit(id: number, confirmed: boolean) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke<void>("answer_editor_quit", { id, confirmed });
+}
+
+export async function closeEditorWindow() {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke<void>("close_editor_window");
+}
 export const EDITOR_OPEN_TAB_EVENT = "editor://open-tab";
 export const EDITOR_OPEN_DIFF_EVENT = "editor://open-diff";
 
@@ -29,6 +61,7 @@ export interface DiffRequest {
   file: string;
   /** 基準（tree/commit oid）。無ければ HEAD */
   base?: string;
+  comparison?: "staged" | "unstaged";
   /** 表示用の補足（例: 参加者名） */
   label?: string;
 }
@@ -87,16 +120,25 @@ async function createEditorWindow(query: string): Promise<void> {
   });
 }
 
+export type EditorLocation = { lineNumber: number; column: number };
+export function editorLocation(lineNumber: number, column: number): EditorLocation | undefined {
+  return [lineNumber, column].every((n) => Number.isSafeInteger(n) && n > 0 && n <= 0x7fff_ffff)
+    ? { lineNumber, column } : undefined;
+}
+
 /** ファイルをエディタウィンドウで開く（無ければ生成、有ればタブ追加して前面化） */
-export async function openFileInEditorWindow(path: string): Promise<void> {
+export async function openFileInEditorWindow(path: string, location?: EditorLocation): Promise<void> {
   if (!isTauri()) {
     alert(
       "エディタウィンドウは Tauri アプリ起動時のみ利用できます。\n`npm run tauri:dev` で起動してください。",
     );
     return;
   }
-  if (await emitToExisting(EDITOR_OPEN_TAB_EVENT, { path })) return;
-  await createEditorWindow(`file=${encodeURIComponent(path)}`);
+  // 検索語や本文は別窓や URL に載せない。
+  const point = location && editorLocation(location.lineNumber, location.column);
+  if (await emitToExisting(EDITOR_OPEN_TAB_EVENT, { path, ...point })) return;
+  const place = point ? `&line=${point.lineNumber}&column=${point.column}` : "";
+  await createEditorWindow(`file=${encodeURIComponent(path)}${place}`);
 }
 
 /** 差分（基準 vs 今のファイル）をエディタウィンドウで読み取り専用に開く。 */

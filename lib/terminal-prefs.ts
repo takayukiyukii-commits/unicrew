@@ -1,14 +1,6 @@
 "use client";
 
-/**
- * ターミナルの表示設定（いまはフォントサイズだけ）。
- *
- * スレッドや設定（AppSettings）とは別に localStorage へ持つ。理由は
- * 「ターミナルの文字の大きさ」は端末ごとの見え方の調整であって、
- * 会話データや同期対象の設定と一緒に運ぶ性質のものではないため。
- * 読めない・書けない環境（SSR・プライベートモード）でも既定値で動く。
- */
-
+/** 旧版でターミナル独自に保存していた値。正本は共通の設定で、前の版に戻しても同じ大きさになるようここにも書く。 */
 const FONT_SIZE_KEY = "unicrew.terminal.fontSize.v1";
 
 /** 従来の固定値。これが既定＝設定していない人の見た目は変わらない。 */
@@ -44,41 +36,12 @@ export function loadTerminalFontSize(): number {
   }
 }
 
-export function saveTerminalFontSize(size: number): void {
-  if (typeof window === "undefined") return;
+/** 共通の設定を保存できたあとに呼ぶ。前の版向けの写しなので、書けなくても設定の保存は失敗にしない。 */
+export function mirrorTerminalFontSize(size: number | undefined): void {
+  if (size === undefined || typeof window === "undefined") return;
   try {
     localStorage.setItem(FONT_SIZE_KEY, String(clampFontSize(size)));
   } catch {
-    /* 保存できなくても表示は続ける */
+    /* 設定そのものは保存できている */
   }
-}
-
-/**
- * 文字サイズの購読。
- * ターミナルは最大 24 ペイン同時に開くので、1 つで拡大したら全部に効かないと
- * 「ペインごとに文字の大きさが違う」状態になる（VS Code は全体に効く）。
- * localStorage の storage イベントは同一タブでは飛ばないため、ここで配る。
- */
-const listeners = new Set<(size: number) => void>();
-
-/** 文字サイズを変更し、保存し、開いている全ターミナルへ伝える。 */
-export function setTerminalFontSize(size: number): void {
-  const v = clampFontSize(size);
-  saveTerminalFontSize(v);
-  for (const cb of [...listeners]) {
-    try {
-      cb(v);
-    } catch {
-      /* 1 つの購読者の失敗で他を止めない */
-    }
-  }
-}
-
-export function subscribeTerminalFontSize(
-  cb: (size: number) => void,
-): () => void {
-  listeners.add(cb);
-  return () => {
-    listeners.delete(cb);
-  };
 }

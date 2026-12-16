@@ -1,6 +1,6 @@
 /**
- * 完全自動の返事（社長の代わりの OK・おすすめで進めて）を、送る直前に自動が切られていたら送らない。
- * 2026-11-22 の引継ぎで残っていた【重】：取りまとめ役の AI を起動し直す数秒のあいだに自動を切ると、
+ * 完全自動の返事（利用者の代わりの OK・おすすめで進めて）を、送る直前に自動が切られていたら送らない。
+ * 2026-11-22 に直した不具合：取りまとめ役の AI を起動し直す数秒のあいだに自動を切ると、
  * 順番待ちだった自動の返事がそのまま送られ、切ったあとに1回だけ先へ進んでいた。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,12 @@ const calls = vi.hoisted(() => ({
 vi.mock("../tauri", () => ({
   isTauri: () => true,
   getApiKey: async () => null,
+  agentMcpNames: async () => ({ entries: {}, partial: false }),
+  agentModelCatalog: async () => ({}),
+  answerConversationTool: async () => {},
+  checkWorktree: async () => {},
+  currentBranch: async () => "main",
+  forceAgentStop: async () => {},
   listenAgentEvents: async () => () => {},
   agentPermissionResponse: async () => {},
   agentStop: async () => {},
@@ -30,6 +36,7 @@ vi.mock("../attention", () => ({
 }));
 vi.mock("../preview-window", () => ({ openPreviewSession: async () => {} }));
 
+import { agentName } from "./agents";
 import { emptyRun, step, waitingForBoss } from "./engine";
 import { autoReplyAllowed, OfficeRunner } from "./runner";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
@@ -91,14 +98,14 @@ describe("engine：自動の返事には、元の確認・質問を持たせる"
     expect(r.run.log.find((m) => m.id === qid)?.kind).toBe("question");
   });
 
-  it("社長が書いた返事・指示には auto を付けない", () => {
+  it("利用者が書いた返事・指示には auto を付けない", () => {
     const o = office("full");
     const r = drive(o, emptyRun(o), [{ t: "boss", text: "作って", at: 10 }]);
     expect(sends(r.effects).every((s) => s.auto === undefined)).toBe(true);
   });
 });
 
-describe("engine：auto_revoked で社長の判断待ちへ戻す", () => {
+describe("engine：auto_revoked で利用者の判断待ちへ戻す", () => {
   it("確認：確認の札が戻り、取りまとめ役は待ちになり、通知に「OKを出す」が付く。そのあと OK で進める", () => {
     const o = office("full");
     const lead = leadId(o);
@@ -111,6 +118,12 @@ describe("engine：auto_revoked で社長の判断待ちへ戻す", () => {
     expect(r2.run.log.some((m) => m.text.includes("OK を送らずに止めました"))).toBe(true);
     const att = r2.effects.find((e) => e.t === "attention");
     expect(att && att.t === "attention" ? att.ask?.tag : null).toBe(`approval:${r2.run.approval!.id}`);
+    // 画面の知らせも通知も、AI の表示名で出る
+    const name = agentName(off, off.staff.find((s) => s.id === lead)!);
+    expect(att && att.t === "attention" ? att.title : "").toContain(name);
+    expect(r2.run.notices[0].text).toContain(name);
+    // 待っている間は、作業中の時間を数え続けない
+    expect(r2.run.staff[lead].turnAt ?? null).toBeNull();
     expect(sends(r2.effects)).toHaveLength(0);
     const r3 = drive(off, r2.run, [{ t: "approve", ok: true, comment: "", at: 50 }]);
     expect(r3.run.approval).toBeNull();
@@ -127,7 +140,7 @@ describe("engine：auto_revoked で社長の判断待ちへ戻す", () => {
     expect(r2.run.approval?.id).toBe("a-other");
   });
 
-  it("質問：未回答に戻り、社長の返事待ちになる", () => {
+  it("質問：未回答に戻り、利用者の返事待ちになる", () => {
     const o = office("full");
     const lead = leadId(o);
     const r1 = drive(o, emptyRun(o), [{ t: "boss", text: "作って", at: 10 }, ...say(lead, QUESTION, 20)]);
@@ -138,6 +151,20 @@ describe("engine：auto_revoked で社長の判断待ちへ戻す", () => {
     expect(r2.run.log.find((m) => m.id === qid)?.answered).toBe(false);
     expect(r2.run.staff[lead].status).toBe("waiting");
     expect(waitingForBoss(r2.run)).toBe(1);
+    expect(sends(r2.effects)).toHaveLength(0);
+    // 答えてもらわないと進まないので、窓の外にも知らせる
+    expect(r2.effects.some((e) => e.t === "attention")).toBe(true);
+  });
+
+  it("定期の仕事の確認・質問でも、止めたあとは「待っています」と記録に残る", () => {
+    for (const text of [REVIEW, QUESTION]) {
+      const o = office("full");
+      const lead = leadId(o);
+      const r1 = drive(o, emptyRun(o), [{ t: "boss", text: "作って", at: 10, routine: { id: "r1", label: "朝の確認", manual: false } }, ...say(lead, text, 20)]);
+      const auto = sends(r1.effects).pop()!.auto!;
+      const r2 = drive({ ...o, autoLevel: "ask" }, r1.run, [{ t: "auto_revoked", staffId: lead, auto, at: 40 }]);
+      expect(r2.run.routineResults?.[0]).toMatchObject({ id: "r1", state: "waiting" });
+    }
   });
 
   it("切り替えで自動にした直後の OK も、取り消せる", () => {
@@ -160,8 +187,9 @@ describe("runner：AI の起動し直しを待つ間に自動を切ると、自�
     calls.startGate = null;
   });
 
-  async function setup(level: AutoLevel) {
+  async function setup(level: AutoLevel, provider?: string) {
     let o = office(level);
+    if (provider) o = { ...o, staff: o.staff.map((x) => (x.lead ? { ...x, provider } : x)) as Office["staff"] };
     let run = emptyRun(o);
     const runner = new OfficeRunner({
       getOffice: () => o,
@@ -170,7 +198,7 @@ describe("runner：AI の起動し直しを待つ間に自動を切ると、自�
       getSettings: () => ({ authMode: "subscription", notifyOnDone: false, autoPreview: false }) as never,
       getLocale: () => "ja",
     });
-    const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
     return { runner, flush, lead: leadId(o), get run() { return run; }, setOffice: (n: Office) => { o = n; }, get office() { return o; } };
   }
 
@@ -222,5 +250,35 @@ describe("runner：AI の起動し直しを待つ間に自動を切ると、自�
     await s.flush();
     expect(calls.sent.some((c) => c.text.includes("OK です"))).toBe(false);
     expect(s.run.approval?.title).toBe("ホームページ（第1版）");
+  });
+
+  it("決まりを伝言で受け取る AI：送らなかった返事と一緒に決まりを失わず、次の伝言で1回だけ渡す", async () => {
+    for (const provider of ["goose", "opencode"]) {
+      const s = await setup("full", provider);
+      s.runner.dispatch({ t: "boss", text: "作って", at: 10 });
+      await s.flush();
+      calls.startGate?.release();
+      await s.flush();
+      s.setOffice({ ...s.office, staff: s.office.staff.map((x) => (x.lead ? { ...x, manual: "新しいやり方で進める" } : x)) });
+      calls.sent = [];
+      calls.startGate = null;
+      for (const i of say(s.lead, REVIEW, 20)) s.runner.dispatch(i);
+      await s.flush();
+      s.setOffice({ ...s.office, autoLevel: "ask" });
+      calls.startGate!.release();
+      await s.flush();
+      expect(calls.sent, provider).toHaveLength(0);
+      expect(s.run.approval, provider).not.toBeNull();
+      const rules = (from: number) => calls.sent.slice(from).filter((c) => c.text.includes("新しいやり方で進める")).length;
+      s.runner.dispatch({ t: "approve", ok: true, comment: "", at: 50 });
+      await s.flush();
+      expect(calls.sent, provider).toHaveLength(1);
+      expect(rules(0), provider).toBe(1);
+      for (const i of say(s.lead, "進めました。", 60)) s.runner.dispatch(i);
+      s.runner.dispatch({ t: "boss", text: "続けて", at: 70 });
+      await s.flush();
+      expect(calls.sent, provider).toHaveLength(2);
+      expect(rules(1), provider).toBe(0);
+    }
   });
 });

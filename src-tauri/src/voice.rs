@@ -69,22 +69,35 @@ pub async fn start_voice_typing(window: tauri::WebviewWindow) -> Result<(), Stri
                 }
             }
             if !ok {
-                return Err("UNICREW の窓を前に出せなかったため、音声入力を始めませんでした（別のアプリに文字が入るのを防ぐため）。もう一度押してください。".into());
+                return Err(crate::ui_lang::tr(
+                    "UNICREW の窓を前に出せなかったため、音声入力を始めませんでした（別のアプリに文字が入るのを防ぐため）。もう一度押してください。",
+                    "Voice typing didn't start because the UNICREW window couldn't come to the front (this keeps your words out of other apps). Press again.",
+                ));
             }
         }
         // 画面側でフォーカスを当てた直後に呼ばれるので、少しだけ待ってから押す
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // 待っている間に別のアプリへ移っていたら押さない（話した言葉が別のアプリに入るのを防ぐ）
+        if !win::is_foreground(hwnd) {
+            return Err(crate::ui_lang::tr(
+                "UNICREW が前から外れたため、音声入力を始めませんでした（別のアプリに文字が入るのを防ぐため）。もう一度押してください。",
+                "Voice typing didn't start because another app came to the front (this keeps your words out of other apps). Press again.",
+            ));
+        }
         win::press_win_h();
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
         let _ = &window;
-        Err("macOS では fn キーを2回押すと音声入力が始まります（システム設定 → キーボード → 音声入力 を ON）。".into())
+        Err(crate::ui_lang::tr(
+            "macOS では fn キーを2回押すと音声入力が始まります（システム設定 → キーボード → 音声入力 を ON）。",
+            "On macOS, press the fn key twice to start dictation (turn it on in System Settings > Keyboard > Dictation).",
+        ))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = &window;
-        Err("この OS では音声入力ボタンに対応していません。".into())
+        Err(crate::ui_lang::tr("この OS では音声入力ボタンに対応していません。", "The voice input button isn't supported on this OS."))
     }
 }

@@ -49,3 +49,40 @@ describe("ターミナルのモデル一括切替", () => {
     expect(() => sequenceFor("opus; rm -rf ~")).toThrow();
   });
 });
+
+describe("showsNumberedAsk（話した文字を入れてよいかの判断）", () => {
+  it("CLI ごとに違う選択中の印でも、番号で答える確認が出ていれば止める", async () => {
+    const { showsNumberedAsk } = await import("./terminal-model");
+    for (const screen of [
+      "Do you want to proceed?\n❯ 1. Yes\n  2. No",
+      "Would you like to run the following command?\n› 1. Yes, proceed (y)\n  2. No (esc)",
+      "│ ● 1. Allow once │\n│   2. Allow always │",
+      "Pick\n  1. Yes\n› 2. No",
+    ]) expect(showsNumberedAsk(screen), screen).toBe(true);
+  });
+  it("返事の本文の言い回しや、自分で書いた番号だけでは止めない", async () => {
+    const { showsNumberedAsk, isAwaitingChoice } = await import("./terminal-model");
+    for (const screen of ["Do you want to use A or B?\n\n> ", "Approve で進めます。\n\n> "]) {
+      expect(isAwaitingChoice(screen)).toBe(true);
+      expect(showsNumberedAsk(screen), screen).toBe(false);
+    }
+    expect(showsNumberedAsk("直した所\n1. 見出し\n2. 本文\n\n› ")).toBe(false);
+    expect(showsNumberedAsk("› 1. 見出しを直して")).toBe(false);
+  });
+});
+
+describe("showsChoiceMenu（作業中のまま残すかの判断・2026-12-13 監査）", () => {
+  it("番号つきの選択肢が出ていれば true", async () => {
+    const { showsChoiceMenu } = await import("./terminal-model");
+    expect(showsChoiceMenu("Do you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently")).toBe(true);
+    expect(showsChoiceMenu("Allow?\n  1. Yes\n❯ 2. Yes, and don't ask again\n  3. No")).toBe(true);
+  });
+  it("返事の本文に Approved や Yes があるだけなら false（毒味：広い判定では true になる）", async () => {
+    const { showsChoiceMenu, isAwaitingChoice } = await import("./terminal-model");
+    const text = "Approved the changes.\nYes, all tests pass.\n> ";
+    expect(showsChoiceMenu(text)).toBe(false);
+    expect(isAwaitingChoice(text)).toBe(true);
+    expect(showsChoiceMenu("Done.\n1. Yes\n2. Tests passed\n> ")).toBe(false);
+    expect(showsChoiceMenu("Do you want to make this edit to a.ts?\n  1. Yes\n  2. No\n")).toBe(true);
+  });
+});

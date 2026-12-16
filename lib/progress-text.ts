@@ -64,21 +64,35 @@ function describeCommand(cmd: string): string {
   return `コマンドを実行しています（${clip(c, 36)}）`;
 }
 
+/**
+ * コマンドを動かす道具か。command という引数は、操作の種類（"status" 等）を渡すだけの道具にもあるので、それだけでは決めない。
+ * コマンドの文そのものを題にする AI は、題に command が入っている。n は題の頭の語（小文字）。
+ */
+export function isCommandTool(name: string, n: string, input: Record<string, unknown>): boolean {
+  return name === "Bash" || /^(bash|shell|powershell|run$|running$)/.test(n) || n.includes("exec") || n.includes("command")
+    || (typeof input.command === "string" && !!input.command.trim() && name.includes(input.command.trim()));
+}
+
 /** 1つの道具の呼び出しを日本語にする。doing=今やっている／done=やった。 */
 export function describeTool(b: ToolUseBlock, done: boolean): string {
   const name = b.toolName ?? "";
-  const n = name.toLowerCase();
+  // 題を文で送る AI がある。検索語やコマンドの中の字で道具を取り違えないよう、頭の語だけで見分ける
+  const n = name.toLowerCase().split(/[\s:"'`「{(]/)[0];
   const input = (b.input ?? {}) as Record<string, unknown>;
   const file = baseName(input.file_path ?? input.notebook_path ?? input.path ?? input.filePath);
   const say = (doing: string, did: string) => (done ? did : doing);
 
+  if (n.startsWith("mcp__")) {
+    const tool = name.split("__").slice(-1)[0];
+    return say(`外部の道具（${tool}）を使っています`, `外部の道具（${tool}）を使いました`);
+  }
   if (name === "Read" || n === "read_file" || n.endsWith("__read"))
     return say(`${file || "ファイル"} を読んでいます`, `${file || "ファイル"} を読みました`);
   if (name === "Write" || n === "write_file" || n.includes("create_file"))
     return say(`${file || "ファイル"} を書いています`, `${file || "ファイル"} を作りました`);
-  if (name === "Edit" || name === "MultiEdit" || name === "NotebookEdit" || n.includes("edit") || n.includes("patch"))
+  if (name === "Edit" || name === "MultiEdit" || name === "NotebookEdit" || n.includes("edit") || n.includes("patch") || name === "Apply patch")
     return say(`${file || "ファイル"} を直しています`, `${file || "ファイル"} を直しました`);
-  if (name === "Bash" || n === "shell" || n.includes("exec") || n.includes("command")) {
+  if (isCommandTool(name, n, input)) {
     const cmd = typeof input.command === "string" ? input.command : Array.isArray(input.command) ? input.command.join(" ") : "";
     const d = typeof input.description === "string" && input.description.trim() ? clip(input.description, 40) : "";
     if (d) return done ? `${d}（済）` : d;
@@ -86,7 +100,9 @@ export function describeTool(b: ToolUseBlock, done: boolean): string {
     return done ? text.replace(/しています/, "しました").replace(/ています/, "ました") : text;
   }
   if (name === "Glob" || name === "Grep" || n.includes("search_files") || n.includes("grep") || n.includes("glob")) {
-    const q = typeof input.pattern === "string" ? `「${clip(input.pattern, 20)}」` : "";
+    // フォルダの一覧を見ただけのときは、探す言葉が無い
+    if (typeof input.pattern !== "string") return say(`${file ? `${file} の中の` : ""}ファイルを探しています`, `${file ? `${file} の中の` : ""}ファイルを探しました`);
+    const q = `「${clip(input.pattern, 20)}」`;
     return say(`${q}を含むファイルを探しています`, `${q}を含むファイルを探しました`);
   }
   if (name === "WebSearch" || n.includes("web_search")) {
@@ -100,10 +116,6 @@ export function describeTool(b: ToolUseBlock, done: boolean): string {
   if (name === "TodoWrite" || n.includes("todo")) return say("作業の段取りを立てています", "作業の段取りを立てました");
   if (name === "Task" || name === "Agent" || n.includes("subagent"))
     return say("手分けして調べています", "手分けして調べました");
-  if (n.startsWith("mcp__")) {
-    const tool = name.split("__").slice(-1)[0];
-    return say(`外部の道具（${tool}）を使っています`, `外部の道具（${tool}）を使いました`);
-  }
   return say(`道具（${name}）を使っています`, `道具（${name}）を使いました`);
 }
 

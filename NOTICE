@@ -16,8 +16,40 @@ Statically linked into the UNICREW binary:
   - agent-client-protocol (Apache-2.0)
     Copyright 2025 Zed Industries, Inc. and contributors.
     See THIRD_PARTY_LICENSES/agent-client-protocol/NOTICE.md
+  - The Rust standard library and the other Rust crates
+    Listed in THIRD_PARTY_LICENSES/document-viewers/licenses.json
 
-The following external CLIs are invoked as subprocesses (not bundled or
+Parts of the UNICREW source code are derived from, and some interface text is
+adapted from:
+
+  - T3 Code (MIT)
+    Copyright (c) 2026 T3 Tools Inc.
+    See THIRD_PARTY_LICENSES/t3code/LICENSE and
+    THIRD_PARTY_LICENSES/t3code/NOTICE.md for the list of files.
+
+Bundled with the UNICREW screens:
+
+  - npm packages (React, Next.js, i18next, xterm.js, Monaco Editor, PDF.js,
+    KaTeX, and others)
+    Each version and license text is listed in
+    THIRD_PARTY_LICENSES/document-viewers/licenses.json; see also
+    THIRD_PARTY_LICENSES/document-viewers/NOTICE.md
+  - micromark-extension-llm-math, modified (MIT)
+    See vendor/markdown-math/LICENSE
+
+Bundled with the UNICREW installer under Anthropic's terms, NOT under
+Apache-2.0 (built at release time into resources/claude-sdk/bridge.mjs and
+not stored in this repository):
+
+  - Claude Agent SDK (@anthropic-ai/claude-agent-sdk), with the
+    @anthropic-ai/sdk, @modelcontextprotocol/sdk and zod packages it uses
+    (c) Anthropic PBC. All rights reserved. Use is subject to the Legal
+    Agreements outlined here:
+    https://code.claude.com/docs/en/legal-and-compliance
+    The SDK starts the Claude Code that the end user installed. UNICREW does
+    not bundle Claude Code itself.
+
+The following external programs are invoked as subprocesses (not bundled or
 redistributed by UNICREW). Their licenses govern only the binaries the
 end user installs themselves:
 
@@ -28,9 +60,17 @@ end user installs themselves:
   - OpenCode                 (sst,                    MIT)
   - Codex-ACP                (Zed Industries, Inc.,   Apache-2.0)
   - Kiro CLI                 (AWS / kirodotdev)
-  - Kimi Code CLI            (Moonshot AI,            Apache-2.0)
+  - Kimi Code CLI            (Moonshot AI,            MIT)
   - Qwen Code                (Alibaba QwenLM,         Apache-2.0)
+  - Grok CLI                 (xAI)
+  - Cursor Agent             (Anysphere, Inc.)
+  - Antigravity CLI          (Google LLC)
+  - Muse Code                (Meta Platforms, Inc.)
   - Ollama                   (Ollama,                 MIT)
+  - Whisper                  (OpenAI, Inc.,           MIT)
+  - FFmpeg                   (the FFmpeg developers,  LGPL / GPL)
+  - Git                      (the Git project,        GPL-2.0)
+  - GitHub CLI (gh)          (GitHub, Inc.,           MIT)
 
 UNICREW is an independent client application and is not affiliated with,
 endorsed by, or sponsored by any of the above projects or their owners.

@@ -1,77 +1,38 @@
-import { describe, expect, it } from "vitest";
-import type { ParticipantSlot, Thread } from "./types";
-import { isolatedSlots, shouldIsolate, slotWorkspace, withSlotWorktree } from "./worktree";
+import { expect, it } from "vitest";
+import { baseName, validBranchPart, worktreeBranch } from "./worktree";
+import { applyResets, plannedResets } from "./settings-registry";
+import { searchSettings } from "./settings-search";
+import { loadSettings } from "./storage";
+import { isolatedConversation } from "./office/projects";
+import { buildOffice, OFFICE_TEMPLATES } from "./office/templates";
 
-function thread(over: Partial<Thread> = {}): Thread {
-  return {
-    id: "t1",
-    title: "",
-    characterId: "tmpl-claude-normal",
-    model: "claude-sonnet-4-5" as Thread["model"],
-    workspace: "D:/repo",
-    messages: [],
-    createdAt: 0,
-    updatedAt: 0,
-    splitMode: false,
-    conferenceMode: false,
-    conferenceMaxRounds: 3,
-    ...over,
-  };
-}
-
-const p1: ParticipantSlot = { id: "p1", provider: "claude", characterId: "tmpl-claude-normal" };
-const p2: ParticipantSlot = { id: "p2", provider: "codex", characterId: "tmpl-codex-normal" };
-const judge: ParticipantSlot = { id: "m", provider: "claude", characterId: "tmpl-claude-normal", role: "moderator" };
-
-describe("shouldIsolate", () => {
-  it("並列（2人以上）・workspace あり・自動編集なら隔離する", () => {
-    expect(shouldIsolate(thread({ participants: [p1, p2], splitMode: true }), p1)).toBe(true);
-  });
-  it("単独スレッドは何も変えない", () => {
-    expect(shouldIsolate(thread(), { id: "single", provider: "claude", characterId: "x" })).toBe(false);
-  });
-  it("plan モード（読み取り専用）は隔離しない", () => {
-    expect(
-      shouldIsolate(thread({ participants: [p1, p2], splitMode: true, permissionMode: "plan" }), p1),
-    ).toBe(false);
-  });
-  it("熟考モード等は acceptEdits 扱いなので隔離する", () => {
-    expect(
-      shouldIsolate(thread({ participants: [p1, p2], splitMode: true, permissionMode: "deepThink" }), p1),
-    ).toBe(true);
-  });
-  it("審判（moderator）は隔離しない", () => {
-    expect(shouldIsolate(thread({ participants: [p1, p2], moderator: judge, splitMode: true }), judge)).toBe(false);
-  });
-  it("workspace 未選択なら隔離しない", () => {
-    expect(shouldIsolate(thread({ participants: [p1, p2], splitMode: true, workspace: null }), p1)).toBe(false);
-  });
+it("既定の作業場所の名前を保ち、未入力の名前と個別の末尾を区別する", () => {
+  expect(worktreeBranch("abcd", {})).toBe("unicrew/abcd/chat");
+  expect(worktreeBranch("abcd", { prefix: "team-1", name: "docs_2" })).toBe("team-1/abcd/docs_2");
+  expect(baseName({ reference: "refs/heads/topic/日本語", commit: "a" })).toBe("topic/日本語");
+  expect(baseName({ reference: "refs/remotes/origin/main", commit: "b" })).toBe("origin/main");
+  for (const bad of ["", "a/b", "-a", "a.", "foo bar", "a".repeat(33), "Con", "COM2", "lpt8", "a\n"]) {
+    expect(validBranchPart(bad)).toBe(false);
+    expect(() => worktreeBranch("123", { prefix: bad })).toThrow("BAD_BRANCH_NAME");
+  }
 });
 
-describe("withSlotWorktree / slotWorkspace / isolatedSlots", () => {
-  it("該当スロットだけに worktree 情報が入り、cwd が差し替わる", () => {
-    const t = withSlotWorktree(thread({ participants: [p1, p2], splitMode: true }), "p2", {
-      path: "C:/AppData/worktrees/abc/t1/p2",
-      branch: "unicrew/t1/p2",
-    });
-    const s1 = t.participants!.find((p) => p.id === "p1")!;
-    const s2 = t.participants!.find((p) => p.id === "p2")!;
-    expect(s1.worktreePath).toBeUndefined();
-    expect(s2.worktreePath).toBe("C:/AppData/worktrees/abc/t1/p2");
-    expect(s2.worktreeBranch).toBe("unicrew/t1/p2");
-    expect(slotWorkspace(t, s1)).toBe("D:/repo");
-    expect(slotWorkspace(t, s2)).toBe("C:/AppData/worktrees/abc/t1/p2");
-    expect(isolatedSlots(t).map((p) => p.id)).toEqual(["p2"]);
-  });
-  it("旧2way（splitMode + participants 未設定）でも participants 化して書き込める", () => {
-    const t = withSlotWorktree(thread({ splitMode: true }), "codex", { path: "W", branch: "unicrew/t1/codex" });
-    expect(t.participants?.map((p) => p.id)).toEqual(["claude", "codex"]);
-    expect(t.participants?.[1].worktreePath).toBe("W");
-  });
-  it("null で解除できる", () => {
-    const t0 = withSlotWorktree(thread({ participants: [p1, p2], splitMode: true }), "p1", { path: "W", branch: "b" });
-    const t1 = withSlotWorktree(t0, "p1", null);
-    expect(t1.participants![0].worktreePath).toBeUndefined();
-    expect(isolatedSlots(t1)).toHaveLength(0);
-  });
+it("手元の設定と作成結果が違えば会話を登録しない", () => {
+  const source = buildOffice({ template: OFFICE_TEMPLATES[0], name: "A", workspace: "D:/original", now: 1 });
+  const created = { path: "D:/new", workspace: "D:/new", branch: "team/abc/docs" };
+  const options = { prefix: "team", name: "docs" };
+  expect(() => isolatedConversation(source, "abc", "", created, 2)).toThrow("WORKTREE_CHANGED");
+  expect(isolatedConversation(source, "abc", "", created, 2, options).worktree?.branch).toBe(created.branch);
+  expect(() => isolatedConversation(source, "xyz", "", created, 2, options)).toThrow("WORKTREE_CHANGED");
+});
+
+it("保存先と接頭辞を検索し、ほかの設定を保って一つずつ戻せる", () => {
+  const settings = { ...loadSettings(), worktreeParent: "D:/out", worktreePrefix: "docs", notifyOnDone: true };
+  const rows = plannedResets(settings, "worktrees");
+  expect(rows.map((r) => r.id)).toEqual(["worktreeParent", "worktreePrefix"]);
+  expect(searchSettings("worktree", (d) => [d.id]).map((s) => s.def.id).sort()).toEqual(["branchNameInstructions", "branchNamingMode", "fastWorktreeCheckout", "keepWorkspaceVisible", "projectWorktrees", "worktreeCleanup", "worktreeOrigin", "worktreeParent", "worktreePrefix", "worktreeSubmodules"]);
+  const updated = applyResets(settings, [rows[1]]);
+  expect(updated.worktreePrefix).toBeUndefined();
+  expect(updated.worktreeParent).toBe("D:/out");
+  expect(applyResets(settings, rows)).toEqual({ ...loadSettings(), notifyOnDone: true });
 });

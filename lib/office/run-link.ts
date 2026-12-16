@@ -6,7 +6,7 @@
  * UNICREW は読むだけ（RUNner には何も送らない・記録を書き換えない）。指示や承認は、今までどおり UNIHUB の画面で行う。
  *
  * 見え方：ゴールを受け取る＝社員が扉から入って席に着く／調べる・読む＝資料の棚へ／
- *        承認や質問で止まる＝社長への受け渡し口で手を挙げて待つ／終わる＝ガッツポーズをして報告に行く
+ *        承認や質問で止まる＝利用者への受け渡し口で手を挙げて待つ／終わる＝ガッツポーズをして報告に行く
  */
 import type { TerminalEvent } from "./terminal-link";
 
@@ -30,6 +30,8 @@ export interface RunSnapshot {
   message: string | null;
   /** ゴールの番号（全部）。記録から読めたときだけ */
   goalId: string | null;
+  /** 会話の AI が開いた依頼か（この PC のランナーが動かした仕事ではない）。記録から読めたときだけ */
+  chat?: boolean;
 }
 
 interface Json {
@@ -79,6 +81,7 @@ export function parseRunLog(tail: string): RunSnapshot {
     }
     if (!o) return;
     const type = str(o.type);
+    if (type.startsWith("run.") && (type === "run.started" || o.target === "chat")) snap.chat = o.target === "chat";
 
     const noteTool = (key: string, name: string, input: Json | null) => {
       ended = false; // 終わったあとにまた動いた（返事を受けて続きから）
@@ -146,6 +149,7 @@ interface Tracked {
   toolKey: string | null;
   message: string | null;
   goalId: string | null;
+  chat?: boolean;
   /** 最後に読んだ記録の更新時刻 */
   modified: number;
 }
@@ -217,6 +221,7 @@ export class RunWatcher {
       t.modified = r.modifiedMs;
       const snap = parseRunLog(r.tail);
       if (snap.goalId) t.goalId = snap.goalId;
+      if (snap.chat !== undefined) t.chat = snap.chat;
       const label = snap.message ?? t.message;
       // 初めて見た記録が、だいぶ前から書かれていない「作業中」なら、もう動いていないと見る
       const state: RunState = snap.state === "working" && now - r.modifiedMs > RUN_WORK_IDLE_MS ? "done" : snap.state;
@@ -256,7 +261,7 @@ export class RunWatcher {
 
   private ev(key: string, t: Tracked, kind: TerminalEvent["kind"], at: number): TerminalEvent {
     if (t.slot < 0) t.slot = this.nextSlot++;
-    return { pane: RUN_PANE_BASE + t.slot, kind, source: "runner", key, at };
+    return { pane: RUN_PANE_BASE + t.slot, kind, source: "runner", key, at, ...(t.chat ? { chat: true } : {}) };
   }
 }
 

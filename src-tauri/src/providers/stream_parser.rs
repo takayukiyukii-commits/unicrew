@@ -33,6 +33,82 @@ pub fn parse_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
         }
     };
 
+    parse_record(session_id, v)
+}
+
+/// 返事が終わるまで、行をまたいで覚えておくこと。
+#[derive(Default)]
+pub struct ClaudeReply {
+    /// result まで覚えておく失敗の種類。
+    problem: Option<String>,
+    /// いま書いている文の番号。
+    writing: Option<String>,
+    /// 書いている途中から渡した文の番号。確定した文が同じ番号で届いたら、重ねて渡さない。
+    streamed: Option<String>,
+}
+
+/// Claude の1行を読む。返事の失敗（ログイン切れ・利用枠・通信など）は、英語の1行が AI の文として届いてから
+/// result で終わる。その文は返事に混ぜず、result に「claude_error:種類:HTTP の番号:元の文」として付ける
+/// （言葉にするのは lib/office/agent-failure.ts）。
+/// 書いている途中の文は stream_event で少しずつ届き、書き終わると同じ番号の assistant でもう一度まとめて届く。
+pub fn parse_claude_line(session_id: &str, line: &str, reply: &mut ClaudeReply) -> Vec<NormalizedEvent> {
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+        return parse_line(session_id, line);
+    };
+    let mine = v["parent_tool_use_id"].is_null();
+    let drop_text = match v["type"].as_str() {
+        Some("stream_event") => {
+            // Claude が呼んだ別の担当の文は、この返事に混ぜない。番号の無い文は、確定した物だけを使う。
+            if !mine {
+                return vec![];
+            }
+            if v["event"]["type"] == "message_start" {
+                reply.writing = v["event"]["message"]["id"].as_str().map(str::to_owned);
+            }
+            let events = if reply.writing.is_some() { parse_record(session_id, v) } else { vec![] };
+            if !events.is_empty() {
+                reply.streamed = reply.writing.clone();
+            }
+            return events;
+        }
+        Some("assistant") => {
+            let error = v["error"].as_str().map(str::to_owned);
+            let failed = error.is_some();
+            // 途中で持ち直した失敗や、Claude が呼んだ別の担当の失敗を、この返事の理由にしない。
+            if mine {
+                reply.problem = error;
+            }
+            failed || (reply.streamed.is_some() && v["message"]["id"].as_str() == reply.streamed.as_deref())
+        }
+        _ => false,
+    };
+    let reason = (v["type"] == "result").then(|| claude_error(&v, reply.problem.take())).flatten();
+    let mut events = parse_record(session_id, v);
+    if drop_text {
+        events.retain(|e| !matches!(e, NormalizedEvent::AssistantText { .. }));
+    }
+    if let (Some(reason), [NormalizedEvent::Result { subtype, .. }]) = (reason, &mut events[..]) {
+        *subtype = reason;
+    }
+    events
+}
+
+/// 失敗で終わった返事の理由。API の失敗は subtype が "success" のままなので、is_error で見分ける。
+fn claude_error(v: &Value, problem: Option<String>) -> Option<String> {
+    if v["is_error"] != true {
+        return None;
+    }
+    let errors = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+    let text = [v["result"].as_str(), Some(&*errors), v["subtype"].as_str()]
+        .into_iter()
+        .flatten()
+        .find(|text| !text.trim().is_empty())
+        .unwrap_or_default();
+    let status = v["api_error_status"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+    Some(format!("claude_error:{}:{status}:{text}", problem.as_deref().unwrap_or("unknown")))
+}
+
+pub(super) fn parse_record(session_id: &str, v: Value) -> Vec<NormalizedEvent> {
     let event_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
     match event_type {
         "system" => parse_system(session_id, &v),
@@ -40,6 +116,28 @@ pub fn parse_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
         "user" => parse_user(session_id, &v),
         "stream_event" => parse_stream_event(session_id, &v),
         "result" => parse_result(session_id, &v),
+        // CLI が通知した枠の数字だけを渡す。載っていない率は 0 とみなさない。
+        "rate_limit_event" => ["five_hour", "seven_day"]
+            .into_iter()
+            .filter_map(|window| {
+                let info = v.get("rate_limit_info")?;
+                let row = info.get("unifiedWindows").and_then(|w| w.get(window))
+                    .or_else(|| (info.get("rateLimitType")?.as_str()? == window).then_some(info))?;
+                let utilization = row.get("utilization")?.as_f64()?;
+                let resets_at = row.get("resetsAt")?.as_u64()?;
+                if !(0.0..=1.0).contains(&utilization) || resets_at == 0 {
+                    return None;
+                }
+                Some(NormalizedEvent::RateLimit {
+                    session_id: session_id.to_owned(),
+                    window: window.to_owned(),
+                    utilization,
+                    resets_at,
+                    source: None,
+                    observed_at: None,
+                })
+            })
+            .collect(),
         // 承認要求。`--permission-prompt-tool stdio` を渡したときだけ流れてくる。
         // 渡していなければ CLI は control_request を出さないので、この分岐は素通りする。
         "control_request" => match extract_permission_request(&v) {
@@ -113,7 +211,8 @@ fn parse_system(session_id: &str, v: &Value) -> Vec<NormalizedEvent> {
             out.push(NormalizedEvent::CliSessionId {
                 session_id: session_id.to_string(),
                 cli_session_id: cli_sid.to_string(),
-            });
+                on_this_pc: false,
+           });
         }
     }
     out
@@ -176,6 +275,8 @@ fn parse_assistant(session_id: &str, v: &Value) -> Vec<NormalizedEvent> {
                 output_tokens,
                 cache_read_tokens,
                 cache_creation_tokens,
+                cache_ttl_minutes: super::claude_context::cache_minutes(usage),
+                iteration_input_tokens: super::claude_context::last_iteration_input(usage),
             });
         }
     }
@@ -262,6 +363,18 @@ fn parse_result(session_id: &str, v: &Value) -> Vec<NormalizedEvent> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_only_reported_windows() {
+        let events = parse_line("one", r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"seven_day":{"utilization":0.37,"resetsAt":1797393600},"five_hour":{"resetsAt":111}}}}"#);
+        assert!(matches!(&events[..], [NormalizedEvent::RateLimit { window, utilization, resets_at: 1797393600, .. }] if window == "seven_day" && *utilization == 0.37));
+        for line in [
+            r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":1.5,"resetsAt":12}}"#,
+            r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","utilization":0.1}}"#,
+        ] {
+            assert!(parse_line("one", line).is_empty());
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -307,6 +420,94 @@ mod tests {
             }
             _ => panic!("expected Result"),
         }
+    }
+
+    fn claude_turn(lines: &[&str]) -> Vec<NormalizedEvent> {
+        let mut reply = ClaudeReply::default();
+        lines.iter().flat_map(|line| parse_claude_line("s", line, &mut reply)).collect()
+    }
+
+    fn claude_texts(lines: &[&str]) -> Vec<String> {
+        claude_turn(lines).into_iter().filter_map(|e| match e {
+            NormalizedEvent::AssistantText { text, .. } => Some(text),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn a_claude_reply_arrives_while_it_is_written_and_only_once() {
+        let start = |id: &str| format!(r#"{{"type":"stream_event","parent_tool_use_id":null,"event":{{"type":"message_start","message":{{"id":"{id}"}}}}}}"#);
+        let piece = |text: &str| format!(r#"{{"type":"stream_event","parent_tool_use_id":null,"event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{text}"}}}}}}"#);
+        let whole = |id: &str, text: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"id":"{id}","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
+        let texts = |lines: &[String]| claude_texts(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(texts(&[start("a"), piece("は"), piece("い"), whole("a", "はい")]), ["は", "い"]);
+        // 途中の文が届かなかった番号（失敗の知らせ・古い Claude など）は、確定した文を使う。
+        assert_eq!(texts(&[start("a"), piece("は"), whole("a", "は"), whole("b", "次")]), ["は", "次"]);
+        assert_eq!(texts(&[start("a"), whole("a", "まとめて")]), ["まとめて"]);
+        assert_eq!(texts(&[whole("a", "まとめて")]), ["まとめて"]);
+        // 1つの依頼で何度も書くときも、番号ごとに見分ける。
+        assert_eq!(texts(&[start("a"), piece("1"), whole("a", "1"), start("b"), piece("2"), whole("b", "2")]), ["1", "2"]);
+        // 番号が分からないまま届いた途中の文は使わない。確定した文と見分けられず、二重に出るため。
+        assert_eq!(texts(&[piece("は"), whole("a", "はい")]), ["はい"]);
+    }
+
+    #[test]
+    fn the_tools_and_usage_of_a_streamed_claude_message_still_arrive() {
+        let events = claude_turn(&[
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"a"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"見ます"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}}"#,
+            r#"{"type":"assistant","message":{"id":"a","content":[{"type":"text","text":"見ます"}]}}"#,
+            r#"{"type":"assistant","message":{"id":"a","content":[{"type":"tool_use","id":"t","name":"Read","input":{}}],"usage":{"input_tokens":3,"output_tokens":4}}}"#,
+        ]);
+        assert!(matches!(&events[..], [NormalizedEvent::AssistantText { text, .. }, NormalizedEvent::ToolUse { .. }, NormalizedEvent::UsageDelta { .. }] if text == "見ます"), "{events:?}");
+    }
+
+    #[test]
+    fn the_words_of_a_helper_do_not_mix_into_the_reply() {
+        let texts = claude_texts(&[
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"a"}}}"#,
+            r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"message_start","message":{"id":"h"}}}"#,
+            r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"担当の文"}}}"#,
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"本文"}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"a","content":[{"type":"text","text":"本文"}]}}"#,
+        ]);
+        assert_eq!(texts, ["本文"]);
+    }
+
+    #[test]
+    fn a_failed_claude_reply_is_a_failure_with_its_reason_and_not_the_words_of_the_ai() {
+        let events = claude_turn(&[
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"途中まで"}]},"parent_tool_use_id":null}"#,
+            r#"{"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit"}],"usage":{"input_tokens":0,"output_tokens":0}},"parent_tool_use_id":null}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your limit","total_cost_usd":0.5,"usage":{"input_tokens":3}}"#,
+        ]);
+        let texts: Vec<_> = events.iter().filter_map(|e| match e {
+            NormalizedEvent::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(texts, ["途中まで"]);
+        // 使用量と料金は、失敗でも数える。
+        assert!(matches!(events.last(), Some(NormalizedEvent::Result { subtype, cost_usd: Some(c), usage: Some(_), .. })
+            if subtype == "claude_error:rate_limit:429:You've hit your limit" && *c == 0.5));
+    }
+
+    #[test]
+    fn a_failure_that_claude_recovered_from_is_not_blamed_for_the_reply() {
+        let failed = r#"{"type":"assistant","error":"server_error","message":{"content":[{"type":"text","text":"API Error"}]}}"#;
+        let fine = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"できました"}]}}"#;
+        let helper = r#"{"type":"assistant","error":"authentication_failed","parent_tool_use_id":"toolu_1","message":{"content":[]}}"#;
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"できました"}"#;
+        let broken = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom","again"]}"#;
+        let last = |lines: &[&str]| match claude_turn(lines).pop() {
+            Some(NormalizedEvent::Result { subtype, .. }) => subtype,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(last(&[failed, fine, done]), "success");
+        assert_eq!(last(&[failed, done, broken]), "claude_error:unknown::boom\nagain");
+        assert_eq!(last(&[failed, fine, helper, broken]), "claude_error:unknown::boom\nagain");
+        assert_eq!(last(&[r#"{"type":"result","subtype":"error_max_turns","is_error":false}"#]), "error_max_turns");
+        assert_eq!(last(&[r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#]), "claude_error:unknown::error_max_turns");
     }
 
     #[test]

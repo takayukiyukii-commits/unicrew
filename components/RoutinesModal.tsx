@@ -1,21 +1,63 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Calendar, X, Plus, Play, Trash2, Power } from "lucide-react";
+import { useClock } from "@/components/TimeFormat";
+import { WorkflowPanel } from "./WorkflowPanel";
+import { RoutineHistory } from "./RoutineHistory";
+import { loadOffices, PROJECTS_KEY } from "@/lib/office/store";
+import { unaskedNames } from "@/lib/provider-registry";
+import { deliveryGate, withRoutineTurn, type RoutineGate } from "@/lib/routine-delivery";
+import { checkModules, isTauri } from "@/lib/tauri";
+import { sameTarget, targetOf, type CreateRoutineWorkspace, type RoutineTarget } from "@/lib/routine-target";
+import { showToast } from "@/lib/toast";
+import { askUser } from "@/lib/ask-user";
+import { useEffect, useRef, useState } from "react";
+import { Calendar, Check, X, Plus, Pencil, Play, Trash2, Power } from "lucide-react";
 import {
   loadRoutines,
   newRoutineId,
   saveRoutines,
   markFired,
   initialLastFiredDay,
+  nextRunAt,
+  reschedule, sameRoutine,
+  ROUTINE_TEMPLATES, ROUTINES_UPDATED, STORAGE_KEY_V2,
+  INTERVAL_HOURS_MAX,
   type Routine,
+  type RoutinePlan,
+  type RoutineScheduleType,
 } from "@/lib/routines";
 import { useTranslation } from "@/lib/i18n";
 
+const EMPTY_DRAFT = { label: "", prompt: "", hour: "09", minute: "00", type: "daily" as RoutineScheduleType, days: [1] as number[], everyHours: 3 };
+type Draft = typeof EMPTY_DRAFT;
+const two = (n: number) => String(n).padStart(2, "0");
+
+function draftOf({ label, prompt, schedule: sc }: Routine): Draft {
+  // 何時間ごと の保存には時刻が無い（0:00 が入っている）ので、型を替えたときは新しい予定と同じ 9:00 から選ばせる
+  const timed = sc.type !== "interval";
+  return { label: label ?? "", prompt, hour: timed ? two(sc.hour) : "09", minute: timed ? two(sc.minute) : "00",
+    type: sc.type ?? "daily", days: sc.days ?? [1], everyHours: sc.everyHours ?? 3 };
+}
+
+function planOf(draft: Draft): RoutinePlan {
+  const timed = draft.type !== "interval";
+  return {
+    type: draft.type,
+    hour: timed ? parseInt(draft.hour, 10) : 0,
+    minute: timed ? parseInt(draft.minute, 10) : 0,
+    ...(draft.type === "weekly" ? { days: [...draft.days].sort() } : {}),
+    ...(draft.type === "interval" ? { everyHours: draft.everyHours } : {}),
+  };
+}
+
 interface Props {
+  conversationId: string | null;
+  workflows?: boolean;
+  stopWorkflow: (id: string, job: string) => boolean;
+  createWorkspace: CreateRoutineWorkspace;
   open: boolean;
   /** 取りまとめ役が指示を受け取れたら true。 */
-  onRunNow?: (prompt: string) => boolean;
+  onRunNow?: (prompt: string, target: RoutineTarget | undefined, scheduled: RoutineGate) => boolean;
   onClose: () => void;
 }
 
@@ -24,52 +66,221 @@ interface Props {
  *
  * 毎日HH:MMに AIオフィスの取りまとめ役へ指示を送るルーティーンの登録・有効化・削除UI。
  */
-export function RoutinesModal({ open, onRunNow, onClose }: Props) {
-  const { t: tr } = useTranslation();
+export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conversationId, open, onRunNow, onClose }: Props) {
+  const { t: tr, locale } = useTranslation();
+  const clock = useClock();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [tab, setTab] = useState<"schedules" | "history" | "workflow">("schedules");
   const [routines, setRoutines] = useState<Routine[]>([]);
-  const [draft, setDraft] = useState({
-    label: "",
-    prompt: "",
-    hour: "09",
-    minute: "00",
-  });
-
-  useEffect(() => {
-    if (open) setRoutines(loadRoutines());
-  }, [open]);
-
-  const persist = (next: Routine[]) => {
-    setRoutines(next);
-    saveRoutines(next);
+  const [targets, setTargets] = useState<RoutineTarget[]>([]);
+  /** 会話ごとの、許可を求めずに動く AI の名前。 */
+  const [unasked, setUnasked] = useState<Record<string, string>>({});
+  const [dedicated, setDedicated] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [moduleError, setModuleError] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState(false);
+  const [target, setTarget] = useState<RoutineTarget | undefined>();
+  const targetLabel = (item: RoutineTarget) => {
+    const name = targets.find((o) => sameTarget(item, o))?.name ?? item.name;
+    const short = item.id.slice(-6);
+    const key = targets.some((o) => o.id !== item.id && o.id.endsWith(short)) ? item.id : short;
+    return [name, "#" + key, item.branch ?? item.localBranch, item.workspace].filter(Boolean).join(" · ");
+  };
+  const available = (item: RoutineTarget) => targets.some((o) => sameTarget(item, o));
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const nameBox = useRef<HTMLInputElement>(null);
+  /** 直し始めたときの予定。ほかの窓で消されたら追加の欄に戻り、打った文はそのまま残る。 */
+  const [original, setOriginal] = useState<Routine | null>(null);
+  const editing = original && routines.some((r) => r.id === original.id) ? original : null;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(editing ? draftOf(editing) : EMPTY_DRAFT);
+  const minutes = [...new Set([...Array.from({ length: 12 }, (_, i) => i * 5), Number(draft.minute),
+    ...(editing && editing.schedule.type !== "interval" ? [editing.schedule.minute] : [])])].sort((a, b) => a - b);
+  /** 曜日の短い名前（0＝日） */
+  const dayNames = tr("routines.dayNames").split(",");
+  const scheduleText = (r: Routine): string => {
+    const sc = r.schedule;
+    const hm = clock.scheduled(sc.hour, sc.minute);
+    switch (sc.type) {
+      case "weekdays":
+        return tr("routines.sched.weekdays", { time: hm });
+      case "weekly":
+        return tr("routines.sched.weekly", { days: (sc.days ?? []).map((d) => dayNames[d] ?? d).join("・"), time: hm });
+      case "interval":
+        return tr("routines.sched.interval", { n: sc.everyHours ?? 0 });
+      default:
+        return tr("routines.sched.daily", { time: hm });
+    }
   };
 
-  const add = () => {
+  useEffect(() => {
+    if (!open) return;
+    heading.current?.focus({ preventScroll: true });
+    setTab("schedules");
+    setWorkspaceError(false);
+    const refresh = () => {
+      setRoutines(loadRoutines());
+      const offices = loadOffices();
+      setTargets(offices.map(targetOf).filter((o): o is RoutineTarget => o !== null));
+      setUnasked(Object.fromEntries(offices.map((o) => [o.id, unaskedNames(o.staff).join(locale === "en" ? ", " : "・")])));
+    };
+    refresh();
+    const changed = (event: StorageEvent) => {
+      if (!event.key || event.key === PROJECTS_KEY || event.key === STORAGE_KEY_V2) refresh();
+    };
+    window.addEventListener("storage", changed);
+    window.addEventListener(ROUTINES_UPDATED, refresh);
+    return () => {
+      window.removeEventListener("storage", changed);
+      window.removeEventListener(ROUTINES_UPDATED, refresh);
+    };
+  }, [open, locale]);
+
+  const persist = (next: Routine[], rememberOnFailure = true) => {
+    const ok = saveRoutines(next, rememberOnFailure);
+    setRoutines(ok ? next : loadRoutines());
+    if (!ok) showToast(tr("routines.saveFailed"), "error");
+    return ok;
+  };
+
+  const canCreate = !!target && target.id === conversationId && available(target) && !target.root && isTauri();
+  const add = async () => {
+    if (creating || (dedicated && !canCreate)) return;
+    setWorkspaceError(false);
+    setModuleError(false);
     if (!draft.label.trim() || !draft.prompt.trim()) return;
-    const hh = parseInt(draft.hour, 10);
-    const mm = parseInt(draft.minute, 10);
+    if (target && !loadOffices().some((o) => sameTarget(target, targetOf(o)))) {
+      showToast(tr("routines.unavailable"), "error");
+      return;
+    }
+    let destination = target;
+    if (dedicated && target) {
+      setCreating(true);
+      try {
+        const next = await createWorkspace(target, draft.label.trim());
+        if (next === "cancelled") { setWorkspaceError(false); return; }
+        if (!next || !next.branch || next.id === target.id) {
+          setWorkspaceError(true);
+          return;
+        }
+        // 予定だけ保存できなかった場合、もう一度押してもフォルダは増やさない。
+        setDedicated(false);
+        setTarget(next);
+        const known = loadOffices().map(targetOf).filter((o): o is RoutineTarget => o !== null);
+        setTargets(known);
+        if (!known.some((o) => sameTarget(next, o))) {
+          setWorkspaceError(true);
+          return;
+        }
+        destination = next;
+      } catch (error) {
+        console.warn("定期の仕事の作業場所を準備できませんでした", error);
+        setWorkspaceError(true);
+        return;
+      } finally {
+        setCreating(false);
+      }
+    }
+    if (destination?.root && destination.branch) {
+      // 途中まで作った場所は残す。登録の再試行では新しく作らず、準備状態の読み直しだけを行う。
+      const linked = destination;
+      const resolve = () => loadOffices().filter((o) => sameTarget(linked, targetOf(o)));
+      const list = resolve();
+      if (list.length !== 1) { setWorkspaceError(true); return; }
+      const setup = list[0].worktreeStart?.modules;
+      if (setup?.complete === false) {
+        if (dedicated) { setModuleError(true); return; }
+        setCreating(true);
+        try {
+          const ready = await checkModules(destination.workspace, destination.root, destination.branch, setup.mode);
+          const latest = resolve();
+          if (!ready || latest.length !== 1 || latest[0].worktreeStart?.modules?.mode !== setup.mode ||
+              latest[0].createdAt !== list[0].createdAt) {
+            setModuleError(true);
+            return;
+          }
+        } catch (error) {
+          console.warn("定期の仕事の準備を確認できませんでした", error);
+          setModuleError(true);
+          return;
+        } finally { setCreating(false); }
+      }
+    }
+    const plan = planOf(draft);
     const r: Routine = {
       id: newRoutineId(),
+      target: destination,
       label: draft.label.trim(),
       prompt: draft.prompt.trim(),
       schedule: {
-        type: "daily",
-        hour: hh,
-        minute: mm,
+        ...plan,
         // 監査R3: 当日の指定時刻を過ぎていれば発火済み扱いにし、作成直後の
-        // 即時発火（過去時刻回収）を防ぐ
-        lastFiredDay: initialLastFiredDay(hh, mm),
+        // 即時発火（過去時刻回収）を防ぐ（何時間ごとは作った時刻から数える）
+        lastFiredDay: draft.type === "interval" ? undefined : initialLastFiredDay(plan.hour, plan.minute),
       },
       enabled: true,
       createdAt: Date.now(),
     };
-    persist([r, ...loadRoutines()]);
+    if (!persist([r, ...loadRoutines()])) return;
+    clearForm();
+  };
+
+  function clearForm() {
+    setOriginal(null);
+    setTarget(undefined);
+    setDedicated(false);
+    setWorkspaceError(false);
+    setModuleError(false);
+    setDraft(EMPTY_DRAFT);
+  }
+
+  /** 読み直した一覧から、画面で見ていた内容のままの予定だけを返す。変わっていたら知らせて一覧を新しくする。 */
+  const unchanged = (seen: Routine) => {
+    const list = loadRoutines();
+    const current = list.find((r) => r.id === seen.id);
+    if (current && sameRoutine(current, seen)) return { list, current };
+    setRoutines(list);
+    showToast(tr("routines.stale"), "error");
+    return null;
+  };
+
+  const startEdit = async (r: Routine) => {
+    if (dirty && !await askUser(tr("routines.discardDraft"), { ok: tr("routines.edit"), cancel: tr("routines.cancel") })) return;
+    const found = unchanged(r);
+    if (!found) return;
+    clearForm();
+    setOriginal(found.current);
+    setDraft(draftOf(found.current));
+    setTarget(found.current.target);
+    // 一覧の下のほうから押しても、直す欄が見える所まで戻る
+    nameBox.current?.focus();
+  };
+
+  const saveEdit = () => {
+    if (!editing || !canAdd) return;
+    const found = unchanged(editing);
+    if (!found) return;
+    const next: Routine = { ...found.current, label: draft.label.trim(), prompt: draft.prompt.trim(),
+      schedule: reschedule(found.current.schedule, planOf(draft)) };
+    // 保存できなかった新しい予定の形で「いつ動いたか」を覚えると、元の予定の記録が外れて二度動く
+    if (persist(found.list.map((r) => r === found.current ? next : r), false)) clearForm();
+  };
+
+  /** 見本を押すと、名前と指示と予定が入った状態にする（保存は本人が「追加」を押す） */
+  const applyTemplate = (id: string) => {
+    const tpl = ROUTINE_TEMPLATES.find((x) => x.id === id);
+    if (!tpl) return;
     setDraft({
-      label: "",
-      prompt: "",
-      hour: "09",
-      minute: "00",
+      label: tr(tpl.labelKey),
+      prompt: tr(tpl.promptKey),
+      hour: String(tpl.schedule.hour).padStart(2, "0"),
+      minute: String(tpl.schedule.minute).padStart(2, "0"),
+      type: tpl.schedule.type,
+      days: tpl.schedule.days ?? [1],
+      everyHours: tpl.schedule.everyHours ?? 3,
     });
   };
+  // 送り先が今は使えない予定も、文や時刻は直せる
+  const canAdd = !creating && (!!editing || ((!dedicated || canCreate) && (!target || available(target)))) && !!draft.label.trim() && !!draft.prompt.trim() && (draft.type !== "weekly" || draft.days.length > 0);
 
   const toggle = (id: string) => {
     persist(
@@ -79,18 +290,54 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
     );
   };
 
-  const remove = (id: string) => {
-    persist(loadRoutines().filter((r) => r.id !== id));
+  const setBackground = (item: Routine, checked: boolean) => {
+    const list = loadRoutines();
+    const saved = list.find((r) => r.id === item.id);
+    if (!item.target?.root || !saved || !sameTarget(item.target, saved.target ?? null) ||
+        item.prompt !== saved.prompt || item.background !== saved.background) {
+      setRoutines(list);
+      showToast(tr("routines.changed"), "error");
+      return;
+    }
+    persist(list.map((r) => r === saved ? { ...r, background: checked } : r));
+  };
+
+  const remove = async (r: Routine) => {
+    if (!await askUser(tr("routines.deleteConfirm", { name: r.label ?? "" }), { ok: tr("routines.delete"), cancel: tr("routines.cancel") })) return;
+    const found = unchanged(r);
+    // 直している途中の予定を消したら、入力欄も空に戻す（そのまま「追加」で作り直さない）。
+    if (found && persist(found.list.filter((x) => x !== found.current)) && original?.id === r.id) clearForm();
+  };
+
+  const runNow = async (r: Routine) => {
+    if (!onRunNow) return;
+    try {
+      await withRoutineTurn((opened) => {
+        const list = loadRoutines();
+        const current = list.find((item) => item.id === r.id);
+        if (!current || current.prompt !== r.prompt || current.schedule.lastFiredAt !== r.schedule.lastFiredAt ||
+            (r.target ? !sameTarget(r.target, current.target ?? null) : !!current.target)) {
+          setRoutines(list);
+          showToast(tr("routines.changed"), "error");
+          return;
+        }
+        onRunNow(current.prompt, current.target, deliveryGate(markFired(list, r.id), opened, current, true));
+        onClose();
+      });
+    } catch (err) {
+      console.warn("定期の仕事を開始できませんでした", err);
+      showToast(tr("routines.checkFailed"), "error");
+    }
   };
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+    <div role="dialog" aria-modal="true" aria-label={tr("routines.title")} className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div inert={creating} aria-busy={creating} className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-y-auto">
         <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
           <Calendar size={16} className="text-[var(--color-accent)]" />
-          <h2 className="font-bold text-[15px] flex-1">
+          <h2 ref={heading} tabIndex={-1} className="font-bold text-[15px] flex-1">
             {tr("routines.title")}
           </h2>
           <span className="text-[11px] text-[var(--color-muted)]">
@@ -106,14 +353,32 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
           </button>
         </div>
 
+        <div className="flex shrink-0 flex-wrap gap-2 border-b px-4 py-2 text-xs">
+          {(["schedules", "history", "workflow"] as const).map((name) => (name !== "workflow" || workflows) && <button key={name} type="button"
+            aria-pressed={tab === name} onClick={() => setTab(name)}
+            className={tab === name ? "rounded-md bg-indigo-50 px-3 py-1.5 font-bold text-indigo-800" : "rounded-md px-3 py-1.5 hover:bg-slate-100"}>
+            {tr(name === "history" ? "routines.history" : name === "workflow" ? "workflow.title" : "routines.schedules")}
+          </button>)}
+        </div>
+        {tab === "workflow" && workflows ? <WorkflowPanel target={targets.find((o) => o.id === conversationId)}
+          deliver={onRunNow} stop={stopWorkflow} /> : tab === "history" ? <RoutineHistory conversationId={conversationId} /> : <>
         <div className="px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/40 text-[11.5px] text-[var(--color-muted)] leading-relaxed">
           {tr("routines.intro")}
         </div>
 
         {/* 新規ルーティーン追加フォーム */}
-        <div className="px-4 py-3 border-b border-[var(--color-border)] space-y-1.5">
+        <div className="shrink-0 px-4 py-3 border-b border-[var(--color-border)] space-y-1.5">
+          {!editing && <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+            <span className="text-[var(--color-muted)]">{tr("routines.templates")}</span>
+            {ROUTINE_TEMPLATES.map((tpl) => (
+              <button key={tpl.id} type="button" onClick={() => applyTemplate(tpl.id)} className="px-2 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]">
+                {tr(tpl.labelKey)}
+              </button>
+            ))}
+          </div>}
           <div className="flex gap-1.5">
             <input
+              ref={nameBox}
               type="text"
               value={draft.label}
               onChange={(e) =>
@@ -122,6 +387,29 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
               placeholder={tr("routines.labelPlaceholder")}
               className="flex-1 border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] bg-white outline-none focus:border-[var(--color-accent)]"
             />
+            <select
+              value={draft.type}
+              onChange={(e) => setDraft({ ...draft, type: e.target.value as RoutineScheduleType })}
+              aria-label={tr("routines.typeLabel")}
+              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+            >
+              <option value="daily">{tr("routines.type.daily")}</option>
+              <option value="weekdays">{tr("routines.type.weekdays")}</option>
+              <option value="weekly">{tr("routines.type.weekly")}</option>
+              <option value="interval">{tr("routines.type.interval")}</option>
+            </select>
+            {draft.type === "interval" ? (
+              <select
+                value={draft.everyHours}
+                onChange={(e) => setDraft({ ...draft, everyHours: parseInt(e.target.value, 10) })}
+                aria-label={tr("routines.type.interval")}
+                className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+              >
+                {Array.from({ length: INTERVAL_HOURS_MAX }).map((_, i) => (
+                  <option key={i + 1} value={i + 1}>{tr("routines.everyHoursOption", { n: i + 1 })}</option>
+                ))}
+              </select>
+            ) : (<>
             <select
               value={draft.hour}
               onChange={(e) => setDraft({ ...draft, hour: e.target.value })}
@@ -141,13 +429,57 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
               }
               className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
             >
-              {[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m) => (
-                <option key={m} value={String(m).padStart(2, "0")}>
-                  {String(m).padStart(2, "0")}
-                </option>
-              ))}
+              {minutes.map((m) => <option key={m} value={two(m)}>{two(m)}</option>)}
             </select>
+            </>)}
           </div>
+          {draft.type === "weekly" && (
+            <div className="flex flex-wrap gap-1" role="group" aria-label={tr("routines.type.weekly")}>
+              {dayNames.map((name, d) => {
+                const on = draft.days.includes(d);
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setDraft({ ...draft, days: on ? draft.days.filter((x) => x !== d) : [...draft.days, d] })}
+                    className={`w-8 py-0.5 rounded-md border text-[12px] ${on ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] font-semibold" : "border-[var(--color-border)] bg-white"}`}
+                  >
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {editing ? <p className="break-all text-[11.5px]" data-routine-target="">
+            {tr("routines.targetKept", { target: editing.target ? targetLabel(editing.target) : tr("routines.destination") })}
+          </p> : <><label className="block text-[12px]">{tr("routines.target")}
+            <select className="mt-1 block w-full max-w-full rounded-md border p-1.5"
+              value={target ? available(target) ? target.id : "__missing" : ""}
+              onChange={(e) => {
+                setModuleError(false);
+                setTarget(targets.find((o) => o.id === e.target.value));
+                setDedicated(false);
+                setWorkspaceError(false);
+              }}>
+              <option value="">{tr("routines.destination")}</option>
+              {target && !available(target) && <option disabled value="__missing">{tr("routines.unavailable")}</option>}
+              {targets.map((o) => <option key={o.id} value={o.id}>{targetLabel(o)}</option>)}
+            </select>
+          </label>
+          {(canCreate || dedicated) && <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={dedicated} onChange={(e) => {
+              setDedicated(e.target.checked);
+              setWorkspaceError(false);
+            }} />
+            {tr("routines.dedicated")}
+          </label>}
+          {dedicated && <p className="text-[11.5px] leading-relaxed">{tr(canCreate ? "routines.dedicatedHint" : "routines.unavailable")}</p>}
+          {moduleError && <p role="alert" className="text-xs text-amber-900">{tr("modules.schedule")}</p>}
+          {workspaceError && <p role="alert" className="text-xs text-amber-900">{tr(target?.root && !available(target) ? "routines.workspaceRetry" : "routines.workspaceError")}</p>}
+          {target && !dedicated && <p className="break-all text-[11.5px]">{targetLabel(target)} — {tr("routines.fixedHint")}</p>}
+          </>}
+          <div className="text-[11px] text-[var(--color-muted)]">{tr("routines.onlyWhileOpen")}</div>
           <textarea
             value={draft.prompt}
             onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
@@ -155,21 +487,22 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
             placeholder={tr("routines.promptPlaceholder")}
             className="w-full resize-none border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] bg-white outline-none focus:border-[var(--color-accent)]"
           />
-          <button
-            type="button"
-            onClick={add}
-            disabled={
-              !draft.label.trim() ||
-              !draft.prompt.trim()
-            }
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--color-accent)] text-white text-[12px] font-medium disabled:opacity-30"
-          >
-            <Plus size={11} />
-            {tr("routines.addCta")}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={editing ? saveEdit : add}
+              disabled={!canAdd}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--color-accent)] text-white text-[12px] font-medium disabled:opacity-30"
+            >
+              {editing ? <Check size={11} /> : <Plus size={11} />}
+              {tr(editing ? "routines.saveEdit" : creating ? "routines.creating" : dedicated ? "routines.createAndAdd" : "routines.addCta")}
+            </button>
+            {editing && <button type="button" onClick={() => { clearForm(); nameBox.current?.focus(); }}
+              className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[12px]">{tr("routines.cancel")}</button>}
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto unicrew-scroll px-3 py-2 space-y-1.5">
+        <div className="min-h-32 flex-1 overflow-y-auto unicrew-scroll px-3 py-2 space-y-1.5">
           {routines.length === 0 ? (
             <div className="text-[12px] text-[var(--color-muted)] py-4 text-center">
               {tr("routines.empty")}
@@ -186,34 +519,39 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
                   }`}
                 >
                   <div className="flex items-start gap-2 text-[12.5px]">
-                    <span className="font-mono text-[var(--color-accent)] tabular-nums shrink-0">
-                      {String(r.schedule.hour).padStart(2, "0")}:
-                      {String(r.schedule.minute).padStart(2, "0")}
+                    <span className="text-[var(--color-accent)] tabular-nums shrink-0 text-[11.5px] font-medium">
+                      {scheduleText(r)}
                     </span>
                     {/* 【2026-08-28 修正】truncate でラベルと送り先が切れていた。
                         折り返して全文見せる。 */}
                     <span className="flex-1 min-w-0">
                       <span className="font-medium break-words">{r.label}</span>
                       <span className="ml-2 text-[10.5px] text-[var(--color-muted)] break-words">
-                        {tr("routines.destination")}
+                        {r.target ? targetLabel(r.target) : tr("routines.destination")}
+                        {r.target && !available(r.target) && <strong className="block text-amber-800">{tr("routines.unavailable")}</strong>}
                       </span>
                     </span>
                     {onRunNow && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const accepted = onRunNow(r.prompt);
-                          // 監査R3: 手動実行したら発火済みにして、同日の定期実行との
-                          // 二重送信を防ぐ
-                          if (accepted) persist(markFired(loadRoutines(), r.id, new Date()));
-                          onClose();
-                        }}
+                        onClick={() => void runNow(r)}
                         className="p-0.5 rounded hover:bg-emerald-50 text-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                        disabled={!!r.target && !available(r.target)}
                         title={tr("routines.runNow")}
+                        aria-label={`${tr("routines.runNow")} · ${r.label ?? ""}`}
                       >
                         <Play size={11} />
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void startEdit(r)}
+                      className="p-0.5 rounded text-[var(--color-muted)] hover:bg-[var(--color-surface)]"
+                      title={tr("routines.edit")}
+                      aria-label={`${tr("routines.edit")} · ${r.label ?? ""}`}
+                    >
+                      <Pencil size={11} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => toggle(r.id)}
@@ -223,14 +561,16 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
                           : "text-[var(--color-muted)] hover:bg-[var(--color-surface)]"
                       }`}
                       title={r.enabled ? tr("routines.pause") : tr("routines.resume")}
+                      aria-label={`${r.enabled ? tr("routines.pause") : tr("routines.resume")} · ${r.label ?? ""}`}
                     >
                       <Power size={11} />
                     </button>
                     <button
                       type="button"
-                      onClick={() => remove(r.id)}
+                      onClick={() => void remove(r)}
                       className="p-0.5 rounded hover:bg-red-50 text-red-500"
                       title={tr("routines.delete")}
+                      aria-label={`${tr("routines.delete")} · ${r.label ?? ""}`}
                     >
                       <Trash2 size={11} />
                     </button>
@@ -238,7 +578,24 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
                   <div className="mt-1 text-[11px] text-[var(--color-muted)] whitespace-pre-wrap break-words">
                     {r.prompt}
                   </div>
-                  {r.schedule.lastFiredDay && (
+                  {r.target?.root && <div className="mt-2 text-xs">
+                    <label className="inline-flex items-center gap-2">
+                      <input type="checkbox" checked={r.background === true} disabled={!r.background && (!available(r.target) || !!unasked[r.target.id] || !isTauri() || !navigator.locks)}
+                        onChange={(e) => setBackground(r, e.target.checked)} />
+                      {tr("routines.background")}
+                    </label>
+                    <p className="mt-1 leading-relaxed text-slate-600">{!isTauri() || !navigator.locks ? tr("routines.backgroundUnavailable")
+                      : unasked[r.target.id] ? tr("routines.backgroundUnasked", { names: unasked[r.target.id] }) : tr("routines.backgroundHint")}</p>
+                  </div>}
+                  {(() => {
+                    const next = nextRunAt(r);
+                    return next ? (
+                      <div className="mt-0.5 text-[10px] text-[var(--color-muted)]">
+                        {tr("routines.nextRun", { when: clock.date(next, "next") })}
+                      </div>
+                    ) : null;
+                  })()}
+                  {r.schedule.lastFiredAt && r.schedule.lastFiredDay && (
                     <div className="mt-0.5 text-[10px] text-[var(--color-muted)]">
                       {tr("routines.lastFired", { day: r.schedule.lastFiredDay })}
                     </div>
@@ -248,6 +605,7 @@ export function RoutinesModal({ open, onRunNow, onClose }: Props) {
             })
           )}
         </div>
+        </>}
       </div>
     </div>
   );

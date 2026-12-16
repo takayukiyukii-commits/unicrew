@@ -1,0 +1,95 @@
+# T3 Code
+
+Copyright (c) 2026 T3 Tools Inc.
+
+[原本](https://github.com/pingdotgg/t3code/tree/64fe9a63) の MIT ライセンスが適用される処理の一部を、UNICREW の保存方式と画面に合わせて変更して利用しています。[許諾全文](./LICENSE) を「設定」のアプリ情報にも収録しています。製品名は出所の明記に使っています。UNICREW は独立したアプリです。
+
+## 取り込んだ処理
+
+- 設定の検索語の照合。原本の `apps/web/src/components/settings/settingsSearch.ts` を `lib/settings-search.ts` に合わせて変更。
+- Claude Code の固定版と利用に必要な最低バージョン。原本の `apps/server/src/provider/model-manifest.json` を `src-tauri/src/model_catalog.rs` で参照。選択肢は端末上の CLI で確認。
+- モデルと推論の強さを矢印や頭文字で選ぶ操作。原本の `apps/web/src/components/chat/ComposerModelEffort.tsx` を `components/office/ModelPicker.tsx` に合わせて変更。
+- 会話の読み位置、追従、手動スクロールの判定。原本の `apps/web/src/components/chat/timelineScrollTarget.ts`、`timelineViewport.ts`、`timelineScrollAnchoring.ts` を `lib/office/timeline.ts` と `components/office/ChatTimeline.tsx` に合わせて変更。
+- 設定の文字色と背景の調整。原本の `apps/web/src/themePalette.ts` を `lib/appearance.ts` の16進色に合わせて変更。
+- 会話ごとに右側の欄の開閉を覚える処理。原本の `apps/web/src/rightPanelStore.ts` を `lib/office/chat-layout.ts` に合わせて変更。
+- ボタンの説明を開く待ち時間とキー操作。原本の `apps/web/src/components/ui/shared-tooltip.tsx` を `components/office/ChatHint.tsx` に合わせて変更。タッチでは長押しでも確認できます。
+- 発言をコピーするボタンと時刻・操作の表示。原本の `apps/web/src/components/chat/MessageCopyButton.tsx`、`TimelineUserMessageRow.tsx`、`TimelineAssistantRows.tsx` を `components/office/MessageCopyButton.tsx`、`app/chat.css` と各会話に合わせて変更。
+- 長い会話の直近の入力と再利用期限。原本の `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`、`apps/server/src/orchestration-v2/IdleCompaction.ts` の判定を `src-tauri/src/providers/claude_context.rs` と `lib/office/conversation-fork.ts` に合わせて変更。期限前に端末内で抜粋を用意します。
+- 作業場所の処理の一覧。原本の `packages/contracts/src/t3ProjectFile.ts` のコマンド・上限・アイコンを `src-tauri/src/project_action/source.rs` と `components/ProjectActions.tsx` に合わせて変更。起動は毎回確認します。
+- Issue の検索と保存した絞り込み条件。原本の `packages/shared/src/path.ts` と `apps/web/src/components/issue/IssueListFilterPickers.logic.ts` を `lib/fold-search.ts` と `lib/office/github.ts` に合わせて変更。
+- 端末内の録音と文字起こし。原本の `apps/web/src/speech/pcmResampler.ts`、`pcmWorklet.ts`、`browserPcmCapture.ts`、`packages/shared/src/speech.ts` を `lib/voice/pcm-worklet.js` と `lib/voice/capture.ts` に合わせて変更。`apps/server/src/speech/fillerWords.ts` と `apps/web/src/components/settings/VoiceSettingsPanel.tsx` の辞書と単語の扱いを `lib/voice/local.ts` に合わせて変更。録音は外部サービスに渡しません。
+- 返事の読み上げで文を分ける処理。原本の `packages/shared/src/readAloud.ts` を `lib/voice/reader.ts` に合わせて変更。端末の声だけを選びます。
+- 音声入力のキー操作とマイクの優先順。原本の `packages/shared/src/keybindings.ts`、`apps/web/src/speech/useDictationShortcut.ts`、`microphoneOrder.ts`、`browserMicrophones.ts` を `lib/shortcuts.ts`、`lib/voice/shortcut.ts`、`lib/voice/microphones.ts` に合わせて変更。
+- 選んだ窓から画像1枚を作る処理。原本の `packages/client-runtime/src/imageAttachmentSize.ts`、`apps/web/src/lib/imageCanvas.ts` を `lib/office/window-shot.ts` に合わせて変更。添付前に共有を止め、選んだ範囲だけを確認します。
+- 読み上げソフトへの通知。原本の `packages/client-runtime/src/state/threadActivityAnnouncement.ts`、`apps/web/src/components/chat/ThreadActivityAnnouncer.tsx`、`turnDetailAnnouncement.ts`、`apps/web/src/hooks/useLiveRegion.ts` を、`lib/office/chat-announcements.ts` と `components/office/ChatAnnouncements.tsx` の日英の会話に合わせて変更。
+- 数式の区切りとMermaid図。原本の `packages/shared/src/markdownMath.ts`、`patches/micromark-extension-llm-math@3.1.0.patch`、`patches/mdast-util-math@3.0.0.patch`、`apps/web/src/components/chat/MermaidDiagram.tsx` を、`vendor/markdown-math`、`lib/markdown-formats.ts`、`lib/diagram-render.ts` と図と数式の表示に合わせて変更。追加した部品の出所と許諾文は `THIRD_PARTY_LICENSES/document-viewers/` に記載しています。
+- 会話と資料の表をCSVでコピーする処理。`apps/web/src/markdown-clipboard.ts` と `apps/web/src/components/chat/MarkdownTable.tsx` を `lib/table-copy.ts` と `components/DocumentTable.tsx` に移し、表の上限・改行の保持と式を文字にする処理を加えた。
+- 画像に曲線と矢印を描く処理。`apps/web/src/lib/annotationStroke.ts` と `apps/web/src/components/chat/ImageAnnotationOverlay.tsx` を `lib/documents/annotation.ts` と `components/documents/ImagePreview.tsx` に移し、領域とキーボード対応を追加。
+- PDFの読み込み・ページ検索。`apps/web/src/components/files/pdfDocument.ts`、`PdfViewer.tsx`、`pdfLayout.ts` を `lib/documents/pdf.ts`、`pdf-find.ts`、`components/documents/PdfPreview.tsx` に移し、端末に同梱したフォント・画像処理用の部品と1ページずつの表示に合わせて変更。
+- 文章の先頭だけを読むときの行と文字の境界。`apps/web/src/components/files/largeText.worker.ts` の上限の検査を `src-tauri/src/side_review.rs` の別窓の読み込みに合わせて変更。
+- フォントの読込確認と、複数の文字サイズを別枠で比べる処理。`apps/web/src/components/files/FontViewer.tsx` を `lib/documents/font.ts` と `components/documents/FontPreview.tsx` に移し、選んだ文で試せるよう変更。
+- ZIPの件数・展開量・パスワード・文字コードの取り扱い。`packages/client-runtime/src/zip/` の `boundedZip.ts`、`encryptedZip.ts`、`zipDirectory.ts`、`apps/web/src/components/files/binaryPreview.worker.ts` を `lib/documents/zip*.ts` と `reader-worker.ts` に変更。Unicodeの名前の取り扱いを保ち、端末に展開せずに選んだ内容だけを表示。
+- SQLiteの読み取りと表ごとのページ移動。`apps/web/src/components/files/binaryPreview.worker.ts` と `binaryPreviewProtocol.ts` を `lib/documents/sqlite.ts` と `reader-worker.ts` に移し、内部の表と計算する列を除外し、行数と列数を制限。
+- Word・Excel・PowerPointの読み込み。`apps/web/src/components/files/officeEncryptedStreams.ts` と `officeEncryption.ts` を `lib/documents/office-container.ts` と `office-locked.ts` に移植。`officeArchive.ts` の文字コード、参照先、本文・表の上限とふりがなの取り扱いを `package-xml.ts`、`office-pages.ts`、`office-sheet.ts` に移し、画像と保存済みの値を確認する表示に変更。
+- EPUBの読み順、代わりの章の参照、読むときに省く要素。`apps/web/src/components/files/epubPreview.ts` を `lib/documents/epub.ts` に移し、端末で開ける文章・表・画像に限定。
+- ファイルの開き先。`apps/web/src/editorPreferences.ts` の利用できる開き先を選ぶ処理を `lib/document-open.ts` に移し、会話と端末の既定や確認画面の扱いを追加。
+- いつものエディタの指定。`packages/contracts/src/editor.ts`、`apps/server/src/process/externalLauncher.ts` の候補と起動時の指定を `lib/external-editors.json`、`src-tauri/src/external_editor.rs` に変更。端末の標準の場所にあるアプリだけを選び、利用者が選んだ文章を渡す。Windowsのメモ帳を追加。
+- ページの倍率と明暗。`packages/contracts/src/preview.ts` の倍率と `apps/web/src/browser/browserDefaults.ts` の設定の扱いを `lib/preview-display.ts` に移し、この画面だけの一時変更を追加。
+- リンクの開き先、アドレスと検索語の判定、検索先の書式。原本の `apps/web/src/browser/browserLinkTarget.ts` と `packages/shared/src/preview.ts` を `lib/web-address.ts` に合わせて変更。無効な検索先で別のサービスへ検索を送り直さない。
+- ウェブページの録画。原本の `apps/web/src/browser/browserRecording.ts` と `apps/web/src/browser/recordingCompositor.ts` の形式選択、ビットレート、描画の間隔を `lib/page-recording.ts` に移植。`apps/desktop/src/preview/RecordingInput.ts` の操作表示と除外条件を `src-tauri/src/browser_record.js` に移し、入力した文字を扱わない操作キーとクリックの表示に限定。
+- Androidの仮想端末を探し、重複を除く処理。原本の `apps/server/src/device/DeviceHubOperations.ts` を `src-tauri/src/android_preview.rs` に移し、このPCで本人が開いた仮想端末だけを操作対象に限定。
+- 会話一覧の分類、並べ替えと前後移動、あとで表示する時刻。原本の `packages/client-runtime/src/state/threadList.ts`、`threadSort.ts`、`threadSettled.ts`、`apps/web/src/components/Sidebar.logic.ts` を `lib/office/conversation-list.ts` と `lib/office/organize.ts` に移植。手元の会話番号と作業状況で分け、確認待ちを優先。
+- プロジェクトごとの変更分の適用。原本の `packages/shared/src/projectSettings.ts` を `lib/project-preferences.ts` に移し、明示したオフと指定なしを分け、対応済みの条件や差分の表示に適用。別フォルダの片付け条件は同じ原本の `resolveWorktreeCleanup` を `lib/project-worktree.ts` に移し、条件ごとに設定できるように変更。
+- 別フォルダの開始位置。原本の `apps/web/src/lib/chatThreadActions.ts` の `resolveNewDraftStartFromOrigin` を `lib/worktree-origin.ts` に移し、今回だけの選択と取得前の確認に対応。
+- 別フォルダのサブモジュールの準備。原本の `apps/server/src/vcs/GitVcsDriverCore.ts` の `updateWorktreeSubmodules` を `src-tauri/src/worktree_modules.rs` に移し、本人が確認した新規作成時だけ強制更新なしで実行。
+- 前の作業フォルダを探す処理。原本の `apps/server/src/project/AgentSessionScanner.ts` から記録の場所と作業フォルダの見分け方を `src-tauri/src/recent_workspaces.rs` に移植。本人が探したときだけ候補の場所とAIの種類を表示し、本文は取り込まない。
+- モデルの順番、お気に入りと非表示。原本の `apps/web/src/modelOrdering.ts` と `apps/web/src/modelSelection.ts` を `lib/office/model-preferences.ts` に移植し、現在の選択とCLIの対応条件を保ったまま表示を調整。
+- 独自モデルを追加するときの照合と取り消し。原本の `apps/web/src/components/settings/ProviderModelsSection.tsx` から `components/ExtraModelSettings.tsx` に移植。本人が入力した ID が手元の Claude Code の追加設定にある場合だけ一覧に加える。
+- 時刻の表示と日付の扱い。原本の `apps/web/src/timestampFormat.ts` の時刻指定、現地時刻からの変換と書式の再利用を `lib/time-format.ts` に移植。画面の言語はそのままに、端末の指定と12時間・24時間を切り替える。
+- 終了キーの長押しと2回押し。原本の `apps/desktop/src/window/QuitHold.ts` を `lib/quit-shortcut.ts` に移植。押した長さとキーの繰り返しを見て、UNICREW の保存と終了確認を経てから終了を要求する。
+- 会話の幅。原本の `apps/web/src/index.css` から3段階の幅を `app/globals.css` に移植し、入力欄と本文に共通で適用。右欄の開閉も同じ幅を基準にする。
+- 書体と文字の大きさ。原本の `apps/web/src/appearanceFonts.ts` と `packages/contracts/src/settings.ts` から `lib/reading.ts` に移植。画面・会話・コードに別々の大きさを設定。書体名は端末内の1つに限り、ターミナルは従来の9〜24pxを維持。
+- 画面の濃さとパネル。原本の `apps/web/src/appearanceContrast.ts`、`apps/web/src/index.css` と `packages/contracts/src/settings.ts` から `lib/surfaces.ts` と `app/chat.css` に移植。左右の欄に適用し、高コントラストと動きを抑える指定を優先。
+- 配色の読み書き。原本の `apps/web/src/themePalette.ts` と `apps/web/src/components/settings/ThemeSettings.tsx` の形式検査と書き出しを `lib/color-themes.ts` に移植。UNICREW 用に明暗2組の背景・アクセント色と名前だけを扱い、アプリでは保存先を選ぶ。
+- 推論の強さ。`apps/web/src/components/chat/EffortGlyph.tsx` と `ComposerModelEffort.tsx` から目盛りと表示の切り替えを `lib/office/effort-display.ts` と `components/office/ModelPicker.tsx` に移植。CLI が知らせた段階を使う。
+- 返事の表示。`apps/server/src/orchestration-v2/assistantStreaming.ts` の段落・箇条書き・コードの判定と更新間隔を `lib/office/response-streaming.ts` に移植。表示のみに使い、確認の合図と宛先を含む部分は確定まで保留。
+- 会話の題。`packages/provider-core/src/server/threadTitleContext.ts` の切り詰めと文量の割り当てを `lib/office/thread-title.ts` に移植。本人の依頼だけを候補にし、送信前に編集できるようにした。
+- ブランチの候補。`packages/shared/src/path.ts` の `foldLatinDiacritics` と `packages/shared/src/git.ts` の `sanitizeBranchFragment` を `lib/worktree-naming.ts` に移植。固有の識別子を維持し、末尾の一区間に限定。名前の決め方は `packages/contracts/src/settings.ts` と `packages/provider-core/src/server/textGenerationPrompts.ts` を参照。
+- コミットの件名。`apps/server/src/git/GitManager.ts` の `sanitizeCommitMessage` と `packages/provider-core/src/server/textGenerationUtils.ts` の `limitSection` を `lib/git-writing.ts` に移植。書式は `packages/provider-core/src/server/textGenerationPolicy.ts` と `textGenerationPrompts.ts` を参照。直近の件名の傾向だけを端末で判定し、差分や履歴の原文を送らない。
+- Claude Code の一通だけの指示。原本の `packages/shared/src/model.ts` の `applyClaudePromptEffortPrefix` を `lib/office/claude-details.ts` に移植。本人の本文と履歴をそのままに、送る直前だけ付ける。文脈の上限と推論は `apps/server/src/provider/ClaudeModelCatalog.ts` と `model-manifest.json` を参照。
+- 依頼文のリンク。`packages/shared/src/promptLinks.ts` の文字検査とリポジトリ名の判定を `lib/office/prompt-link.ts` に移植。`apps/web/src/components/promptLinks/copyPromptLink.ts` を参照。UNICREWの本文上限に合わせ、外部サービスを経由しないリンクと確認画面に変更。
+- 会話内の検索。原本の `packages/shared/src/threadSearch.ts`、`packages/shared/src/threadFindBlockTags.ts`、`apps/web/src/components/chat/threadFindHighlights.ts` から、表記の揺れを含めて探し、元の文字の範囲に戻す処理を `lib/office/thread-find.ts` に移植。対象の本文・検索件数の上限・表示位置を UNICREW に合わせて変更。
+- プロジェクトの本文検索。原本の `packages/contracts/src/project.ts`、`apps/web/src/components/search/ProjectContentSearchDialog.tsx`、`HighlightedSearchLine.tsx` の検索条件、ファイル別の表示と一致範囲の統合を `lib/project-search.ts` に移植。ローカル検索の上限と表示方法に合わせて変更。
+- 会話の別窓。原本の `apps/web/src/threadPopoutStore.ts` から同じ会話での窓の再利用、スタイルの反映、描画先の作成、閉じる処理を `lib/office/conversation-window.ts` に移植。`threadPopoutActions.ts` の元の窓に戻る操作も参照。Tauri の窓に合わせ、宛先の照合と起動待ちの取り消しを追加。
+- 入力欄の送信キー。原本の `apps/web/src/composer-logic.ts` にある改行の判定と Enter の扱いを `lib/office/composer-enter.ts` に移植し、旧設定と日本語入力に合わせて変更。
+- 貼り付けと落とす操作での添付。原本の `apps/web/src/components/chat/ChatComposer.tsx`、`composerAttachmentFiles.ts`、`packages/client-runtime/src/textPaste.ts` の、文字と画像が一緒に来たときの選び方と、長い文を添付にする扱いを `components/office/useAttachmentInput.ts` と `lib/office/attachments.ts` に移植。すぐには送らず確認の窓を通し、4,000字の入力欄に合わせて変更。
+- 会話を開いたときのカーソル。原本の `apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts` を `components/office/useComposerFocus.ts` に移植。打っている途中の欄・開いている窓・別の窓の会話からは移さないように変更。
+- 前に送った依頼の呼び戻し。原本の `apps/web/src/components/chat/composerPromptHistory.ts` の前後の移動を `lib/office/prompt-history.ts` に移植。本人が打った依頼だけを会話の記録から選び、定期の依頼は除くように変更。
+- 会話を開く一覧と、本文の検索。原本の `apps/web/src/components/CommandPalette.logic.ts` の最近の会話を先に出す並びを `lib/office/chat-choices.ts`、`Sidebar.tsx` と `CommandPaletteThreadItems.tsx` の本文の一致の見せ方を `lib/office/conversation-search.ts` に移植。端末に保存した会話の記録だけを探し、外には送らない。
+- バックグラウンドの確認。原本の `packages/shared/src/backgroundActivitySettings.ts` の設定と解決処理を `lib/background-activity.ts` に移植。時間の単位と従来の明示設定、作業場所ごとの取得先確認に合わせて変更。
+- 会話とモデルのショートカット。原本の `packages/shared/src/keybindings.ts` のキーを `lib/shortcuts.ts` の設定形式に合わせた。`packages/client-runtime/src/threadReference.ts` の参照のコピーを参考に、端末内で会話と割り当て先を照合。
+- ブラウザーの拡大、検索などのキー操作。原本の `packages/shared/src/keybindings.ts` と `apps/web/src/components/preview/PreviewView.tsx` の操作の振り分けを `lib/shortcuts.ts`、`lib/preview-keys.ts`、`components/BrowserPane.tsx` に移植。Windowsの専用枠からは操作名のみ受け取る。
+- Gitの取り込み先。原本の `packages/shared/src/cloneUrl.ts` と `packages/client-runtime/src/operations/projects.ts` にある取得先の短縮入力とフォルダの並べ方を `lib/repository-start.ts` に移植。HTTPSだけを受け付け、`src-tauri/src/repository_start.rs` でも確認。
+- コミットの一覧。原本の `apps/server/src/vcs/GitVcsDriverCore.ts` の getReviewBranchCommits を `src-tauri/src/commit_history.rs` に移植。100件ごとの移動、手元の参照の照合、保存済みの版どうしの比較を追加。
+- リポジトリ全体の PR 一覧。原本の `apps/web/src/components/pullRequest/pullRequestList.logic.ts` の検索・分類・絞り込みを `lib/office/pull-list.ts` に移植。現在のリポジトリと GitHub CLI の利用者に限定し、ページを追加できるようにした。
+- GitHub の操作。原本の `packages/client-runtime/src/pullRequestEditing.ts` と `packages/client-runtime/src/pullRequestReactions.ts` を参考に、指摘ごとの解決権限と反応の並びを `lib/office/github-actions.ts` と `lib/office/github-review.ts` に反映。送信前に操作と利用者を再確認する。
+- スキルの設定。原本の `packages/shared/src/projectSettings.ts` と `agentTools.ts` の共通設定・個別設定の統合を `lib/agent-skills.ts`、`packages/client-runtime/src/providerSkills.ts` のメニューの絞り込みを `lib/office/skill-menu.ts` に移植。`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` と `CodexAdapterV2.ts` の無効指定を `src-tauri/src/tool_switches.rs` の公式 CLI 向けに変更。
+- MCP の接続先。原本の `packages/shared/src/agentTools.ts` と `projectSettings.ts`、`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` と `CodexAdapterV2.ts` の除外設定を `lib/agent-mcp.ts` と `src-tauri/src/tool_switches.rs` に移植。Codex にない接続先の指定は渡さない。
+- MCP の追加。原本の `packages/contracts/src/agentTools.ts` と `apps/web/src/components/settings/mcpServerForm.logic.ts` の命名・重複の判定を `lib/agent-servers.ts` に移植。`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` と `CodexAdapterV2.ts` の追加設定を `src-tauri/src/mcp_extra.rs` で CLI に合わせて変更した。登録と同時には起動しない。
+- 会話の道具。原本の `apps/server/src/mcp/McpSessionRegistry.ts`、`McpInvocationContext.ts` と `toolkits/message`、`toolkits/thread`、`toolkits/toolSearch`、`toolkits/html` の呼び出し元の照合、途中表示、結果、検索を `src-tauri/src/local_tools/`、`lib/office/conversation-tools.ts` に移植。標準入出力と端末内の通信だけを使い、会話ごとに起動を区別する。
+- 設定の読み取りと変更。原本の `apps/server/src/mcp/toolkits/theme/tools.ts` の明暗の選択肢と、読み取りと変更を分ける仕組みを `lib/office/settings-tools.ts` と `src-tauri/src/local_tools/catalog.rs` で端末の設定8項目に合わせた。
+- 別の会話で共有した質問への回答案。`apps/server/src/mcp/toolkits/thread/tools.ts` の質問と権限承認の区別を参考にし、`lib/office/question-share.ts` で本人が確認する下書きにした。
+- 翻訳候補の照合。`scripts/i18n/t3_translation_candidates.py` は T3 Code 64fe9a63 の `apps/{web,desktop,mobile}/src/i18n/translations/*.json` をローカルで参照する。抽出した文は配布物に含めず、候補の出力先に原本の MIT 許諾文・著作権表示と出典を添える。
+- プロジェクト内の会話名の取得と変更案。`apps/server/src/mcp/toolkits/project/tools.ts` の読み取りと変更の区別を参考にし、`lib/office/project-tools.ts` で本人が確認してから保存する形に変更。
+- 会話の履歴の取り込み。原本の `packages/contracts/src/orchestratorMcp.ts` の `OrchestratorMcpThreadImportInput` の `source` と `messages` を参照し、`lib/office/imported-chat.ts` で本人が選んだ JSON の発言だけを確認してから保存する形に変更。実行指示・権限・作業先は取り込まない。
+- プロジェクトの登録解除。T3 Code 64fe9a63 の `apps/server/src/mcp/toolkits/project/tools.ts` の `ProjectDeleteTool` を参照し、`lib/office/project-registration.ts` と `lib/office/store.ts` でファイルと会話の履歴を残したまま一覧から外す登録解除に変更。本人が確認してから保存し、「新しい会話」の画面で一覧に戻せる。
+- MCP の接続先のオン・オフの変更案。原本の `apps/server/src/mcp/toolkits/environment/tools.ts` の `t3_mcp_servers_read` と `t3_mcp_server_update` の読み取りと変更の区別を参考にし、`lib/office/mcp-tools.ts` と `components/office/McpReview.tsx` で、すでにある登録名の「オフ／CLI に従う」だけを本人が確認してから保存する形に変更。接続先の追加・削除、コマンド、環境変数、鍵は扱わない。
+- 端末で使うコマンド。原本の `apps/desktop/src/app/DesktopCliCommand.ts` と `DesktopCliShim.ts` の、利用者の PATH を展開せずに読み書きする手順、足した項目の印、UNICREW が書いていない同名ファイルを上書きしない決まりを `src-tauri/src/cli_command.rs` に移植。起動用の cmd はフォルダ名の `&` などがコマンドとして読まれるおそれがあるため使わず、UNICREW 本体の写しと行き先を書いたファイルに変更した。`unicrew <フォルダ>` は新しい会話の画面にフォルダを渡すだけで、AI は動かさない。いまは Windows の配布版だけ。
+- WSL の一覧の読み取り。原本の `apps/desktop/src/wsl/wslPathParsing.ts` の一覧の分け方と名前の検査を `src-tauri/src/wsl.rs` に移植。「-」で始まる名前を断り、AI 専用の部屋と Docker の物を候補から外す。
+- WSL の中の Codex の起動。原本の `apps/desktop/src/wsl/DesktopWslEnvironment.ts` の `wslpath` で Windows の場所を Linux の形に直す渡し方を参考にし、`src-tauri/src/wsl.rs` で、利用者の文字を台本に入れず引数だけで渡す形にした。
+- MCP の道具が返す画面（MCP Apps）。原本の `packages/shared/src/mcpApp.ts` の道具の名前の照合と通信の制限、`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` の画面の読み出しと呼び出しの確認、`apps/server/src/mcpApps/McpAppSnapshot.ts` と `McpAppRequests.ts` の保存した結果から接続先を決める処理、`apps/web/src/components/chat/McpAppFrame.tsx` の画面とのやりとりを、`sidecar/claude-sdk/apps.ts`、`src-tauri/src/mcp_apps.rs`、`lib/mcp-apps`、`components/office/McpAppCard.tsx` に移植。画面は本人が開くまで動かさず、外のサイトとの通信は認めたときだけ開き（送る中身は止めるが、サイトの名前の問い合わせと、つなぎ始めることまでは止めきれない）、道具の呼び出しは本人が中身を確認してから送る形に変更した（読むだけの道具は、本人が選べばその画面を閉じるまで聞かない）。いまは Windows で、Claude に SDK でつないだときだけ。
+- 資料の編集と保存。コードは移植していない。原本の `apps/server/src/workspace/WorkspaceFileSystem.ts` の BOM を残す扱いと `apps/web/src/components/files/fileSaveSessions.ts` の画面を離れても書きかけを残す動きを参考にし、`lib/text-format.ts` と `lib/office/file-edits.ts` で、読んだときの中身のままのときだけ書く形にした。
+- Pi との会話（準備中。画面からはまだ選べない）。原本の `packages/provider-pi/src/server/rpc.ts` の行の区切り、`adapter.ts` の出来事の読み方・返事の終わり・止め方、`usage.ts` の使用量と会話の置き場を `src-tauri/src/providers/pi.rs` に、`mcpExtensionSource.ts` の道具を使う前の確認と組み込みの道具の見分けを `src-tauri/src/providers/pi/permission_gate.ts` に移植。確認の準備が済むまで依頼を送らない守りを加えた。`apps/server/src/orchestration-v2/testkit/fixtures/{simple,turn_interrupt_mid_tool}/pi_transcript.ndjson` の依頼から終わりまでを、`src-tauri/src/providers/pi/testdata/` に試験用として収録（AI への指示の文は除いた）。
+- Antigravity のログイン。原本の `apps/server/src/provider/antigravityAuthSupport.ts` の `removedEnvironmentKeys`（子に渡さない環境変数の名前）を `src-tauri/src/providers/antigravity.rs`、`isAntigravitySignInRequiredError`（未ログインの見分け方）を `src-tauri/src/providers/acp_transport/conversation.rs` に移植。状態は終了コードだけで読む。
+- AI に残っている会話の一覧。原本の `packages/provider-acp-registry/src/server/probe.ts` の `listAcpRegistrySessions` の、一覧の件数の上限と、読み込みまでできるときだけ一覧を出す見分け方を `src-tauri/src/providers/acp_transport/manage.rs` に移植。取り込みは `apps/server/src/provider/AcpRegistrySessions.ts` の流れを参照し、`lib/office/native-import.ts` で利用者の発言と AI の返事の文字だけを、本人が中身を確かめてから保存する形に変更。
+- 名前付きのプロジェクト。原本の `packages/contracts/src/project.ts` と `apps/server/src/orchestration-v2/ProjectCommands.ts` の決まり（番号は変わらない・1つのフォルダに1つ・同じ名前は許す）を `lib/project-catalog.ts` で端末の保存に合わせて作り直し、`apps/server/src/project/ManagedProjectFolders.ts` の名前からフォルダを用意する流れを `src-tauri/src/project_folder.rs` で参照。作る場所を先に見せ、日本語の名前を残し、Git が無くてもフォルダは作る形に変更した。

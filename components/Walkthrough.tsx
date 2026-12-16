@@ -1,6 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { AgentIcon } from "./office/AgentIcon";
+import { ProviderOverview, type SetupStatus } from "@/components/ProviderOverview";
+import { BetaBadge } from "@/components/BetaBadge";
+import { useCallback, useEffect, useState } from "react";
+import { useProviderLogin } from "@/components/useProviderLogin";
+import { statusReader } from "@/lib/provider-refresh";
 import {
   Check,
   Loader2,
@@ -8,8 +13,6 @@ import {
   ArrowRight,
   X,
   Sparkles,
-  Bot,
-  Cpu,
 } from "lucide-react";
 import clsx from "clsx";
 import {
@@ -19,7 +22,9 @@ import {
   installCodex,
   isTauri,
   listenCodexInstallProgress,
+  listenCodexLoginProgress,
   listenInstallProgress,
+  listenLoginProgress,
   startClaudeLogin,
   startCodexLogin,
 } from "@/lib/tauri";
@@ -30,24 +35,23 @@ import { useTranslation } from "@/lib/i18n";
 interface Props {
   open: boolean;
   onClose: () => void;
-  /** 最後の手順で AIオフィスを開く。 */
+  /** 最後の手順で中心の画面（チャット）を開く。 */
   onOpenOffice: () => void;
-  /** 最後の手順の「チャットで始める」。AIオフィス表示から開いたときもチャットへ戻す */
+  /** 最後の手順の「前のチャットで始める」 */
   onOpenChat?: () => void;
 }
 
 type StepId = 1 | 2 | 3;
 
-interface StatusSnapshot {
-  installed: boolean;
-  logged_in: boolean;
-  loading: boolean;
-}
+type StatusSnapshot = SetupStatus;
 
 const FRESH: StatusSnapshot = { installed: false, logged_in: false, loading: true };
 
 /** インストール完了イベントが来なかった場合にボタンを解放するまでの上限。 */
 const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
+
+// ログインの状態は、この画面がいつも調べている。終わった後に読み直す物は無い。
+const nothingToRefresh = async () => {};
 
 /**
  * Welcome 後の 3 ステップ初期セットアップ。
@@ -63,8 +67,8 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
   const [step, setStep] = useState<StepId>(1);
   const [claude, setClaude] = useState<StatusSnapshot>(FRESH);
   const [codex, setCodex] = useState<StatusSnapshot>(FRESH);
-  const [claudeBusy, setClaudeBusy] = useState<"none" | "installing" | "loggingIn">("none");
-  const [codexBusy, setCodexBusy] = useState<"none" | "installing" | "loggingIn">("none");
+  const [claudeBusy, setClaudeBusy] = useState<"none" | "installing">("none");
+  const [codexBusy, setCodexBusy] = useState<"none" | "installing">("none");
   const [skippedCodex, setSkippedCodex] = useState(false);
   // インストーラの出力（最終行）と失敗フラグ。
   // 🚨 2026-08-22 追加。従来この画面は claude_install:* / codex_install:* を購読して
@@ -74,40 +78,49 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
   const [codexLine, setCodexLine] = useState("");
   const [claudeFailed, setClaudeFailed] = useState(false);
   const [codexFailed, setCodexFailed] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [readStatus] = useState(statusReader);
+  // 設定と同じログインの進め方。終わるか失敗するまで、もう一度始めない。
+  const readClaude = useCallback(() => readStatus("claude", claudeStatus), [readStatus]);
+  const readCodex = useCallback(() => readStatus("codex", codexStatus), [readStatus]);
+  const claudeLogin = useProviderLogin({ provider: "claude", open, listen: listenLoginProgress, launch: startClaudeLogin, status: readClaude, refresh: nothingToRefresh });
+  const codexLogin = useProviderLogin({ provider: "codex-acp", open, listen: listenCodexLoginProgress, launch: startCodexLogin, status: readCodex, refresh: nothingToRefresh });
 
-  // ステータスポーリング（open 中、かつ Step 3 到達前のみ）。
-  // Step 3 は AIオフィスの案内画面でステータスを参照しないため、ポーリングを止めて
-  // CLI への余計な負荷と画面リレンダーを抑える。
+  // 閉じたら最初の段に戻す。開き直した人が、準備やログインの段に着けるように（済んだ段は、確かめ直してから自動で進む）。
   useEffect(() => {
-    if (!open) return;
-    if (step === 3) return;
-    let cancelled = false;
-    const tick = async () => {
-      if (!isTauri()) {
-        if (!cancelled) {
-          setClaude({ installed: false, logged_in: false, loading: false });
-          setCodex({ installed: false, logged_in: false, loading: false });
+    if (open) return;
+    setStep(1);
+    setSkippedCodex(false);
+    setClaude(FRESH);
+    setCodex(FRESH);
+  }, [open]);
+
+  // 一方の AI が応答しなくても、もう一方の準備を表示する。前回の確認が終わってから次を予約する。
+  useEffect(() => {
+    if (!open || step === 3) return;
+    if (!isTauri()) {
+      setClaude({ ...FRESH, loading: false });
+      setCodex({ ...FRESH, loading: false });
+      return;
+    }
+    const watch = (name: string, check: typeof claudeStatus, publish: (value: StatusSnapshot) => void) => {
+      let closed = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const tick = async () => {
+        try {
+          const { installed, logged_in, version } = await readStatus(name, check);
+          if (!closed) publish({ installed, logged_in, version, loading: false, checked: Date.now() });
+        } catch {
+          if (!closed) publish({ ...FRESH, loading: false, unavailable: true, checked: Date.now() });
         }
-        return;
-      }
-      try {
-        const [c, x] = await Promise.all([claudeStatus(), codexStatus()]);
-        if (cancelled) return;
-        setClaude({ installed: c.installed, logged_in: c.logged_in, loading: false });
-        setCodex({ installed: x.installed, logged_in: x.logged_in, loading: false });
-      } catch {
-        /* noop */
-      }
+        if (!closed) timer = setTimeout(tick, 1500);
+      };
+      void tick();
+      return () => { closed = true; clearTimeout(timer); };
     };
-    void tick();
-    pollRef.current = setInterval(tick, 1500);
-    return () => {
-      cancelled = true;
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = null;
-    };
-  }, [open, step]);
+    const stopClaude = watch("claude", claudeStatus, setClaude);
+    const stopCodex = watch("codex", codexStatus, setCodex);
+    return () => { stopClaude(); stopCodex(); };
+  }, [open, step, readStatus]);
 
   // インストール進捗の購読。
   // ここで done を受けて初めて busy を解除する（＝完了まで押せない）。
@@ -218,6 +231,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
             <div>
               <div className="text-[15px] font-bold tracking-tight">
                 {t("walkthrough.title")}
+                <BetaBadge />
               </div>
               <div className="text-[11.5px] text-[var(--color-muted)]">
                 {t("walkthrough.subtitle")}
@@ -227,7 +241,8 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
           <button
             onClick={finish}
             className="p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]"
-            title={t("walkthrough.closeHint")}
+            aria-label={t("walkthrough.closeHint", { item: t("palette.walkthrough.replay") })}
+            title={t("walkthrough.closeHint", { item: t("palette.walkthrough.replay") })}
           >
             <X size={16} />
           </button>
@@ -247,11 +262,16 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
           <StepBadge n={3} active={step === 3} done={false} label={t("walkthrough.step3Label")} />
         </div>
 
+        {/* 見つかった AI のまとめ（2026-12-13 段1）：すでに使える AI があれば、ここで分かる */}
+        <div className="px-6 pt-3">
+          <ProviderOverview read={readStatus} claude={claude} codex={codex} />
+        </div>
+
         {/* ステップ本体 */}
         <div className="px-6 py-5 flex-1 min-h-0 overflow-y-auto unicrew-scroll">
           {step === 1 && (
             <ProviderStep
-              icon={<Bot size={18} className="text-orange-600" />}
+              icon={<AgentIcon provider="claude" size={18} />}
               title={t("walkthrough.step1Title")}
               description={t("walkthrough.step1Body")}
               status={claude}
@@ -259,7 +279,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
               installLine={claudeLine}
               installFailed={claudeFailed}
               product="claude"
-              productLabel="Claude Code"
+              productLabel="Claude"
               helpUrl="https://github.com/takayukiyukii-commits/unicrew#claude-code-が入らない時"
               onInstall={async () => {
                 // 完了は claude_install:done で受ける。ここで解除しない。
@@ -274,19 +294,12 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
                   setClaudeLine(e instanceof Error ? e.message : String(e));
                 }
               }}
-              onLogin={async () => {
-                setClaudeBusy("loggingIn");
-                try {
-                  await startClaudeLogin();
-                } finally {
-                  setClaudeBusy("none");
-                }
-              }}
+              login={claudeLogin}
             />
           )}
           {step === 2 && (
             <ProviderStep
-              icon={<Cpu size={18} className="text-emerald-600" />}
+              icon={<AgentIcon provider="codex" size={18} />}
               title={t("walkthrough.step2Title")}
               description={t("walkthrough.step2Body")}
               status={codex}
@@ -308,14 +321,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
                   setCodexLine(e instanceof Error ? e.message : String(e));
                 }
               }}
-              onLogin={async () => {
-                setCodexBusy("loggingIn");
-                try {
-                  await startCodexLogin();
-                } finally {
-                  setCodexBusy("none");
-                }
-              }}
+              login={codexLogin}
               skipLabel={t("walkthrough.step2Skip")}
               onSkip={() => setSkippedCodex(true)}
             />
@@ -329,26 +335,25 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
               <p className="text-[12.5px] text-[var(--color-muted)] leading-relaxed">
                 {t("walkthrough.step3Body")}
               </p>
-              {/* 2026-12-05：既定はチャット。AIオフィス表示は2つ目の選択肢にする */}
+              {/* 主ボタンは中心の画面（チャット）。前のチャットは小さいほうに置く */}
+              <button
+                onClick={() => {
+                  finish();
+                  onOpenOffice();
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent)] text-white py-2.5 text-[13px] font-medium hover:opacity-90 transition"
+              >
+                {t("walkthrough.openOffice")}
+                <ArrowRight size={14} />
+              </button>
               <button
                 onClick={() => {
                   finish();
                   onOpenChat?.();
                 }}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent)] text-white py-2.5 text-[13px] font-medium hover:opacity-90 transition"
-              >
-                {t("walkthrough.startChat")}
-                <ArrowRight size={14} />
-              </button>
-              <button
-                onClick={() => {
-                  markWalkthroughDone();
-                  onClose();
-                  onOpenOffice();
-                }}
                 className="w-full text-[11.5px] text-[var(--color-muted)] hover:text-[var(--color-text)] py-1"
               >
-                {t("walkthrough.openOffice")}
+                {t("walkthrough.startChat")}
               </button>
             </div>
           )}
@@ -426,7 +431,7 @@ function ProviderStep({
   productLabel,
   helpUrl,
   onInstall,
-  onLogin,
+  login,
   skipLabel,
   onSkip,
 }: {
@@ -434,14 +439,14 @@ function ProviderStep({
   title: string;
   description: string;
   status: StatusSnapshot;
-  busy: "none" | "installing" | "loggingIn";
+  busy: "none" | "installing";
   installLine: string;
   installFailed: boolean;
   product: "claude" | "codex";
   productLabel: string;
   helpUrl: string;
   onInstall: () => void;
-  onLogin: () => void;
+  login: ReturnType<typeof useProviderLogin>;
   skipLabel?: string;
   onSkip?: () => void;
 }) {
@@ -458,6 +463,7 @@ function ProviderStep({
         {description}
       </p>
 
+      {status.unavailable ? <p role="status" className="text-sm">{t("providerOverview.retrying")}</p> :
       <div className="space-y-2">
         <CheckRow
           label={t("walkthrough.cliInstalled")}
@@ -475,22 +481,39 @@ function ProviderStep({
           onAction={onInstall}
         />
         <CheckRow
-          label={t("walkthrough.loggedIn")}
+          label={t("walkthrough.login")}
           done={loggedIn}
           loading={status.loading}
           actionLabel={
-            busy === "loggingIn"
+            login.pending && !loggedIn
               ? t("walkthrough.loggingIn")
               : loggedIn
                 ? t("walkthrough.loggedIn")
                 : t("walkthrough.login")
           }
-          actionDisabled={!installed || loggedIn || busy !== "none"}
-          actionBusy={busy === "loggingIn"}
-          onAction={onLogin}
+          actionDisabled={!installed || loggedIn || busy !== "none" || login.pending}
+          actionBusy={login.pending && !loggedIn}
+          onAction={() => void login.start()}
           icon={!loggedIn && installed ? <ExternalLink size={11} /> : undefined}
         />
-      </div>
+      </div>}
+
+      {/* ログインの待ち・開けなかったときの URL・失敗 */}
+      {!loggedIn && login.pending && (
+        <div role="status" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 space-y-1 text-[12px]">
+          <div className="flex items-center gap-2">
+            <Loader2 size={12} className="animate-spin text-[var(--color-accent)]" />
+            {t(`settings.${product}.${login.stage === "waiting_browser" ? "waitBrowser" : login.stage === "polling" ? "confirmingLogin" : "preparing"}`)}
+          </div>
+          {login.url && (
+            <div className="text-[11px] break-all">
+              {t(`settings.${product}.openUrlHint`)}{" "}
+              <a href={login.url} target="_blank" rel="noopener noreferrer" className="font-mono text-[var(--color-accent)] underline">{login.url}</a>
+            </div>
+          )}
+        </div>
+      )}
+      {!loggedIn && login.stage === "failed" && <p role="alert" className="text-[12px] text-red-700">{t(`settings.${product}.loginFailed`)}</p>}
 
       {/* インストール進捗（押しっぱなしに見えないよう、必ず何か出す） */}
       {busy === "installing" && (
@@ -565,12 +588,12 @@ function CheckRow({
       </div>
       <button
         onClick={onAction}
-        disabled={actionDisabled}
+        disabled={loading || actionDisabled}
         className={clsx(
           "shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] border transition",
           done
             ? "border-emerald-200 bg-emerald-50 text-emerald-700 cursor-default"
-            : actionDisabled
+            : loading || actionDisabled
               ? "border-[var(--color-border)] text-[var(--color-muted)] cursor-not-allowed bg-[var(--color-surface)]"
               : "border-[var(--color-accent)] bg-[var(--color-accent)] text-white hover:opacity-90",
         )}

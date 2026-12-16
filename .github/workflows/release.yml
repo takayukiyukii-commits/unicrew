@@ -57,6 +57,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # タグと中身の版が違うまま作ると、自動更新が「同じ版」と見て届かない。ドラフトを作る前に止める。
+      # （手動実行でタグを書かなかったときは、版どうしがそろっているかだけを見る）
+      - name: Version matches the tag
+        env:
+          TAG: ${{ github.event.inputs.version_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v*) python3 scripts/verify_version_sync.py --tag "$TAG" ;;
+            *) python3 scripts/verify_version_sync.py ;;
+          esac
+
       - name: Create or reuse draft release
         id: draft
         env:
@@ -95,7 +107,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       # Rust stable + macOS は universal バイナリ用に両アーキ追加

@@ -26,10 +26,18 @@ macro_rules! trf {
     };
 }
 
-/// 画面から言語を受け取る（"en" 以外は日本語）
+/// "en" 以外は日本語。言語が変わったら true
+fn set_locale(locale: &str) -> bool {
+    let en = locale.trim().eq_ignore_ascii_case("en");
+    EN.swap(en, Ordering::Relaxed) != en
+}
+
+/// 画面から言語を受け取る
 #[tauri::command]
-pub fn set_ui_locale(locale: String) {
-    EN.store(locale.trim().eq_ignore_ascii_case("en"), Ordering::Relaxed);
+pub fn set_ui_locale(app: tauri::AppHandle, locale: String) {
+    if set_locale(&locale) {
+        crate::attention::relabel_tray(&app);
+    }
 }
 
 #[cfg(test)]
@@ -38,14 +46,15 @@ mod tests {
 
     #[test]
     fn picks_language_and_formats() {
-        set_ui_locale("en".into());
+        assert!(set_locale("en"));
+        assert!(!set_locale("en"), "同じ言語なら、変わっていない");
         assert_eq!(tr("部屋", "room"), "room");
         let e = "x";
         assert_eq!(trf!("消せません（{e}）", "Couldn't delete ({e})"), "Couldn't delete (x)");
-        set_ui_locale("ja".into());
+        assert!(set_locale("ja"));
         assert_eq!(tr("部屋", "room"), "部屋");
         assert_eq!(trf!("消せません（{}）", "Couldn't delete ({})", 3), "消せません（3）");
-        set_ui_locale("fr".into());
+        set_locale("fr");
         assert!(!is_en(), "英語以外は日本語");
     }
 }

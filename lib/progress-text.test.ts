@@ -11,9 +11,23 @@ const tool = (
 describe("いま何をしているかを日本語にする", () => {
   it("生の道具名を出さず、何を・どこにで言う", () => {
     expect(describeTool(tool("Read", { file_path: "D:\\a\\page.tsx" }), false)).toBe("page.tsx を読んでいます");
+    expect(describeTool(tool("Grep", { pattern: "todo" }), false)).toBe("「todo」を含むファイルを探しています");
+    // フォルダの一覧を見ただけの AI は、探す言葉を送ってこない
+    expect(describeTool(tool("Grep", { path: "C:/work/src" }), false)).toBe("src の中のファイルを探しています");
+    expect(describeTool(tool("Grep", {}), false)).toBe("ファイルを探しています");
     expect(describeTool(tool("Write", { file_path: "/p/index.html" }), true)).toBe("index.html を作りました");
     expect(describeTool(tool("WebSearch", { query: "東京 天気" }), false)).toBe("「東京 天気」を Web で調べています");
     expect(describeTool(tool("WebFetch", { url: "https://example.com/a" }), false)).toBe("example.com のページを読んでいます");
+    // 検索語・コマンド・外部の道具の名前に入った字で、ファイルを直したことにしない
+    expect(describeTool(tool('Searching the web for: "video editor"', { query: "video editor" }), false)).toBe('道具（Searching the web for: "video editor"）を使っています');
+    expect(describeTool(tool("npm version patch", { command: "npm version patch" }), false)).toBe("コマンドを実行しています（npm version patch）");
+    expect(describeTool(tool("mcp__calendar__edit_event", { id: "1" }), false)).toBe("外部の道具（edit_event）を使っています");
+    expect(describeTool(tool("Editing page.tsx", { path: "/p/page.tsx" }), false)).toBe("page.tsx を直しています");
+    expect(describeTool(tool("Apply patch", { path: "/p/page.tsx" }), false)).toBe("page.tsx を直しています");
+    expect(describeTool(tool("mcp__docs__read", { path: "/p/a" }), false)).toBe("外部の道具（read）を使っています");
+    // command という引数が、コマンドではなく操作の種類を表す道具もある
+    expect(describeTool(tool("AutofixPr", { command: "status" }), false)).toBe("道具（AutofixPr）を使っています");
+    expect(describeTool(tool("shellToolCall", { command: "ls" }), false)).toBe("フォルダの中身を見ています");
     for (const s of [
       describeTool(tool("Read", { file_path: "/x" }), false),
       describeTool(tool("Grep", { pattern: "foo" }), false),

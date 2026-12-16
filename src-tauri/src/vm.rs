@@ -10,10 +10,9 @@
 //!
 //! Windows のみ。ほかの OS では「まだ使えません」と返す。
 
+use crate::wsl::{list_has, run, silent, wsl, Out};
 use serde::Serialize;
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
@@ -85,71 +84,6 @@ pub fn launch_args(room: &str, win_path: &str, work: &str, program: &str, extra:
     v
 }
 
-/// 部屋の名前の一覧（wsl -l -q）から、その名前があるか。
-pub fn list_has(output: &str, name: &str) -> bool {
-    output.lines().map(|l| l.trim().trim_matches('\u{feff}').trim_matches('\0')).any(|l| l.eq_ignore_ascii_case(name))
-}
-
-/// 窓を出さずに起動する（同期版。部屋の操作は spawn_blocking の中で順に動かす）。
-fn silent(program: &str) -> Command {
-    #[allow(unused_mut)]
-    let mut c = Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    c
-}
-
-fn wsl() -> Command {
-    let mut c = silent("wsl.exe");
-    c.env("WSL_UTF8", "1");
-    // 部屋の中の作業に、PC 側の中継を持ち込まない（部屋は自分の関所を使う）
-    for k in crate::egress::PROXY_VARS {
-        c.env_remove(k);
-    }
-    c
-}
-
-/// wsl の出力を読む（WSL_UTF8 が効かない古い版の UTF-16 も読む）。
-fn decode(b: &[u8]) -> String {
-    // UTF-8 の文字列に 0 のバイトは出てこない。BOM があるか、0 が混ざっていれば UTF-16LE として読む
-    // （先頭の数文字だけで決めると、日本語の名前が先に来たときに読み違えて「部屋が無い」と判断していた）
-    let utf16 = b.starts_with(&[0xFF, 0xFE]) || (b.len() % 2 == 0 && b.contains(&0));
-    if utf16 {
-        let body = if b.starts_with(&[0xFF, 0xFE]) { &b[2..] } else { b };
-        let u: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        return String::from_utf16_lossy(&u);
-    }
-    String::from_utf8_lossy(b).to_string()
-}
-
-struct Out {
-    ok: bool,
-    code: i32,
-    text: String,
-}
-
-fn run(mut c: Command, input: Option<&[u8]>) -> Result<Out, String> {
-    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| crate::trf!("WSL を起動できませんでした（{e}）", "Couldn't start WSL ({e})"))?;
-    if let Some(data) = input {
-        if let Some(mut si) = child.stdin.take() {
-            let _ = si.write_all(data);
-        }
-    }
-    let o = child.wait_with_output().map_err(|e| crate::trf!("WSL の結果を読めませんでした（{e}）", "Couldn't read the result from WSL ({e})"))?;
-    let mut text = decode(&o.stdout);
-    let err = decode(&o.stderr);
-    if !err.trim().is_empty() {
-        text.push('\n');
-        text.push_str(&err);
-    }
-    Ok(Out { ok: o.status.success(), code: o.status.code().unwrap_or(-1), text })
-}
-
 /// 🚨 `wsl.exe --` は命令を一度ログインシェルに通すので、`$(…)` や `$i` が外側で先に展開される
 /// （2026-12-05 実測：一時ファイル名 `$t` が空になり、ログイン情報が部屋へ写らなかった）。必ず `-e` でシェルを通さずに渡す。
 fn root(room: &str, script: &str, input: Option<&[u8]>) -> Result<Out, String> {
@@ -217,7 +151,7 @@ fn status_blocking() -> RoomStatus {
     }
     let ready = matches!(root(&name, "cat /opt/unicrew/VERSION 2>/dev/null", None), Ok(o) if o.text.trim() == ROOM_VERSION);
     if ready {
-        mk(true, true, true, true, &crate::ui_lang::tr("部屋は使える状態です。下の「ターミナルの Claude Code と Codex を部屋で動かす」がオンなら、AI は作業フォルダの中だけを見て、通信は①の決め方に従います", "The room is ready. When \"Run Claude Code and Codex in the terminal inside the room\" below is on, AI sees only the work folder and its connections follow the setting in 1"))
+        mk(true, true, true, true, &crate::ui_lang::tr("部屋は使える状態です。下の「ターミナルの Claude と Codex を部屋で動かす」がオンなら、AI は作業フォルダの中だけを見て、通信は①の決め方に従います", "The room is ready. When \"Run Claude and Codex in the terminal inside the room\" below is on, AI sees only the work folder and its connections follow the setting in 1"))
     } else {
         mk(true, true, true, false, &crate::ui_lang::tr("部屋の準備が途中で止まっています。「部屋を整え直す」を押すと続きから整えます", "Room setup stopped partway. Press Repair room to continue"))
     }
@@ -266,7 +200,7 @@ pub fn create_with(emit: Report) -> Result<RoomStatus, String> {
         let lf = body.replace("\r\n", "\n");
         put_file(&name, &format!("/opt/unicrew/{n}"), lf.as_bytes(), if n.ends_with(".sh") || n.ends_with(".py") { "755" } else { "644" })?;
     }
-    emit("provision", &crate::ui_lang::tr("部屋に Claude Code と Codex を入れています（5分ほど）", "Installing Claude Code and Codex in the room (about 5 minutes)"));
+    emit("provision", &crate::ui_lang::tr("部屋に Claude と Codex を入れています（5分ほど）", "Installing Claude and Codex in the room (about 5 minutes)"));
     let o = root(&name, "/opt/unicrew/provision.sh", None)?;
     if !o.ok || !o.text.contains("provision-ok") {
         let last: Vec<&str> = o.text.lines().filter(|l| l.starts_with("STEP ")).collect();
@@ -491,11 +425,11 @@ pub fn prepare_blocking(workspace: &str, program: &str, args: &[String]) -> Resu
     }
     let name = room_name();
     if !room_exists(&name) {
-        return Err(crate::ui_lang::tr("まだ部屋がありません。「ファイル」メニューの「AIの守り」で「部屋を作る」を押してください（部屋を使わないときは、同じ画面で「ターミナルの Claude Code と Codex を部屋で動かす」をオフにします）", "There is no room yet. Open File > AI safety and press Create room (to stop using the room, turn off \"Run Claude Code and Codex in the terminal inside the room\" there)"));
+        return Err(crate::ui_lang::tr("まだ部屋がありません。「ファイル」メニューの「AIの守り」で「部屋を作る」を押してください（部屋を使わないときは、同じ画面で「ターミナルの Claude と Codex を部屋で動かす」をオフにします）", "There is no room yet. Open File > AI safety and press Create room (to stop using the room, turn off \"Run Claude and Codex in the terminal inside the room\" there)"));
     }
     let prog = crate::egress::tag_for_program(program);
     if !["claude", "codex"].contains(&prog.as_str()) {
-        return Err(crate::ui_lang::tr("部屋で動かせるのは、いまは Claude Code と Codex だけです", "Only Claude Code and Codex can run in the room for now"));
+        return Err(crate::ui_lang::tr("部屋で動かせるのは、いまは Claude と Codex だけです", "Only Claude and Codex can run in the room for now"));
     }
     let ver = root(&name, "cat /opt/unicrew/VERSION 2>/dev/null", None)?;
     if ver.text.trim() != ROOM_VERSION {
@@ -642,26 +576,6 @@ mod tests {
         let v = launch_args("UNICREW-AI", "D:\\it's $(x)", "x-1", "claude", &["--resume".into()]);
         assert_eq!(&v[..9], &["-d", "UNICREW-AI", "-u", "root", "-e", "/opt/unicrew/run.sh", "D:\\it's $(x)", "x-1", "claude"].map(String::from));
         assert_eq!(v.last().unwrap(), "--resume");
-    }
-
-    #[test]
-    fn list_has_reads_wsl_output() {
-        assert!(list_has("Ubuntu\r\nUNICREW-AI\r\n", "UNICREW-AI"));
-        assert!(list_has("\u{feff}unicrew-ai\n", "UNICREW-AI"));
-        assert!(!list_has("Ubuntu\nUNICREW-AI-TEST\n", "UNICREW-AI"));
-    }
-
-    #[test]
-    fn decode_reads_utf16() {
-        let s: Vec<u8> = "Ubuntu\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        assert_eq!(decode(&s), "Ubuntu\n");
-        assert_eq!(decode("部屋".as_bytes()), "部屋");
-        // 日本語の名前が先に来る UTF-16、BOM つき（監査5回目の再現条件）
-        let j: Vec<u8> = "開発\r\nUNICREW-AI\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        assert!(list_has(&decode(&j), "UNICREW-AI"));
-        let mut bom = vec![0xFF, 0xFE];
-        bom.extend("UNICREW-AI\n".encode_utf16().flat_map(|u| u.to_le_bytes()));
-        assert!(list_has(&decode(&bom), "UNICREW-AI"));
     }
 
     #[test]

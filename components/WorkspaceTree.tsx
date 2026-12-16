@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -179,6 +179,15 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    // 操作を取り消したら、選んだファイルに戻す。別の場所をクリックしたときは移動しない。
+    if (dialog || menu || !opener.current) return;
+    const origin = opener.current;
+    opener.current = null;
+    if (origin.isConnected && document.activeElement === document.body) origin.focus({ preventScroll: true });
+  }, [dialog, menu]);
 
   useEffect(() => {
     if (!workspace) {
@@ -195,7 +204,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
     if (!menu) return;
     const close = () => setMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented) close();
     };
     window.addEventListener("click", close);
     window.addEventListener("contextmenu", close);
@@ -240,6 +249,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
   const onContext = useCallback((e: React.MouseEvent, entry: DirEntry) => {
     e.preventDefault();
     e.stopPropagation();
+    opener.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
     setMenu({ x: e.clientX, y: e.clientY, entry, isRoot: false });
   }, []);
 
@@ -247,6 +257,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
     (e: React.MouseEvent) => {
       if (!workspace) return;
       e.preventDefault();
+      opener.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
       setMenu({
         x: e.clientX,
         y: e.clientY,
@@ -324,7 +335,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
   };
 
   return (
-    <div className="py-1 min-h-full" onContextMenu={onRootContext}>
+    <div className="py-1 min-h-full" tabIndex={-1} onContextMenu={onRootContext}>
       <div className="px-2 pb-1 text-[10px] uppercase tracking-wide text-[var(--color-muted)] truncate">
         {workspace.split(/[/\\]/).pop() || workspace}
       </div>
@@ -354,7 +365,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
       {/* ---------- コンテキストメニュー ---------- */}
       {menu && (
         <div
-          className="fixed z-50 min-w-[180px] rounded-md border border-[var(--color-border)] bg-white shadow-lg py-1"
+          data-file-actions="" className="fixed z-50 min-w-[180px] rounded-md border border-[var(--color-border)] bg-white shadow-lg py-1"
           style={{
             left: Math.min(menu.x, window.innerWidth - 200),
             top: Math.min(menu.y, window.innerHeight - 240),
@@ -460,6 +471,13 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
       {/* ---------- 入力 / 確認ダイアログ ---------- */}
       {dialog && (
         <div
+          role="dialog" aria-label={dialogTitles[dialog.mode]}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!dialogBusy) setDialog(null);
+          }}
           className="fixed inset-0 z-50 bg-black/20 flex items-start justify-center pt-[18vh]"
           onClick={() => !dialogBusy && setDialog(null)}
         >
@@ -480,8 +498,8 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
                 value={dialogName}
                 onChange={(e) => setDialogName(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") void runDialogAction();
-                  if (e.key === "Escape" && !dialogBusy) setDialog(null);
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 &&
+                      !dialogBusy && !e.repeat) void runDialogAction();
                 }}
                 placeholder={t("explorer.dialog.namePlaceholder")}
                 className="w-full mb-3 px-2 py-1.5 text-[12px] rounded border border-[var(--color-border)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent,#6366f1)]"
@@ -494,6 +512,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
               <button
                 type="button"
                 disabled={dialogBusy}
+                autoFocus={dialog.mode === "delete"}
                 onClick={() => setDialog(null)}
                 className="px-3 py-1.5 text-[12px] rounded border border-[var(--color-border)] hover:bg-[var(--color-surface)]"
               >

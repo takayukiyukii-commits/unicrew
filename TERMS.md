@@ -1,6 +1,6 @@
 # 利用規約
 
-最終更新日: 2026-05-11
+最終更新日: 2026-12-15
 
 UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に同意いただいたものとみなします。
 
@@ -18,7 +18,7 @@ UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に�
 
 ただし、本アプリから呼び出される各 AI プロバイダのサービス（Claude Pro / ChatGPT Plus / API 従量課金等）は、それぞれのプロバイダとの契約に基づき、ユーザー自身が費用を負担します。
 
-完全無料で利用したい場合は、本アプリ内蔵の **Free モード**（OpenCode + Ollama によるローカル LLM 経路）を利用できます。
+完全無料で利用したい場合は、**Free モード**（OpenCode + Ollama によるローカル LLM 経路。どちらも別のソフトで、本アプリの画面から準備できます）を利用できます。
 
 ## 3. 免責事項
 
@@ -29,15 +29,16 @@ UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に�
 
 ## 4. AI プロバイダの利用規約
 
-本アプリは Anthropic / OpenAI / Google / Alibaba / Moonshot AI / Block / sst / Zed Industries / AWS 等が提供する公式 CLI を subprocess として起動するランチャーです。
+本アプリは Anthropic / OpenAI / Google / Alibaba / Moonshot AI / xAI / Cursor（Anysphere） / Meta / Block / sst / Zed Industries / AWS / Ollama 等が提供する公式 CLI を、ユーザーの PC で起動するアプリです。
 
 - 各 AI プロバイダの利用規約・ToS は、各プロバイダのものに従ってください。
+- Claude の会話では、Anthropic の Claude Agent SDK を通して、ユーザーが入れた Claude の CLI を起動します。この部品は Apache-2.0 ではなく Anthropic の条件で提供されます（[NOTICE](./NOTICE) を参照）。
 - 本アプリは、各プロバイダの認証トークンを直接取り扱いません。
 
 ## 5. 商標について
 
-- 本アプリは Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / Block, Inc. / sst / Zed Industries / AWS Inc. とは**無関係の独立したクライアントアプリ**です。
-- Claude / ChatGPT / Codex / GPT / Gemini / Qwen / Kimi / Goose / OpenCode / Kiro 等の名称・モデル名は、各社の商標です。
+- 本アプリは Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc.（Cursor） / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Ollama / GitHub, Inc. とは**無関係の独立したクライアントアプリ**です。
+- Claude / ChatGPT / Codex / GPT / Whisper / Gemini / Antigravity / Qwen / Kimi / Grok / Cursor / Muse / Goose / OpenCode / Codex-ACP / Kiro / Ollama / GitHub 等の名称・モデル名は、各社の商標です。
 - 本アプリは各社のロゴ画像を使用していません（独自ロゴのみ使用）。
 
 ## 6. 禁止事項

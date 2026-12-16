@@ -12,7 +12,10 @@
  * 「必要な時はブラウザ」: openExternal() で OS 既定（ブラウザ/既定アプリ）。
  */
 
+import { t } from "./i18n";
 import { isTauri } from "./tauri";
+import { showToast } from "./toast";
+import { openOutsidePage } from "./web-view";
 import type { Artifact } from "./turn-artifacts";
 
 const PREVIEW_WINDOW_LABEL = "preview";
@@ -90,11 +93,14 @@ export async function openExternal(target: string): Promise<void> {
     window.open(target, "_blank", "noopener");
     return;
   }
+  const page = /^https?:\/\//i.test(target);
   try {
+    if (page) return await openOutsidePage(target);
     const shell = await import("@tauri-apps/plugin-shell");
     await shell.open(target);
   } catch (e) {
     console.error("[preview] openExternal failed", e);
+    showToast(t(page ? "web.failed" : "preferred.failed"), "error");
   }
 }
 

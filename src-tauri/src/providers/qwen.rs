@@ -1,25 +1,23 @@
-//! Qwen Code CLI driver。
+//! Qwen Code（QwenLM/Alibaba、Apache-2.0）プロバイダ。
 //!
-//! `qwen` CLI（Alibaba/QwenLM、Apache-2.0、Claude Code fork）を
-//! `--input-format stream-json --output-format stream-json --verbose`
-//! のヘッドレスモードで spawn し、永続セッションとして使う。
+//! UNICREW から `qwen --acp`（引数は acp_transport/launch.rs） subprocess を起動し、業界標準 ACP
+//! プロトコル（JSON-RPC over stdio）で型付き通信する。Goose / Kimi と同形、起動 CLI のみ差異。
 //!
-//! Claude Code とフラグ互換なため claude.rs とほぼ同形だが、以下が異なる:
-//!  - bin 名: `qwen`
-//!  - auth env: `DASHSCOPE_API_KEY`（Alibaba Cloud Model Studio）。
-//!    OpenRouter 等のサードパーティは `--api-key` / `--openai-base-url` 等で指定するが
-//!    UNICREW では BYOK 経路を DashScope 1本に絞る（販売動線は uniLinks LP）。
-//!  - permission-mode フラグは未確認 → 渡さない（CLI デフォルトの挙動に任せる）
-//!  - サブスクログイン経路は無い（OSS Apache-2.0、BYOK のみ）
+//! ## 公式のソースで確かめたこと（v0.15.10・v0.30.2）
+//!
+//! - 書き換えとコマンドの前に `session/request_permission` で聞くのは、度合いが default のとき。
+//!   0.30.2 は、何も指定しないと auto（聞かずに進める）で始まる
+//! - 0.30.2 は、会話を読み込むとその会話に記録された度合いへ戻す。起動の指定より強いので、読み込んだ後に合わせ直す
+//! - 0.15.10 は、残っていない番号を読み込んでも、断らずに空の会話を始める。残っていれば前の発言を必ず送ってくる
+//!
+//! 接続先と鍵は Qwen Code 側が持つ（`qwen` を開いて `/auth`。または env `OPENAI_API_KEY`）。
+//! UNICREW 側は env 注入もキー管理も持たない。
 
-use crate::providers::types::{AuthMode, NormalizedEvent, PermissionMode, ProviderError, SpawnOpts};
-use crate::providers::{stream_parser, CliProvider, SessionHandle};
+use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
+use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, Mutex};
 
 pub struct QwenProvider;
 
@@ -38,202 +36,112 @@ impl CliProvider for QwenProvider {
     async fn spawn_session(
         self: Arc<Self>,
         opts: SpawnOpts,
-        event_sender: UnboundedSender<NormalizedEvent>,
+        event_sender: mpsc::UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
-        let mut cmd = crate::build_silent_command("qwen");
+        // `qwen --acp …` を subprocess として起動。
+        let mut cmd = acp_transport::launch::conversation("qwen", opts.workspace.as_deref())?;
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // 読む所が無い。つないだままにすると、たまったところで AI が止まる。
+            .stderr(Stdio::null());
 
-        // ヘッドレス stream-json モード。Qwen Code は Claude Code fork なので同じ event shape。
-        // `--include-partial-messages` は付けない（claude.rs と同じ理由で二重表示防止）。
-        cmd.args([
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--input-format",
-            "stream-json",
-            "--verbose",
-        ]);
+        let mut running = Running::launch(&mut cmd)
+            .map_err(|e| ProviderError::SpawnFailed(format!("qwen acp spawn failed: {e}")))?;
 
-        // 既存セッション再開（任意）。Qwen も `--resume <session-id>` をサポート。
-        if let Some(sid) = &opts.resume_cli_session_id {
-            cmd.arg("--resume").arg(sid);
-        }
+        let stdin = running
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| ProviderError::Session("stdin take failed".to_string()))?;
+        let stdout = running
+            .child
+            .stdout
+            .take()
+            .ok_or_else(|| ProviderError::Session("stdout take failed".to_string()))?;
 
-        // システムプロンプト。Windows の .cmd シム経由で改行入り argv が弾かれる問題は
-        // Claude と同じく一時ファイル → `--append-system-prompt-file` 経路で回避。
-        let mut sysprompt_temp_path: Option<std::path::PathBuf> = None;
-        if !opts.system_prompt.is_empty() {
-            let mut path = std::env::temp_dir();
-            path.push(format!("unicrew-qwen-sysprompt-{}.txt", opts.session_id));
-            match std::fs::write(&path, &opts.system_prompt) {
-                Ok(()) => {
-                    cmd.arg("--append-system-prompt-file").arg(&path);
-                    sysprompt_temp_path = Some(path);
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[unicrew/qwen] system_prompt の一時ファイル書き出しに失敗、argv 渡しにフォールバック: {}",
-                        e
-                    );
-                    cmd.arg("--append-system-prompt").arg(&opts.system_prompt);
-                }
-            }
-        }
-
-        // モデル指定。デフォルトは qwen3-coder-plus（DashScope 提供）。
-        // opts.model は UI 側で UNICREW 共通の ModelId 文字列が来るが、Qwen 系の値が
-        // 指定されている時のみ渡す。未指定や Claude/Codex モデル名が入っている時は CLI に渡さない
-        // （CLI のデフォルトに任せる）。
-        if !opts.model.is_empty() && opts.model.starts_with("qwen") {
-            cmd.arg("--model").arg(&opts.model);
-        }
-
-        // ワークスペース
-        if let Some(ws) = &opts.workspace {
-            cmd.current_dir(ws);
-        }
-
-        // 認証モード。Qwen は OSS BYOK 一択（サブスクログイン無し）。
-        // サブスクモードで来た場合は API キーを env から外すだけで CLI 起動は試みる
-        // （ユーザー側に DASHSCOPE_API_KEY が export 済の可能性に賭ける）。
-        match opts.auth_mode {
-            AuthMode::Subscription => {
-                cmd.env_remove("DASHSCOPE_API_KEY");
-            }
-            AuthMode::ApiKey => {
-                if let Some(k) = opts.api_key.as_ref() {
-                    cmd.env("DASHSCOPE_API_KEY", k);
-                }
-            }
-        }
-
-        // permission-mode は Qwen Code の対応状況が公式 docs から未確認のため渡さない。
-        // 動作確認後に Plan / AcceptEdits 等の互換マッピングが取れたら追加する。
-        let _ = match opts.permission_mode {
-            PermissionMode::AcceptEdits => "acceptEdits",
-            PermissionMode::Plan => "plan",
-        };
-
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ProviderError::SpawnFailed(format!(
-                "qwen CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
-                e
-            ))
-        })?;
-
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ProviderError::Session("qwen subprocess の stdin が取得できません".into())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ProviderError::Session("qwen subprocess の stdout が取得できません".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ProviderError::Session("qwen subprocess の stderr が取得できません".into())
-        })?;
-
-        let session_id = opts.session_id.clone();
-        let session_id_for_stdout = session_id.clone();
-        let event_sender_stdout = event_sender.clone();
-        let stdout_handle = tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            let _ = event_sender_stdout.send(NormalizedEvent::Ready {
-                session_id: session_id_for_stdout.clone(),
-            });
-            loop {
-                match reader.next_line().await {
-                    Ok(Some(line)) => {
-                        // Qwen の stream-json は Claude Code fork で event types 同一なので
-                        // 同じ stream_parser をそのまま流用。
-                        let events = stream_parser::parse_line(&session_id_for_stdout, &line);
-                        for ev in events {
-                            if event_sender_stdout.send(ev).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => break,
-                }
-            }
+        let _ = event_sender.send(NormalizedEvent::Ready {
+            session_id: opts.session_id.clone(),
         });
 
-        let session_id_for_stderr = session_id.clone();
-        let event_sender_stderr = event_sender.clone();
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel::<String>();
+
+        let session_id = opts.session_id.clone();
+        let session_id_for_loop = session_id.clone();
+        let workspace = opts.workspace;
+        let open = session_open(opts.resume_cli_session_id);
+        let event_sender_for_loop = event_sender.clone();
+
+        let broker = acp_transport::PermissionBroker::new();
+        let broker_for_perm = broker.clone();
+
+        let running = Arc::new(Mutex::new(Some(running)));
+        let ended = running.clone();
+
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let lower = line.to_lowercase();
-                if lower.contains("error") || lower.contains("failed") {
-                    let _ = event_sender_stderr.send(NormalizedEvent::Error {
-                        session_id: session_id_for_stderr.clone(),
-                        message: line,
-                    });
-                }
+            let result = acp_transport::run_session(
+                "qwen",
+                workspace,
+                session_id_for_loop.clone(),
+                event_sender_for_loop.clone(),
+                broker_for_perm,
+                open,
+                prompt_rx,
+                stdin,
+                stdout,
+            )
+            .await;
+
+            if let Err(e) = result {
+                let _ = event_sender_for_loop.send(NormalizedEvent::Error {
+                    session_id: session_id_for_loop.clone(),
+                    message: format!("qwen ACP error: {e:?}"),
+                });
             }
+
+            let _ = super::stop_running(&ended).await;
         });
 
         Ok(Box::new(QwenSessionHandle {
             session_id,
-            stdin,
-            child,
-            _stdout_handle: stdout_handle,
-            sysprompt_temp_path,
+            prompt_tx,
+            running,
+            broker,
         }))
     }
 }
 
-pub struct QwenSessionHandle {
-    session_id: String,
-    stdin: ChildStdin,
-    child: Child,
-    _stdout_handle: JoinHandle<()>,
-    sysprompt_temp_path: Option<std::path::PathBuf>,
+/// 会話の始め方。どの版でも、聞いてから動き、残っていない会話を続きと言わない。
+pub(super) fn session_open(resume: Option<String>) -> acp_transport::SessionOpen {
+    acp_transport::SessionOpen { resume, mode: Some("default"), retells: true, ..Default::default() }
 }
 
-impl Drop for QwenSessionHandle {
-    fn drop(&mut self) {
-        if let Some(p) = self.sysprompt_temp_path.take() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+pub struct QwenSessionHandle {
+    #[allow(dead_code)]
+    session_id: String,
+    prompt_tx: mpsc::UnboundedSender<String>,
+    running: Arc<Mutex<Option<Running>>>,
+    broker: acp_transport::PermissionBroker,
 }
 
 #[async_trait::async_trait]
 impl SessionHandle for QwenSessionHandle {
     async fn send_user_message(&mut self, text: &str) -> Result<(), ProviderError> {
-        let payload = serde_json::json!({
-            "type": "user",
-            "message": {
-                "role": "user",
-                "content": text,
-            },
-        });
-        let mut line = serde_json::to_string(&payload)?;
-        line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await?;
-        self.stdin.flush().await?;
+        self.prompt_tx
+            .send(text.to_string())
+            .map_err(|_| ProviderError::Session("ACP loop not running".to_string()))?;
         Ok(())
     }
 
     async fn send_permission_response(
         &mut self,
-        _request_id: &str,
-        _decision: &str,
+        request_id: &str,
+        decision: &str,
     ) -> Result<(), ProviderError> {
+        self.broker.complete(request_id, decision).await;
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<(), ProviderError> {
-        let _ = self.stdin.shutdown().await;
-        let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
-        let _ = &self.session_id;
-        Ok(())
+        super::stop_running(&self.running).await
     }
 }

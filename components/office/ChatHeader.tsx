@@ -1,0 +1,104 @@
+"use client";
+
+import { labelRaw, parseProjectLabel } from "@/lib/project-label";
+import { projectRoot, subscribePreferences } from "@/lib/project-preferences";
+import { createContext, useContext, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { createPortal } from "react-dom";
+import { ariaBinding } from "@/lib/shortcuts";
+import { openThreadFind } from "@/lib/office/thread-find";
+import { ExternalLink, Search, Files, FolderClosed, Globe, PanelBottom, PanelLeftOpen, PanelRight } from "lucide-react";
+import { useTranslation } from "@/lib/i18n";
+import { useOfficeT } from "@/lib/office/i18n";
+import { agentName } from "@/lib/office/agents";
+import type { Office, Staff } from "@/lib/office/types";
+import { AgentIcon } from "./AgentIcon";
+import { ChatButton } from "./ChatHint";
+
+export interface ChatNavigation {
+  menu: ReactNode;
+  tools: ReactNode;
+  hint?: (action: import("@/lib/shortcuts").ShortcutAction) => string | undefined;
+  findKey?: string;
+  projectFindKey?: string;
+  onProjectFind?: () => void;
+  sidebar: Ref<() => void>;
+  explorer: boolean;
+  onExplorer: () => void;
+  below: boolean;
+  onTerminal?: () => void;
+  pickFolder: () => void;
+}
+
+// 会話と個別の依頼で操作は異なる。入力や確認の状態は各会話に持たせ、見出しだけ共用する。
+export const HeaderSlot = createContext<HTMLDivElement | null | undefined>(undefined);
+
+export function HeaderItems({ children }: { children: ReactNode }) {
+  const slot = useContext(HeaderSlot);
+  return slot === undefined ? children : slot ? createPortal(children, slot) : null;
+}
+
+export function folderLabel(path: string | null | undefined) {
+  return path?.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+export function useProjectLabel(root: string | null) {
+  const raw = useSyncExternalStore(subscribePreferences, () => labelRaw(root), () => null);
+  return parseProjectLabel(raw)?.label;
+}
+
+export function ProjectCrumb({ office }: { office: Office }) {
+  const name = useProjectLabel(projectRoot(office));
+  return <bdi className="truncate">{name || folderLabel(office.workspace)}</bdi>;
+}
+
+export function ChatHeader({ office, recipient, navigation, left, right, toggleLeft, toggleSide, slot, sideRef, leftRef, browser, onPopOut }: {
+  onPopOut?: () => void;
+  office: Office; recipient: Staff | null | undefined; navigation?: ChatNavigation;
+  browser?: { showing: boolean; toggle: () => void };
+  left: boolean; right: boolean; toggleLeft: () => void; toggleSide: () => void;
+  slot: Ref<HTMLDivElement>; sideRef: Ref<HTMLButtonElement>; leftRef: Ref<HTMLButtonElement>;
+}) {
+  const { t, names } = useOfficeT();
+  const { t: tr } = useTranslation();
+  const role = recipient?.lead ? names.lead : names.member;
+  const name = agentName(office, recipient, t("staff.unset"));
+  return <header className="crew-header">
+    <div className="crew-breadcrumb">
+      {!left && <>
+        <ChatButton ref={leftRef} label={tr("sidebar.expandShort")} aria-expanded={false} aria-keyshortcuts={ariaBinding(navigation?.hint?.("sidebar"))} hint={navigation?.hint?.("sidebar")}
+          onClick={toggleLeft}><PanelLeftOpen size={16} aria-hidden /></ChatButton>
+        <span className="crew-compact-brand">{navigation?.menu}</span>
+      </>}
+      {office.workspace && <span className="crew-crumb-folder" title={office.workspace}>
+        <FolderClosed size={15} aria-hidden /><ProjectCrumb office={office} /><span aria-hidden>/</span>
+      </span>}
+      <h1 className="truncate" title={office.name}><bdi>{office.name}</bdi></h1>
+      <h2 className="crew-recipient" title={[name, role].filter(Boolean).join(" · ")}>
+        <AgentIcon provider={recipient?.provider} size={16} /><bdi>{name}</bdi>
+        {recipient && role && <bdi className="crew-role truncate">{role}</bdi>}
+      </h2>
+    </div>
+    <div className="crew-header-actions" role="group" aria-label={t("crew.layoutMore")}>
+      <div className="crew-header-items" ref={slot} />
+      {onPopOut && <ChatButton label={t("pop.open")} data-pop-chat="" onClick={onPopOut}>
+        <ExternalLink size={15} aria-hidden />
+      </ChatButton>}
+      {!browser?.showing && <ChatButton data-find-thread="" label={tr("find.chat")} aria-keyshortcuts={ariaBinding(navigation?.findKey)} hint={navigation?.findKey}
+        onClick={() => openThreadFind()}><Search size={15} aria-hidden /></ChatButton>}
+      {navigation && <>
+        <ChatButton data-toggle-files="" label={tr(navigation.explorer ? "palette.explorer.close" : "palette.explorer.open")}
+          aria-pressed={navigation.explorer} onClick={navigation.onExplorer}><Files size={16} aria-hidden /></ChatButton>
+        {navigation.onTerminal && (navigation.below || !recipient || recipient.lead) && <ChatButton label={tr(navigation.below ? "terminalDock.hide" : "sidebar.terminal")}
+          hint={navigation.below ? undefined : tr("terminalDock.below")} aria-pressed={navigation.below} onClick={navigation.onTerminal}>
+          <PanelBottom size={17} aria-hidden />
+        </ChatButton>}
+      </>}
+      {browser && <ChatButton label={tr("web.title")} aria-pressed={browser.showing} data-toggle-web=""
+        onClick={browser.toggle}><Globe size={16} aria-hidden /></ChatButton>}
+      <ChatButton ref={sideRef} data-toggle-side="" onClick={toggleSide} aria-expanded={right}
+        label={t(right ? "crew.sideClose" : "crew.sideOpen")} hint={right ? t("crew.sideOpen") : undefined}>
+        <PanelRight size={17} aria-hidden />
+      </ChatButton>
+    </div>
+  </header>;
+}

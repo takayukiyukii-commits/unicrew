@@ -1,49 +1,45 @@
 "use client";
 
+import { askUser } from "@/lib/ask-user";
+import { totalTokens } from "@/lib/office/token-budget";
+
 /**
  * AIオフィスの設定まわり：社員の設定（机を押すと開く）・会社の設定・最初の会社づくり。
  * ここで直したものは全部その場で保存される。「仕事のやり方」は次の仕事から使われる。
  */
-import { useEffect, useState } from "react";
-import { FileText, FolderOpen, ImageUp, Plus, Trash2, X } from "lucide-react";
-import { useOfficeT, type OfficeKey } from "@/lib/office/i18n";
-import { LOOK_SAMPLES, lookSample } from "@/lib/office/looks";
-import { buildOffice, newDepartment, newStaff, OFFICE_TEMPLATES } from "@/lib/office/templates";
-import { OFFICE_THEMES } from "@/lib/office/themes";
+import { AgentIcon } from "./AgentIcon";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { RecentWorkspaces } from "../RecentWorkspaces";
+import { ProjectHistory } from "./ProjectHistory";
+import { FolderOpen, Plus, Trash2, X } from "lucide-react";
+import { useOfficeT } from "@/lib/office/i18n";
+import { folderName, listProjects, projectAt, projectTitle } from "@/lib/office/project-list";
+import { projectLabel } from "@/lib/project-label";
+import { createProjectFolder, planProjectFolder } from "@/lib/project-folder";
+import { subscribePreferences } from "@/lib/project-preferences";
+import { catalogRaw } from "@/lib/project-catalog";
+import { agentName, agentTitle, knownAgent, numberAgents } from "@/lib/office/agents";
+import { canSeparate, folderProject, type Project } from "@/lib/office/projects";
+import { validTitle } from "@/lib/office/thread-title";
+import { closedProjects, PROJECTS_KEY } from "@/lib/office/store";
+import { newDepartment, newStaff } from "@/lib/office/templates";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
-import { autoLevelOf } from "@/lib/office/engine";
-import { CATEGORY_LABELS, CATEGORY_ORDER, PROVIDER_CATEGORY } from "@/lib/providerCategories";
+import { ProviderSelect } from "./ProviderSelect";
+import { RepositoryStart } from "./RepositoryStart";
 import { loadLastWorkspace, saveLastWorkspace } from "@/lib/storage";
-import { avatarSrc, isTauri, pickAndSaveAvatar, pickWorkspace } from "@/lib/tauri";
+import { isTauri, pickWorkspace, recentWorkspaceAvailable, workspaceMissing } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
-import { MODEL_LABELS, PROVIDER_LABELS, type ModelId, type Provider } from "@/lib/types";
+import { useTranslation } from "@/lib/i18n";
+import { initialAgent, newConversation, startSelection, startSnapshot, type StartAgent, type StartSnapshot } from "@/lib/office/new-chat";
+import { isModelProvider, modelLabel, setStaffChoice, staffChoice } from "@/lib/office/model-options";
+import { ModelPicker } from "./ModelPicker";
+import { useModelCatalog } from "./useModelCatalog";
+import { useStartAgent } from "./useStartAgent";
+import type { Provider } from "@/lib/types";
 
-import { LookFace } from "./OfficeCrew";
-export { LookFace } from "./OfficeCrew";
 
 const field = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] text-slate-900 outline-none focus:border-indigo-500";
 const label = "mb-1 block text-[12px] font-bold text-slate-600";
-
-function ProviderSelect({ value, onChange }: { value: Provider; onChange: (p: Provider) => void }) {
-  const all = Object.keys(PROVIDER_LABELS) as Provider[];
-  return (
-    <select value={value} onChange={(e) => onChange(e.target.value as Provider)} className={field}>
-      {CATEGORY_ORDER.slice()
-        .sort((a, b) => (a === "claude_family" ? -1 : b === "claude_family" ? 1 : 0))
-        .map((cat) => (
-          <optgroup key={cat} label={CATEGORY_LABELS[cat]}>
-            {all
-              .filter((p) => PROVIDER_CATEGORY[p] === cat)
-              .map((p) => (
-                <option key={p} value={p}>
-                  {PROVIDER_LABELS[p]}
-                </option>
-              ))}
-          </optgroup>
-        ))}
-    </select>
-  );
-}
 
 /* ───────── 社員の設定 ───────── */
 
@@ -51,7 +47,7 @@ export function StaffPanel({
   office,
   run,
   staff,
-  avatarUrl,
+  onReload,
   onSave,
   onDelete,
   onClose,
@@ -59,36 +55,32 @@ export function StaffPanel({
   office: Office;
   run: OfficeRun;
   staff: Staff;
-  avatarUrl: string | null;
-  onSave: (next: Staff) => void;
+  onReload: () => void;
+  onSave: (next: Staff) => boolean | undefined;
   onDelete: (id: string) => void;
   onClose: () => void;
 }) {
-  const { t } = useOfficeT();
+  const { t, names } = useOfficeT();
+  const { t: tr } = useTranslation();
+  const roleName = staff.lead ? names.lead : names.member;
   const [draft, setDraft] = useState<Staff>(staff);
-  useEffect(() => setDraft(staff), [staff]);
+  const selectedModel = staffChoice(draft);
+  const modelCatalog = useModelCatalog(draft.provider, selectedModel);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => { setDraft(staff); setSaveFailed(false); }, [staff]);
   const rt = run.staff[staff.id];
   const dirty = JSON.stringify(draft) !== JSON.stringify(staff);
   const set = (patch: Partial<Staff>) => setDraft((d) => ({ ...d, ...patch }));
-  const busy = rt?.status === "working";
-  const [preview, setPreview] = useState<string | null>(avatarUrl);
-  const picturePath = draft.look.kind === "image" ? draft.look.path : null;
-  useEffect(() => {
-    let alive = true;
-    setPreview(null);
-    if (picturePath) void avatarSrc(picturePath).then((url) => { if (alive) setPreview(url); }).catch(() => {});
-    return () => { alive = false; };
-  }, [picturePath]);
+  const busy = !canSeparate(run);
+  const preview = numberAgents({ ...office, staff: office.staff.map((m) => m.id === staff.id ? draft : m) });
+  const name = agentName(preview, preview.staff.find((s) => s.id === staff.id), t("staff.unset"));
 
   return (
-    <aside className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={t("staff.title")}>
+    <aside className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={[t("staff.title"), roleName].filter(Boolean).join(" · ")}>
       <header className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
-        <span className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-slate-100">
-          <LookFace sample={draft.look.kind === "builtin" ? draft.look.sample : "pearl"} image={draft.look.kind === "image" ? preview : null} size={48} status={rt?.status} />
-        </span>
         <div className="min-w-0 flex-1">
-          <div className="overflow-hidden text-ellipsis whitespace-nowrap text-[15px] font-extrabold">{draft.name}</div>
-          <div className="text-[12px] text-slate-500">{draft.role}</div>
+          <div className="truncate text-[15px] font-extrabold"><AgentIcon provider={draft.provider} size={20} />{name}</div>
+          {roleName && <bdi className="block text-xs text-slate-600 [overflow-wrap:anywhere]">{roleName}</bdi>}
         </div>
         <button type="button" onClick={onClose} title={t("staff.close")} aria-label={t("staff.close")} className="rounded-full p-1.5 text-slate-500 hover:bg-slate-100">
           <X size={18} />
@@ -101,20 +93,9 @@ export function StaffPanel({
           <div className="mt-0.5">{rt?.bubble ?? rt?.task ?? t("staff.nothing")}</div>
           <div className="mt-2 font-bold text-slate-600">{t("staff.thisJob")}</div>
           <div className="mt-0.5 text-slate-600">
-            {t("staff.turns", { n: rt?.turns ?? 0 })}・{t("staff.tokens", { n: ((rt?.inputTokens ?? 0) + (rt?.outputTokens ?? 0)).toLocaleString() })}
+            {t("staff.turns", { n: rt?.turns ?? 0 })}・{t("staff.tokens", { n: (rt ? totalTokens(rt) : 0).toLocaleString() })}
           </div>
           {busy ? <div className="mt-2 text-amber-700">{t("staff.busyNote")}</div> : null}
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <label>
-            <span className={label}>{t("staff.name")}</span>
-            <input value={draft.name} onChange={(e) => set({ name: e.target.value.slice(0, 24) })} className={field} />
-          </label>
-          <label>
-            <span className={label}>{t("staff.role")}</span>
-            <input value={draft.role} onChange={(e) => set({ role: e.target.value.slice(0, 24) })} className={field} />
-          </label>
         </div>
 
         {draft.lead ? (
@@ -136,20 +117,16 @@ export function StaffPanel({
         <div className="grid grid-cols-2 gap-3">
           <label>
             <span className={label}>{t("staff.ai")}</span>
-            <ProviderSelect value={draft.provider} onChange={(p) => set({ provider: p })} />
+            <ProviderSelect value={draft.provider} onChange={(p) => set({ provider: p, modelChoice: p === staff.provider ? staff.modelChoice : undefined, model: staff.model })} />
           </label>
-          {draft.provider === "claude" ? (
-            <label>
+          {isModelProvider(draft.provider) && (
+            <div className="min-w-0">
               <span className={label}>{t("staff.model")}</span>
-              <select value={draft.model} onChange={(e) => set({ model: e.target.value as ModelId })} className={field}>
-                {(Object.keys(MODEL_LABELS) as ModelId[]).map((m) => (
-                  <option key={m} value={m}>
-                    {MODEL_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
+              <ModelPicker office={preview} staff={preview.staff.find((s) => s.id === draft.id) ?? draft}
+                normal={staffChoice(staff)} value={selectedModel} catalog={modelCatalog} disabled={busy}
+                onSelect={(value) => setDraft(setStaffChoice(draft, value))} />
+            </div>
+          )}
         </div>
         <p className="-mt-2 text-[12px] leading-relaxed text-slate-500">{t("staff.aiHint")}</p>
 
@@ -157,53 +134,22 @@ export function StaffPanel({
           <span className={label}>{t("staff.manual")}</span>
           <textarea value={draft.manual} onChange={(e) => set({ manual: e.target.value.slice(0, 8000) })} placeholder={t("staff.manualPlaceholder")} rows={9} className={`${field} resize-y leading-relaxed`} />
         </label>
-
-        <div>
-          <span className={label}>{t("staff.look")}</span>
-          <div className="text-[12px] text-slate-500">{t("staff.lookSamples")}</div>
-          <div className="mt-1.5 grid grid-cols-6 gap-1.5">
-            {LOOK_SAMPLES.map((l) => {
-              const on = draft.look.kind === "builtin" && lookSample(draft.look.sample).id === l.id;
-              return (
-                <button key={l.id} type="button" title={t(`look.${l.id}` as OfficeKey)} aria-label={t(`look.${l.id}` as OfficeKey)} aria-pressed={on} onClick={() => set({ look: { kind: "builtin", sample: l.id } })} className={`rounded-xl p-1 ${on ? "bg-indigo-50 ring-2 ring-indigo-500" : "hover:bg-slate-100"}`}>
-                  <LookFace sample={l.id} size={44} />
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const path = await pickAndSaveAvatar();
-                if (path) set({ look: { kind: "image", path } });
-              }}
-              className="flex items-center gap-1.5 rounded-full border border-slate-300 px-3.5 py-1.5 text-[12.5px] font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <ImageUp size={14} aria-hidden="true" />
-              {t("staff.lookUpload")}
-            </button>
-            {draft.look.kind === "image" ? (
-              <button type="button" onClick={() => set({ look: { kind: "builtin", sample: LOOK_SAMPLES[0].id } })} className="text-[12px] font-bold text-slate-500 underline">
-                {t("staff.lookReset")}
-              </button>
-            ) : null}
-          </div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-slate-500">{t("staff.lookUploadHint")}</p>
-        </div>
+        {isTauri() && knownAgent(staff.provider) && (
+          <button type="button" disabled={busy || dirty} onClick={onReload}
+            className="max-w-full rounded-lg border border-slate-200 px-3 py-2 text-sm [overflow-wrap:anywhere] hover:bg-slate-50 disabled:opacity-50">
+            {tr("reload.action")}
+          </button>
+        )}
       </div>
 
+      {saveFailed && <p role="alert" className="px-4 py-2 text-xs text-red-700">{t("staff.keep")}</p>}
       <footer className="flex items-center gap-2 border-t border-slate-200 px-4 py-3">
         <button
           type="button"
-          disabled={!dirty || !draft.name.trim()}
+          disabled={busy || !dirty || !knownAgent(draft.provider) || (isModelProvider(draft.provider) && draft.modelChoice !== staff.modelChoice && !modelCatalog.ready)}
           onClick={() => {
-            const sameName = (a: string, b: string) => a.replace(/[\s　]/g, "") === b.replace(/[\s　]/g, "");
-            if (office.staff.some((s) => s.id !== staff.id && sameName(s.name, draft.name))) {
-              showToast(t("staff.nameTaken"));
-              return;
-            }
-            onSave({ ...draft, name: draft.name.trim(), role: draft.role.trim() || staff.role });
+            if (!onSave(draft)) { setSaveFailed(true); return; }
+            setSaveFailed(false);
             showToast(t("staff.saved"));
           }}
           className="rounded-full bg-indigo-500 px-5 py-2 text-[13px] font-bold text-white shadow disabled:opacity-40"
@@ -213,10 +159,10 @@ export function StaffPanel({
         <span className="flex-1" />
         <button
           type="button"
-          disabled={staff.lead}
+          disabled={staff.lead || busy}
           title={staff.lead ? t("staff.cantDeleteLead") : undefined}
-          onClick={() => {
-            if (window.confirm(t("staff.deleteConfirm", { name: staff.name }))) onDelete(staff.id);
+          onClick={async () => {
+            if (await askUser(t("staff.deleteConfirm", { name: agentName(office, staff) }))) onDelete(staff.id);
           }}
           className="flex items-center gap-1.5 rounded-full px-3 py-2 text-[12.5px] font-bold text-slate-500 hover:bg-slate-100 disabled:opacity-40"
         >
@@ -232,24 +178,31 @@ export function StaffPanel({
 
 export function CompanyPanel({
   office,
-  chatter,
-  onChatter,
+  onTitle,
+  canMove,
   onChange,
+  onOpenAutomation,
   onAddStaff,
   onDeleteOffice,
+  onRelease,
   onNewOffice,
   onClose,
 }: {
   office: Office;
-  chatter: boolean;
-  onChatter: (on: boolean) => void;
+  canMove: boolean;
+  onTitle?: () => void;
   onChange: (next: Office) => void;
+  onOpenAutomation?: () => void;
   onAddStaff: (deptId: string | null) => void;
   onDeleteOffice: () => void;
+  onRelease?: () => void;
   onNewOffice: () => void;
   onClose: () => void;
 }) {
   const { t } = useOfficeT();
+  const { t: tr } = useTranslation();
+  const latest = useRef(office);
+  latest.current = office;
   const patch = (p: Partial<Office>) => onChange({ ...office, ...p, updatedAt: Date.now() });
   return (
     <aside className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={t("company.title")}>
@@ -264,22 +217,26 @@ export function CompanyPanel({
           <span className={label}>{t("company.name")}</span>
           <input value={office.name} onChange={(e) => patch({ name: e.target.value.slice(0, 40) })} className={field} />
         </label>
+        <button type="button" data-regenerate-title disabled={!onTitle} onClick={onTitle}
+          className="block rounded-md text-xs font-medium underline underline-offset-4 disabled:opacity-50">{tr("title.regenerate")}</button>
         <label className="block">
           <span className={label}>{t("company.tagline")}</span>
           <input value={office.tagline} onChange={(e) => patch({ tagline: e.target.value.slice(0, 40) })} className={field} />
         </label>
         <div>
           <span className={label}>{t("company.workspace")}</span>
+          {!canMove && <p className="text-xs text-amber-800">{t("split.noMove")}</p>}
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-lg bg-slate-100 px-3 py-2 text-[12.5px] text-slate-700" title={office.workspace ?? ""}>
               {office.workspace ?? t("company.workspaceNone")}
             </div>
             <button
               type="button"
+              disabled={!!office.worktree || !canMove}
               onClick={async () => {
+                if (office.worktree || !canMove) return;
                 const p = await pickWorkspace({ defaultPath: office.workspace ?? loadLastWorkspace() });
                 if (p) {
-                  saveLastWorkspace(p);
                   patch({ workspace: p });
                 }
               }}
@@ -289,37 +246,14 @@ export function CompanyPanel({
               {t("company.change")}
             </button>
           </div>
+          {office.parkedWorktree && onRelease && <button type="button" disabled={!canMove}
+            className="mt-2 text-xs underline disabled:opacity-50" onClick={async () => {
+              if (await askUser(t("company.releaseConfirm", { folder: office.parkedWorktree!.root }))) onRelease();
+            }}>{t("company.release")}</button>}
         </div>
-        <div>
-          <span className={label}>{t("company.theme")}</span>
-          <div className="grid grid-cols-3 gap-2">
-            {OFFICE_THEMES.map((th) => (
-              <button key={th.id} type="button" aria-pressed={office.theme === th.id} onClick={() => patch({ theme: th.id })} className={`overflow-hidden rounded-xl border-2 text-left ${office.theme === th.id ? "border-indigo-500" : "border-slate-200"}`}>
-                <span className="flex h-12 items-end gap-1 p-1.5" style={{ background: th.sky }}>
-                  <span className="h-5 flex-1 rounded" style={{ background: th.floor }} />
-                  <span className="h-7 w-3 rounded" style={{ background: th.ring }} />
-                  <span className="h-4 w-6 rounded" style={{ background: th.signBg }} />
-                </span>
-                <span className="block px-2 py-1 text-[12px] font-bold">{t(`theme.${th.id}`)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <span className={label}>{t("auto.title")}</span>
-          <div role="radiogroup" aria-label={t("auto.title")} className="grid grid-cols-1 gap-2">
-            {(["ask", "tools", "full"] as const).map((level) => {
-              const on = autoLevelOf(office) === level;
-              return (
-                <button key={level} type="button" role="radio" aria-checked={on} onClick={() => { if (!on) patch({ autoLevel: level, autoMode: level === "full" }); }} className={`rounded-xl border-2 px-3 py-2 text-left ${on ? "border-indigo-500" : "border-slate-200"}`}>
-                  <span className="block text-[12.5px] font-bold">{t(`auto.level.${level}`)}</span>
-                  <span className="mt-0.5 block text-[12px] font-normal leading-relaxed text-slate-600">{t(`auto.desc.${level}`)}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-1.5 text-[12px] leading-relaxed text-amber-800">{t("auto.warn")}</p>
-        </div>
+        {onOpenAutomation && <button type="button" className="block text-[13px] text-indigo-700 underline" onClick={onOpenAutomation}>
+          {t("auto.openSettings")}
+        </button>}
         <div>
           <span className={label}>{t("company.depts")}</span>
           <ul className="space-y-2">
@@ -332,9 +266,12 @@ export function CompanyPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!window.confirm(t("company.removeDeptConfirm", { name: d.name }))) return;
-                    patch({ departments: office.departments.filter((x) => x.id !== d.id), staff: office.staff.map((s) => (s.deptId === d.id ? { ...s, deptId: null } : s)) });
+                  onClick={async () => {
+                    if (!await askUser(t("company.removeDeptConfirm", { name: d.name }))) return;
+                    // 答えを待つ間に変わった内容を、古い値で上書きしない。
+                    const now = latest.current;
+                    if (now.id !== office.id) return;
+                    onChange({ ...now, departments: now.departments.filter((x) => x.id !== d.id), staff: now.staff.map((s) => (s.deptId === d.id ? { ...s, deptId: null } : s)), updatedAt: Date.now() });
                   }}
                   title={t("company.removeDept")}
                   aria-label={`${d.name} ${t("company.removeDept")}`}
@@ -356,10 +293,6 @@ export function CompanyPanel({
             </button>
           </div>
         </div>
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={chatter} onChange={(e) => onChatter(e.target.checked)} className="h-4 w-4" />
-          {t("chatter.setting")}
-        </label>
         <button type="button" onClick={onNewOffice} className="flex items-center gap-1.5 rounded-full border border-slate-300 px-3.5 py-1.5 text-[12.5px] font-bold text-slate-700 hover:bg-slate-50">
           <Plus size={14} aria-hidden="true" />
           {t("list.new")}
@@ -372,8 +305,8 @@ export function CompanyPanel({
         <span className="flex-1" />
         <button
           type="button"
-          onClick={() => {
-            if (window.confirm(t("company.deleteConfirm", { name: office.name }))) onDeleteOffice();
+          onClick={async () => {
+            if (await askUser(t("company.deleteConfirm", { name: office.name }))) onDeleteOffice();
           }}
           className="flex items-center gap-1.5 rounded-full px-3 py-2 text-[12.5px] font-bold text-slate-500 hover:bg-slate-100"
         >
@@ -387,101 +320,256 @@ export function CompanyPanel({
 
 /* ───────── 最初の会社づくり ───────── */
 
-export function OfficeSetup({ canCancel, onCreate, onCancel }: { canCancel: boolean; onCreate: (office: Office) => void; onCancel: () => void }) {
+export function ClosedProjects({ restore }: { restore: (project: Project) => boolean }) {
   const { t } = useOfficeT();
+  const [list, setList] = useState(closedProjects);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const refresh = (e: StorageEvent) => {
+      if (!e.key || e.key === PROJECTS_KEY) setList(closedProjects());
+    };
+    const changed = () => setList(closedProjects());
+    window.addEventListener("storage", refresh);
+    window.addEventListener("unicrew:roster", changed);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("unicrew:roster", changed);
+    };
+  }, []);
+  if (!list?.length) return null;
+  return <details className="my-3 text-sm [overflow-wrap:anywhere]">
+    <summary className="cursor-pointer font-semibold">{t("projectOffer.restoreList")}</summary>
+    {list.map((project) => <div className="my-2 flex flex-wrap items-center gap-3" key={project.conversations[0].id}>
+      <div className="min-w-0 flex-1">
+        {projectLabel(project.workspace) && <bdi className="block font-semibold">{projectLabel(project.workspace)}</bdi>}
+        <bdi className="block select-text">{project.workspace}</bdi>
+        <span className="text-xs">{t("projectOffer.count", { n: project.conversations.length })} · <bdi>{project.conversations[0].name}</bdi></span>
+      </div>
+      <button type="button" className="shrink-0 underline" onClick={() => {
+        if (!restore(project)) { setFailed(true); setList(closedProjects()); }
+      }}>{t("projectOffer.restore")}</button>
+    </div>)}
+    {failed && <p role="alert">{t("projectOffer.stale")}</p>}
+  </details>;
+}
+
+const noOffices: Office[] = [];
+
+export function OfficeSetup({ canCancel, offices = noOffices, onCreate, onCancel, restore, folder, topic, covered, onPrepareAi, onFreeAi }: {
+  restore?: (project: Project) => boolean; canCancel: boolean; folder?: string; topic?: string; offices?: Office[];
+  /** projectName は、新しいプロジェクトに付けた名前（付けなければフォルダ名で表示する） */
+  onCreate: (office: Office, projectName?: string) => void; onCancel: () => void;
+  /** 設定などの窓が上に重なっているか、ほかの画面を見ている。戻ったら、使えなかった AI だけ調べ直す。 */
+  covered?: boolean; onPrepareAi?: (provider?: Provider) => void; onFreeAi?: () => void;
+}) {
+  const { t, names } = useOfficeT();
   const [name, setName] = useState("");
-  const [templateId, setTemplateId] = useState(() => OFFICE_TEMPLATES.find((x) => x.recommended)?.id ?? OFFICE_TEMPLATES[0].id);
-  const [workspace, setWorkspace] = useState<string | null>(null);
-  const [provider, setProvider] = useState<Provider>("claude");
-  // ブラウザで開いたとき（見本の動き）はフォルダを選べないので、仮の場所で作れるようにする
-  const demo = !isTauri();
-  const ready = demo || !!workspace;
+  const { t: tr } = useTranslation();
+  const [chosen, setSnapshot] = useState(() => startSnapshot(folder ?? (isTauri() ? null : "C:/demo-workspace")));
+  const [picked, select] = useState<StartAgent>();
+  const [ask, setAsk] = useState(false);
+  const [changed, setChanged] = useState(false);
+  // 端末から渡されたフォルダは、作る直前にもう一度あるか確かめる（最近の作業場所と同じ扱い）。
+  // 候補から選んだ物は候補と同じ決まりで、プロジェクトなどの場所は「無くなった」と言い切れるときだけ止める。
+  // つないだドライブやリンクの先は、候補には出さなくても作業場所には使える。
+  const [unchecked, setUnchecked] = useState<"" | "place" | "recent">(folder ? "place" : "");
+  const [checking, setChecking] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [missingFolder, setMissingFolder] = useState(false);
+  const lookup = useRef(0);
+  useEffect(() => () => { lookup.current++; }, []);
+  const workspace = chosen.folder;
+  useSyncExternalStore(subscribePreferences, catalogRaw, () => null);
+  const projects = listProjects(offices, closedProjects());
+  // どのプロジェクトに入るかはフォルダで決まる。同じフォルダを二重に登録しない。
+  const known = projectAt(projects, workspace);
+  const [joined, setJoined] = useState(false);
+  const title = name.trim();
+  const badName = !known && !!title && !validTitle(title);
+  // 一覧から外したプロジェクトの場所で始めると、前の会話は外れたまま、新しい名前で並ぶ。
+  const removed = known || !workspace ? undefined :
+    closedProjects()?.find((p) => p.workspace && folderProject(p.workspace) === folderProject(workspace));
+  // フォルダを選ばなければ、名前から新しいフォルダを作る。作る場所は先に見せる。
+  const [plan, setPlan] = useState<{ name: string; snapshot: StartSnapshot }>();
+  const [tries, setTries] = useState(0);
+  const [planFailed, setPlanFailed] = useState(false);
+  useEffect(() => {
+    if (workspace || !title || badName || !isTauri()) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      planProjectFolder(title).then((path) => { if (alive) { setPlan({ name: title, snapshot: startSnapshot(path) }); setPlanFailed(false); } },
+        () => { if (alive) { setPlan(undefined); setPlanFailed(true); } });
+    }, 250);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [workspace, title, badName, tries]);
+  const ahead = !workspace && plan?.name === title ? plan.snapshot : null;
+  const planned = ahead?.folder;
+  const snapshot = ahead ?? chosen;
+  const start = useStartAgent(snapshot, picked, !!covered);
+  const once = start.once;
+  const selection = startSelection(snapshot, once, ask ? "ask" : undefined);
+  const agent = selection?.agent;
+  const catalog = useModelCatalog(agent?.provider, agent?.choice ?? null);
+  const ready = !badName && !!(workspace || planned) && !!agent && (!agent.choice || catalog.ready) && !changed;
+  const reload = (folder: string | null) => {
+    setMissingFolder(false);
+    setSnapshot(startSnapshot(folder));
+    setChanged(false);
+    setJoined(false);
+    if (!folder) setTries((n) => n + 1);
+  };
+  /** 新しいプロジェクトとして選んだフォルダ。もう登録してあれば、そのプロジェクトの会話になると知らせる。 */
+  const choose = (folder: string, checked: boolean) => {
+    if (checked) saveLastWorkspace(folder);
+    setUnchecked(checked ? "" : "recent");
+    reload(folder);
+    setJoined(!known && !!projectAt(projects, folder));
+  };
+  const create = async () => {
+    const place = workspace ?? planned;
+    if (!ready || checking || choosing || !place) return;
+    // 共有フォルダは、止まっていると長く待たされるので調べない。
+    if (workspace && unchecked && !/^[\\/]{2}/.test(workspace)) {
+      const n = ++lookup.current;
+      setChecking(true);
+      const present = unchecked === "recent" ? await recentWorkspaceAvailable(workspace).catch(() => false) : !await workspaceMissing(workspace);
+      if (lookup.current !== n) return;
+      setChecking(false);
+      setMissingFolder(!present);
+      if (!present) return;
+    }
+    const conversation = title || (known?.name ?? place.split(/[\\/]/).filter(Boolean).at(-1)) || t("project.new");
+    const result = await newConversation({
+      name: conversation, snapshot, once, rows: catalog.rows, ceiling: ask ? "ask" : undefined,
+      confirm: (mode, selected) => askUser([
+        tr("start.check", { name: conversation, level: t(`auto.level.${mode}`) }),
+        place, [agentTitle(selected.provider), selected.choice && modelLabel(selected.choice)].filter(Boolean).join(" · "),
+        t(`auto.desc.${mode}`), t("auto.warn"),
+      ].join("\n\n")),
+    });
+    if (result === "cancelled") return;
+    if (result === "model") return showToast(tr("start.unavailable"), "error");
+    if (typeof result === "string") return setChanged(true);
+    if (!workspace) {
+      setChecking(true);
+      try {
+        await createProjectFolder(title, place);
+      } catch (error) {
+        // 見せた後に同じ名前のフォルダができていたら、新しい場所を見せてもう一度押してもらう。
+        console.warn("プロジェクトのフォルダを作れませんでした", error);
+        setPlan(undefined);
+        setTries((n) => n + 1);
+        return showToast(t(String(error).includes("PROJECT_CHANGED") ? "setup.planChanged" : "setup.planFailed"), "error");
+      } finally { setChecking(false); }
+      // この後の保存に失敗しても、作ったフォルダのまま続けられる。
+      reload(place);
+      setUnchecked("");
+    }
+    onCreate(result, known ? undefined : title || undefined);
+  };
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-slate-100/80 p-4 backdrop-blur-sm">
-      <div className="my-auto w-full max-w-[720px] rounded-xl border border-slate-200 bg-white p-6 text-slate-900 office-shadow-modal">
-        <div className="mb-3 flex items-center gap-2" aria-hidden="true">
-          <LookFace sample="relay" size={48} />
-          <FileText size={20} className="text-indigo-500" />
-          <LookFace sample="echo" size={48} />
-          <LookFace sample="folio" size={48} />
-        </div>
+    <div role="dialog" data-office-setup="" aria-label={t("setup.title")} className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-slate-100/80 p-4 backdrop-blur-sm">
+      <fieldset disabled={checking} className="my-auto min-w-0 w-full max-w-[720px] rounded-xl border border-slate-200 bg-white p-6 text-slate-900 office-shadow-modal">
         <h1 className="text-[22px] font-black">{t("setup.title")}</h1>
         <p className="mt-1.5 text-[13.5px] leading-relaxed text-slate-600">{t("setup.lead")}</p>
 
+        {start.none && <div role="status" data-prepare-first="" className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-[13px]">
+          <strong>{t("setup.prepareFirst")}</strong>
+          {onPrepareAi && <button type="button" onClick={() => onPrepareAi()} className="rounded-full bg-slate-900 px-4 py-1.5 font-bold text-white">{t("setup.prepareAi")}</button>}
+          {onFreeAi && <button type="button" onClick={onFreeAi} className="underline">{tr("officeDelivery.freeSetup")}</button>}
+        </div>}
+        {restore && <ClosedProjects restore={restore} />}
+        {!!projects.length && <label className="mt-5 block">
+          <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.project")}</span>
+          <select data-setup-project="" className={field} value={known?.key ?? ""} onChange={(e) => {
+            const next = projects.find((p) => p.key === e.target.value);
+            setUnchecked(next ? "place" : "");
+            reload(next?.root ?? null);
+          }}>
+            <option value="">{t("setup.newProject")}</option>
+            {projects.map((p) => <option key={p.key} value={p.key}>{projectTitle(p, projects)}</option>)}
+          </select>
+        </label>}
         <label className="mt-5 block">
-          <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.step1")}</span>
-          <input value={name} onChange={(e) => setName(e.target.value.slice(0, 40))} placeholder={t("setup.namePlaceholder")} className={field} autoFocus />
+          <span className="mb-1.5 block text-[13px] font-extrabold">{t(known ? "setup.step1" : "setup.projectName")}</span>
+          <input value={name} onChange={(e) => setName(e.target.value.slice(0, 40))}
+            placeholder={t(known ? "setup.chatPlaceholder" : "setup.projectPlaceholder")} className={field} autoFocus />
         </label>
-
-        <div className="mt-5">
-          <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.step2")}</span>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {OFFICE_TEMPLATES.map((tp) => {
-              const on = tp.id === templateId;
-              return (
-                <button key={tp.id} type="button" aria-pressed={on} onClick={() => setTemplateId(tp.id)} className={`rounded-xl border-2 p-3 text-left ${on ? "border-indigo-500 bg-indigo-50" : "border-slate-200 hover:bg-slate-50"}`}>
-                  <span className="flex items-center gap-2">
-                    <span className="text-[14px] font-extrabold">{tp.label}</span>
-                    <span className="rounded-full bg-slate-200 px-2 py-px text-[12px] font-bold text-slate-700">{t("setup.people", { n: tp.staff.length })}</span>
-                    {tp.recommended ? <span className="rounded-full bg-indigo-500 px-2 py-px text-[12px] font-bold text-white">{t("setup.recommended")}</span> : null}
-                  </span>
-                  <span className="mt-1 block text-[12px] leading-relaxed text-slate-600">{tp.description}</span>
-                  <span className="mt-2 flex flex-wrap gap-1">
-                    {tp.departments.map((d) => (
-                      <span key={d.key} className="rounded-full px-2 py-px text-[12px] font-bold text-white" style={{ borderLeft: `3px solid ${d.color}`, background: "#F8FAFC", color: "#475569" }}>
-                        {d.name}
-                      </span>
-                    ))}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-1.5 text-[12px] text-slate-500">{t("setup.editable")}</p>
-        </div>
+        {badName && <p role="alert" className="mt-1.5 text-[12.5px]">{t("projects.badName")}</p>}
 
         <div className="mt-5">
           <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.step3")}</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={choosing}
               onClick={async () => {
                 const p = await pickWorkspace({ defaultPath: workspace ?? loadLastWorkspace() });
-                if (p) {
-                  saveLastWorkspace(p);
-                  setWorkspace(p);
-                }
+                if (p) choose(p, true);
               }}
               className="flex shrink-0 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-4 py-2 text-[13px] font-bold text-slate-700"
             >
               <FolderOpen size={15} aria-hidden="true" />
               {t("setup.pick")}
             </button>
-            <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[12.5px] text-slate-700" title={workspace ?? ""}>
+            <bdi dir="ltr" data-selected-folder="" className="max-h-20 min-w-0 flex-1 select-text overflow-auto text-[12.5px] text-slate-700 [overflow-wrap:anywhere]" title={workspace ?? ""}>
               {workspace ?? ""}
-            </div>
+            </bdi>
           </div>
+          {planned && <p data-planned-folder="" role="status" className="mt-1.5 text-[12.5px] text-slate-700 [overflow-wrap:anywhere]">
+            {t("setup.planned")} <bdi dir="ltr" className="select-text">{planned}</bdi>
+          </p>}
+          {!workspace && planFailed && <p role="alert" className="mt-1.5 text-[12.5px]">{t("setup.planFailed")}</p>}
+          {joined && known && <p role="status" data-joined-project="" className="mt-1.5 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{t("setup.joined", { name: known.name })}</p>}
+          {removed && <p role="status" data-removed-project="" className="mt-1.5 text-[12.5px] font-semibold [overflow-wrap:anywhere]">
+            {t("setup.removed", { name: projectLabel(workspace) ?? folderName(workspace!) })}</p>}
+          {workspace && !known && isTauri() && <button type="button" data-use-new-folder="" className="mt-1.5 text-[12.5px] underline"
+            onClick={() => { setUnchecked(""); reload(null); }}>{t("setup.useNewFolder")}</button>}
           <p className="mt-1.5 text-[12px] leading-relaxed text-slate-500">{t("setup.pickHint")}</p>
+          {isTauri() && <RepositoryStart current={workspace} disabled={checking || choosing} onReady={(folder) => {
+            setAsk(true);
+            choose(folder, true);
+          }} />}
+          {isTauri() && <RecentWorkspaces onChoosing={setChoosing} select={(path) => choose(path, false)} />}
         </div>
 
-        <label className="mt-5 block max-w-[320px]">
-          <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.step4")}</span>
-          <ProviderSelect value={provider} onChange={setProvider} />
-        </label>
+        {agent && <div className="mt-5 flex min-w-0 flex-wrap items-end gap-2">
+          <label className="min-w-0 max-w-full">
+            <span className="mb-1.5 block text-[13px] font-extrabold">{t("setup.step4")}{names.lead && <bdi className="ml-2 font-normal text-slate-600 [overflow-wrap:anywhere]">{names.lead}</bdi>}</span>
+            <ProviderSelect value={agent.provider} onChange={(id) => select(initialAgent(id))} />
+          </label>
+          {agent.choice && <ModelPicker key={JSON.stringify([workspace, agent.provider])} provider={agent.provider} normal={agent.choice}
+            value={agent.choice} catalog={catalog} onSelect={(choice) => select({ provider: agent.provider, choice })} />}
+        </div>}
+        {agent && start.trouble && <p role="status" data-agent-trouble="" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] font-semibold">
+          <span>{t("setup.agentState", { name: agentTitle(agent.provider), state: tr(`providerOverview.state.${start.trouble}`) })}</span>
+          {onPrepareAi && <button type="button" onClick={() => onPrepareAi(agent.provider)} className="underline">{t("setup.prepare")}</button>}
+        </p>}
+        {(workspace || planned) && selection && startSelection(snapshot)?.level !== "ask" && <div className="mt-3 space-y-1 text-[13px]">
+          {!ask && <p className="font-semibold">{t(`auto.level.${selection.level}`)} · {tr("start.automatic")}</p>}
+          <label className="inline-flex items-center gap-2">
+            <input type="checkbox" data-start-ask="" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
+            {tr("start.askOnce")}
+          </label>
+        </div>}
+        {(!selection || changed) && <div className="mt-2 text-[13px]" role="alert">
+          {tr(!selection ? "start.invalid" : "start.changed")}{" "}
+          <button type="button" className="underline" onClick={() => reload(workspace)}>{tr("start.read")}</button>
+        </div>}
 
+        <ProjectHistory />
+        {missingFolder && <p role="alert" className="mt-2 text-[13px] font-semibold">{tr("recent.missing")}</p>}
+        {topic && <p data-setup-topic="" className="mt-4 text-[13px] text-slate-700 [overflow-wrap:anywhere]">{tr("topic.join", { name: topic })}</p>}
         <div className="mt-6 flex items-center gap-3">
           <button
             type="button"
-            disabled={!ready}
-            onClick={() => {
-              const template = OFFICE_TEMPLATES.find((x) => x.id === templateId) ?? OFFICE_TEMPLATES[0];
-              onCreate(buildOffice({ template, name, workspace: workspace ?? (demo ? "C:/demo-workspace" : null), provider }));
-            }}
+            disabled={!ready || choosing}
+            onClick={create}
             className="rounded-full bg-indigo-500 px-6 py-2.5 text-[14px] font-extrabold text-white office-shadow-floating disabled:opacity-40"
           >
-            {t("setup.create")}
+            {checking ? tr("recent.check") : t("setup.create")}
           </button>
-          {!ready ? <span className="text-[12.5px] text-slate-500">{t("setup.needFolder")}</span> : null}
+          {!workspace && !planned ? <span className="text-[12.5px] text-slate-500">{t("setup.needFolder")}</span> : null}
           <span className="flex-1" />
           {canCancel ? (
             <button type="button" onClick={onCancel} className="rounded-full px-4 py-2 text-[13px] font-bold text-slate-500 hover:bg-slate-100">
@@ -489,7 +577,7 @@ export function OfficeSetup({ canCancel, onCreate, onCancel }: { canCancel: bool
             </button>
           ) : null}
         </div>
-      </div>
+      </fieldset>
     </div>
   );
 }

@@ -1,0 +1,7 @@
+[
+  "md", "mdx", "markdown", "text", "ipynb", "mmd", "mermaid", "xhtml", "txt", "rst", "adoc",
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "jsonc", "yaml", "yml", "toml", "py", "rs", "go", "rb", "java", "kt", "swift", "c", "h", "cpp", "hpp", "cs", "php", "sh", "bash", "zsh", "ps1", "sql",
+  "env", "ini", "conf", "config",
+  "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "astro",
+  "log", "csv", "tsv", "xml", "map"
+]

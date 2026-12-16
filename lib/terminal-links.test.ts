@@ -348,8 +348,10 @@ describe("classifyOscLink の安全側の判定（2026-10-13 監査）", () => {
     expect(classifyOscLink("file:///C:%5Cwork%5Ca.md")).toEqual({ kind: "file", path: "C:\\work\\a.md" });
   });
   it("toOpenFileArg は % を %25 にして、Rust 側の復号で元の名前に戻るようにする", () => {
-    const t = classifyOscLink("file:///C:/work/report%2520final.md");
-    expect(t).toEqual({ kind: "file", path: "C:/work/report%20final.md" });
+    const link = classifyOscLink("file:///C:/work/report%2520final.md");
+    expect(link).toEqual({ kind: "file", path: "C:/work/report%20final.md" });
+    if (link?.kind === "file") expect(decodeURIComponent(toOpenFileArg(link.path))).toBe(link.path);
     expect(toOpenFileArg("C:/work/report%20final.md")).toBe("C:/work/report%2520final.md");
+    expect(decodeURIComponent(toOpenFileArg("/report%20.txt "))).toBe("/report%20.txt ");
   });
 });

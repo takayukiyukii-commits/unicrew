@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
 struct PtyEntry {
+    folder: Option<String>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -28,6 +29,18 @@ struct PtyEntry {
 static PTY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static REGISTRY: OnceLock<Mutex<HashMap<String, PtyEntry>>> = OnceLock::new();
+
+pub(super) fn has_open_terminal() -> Result<bool, String> {
+    Ok(!registry().lock().map_err(|_| "CHECKPOINT_TERMINAL")?.is_empty()
+        || !crate::project_action::active_folders()?.is_empty())
+}
+
+pub(super) fn open_folders() -> Result<Vec<String>, String> {
+    let active = registry().lock().map_err(|_| "CLEANUP_BUSY")?;
+    let mut folders = crate::project_action::active_folders()?;
+    folders.extend(active.values().filter_map(|entry| entry.folder.clone()).filter(|dir| !dir.is_empty()));
+    Ok(folders)
+}
 
 fn registry() -> &'static Mutex<HashMap<String, PtyEntry>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
@@ -50,6 +63,51 @@ struct PtyExit {
     success: Option<bool>,
 }
 
+// 明示された場所を使えない場合、別のディレクトリでシェルやタスクを起動しない。
+fn verify_pty_directory(cwd: Option<&str>) -> Result<(), String> {
+    if let Some(name) = cwd.filter(|name| !name.is_empty()) {
+        let path = std::path::Path::new(name);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("PTY_DIRECTORY".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn verify_pty_directory_rejects_a_file_and_a_missing_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing");
+    let file = temp.path().join("file");
+    std::fs::write(&file, "test").unwrap();
+    assert!(verify_pty_directory(temp.path().to_str()).is_ok());
+    assert!(verify_pty_directory(None).is_ok());
+    assert!(verify_pty_directory(Some(".")).is_err());
+    assert!(verify_pty_directory(missing.to_str()).is_err());
+    assert!(verify_pty_directory(file.to_str()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn closing_an_old_terminal_leaves_the_reopened_one() {
+    let size = PtySize { rows: 5, cols: 20, pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system().openpty(size).unwrap();
+    let mut cmd = CommandBuilder::new(if cfg!(windows) { "ping" } else { "sleep" });
+    cmd.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"][..] });
+    let child = pair.slave.spawn_command(cmd).unwrap();
+    let id = format!("test-{}", std::process::id());
+    registry().lock().unwrap().insert(id.clone(), PtyEntry {
+        folder: None, writer: pair.master.take_writer().unwrap(), master: pair.master, child, generation: 8,
+    });
+    let open = || registry().lock().unwrap().contains_key(&id);
+    pty_kill(id.clone(), Some(7)).unwrap();
+    assert!(open());
+    pty_kill(id.clone(), Some(8)).unwrap();
+    assert!(!open());
+    pty_kill(id.clone(), None).unwrap();
+}
+
 /// 対話 PTY セッションを開始する。program は "claude" 等。
 /// Windows の `.cmd` シム（npm 経由）も解決して起動する。
 #[tauri::command]
@@ -59,16 +117,23 @@ pub fn pty_open(
     program: String,
     args: Vec<String>,
     cwd: Option<String>,
+    // 部屋（WSL2）の中で動かすときは cwd が無い。作業中の場所を守れるように、元のフォルダを別に受け取る。
+    folder: Option<String>,
     cols: u16,
     rows: u16,
-) -> Result<(), String> {
+) -> Result<u64, String> {
+    let folder = folder.filter(|s| !s.is_empty()).or_else(|| cwd.clone());
+    verify_pty_directory(cwd.as_deref())?;
+    verify_pty_directory(folder.as_deref())?;
+    let _write = crate::branch_switch::WRITE.try_lock().map_err(|_| "PTY_BUSY")?;
+    if let Some(folder) = folder.as_deref().filter(|s| !s.is_empty()) {
+        crate::project_action::ensure_idle(std::path::Path::new(folder))?;
+    }
     // 同一 id が残っていれば閉じてから作り直す。
-    let _ = pty_kill(id.clone());
+    let _ = pty_kill(id.clone(), None);
     let generation = PTY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
 
-    // resolve_on_path は Windows 専用（#[cfg(target_os="windows")]）。
-    // 非 Windows では claude は PATH 上にあり exec が PATH 解決するため
-    // そのままで良い。OS で分岐しないと非 Windows で E0425 になる。
+    // Windows は .cmd などの実体を探してから渡す。Mac・Linux は起動時に PATH から見つかるのでそのまま。
     #[cfg(target_os = "windows")]
     let resolved = crate::resolve_on_path(&program)
         .map(|p| p.to_string_lossy().to_string())
@@ -117,6 +182,7 @@ pub fn pty_open(
         }
     }
 
+    verify_pty_directory(cwd.as_deref())?;
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -224,6 +290,7 @@ pub fn pty_open(
     registry().lock().map_err(|_| "registry lock".to_string())?.insert(
         id.clone(),
         PtyEntry {
+            folder,
             writer,
             master: pair.master,
             child,
@@ -284,7 +351,7 @@ pub fn pty_open(
             }
         }
     });
-    Ok(())
+    Ok(generation)
 }
 
 /// フロントからのキー入力（base64）を PTY に書き込む。
@@ -324,12 +391,16 @@ pub fn pty_resize(id: String, cols: u16, rows: u16) -> Result<(), String> {
 }
 
 /// PTY セッションを終了（子プロセス kill＋登録解除）。
+/// generation（pty_open の返事）を渡すと、同じ id で開き直された新しい方は止めない。
 #[tauri::command]
-pub fn pty_kill(id: String) -> Result<(), String> {
-    let removed = registry()
-        .lock()
-        .map_err(|_| "registry lock".to_string())?
-        .remove(&id);
+pub fn pty_kill(id: String, generation: Option<u64>) -> Result<(), String> {
+    let removed = {
+        let mut open = registry().lock().map_err(|_| "registry lock".to_string())?;
+        if generation.is_some_and(|wanted| open.get(&id).is_some_and(|entry| entry.generation != wanted)) {
+            return Ok(());
+        }
+        open.remove(&id)
+    };
     if let Some(mut entry) = removed {
         let _ = entry.child.kill();
     }

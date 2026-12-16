@@ -6,9 +6,8 @@ UNICREW は Zed Industries, Inc. が主導する業界標準オープンプロ�
 
 ## 利用範囲
 
-- src-tauri/src/providers/acp_transport.rs（共通 ACP レイヤー）
-- src-tauri/src/providers/goose.rs（Goose プロバイダ実装で利用）
-- 将来追加予定: opencode.rs / codex_acp.rs / kiro.rs（同 crate を共有）
+- src-tauri/src/providers/acp_transport.rs と acp_transport/（共通 ACP レイヤー）
+- src-tauri/src/providers/ の goose.rs・opencode.rs・codex_acp.rs・kiro.rs・grok.rs・kimi.rs
 
 ## ライセンス
 
@@ -16,7 +15,7 @@ UNICREW は Zed Industries, Inc. が主導する業界標準オープンプロ�
 
 Copyright 2025 Zed Industries, Inc. and contributors.
 
-ライセンス全文: <https://github.com/zed-industries/agent-client-protocol/blob/main/LICENSE>
+ライセンス全文: 同じフォルダの LICENSE（Apache License 2.0）
 
 Apache-2.0 §4(d) に基づき、配布物に本 NOTICE を同梱しています。
 

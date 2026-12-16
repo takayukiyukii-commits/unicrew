@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
   pull_request:
+# 検査は読むだけ。リポジトリの既定の権限（書き込みあり）を渡さない
+permissions:
+  contents: read
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -14,7 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # 22.13 以上＝package-lock.json に入っている部品（pdfjs-dist など）の条件
+          node-version: "22"
           cache: "npm"
       - run: npm ci --ignore-scripts
       # Next 16 は RouteContext/PageProps 等の型を .next/types に生成する。ローカルは .next があるので通るが
@@ -27,12 +31,18 @@ jobs:
         run: npm run lint --silent
       - name: test (必須)
         run: npm test --silent
+      # Claude の既定のつなぎ方。つなぎ役は配布のときにだけ作るので、ここで作って最初の1行まで動かす（AI にはつながない）。
+      # Windows の \\?\ 付きのパスを外す所は、下の cargo（windows-latest）の試験が見る。
+      - name: claude sdk bridge (必須)
+        run: |
+          npm run build:claude-sdk --silent
+          node scripts/verify_claude_sdk.mjs --selftest
       # 版数の一元化（v0.4.0）: package.json / Cargo.toml / tauri.conf.json / Cargo.lock / whatsnew fallback /
       # public/whatsnew/<version>.md の一致。5版ぶん告知が止まっていた事故（2026-09-03）の再発防止
       - name: version sync (必須)
         run: python3 scripts/verify_version_sync.py --selftest && python3 scripts/verify_version_sync.py
       # 配布境界（2026-09-04 ダブル監査・観点13）: 公開リポジトリに社内の絶対パス・個人名・
-      # 社内限定の符丁・鍵が混ざっていないか。過去に2回、同じ型の混入事故がある
+      # 社内限定の符丁・鍵・他社のロゴ画像が混ざっていないか。過去に2回、同じ型の混入事故がある
       - name: public repo boundary (必須)
         run: python3 scripts/verify_public_repo.py --selftest && python3 scripts/verify_public_repo.py
       # 古い macOS（Safari 16.4 未満の WKWebView）で JS が構文エラーになり、画面は出るのに
@@ -44,3 +54,60 @@ jobs:
           UNICREW_TAURI=1 npx next build
           node scripts/verify_webkit_compat.mjs out
 
+  # Rust 側（src-tauri）。画面側の検査だけでは、Windows 以外でコンパイルが通らない変更に気づけない。
+  # 配布物は作らない（署名・インストーラは release.yml だけ）。
+  cargo:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-latest, command: "cargo test --locked --lib" }
+          - { platform: macos-latest, command: "cargo check --locked" }
+          - { platform: ubuntu-22.04, command: "cargo check --locked" }
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: check-${{ matrix.platform }}
+      # release.yml の「Install Linux dependencies」と同じ部品
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            patchelf \
+            libssl-dev \
+            build-essential \
+            file
+      # Tauri は画面のビルド結果（out/）が無いとコンパイルを止める。ここでは中身を見ないので、仮の1枚を置く
+      - name: Placeholder for the built screens
+        shell: bash
+        run: |
+          mkdir -p out
+          echo '<!doctype html><title>check</title>' > out/index.html
+      - name: cargo (必須)
+        working-directory: src-tauri
+        run: ${{ matrix.command }}
+      # 配布物に入る部品の許諾文の一覧が、いまの部品と同じか。一覧は Windows で作り、中身は3つの OS の分をまとめて持つ。
+      # ほかの OS で同じ結果になるかは確かめていないので、作った所と同じ Windows だけで見る。
+      - uses: actions/setup-node@v4
+        if: matrix.platform == 'windows-latest'
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: licenses (必須)
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          # 上の cargo は Windows の部品しか取らない。Mac と Linux の部品の許諾文も読むので、全部取る
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          node scripts/build_licenses.mjs --check

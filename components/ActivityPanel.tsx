@@ -32,7 +32,7 @@ function summarize(toolName: string, input: Record<string, unknown>): string {
     case "Write":
     case "MultiEdit":
     case "NotebookEdit":
-      return String(i.file_path ?? i.notebook_path ?? "");
+      return String(i.file_path ?? i.notebook_path ?? i.path ?? i.filePath ?? "");
     case "Glob":
       return `pattern: ${String(i.pattern ?? "")}`;
     case "Grep": {

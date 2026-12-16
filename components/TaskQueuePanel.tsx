@@ -26,6 +26,7 @@ import {
   updateTaskStatus,
   clearFinishedTasks,
 } from "@/lib/task-queue";
+import { looksLikeFailure } from "@/lib/message-failure";
 import { useTranslation } from "@/lib/i18n";
 
 interface Props {
@@ -40,29 +41,39 @@ interface Props {
    * "**起動エラー**" / "**エラー**" などで始まると失敗扱い。
    */
   lastAssistantText?: string | null;
+  /** 直近の返事が失敗だったか（画面の言語に頼らない印） */
+  lastAssistantFailed?: boolean;
+  /** この会話を利用者が止めた回数。増えたら自動の進行も止める。 */
+  userStops?: number;
   /** パネルを閉じる */
   onClose: () => void;
 }
 
-const ERROR_PREFIXES = ["**エラー**", "**起動エラー**"];
-
-function looksLikeError(text: string | null | undefined): boolean {
-  if (!text) return false;
-  const trimmed = text.trim();
-  return ERROR_PREFIXES.some((p) => trimmed.startsWith(p));
-}
+/** 会話ごとに、自動の進行を本人が認めた時点の「止めた回数」。この起動の間だけ覚える。 */
+const agreedStops = new Map<string, number>();
 
 export function TaskQueuePanel({
   threadId,
   isStreaming,
   onRunTask,
   lastAssistantText,
+  lastAssistantFailed = false,
+  userStops = 0,
   onClose,
 }: Props) {
   const { t: tr } = useTranslation();
   const [tasks, setTasks] = useState<QueuedTask[]>([]);
   const [bulkInput, setBulkInput] = useState("");
-  const [autoRun, setAutoRun] = useState(true);
+  const [wanted, setWanted] = useState(true);
+  // 止めた後に閉じて開き直したり、別の会話から戻ったりしても、本人が印を入れ直すまで次へ進まない。
+  const [agreed, setAgreed] = useState(() => new Map(agreedStops));
+  const autoRun = wanted && (!threadId || (agreed.get(threadId) ?? 0) >= userStops);
+  const setAutoRun = (on: boolean) => {
+    setWanted(on);
+    if (!on || !threadId) return;
+    agreedStops.set(threadId, userStops);
+    setAgreed(new Map(agreedStops));
+  };
   /** "all" | "active"（待機+実行中）| "failed" の表示フィルタ */
   const [filter, setFilter] = useState<"all" | "active" | "failed">("all");
   /** 失敗時のエラー全文を展開表示する taskId のセット */
@@ -92,7 +103,7 @@ export function TaskQueuePanel({
         (t) => t.status === "running" && t.threadId === threadId,
       );
       if (!running) return prev;
-      if (looksLikeError(lastAssistantText)) {
+      if (lastAssistantFailed || looksLikeFailure(lastAssistantText)) {
         return updateTaskStatus(prev, running.id, "failed", {
           error: lastAssistantText?.slice(0, 200),
         });
@@ -109,13 +120,15 @@ export function TaskQueuePanel({
       });
     }, 600);
     return () => clearTimeout(timer);
-  }, [isStreaming, autoRun, threadId, onRunTask, lastAssistantText]);
+  }, [isStreaming, autoRun, threadId, onRunTask, lastAssistantText, lastAssistantFailed]);
 
   const addBulk = () => {
     if (!threadId) return;
     const lines = splitToTasks(bulkInput);
     if (lines.length === 0) return;
     const newTasks = lines.map((p) => makeQueuedTask(threadId, p));
+    // 待ちのタスクが残っていなければ、前に止めたことは新しいタスクに関係ない。
+    if (wanted && !nextPendingTask(tasks, threadId)) setAutoRun(true);
     setTasks((prev) => [...prev, ...newTasks]);
     setBulkInput("");
   };

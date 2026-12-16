@@ -1,6 +1,7 @@
+import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
-import { boardOf, emptyRun, reconcileRun, step, waitingForBoss } from "./engine";
-import { findStaffByName, leadSystemPrompt, parseLeadDirectives } from "./protocol";
+import { beforeDoing, boardOf, emptyRun, reconcileRun, step, waitingForBoss } from "./engine";
+import { findStaffByAddress, leadSystemPrompt, parseLeadDirectives } from "./protocol";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { Office, OfficeAgentEvent, OfficeEffect, OfficeRun } from "./types";
 
@@ -52,18 +53,18 @@ describe("合図の読み取り", () => {
     expect(d).toMatchObject({ plain: "承知しました。", delegations: [], question: null, approval: null, done: false });
   });
 
-  it("名前は姓だけ・さん付き・担当名でも当たる。取りまとめ役には当たらない", () => {
+  it("氏名・役割・メインの会話には委任しない", () => {
     const o = office();
-    expect(findStaffByName(o, "小川さん")?.name).toBe("小川 いろは");
-    expect(findStaffByName(o, "組み立て担当")?.name).toBe("村上 はると");
-    expect(findStaffByName(o, "森")).toBeNull();
-    expect(findStaffByName(o, "だれか")).toBeNull();
+    expect(findStaffByAddress(o, "小川さん")).toBeNull();
+    expect(findStaffByAddress(o, "組み立て担当")).toBeNull();
+    expect(findStaffByAddress(o, "森")).toBeNull();
+    expect(findStaffByAddress(o, "だれか")).toBeNull();
   });
 
-  it("取りまとめ役への決まりに、社員の名前と合図の書き方が入る（道具の名前は書かない）", () => {
+  it("取りまとめ役への決まりに、宛先IDと合図の書き方が入る（道具の名前は書かない）", () => {
     const o = office();
     const p = leadSystemPrompt(o, o.staff.find((s) => s.lead)!);
-    expect(p).toContain("小川 いろは");
+    expect(p).toContain(agentAddress(o.staff[1]));
     expect(p).toContain("[[依頼:");
     expect(p).not.toMatch(/\b(Read|Write|Bash|Task)\b/);
   });
@@ -73,14 +74,14 @@ describe("仕事の流れ", () => {
   it("指示 → 質問 → 依頼（同時に2人）→ 報告がそろってから取りまとめ役へ → 確認 → OK → 完了", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const ogawa = o.staff.find((s) => s.name.startsWith("小川"))!;
-    const nakano = o.staff.find((s) => s.name.startsWith("中野"))!;
+    const ogawa = o.staff.find((s) => s.taskKind === "デザイン設計")!;
+    const nakano = o.staff.find((s) => s.taskKind === "執筆")!;
     let run = emptyRun(o);
 
     // 社長の指示
     let r = drive(o, run, [{ t: "boss", text: "ホームページを作って", at: 10 }]);
     run = r.run;
-    expect(r.effects).toEqual([{ t: "send", staffId: lead.id, text: "【社長から】\nホームページを作って" }]);
+    expect(r.effects).toEqual([{ t: "send", staffId: lead.id, text: "【利用者から】\nホームページを作って" }]);
     expect(run.busy).toBe(true);
     expect(run.staff[lead.id].status).toBe("working");
 
@@ -93,7 +94,7 @@ describe("仕事の流れ", () => {
     expect(r.effects.some((e) => e.t === "attention")).toBe(true);
 
     // 社長が答える → 取りまとめ役が2人に依頼
-    r = drive(o, run, [{ t: "boss", text: "1で", at: 30 }, ...say(lead.id, "進めます。\n[[依頼:小川]]\n方針を。\n[[/依頼]]\n[[依頼:中野]]\n文を。\n[[/依頼]]", 40)]);
+    r = drive(o, run, [{ t: "boss", text: "1で", at: 30 }, ...say(lead.id, "進めます。\n[[依頼:" + agentAddress(o.staff[1]) + "]]\n方針を。\n[[/依頼]]\n[[依頼:" + agentAddress(o.staff[2]) + "]]\n文を。\n[[/依頼]]", 40)]);
     run = r.run;
     expect(waitingForBoss(run)).toBe(0);
     const sends = r.effects.filter((e) => e.t === "send").map((e) => (e as { staffId: string }).staffId);
@@ -122,8 +123,8 @@ describe("仕事の流れ", () => {
     const toLead = r.effects.filter((e) => e.t === "send") as { staffId: string; text: string }[];
     expect(toLead).toHaveLength(1);
     expect(toLead[0].staffId).toBe(lead.id);
-    expect(toLead[0].text).toContain("小川 いろはさんからの報告");
-    expect(toLead[0].text).toContain("中野 まひろさんからの報告");
+    expect(toLead[0].text).toContain("Claude 2からの報告");
+    expect(toLead[0].text).toContain("Claude 3からの報告");
     expect(toLead[0].text).toContain("D:/work/design.md");
 
     // 確認 → OK → 完了
@@ -149,15 +150,16 @@ describe("仕事の流れ", () => {
     const last = r.effects[r.effects.length - 1] as { t: string; staffId: string; text: string };
     expect(last.t).toBe("send");
     expect(last.staffId).toBe(lead.id);
-    expect(last.text).toContain("山田");
+    expect(last.text).not.toContain("山田");
+    expect(last.text).toContain("宛先IDを確認できない");
     expect(r.run.staff[lead.id].status).toBe("working");
   });
 
   it("社員が途中で止まったら、止まったことを報告として取りまとめ役に返す", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const murakami = o.staff.find((s) => s.name.startsWith("村上"))!;
-    let { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:村上]]\n組み立てて。\n[[/依頼]]", 2)]);
+    const murakami = o.staff.find((s) => s.taskKind === "組み立て")!;
+    let { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:" + agentAddress(o.staff[3]) + "]]\n組み立てて。\n[[/依頼]]", 2)]);
     const r = drive(o, run, [{ t: "agent", staffId: murakami.id, ev: { kind: "error", message: "CLI が落ちた" }, at: 5 }]);
     run = r.run;
     const sent = r.effects.find((e) => e.t === "send") as { staffId: string; text: string };
@@ -187,8 +189,8 @@ describe("仕事の流れ", () => {
   it("止めると、動いている全員に止める合図を出して社長の番に戻る", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const ogawa = o.staff.find((s) => s.name.startsWith("小川"))!;
-    const { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:小川]]\nやって。\n[[/依頼]]", 2)]);
+    const ogawa = o.staff.find((s) => s.taskKind === "デザイン設計")!;
+    const { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:" + agentAddress(o.staff[1]) + "]]\nやって。\n[[/依頼]]", 2)]);
     const r = step(run, o, { t: "stop", at: 9 }, "ja");
     expect(r.effects.map((e) => (e as { staffId: string }).staffId).sort()).toEqual([lead.id, ogawa.id].sort());
     expect(r.run.busy).toBe(false);
@@ -214,8 +216,8 @@ describe("仕事の流れ", () => {
   it("道具を使う前のつぶやきは報告に入れない（最後の道具のあとの文だけを報告にする）", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const murakami = o.staff.find((s) => s.name.startsWith("村上"))!;
-    const { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:村上]]\n組み立てて。\n[[/依頼]]", 2)]);
+    const murakami = o.staff.find((s) => s.taskKind === "組み立て")!;
+    const { run } = drive(o, emptyRun(o), [{ t: "boss", text: "頼む", at: 1 }, ...say(lead.id, "[[依頼:" + agentAddress(o.staff[3]) + "]]\n組み立てて。\n[[/依頼]]", 2)]);
     const r = drive(o, run, [
       { t: "agent", staffId: murakami.id, ev: { kind: "assistant_text", text: "まずファイルを見ます。" }, at: 5 },
       { t: "agent", staffId: murakami.id, ev: { kind: "tool_use", tool_use_id: "t9", tool_name: "Read", tool_input: { file_path: "a.md" } }, at: 6 },
@@ -258,5 +260,64 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     const done = effects.filter((e) => e.t === "runner_done");
     expect(done).toHaveLength(1);
     expect(done[0]).toMatchObject({ t: "runner_done", title: "LPの 見出しを直して", summary: "直しました。" });
+  });
+});
+
+it.each([
+  ["外部の道具（x）を使っています", "外部の道具（x）を使おうとしています"], ["a.md を読んでいます", "a.md を読もうとしています"],
+  ["a.md を書いています", "a.md を書こうとしています"], ["a.md を直しています", "a.md を直そうとしています"],
+  ["「x」を含むファイルを探しています", "「x」を含むファイルを探そうとしています"], ["「x」を Web で調べています", "「x」を Web で調べようとしています"],
+  ["コマンドを実行しています（git x）", "コマンドを実行しようとしています（git x）"], ["変更を送っています", "変更を送ろうとしています"],
+  ["フォルダを作っています", "フォルダを作ろうとしています"], ["画像を縮小する", "画像を縮小する"],
+])("許可を求める札は、まだしていない言い方にする：%s", (doing, ask) => expect(beforeDoing(doing)).toBe(ask));
+
+describe("RUNner に書く仕事の題", () => {
+  const titles = (effects: OfficeEffect[]) => effects.flatMap((e) => (e.t === "runner_done" ? [e.title] : []));
+  const leadOf = (o: Office) => o.staff.find((s) => s.lead)!.id;
+
+  it("途中で足した指示や OK ではなく、最初に頼んだことを題にする", () => {
+    const o = office();
+    const lead = leadOf(o);
+    const r = drive(o, emptyRun(o), [
+      { t: "boss", text: "LPの\n見出しを直して", at: 10 },
+      ...say(lead, "直しています。", 20),
+      { t: "boss", text: "色も変えて", at: 30 },
+      ...say(lead, "終わりました。\n[[完了]]", 40),
+    ]);
+    expect(titles(r.effects)).toEqual(["LPの 見出しを直して"]);
+  });
+
+  it("完了のあとの次の仕事は、次の指示が題になる", () => {
+    const o = office();
+    const lead = leadOf(o);
+    const first = drive(o, emptyRun(o), [{ t: "boss", text: "一つ目", at: 10 }, ...say(lead, "[[完了]]", 20)]);
+    const second = drive(o, first.run, [{ t: "boss", text: "二つ目", at: 100 }, ...say(lead, "[[完了]]", 110)]);
+    expect(titles(first.effects)).toEqual(["一つ目"]);
+    expect(titles(second.effects)).toEqual(["二つ目"]);
+  });
+
+  it("担当に直接頼んだ仕事の題には、宛先や内部の目印を入れない", () => {
+    const o = office();
+    const member = o.staff.find((s) => !s.lead)!;
+    const r = drive(o, emptyRun(o), [
+      { t: "direct", staffId: member.id, text: "競合の料金を調べて", at: 10 },
+      ...say(member.id, "調べました。", 20),
+      ...say(leadOf(o), "[[完了]]", 30),
+    ]);
+    expect(titles(r.effects)).toEqual(["競合の料金を調べて"]);
+  });
+
+  it("手が空くまで預かった指示も、頼んだ言葉のまま題になる", () => {
+    const o = office();
+    const lead = leadOf(o);
+    const member = o.staff.find((s) => !s.lead)!;
+    const a = drive(o, emptyRun(o), [
+      { t: "direct", staffId: member.id, text: "調査して", at: 10 },
+      { t: "boss", text: "一覧にまとめて", at: 12 },
+    ]);
+    const b = drive(o, a.run, [...say(lead, "了解です。", 20), ...say(member.id, "調べました。", 30), ...say(lead, "[[完了]]", 40)]);
+    const all = titles(b.effects);
+    expect(all.every((x) => !x.includes("【"))).toBe(true);
+    expect(all[0]).toBe("調査して");
   });
 });

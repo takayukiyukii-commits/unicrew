@@ -44,6 +44,11 @@ import {
 import { useTranslation, t as translate } from "@/lib/i18n";
 
 /** Wizard が叩く各ステップの状態。 */
+function statusMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message === "PROVIDER_STATUS_TIMEOUT" ? translate("providerOverview.unavailable") : message;
+}
+
 type StepStatus = "pending" | "running" | "skipped" | "ok" | "error";
 
 interface StepState {
@@ -216,7 +221,7 @@ export function FreeModeWizard({ open, onClose, onCompleted }: Props) {
         updateStep("ollama", { status: "ok" });
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = statusMessage(e);
       updateStep("ollama", { status: "error", error: msg });
       appendLog(translate("freeMode.errorLog", { key: "ollama", error: msg }));
       return;
@@ -246,7 +251,7 @@ export function FreeModeWizard({ open, onClose, onCompleted }: Props) {
         updateStep("opencode", { status: "ok" });
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = statusMessage(e);
       updateStep("opencode", { status: "error", error: msg });
       appendLog(translate("freeMode.errorLog", { key: "opencode", error: msg }));
       return;

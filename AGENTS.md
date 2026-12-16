@@ -1,14 +1,15 @@
 # UNICREW 開発エージェント向けルール
 
 このリポジトリは **UNICREW 配布版**（Pure CLI Conductor 方式）。
-Phase 2/3 完成版の `repos/unipilot/` から SDK 経路を全廃した派生で、ToS に完全適合した形で配布する。
+各社の CLI を起動して使う形で、ToS に適合した配布を行う。Claude の会話だけは Agent SDK（本人が入れた `claude` を起動する）を既定にし、設定1つで CLI に切り替えられる（下の絶対ルール1）。
 
 ## 絶対ルール（順守）
 
-1. **Anthropic / OpenAI 系の商用 SDK を import しない**
-   - 禁止: `@anthropic-ai/claude-agent-sdk` / `@anthropic-ai/sdk` / `codex-sdk` / 同等の OAuth トークンを内部で扱う SDK
-   - これらは公式 CLI の subprocess spawn 経路だけを使う
-   - 該当 SDK は package.json / Cargo.toml の依存からも削除する
+1. **商用 SDK は Claude の Agent SDK だけを、決めた1か所で使う（2026-12-15 改定）**
+   - `@anthropic-ai/claude-agent-sdk` は `sidecar/claude-sdk/`（つなぎ役）だけが import する。Claude 本体は `pathToClaudeCodeExecutable` で本人が入れた `claude` を指定する
+   - つなぎ口は `src-tauri/src/providers/claude.rs` の1か所。中身は SDK（`claude_sdk.rs` 経由・既定）と CLI（`claude -p` の stream-json）の2つで、設定 `claudeConnection` で切り替える。SDK で起動できないときは CLI で動く
+   - つなぎ役のビルド出力（`src-tauri/resources/claude-sdk/bridge.mjs`）は Anthropic の条件の部品なのでリポジトリに入れない。NOTICE に Apache-2.0 と分けて書く
+   - 画面には「Claude Code」の名前を出さない（Agent SDK の名前の決まり）。`@anthropic-ai/sdk`（API の直呼び）・`codex-sdk` など、ほかの商用 SDK は import しない
 2. **OAuth トークン（Anthropic / OpenAI / Google 等の商用サービス）を UNICREW 側で読み取り・保管・中継しない**
    - CLI の login 機能だけを呼び出す。トークンは CLI が自前で `~/.claude/credentials` 等に持つ
 3. **公式ロゴ画像（Anthropic / OpenAI / Claude / ChatGPT / Google / Gemini 等）を public/ に置かない**
@@ -16,19 +17,21 @@ Phase 2/3 完成版の `repos/unipilot/` から SDK 経路を全廃した派生�
 4. **「Official Claude app」「Powered by Anthropic」等の提携訴求を書かない**
    - 各社とは無関係の独立アプリと明記する
 5. **OSS エージェント（Apache-2.0 / MIT 系）を内蔵する場合は NOTICE 同梱と About 表記を必須**
-   - 詳細は「OSS 統合の4層モデル」節参照
+   - 詳細は「プロバイダ統合の3層モデル」節参照
 
-## プロバイダ統合の3層モデル（2026-05-10 採用、調査ノート v2 反映）
+## プロバイダ統合の3層モデル（2026-05-10 採用）
 
 UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（Agent Client Protocol）対応** のエージェントは L3 で一気に複数対応。
 
 | 層 | 方式 | 通信プロトコル | 適用条件 | 例 |
 |---|---|---|---|---|
-| **L1** 外部 CLI subprocess | ユーザーが別途 install、UNICREW は spawn のみ | 各社独自 stream-json | 商用 SDK 禁止対象 / OAuth 絡み | Claude / Codex / Gemini / Antigravity (`agy`) |
-| **L2** 自動インストール | UNICREW が初回起動時に裏で `winget` / `npm i -g` 等を実行、以後は subprocess 方式 | 各社独自 stream-json | OSS だが ACP 未対応 | Qwen Code |
-| **L3** **業界標準 ACP プロトコル経由** | `<agent> acp` を spawn（自動 install は OpenCode・Codex-acp だけ。Goose・Kiro・Kimi は利用者が入れる）、`agent-client-protocol` crate で型付き JSON-RPC over stdio | **Zed 主導の業界標準 ACP** | **ACP 対応エージェント全般** | **Goose / OpenCode / Codex-acp / Kiro / Kimi（`kimi acp`）** |
+| **L1** 外部 CLI subprocess | ユーザーが別途 install、UNICREW は spawn のみ | 各社独自 stream-json | 商用 SDK 禁止対象 / OAuth 絡み | Claude / Codex / Gemini |
+| **L2** 自動インストール | 利用者が画面で頼んだときに UNICREW が `npm i -g` 等を実行、以後は subprocess 方式 | 各社独自 stream-json | OSS だが ACP 未対応 | 今は該当なし |
+| **L3** **業界標準 ACP プロトコル経由** | `<agent> acp` を spawn（自動 install は OpenCode・Codex-acp・Qwen Code・Grok だけ。Goose・Kiro・Kimi は利用者が入れる）、`agent-client-protocol` crate で型付き JSON-RPC over stdio | **Zed 主導の業界標準 ACP** | **ACP 対応エージェント全般** | **Goose / OpenCode / Codex-acp / Kiro / Qwen Code（`qwen --acp`） / Kimi（`kimi acp`） / Grok / Antigravity（`agy acp`）** |
 
-> **L4（Rust crate 内蔵）は採用見送り**: 検討の結果、`goose-sdk` は ACP client であって embed SDK ではないことが判明。本物の embed には goose 本体 crate が必要だが V8 同梱・MSRV 1.91.1 強制・ビルド時間爆発でコスト対価値が悪い。詳細は 社内調査ノート（Goose L4 再評価・2026-05-10） 参照。
+> **Kimi は L3 の手動導入**：`kimi acp` で接続する（`src-tauri/src/providers/kimi.rs`）。導入は公式のスクリプト（Python は不要。Windows は Git for Windows が要る）で、自動では入れず、設定で「手動のみ」と案内する。ログインは Kimi CLI 側が持つ。
+
+> **L4（Rust crate 内蔵）は採用見送り**: 検討の結果、`goose-sdk` は ACP client であって embed SDK ではないことが判明。本物の embed には goose 本体 crate が必要だが V8 同梱・MSRV 1.91.1 強制・ビルド時間爆発でコスト対価値が悪い（2026-05-10 再評価）。
 
 ### L3 採用の必須条件
 
@@ -42,20 +45,21 @@ UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（
 
 1. **業界標準採用** — Zed エディタと同じプロトコル、ベンダーロックイン無し
 2. **型付き JSON-RPC** — stdout 文字列パースのバグ温床ゼロ
-3. **permission gate がプロトコル組込み** — UNICREW の `permission_mode` と完全一致
-4. **複数エージェント1パスで対応** — Goose / OpenCode / Codex-acp / Kiro が同じコードで動く
+3. **permission gate がプロトコル組込み** — UNICREW の `permission_mode` に対応する（Kiro は `--trust-all-tools` で起動するため、許可の求めが来ない）
+4. **複数エージェント1パスで対応** — Goose / OpenCode / Codex-acp / Kiro / Qwen Code / Kimi / Grok が同じコードで動く
 5. **将来の拡張性** — 新しい ACP 対応 agent が出てきたら provider ファイル1つ追加するだけ
 
 ## やっていいこと
 
 - 公式インストーラ（`irm https://claude.ai/install.ps1 | iex` / `curl -fsSL https://claude.ai/install.sh | bash`）を spawn してインストール手助け。Windows で失敗したときのみ `winget install --id Anthropic.ClaudeCode` にフォールバック
-- `claude` / `codex` / `agy` CLI を subprocess として動かす（L1）
-- 初回起動時に裏で `winget install OpenCode.OpenCode` 等を実行（L2）
+- `claude` / `codex` CLI を subprocess として動かす（L1。`agy` は L3 の `agy acp`）
+- 利用者が画面で頼んだときに `npm install -g @qwen-code/qwen-code` 等を実行。コマンドの正本は `src-tauri/src/lib.rs` の `resolve_acp_install_command`
 - `agent-client-protocol` crate を Cargo.toml に追加し、ACP 対応エージェントと型付き通信（L3）
 - CLI の `--output-format stream-json` の出力を parse して UI 表示
-- CLI の `--append-system-prompt` フラグでキャラクター人格を渡す
 - CLI の `--allowedTools` / `--permission-mode` で許可制御を渡す
-- 複数 subprocess を並列実行（並列モード / 議論モード）
+- CLI の `--append-system-prompt-file` で、AI の役割や前のチャットのキャラクター人格を渡す（長い文を引数に直接入れない）
+- ターミナルを最大6分割×4ページにして、複数の CLI を並べて動かす
+- 前のチャット（`components/ChatPane.tsx`）の並列・議論・キャラクター人格・スラッシュコマンドは、その画面の中だけで動かす。中心の会話画面（`components/office/`）には足さない
 
 ## やってはいけないこと（追記）
 
@@ -95,33 +99,27 @@ N人から3人選ぶUIは作らない。プリセット5〜6種を並べ、カ�
 
 ### 原則5: 識別はカテゴリ色 + lucide アイコン + テキストで統一
 
-`PROVIDER_BADGES` の絵文字は廃止。lucide-react アイコン + カテゴリ色の組合せで識別（feedback メモ「絵文字ゼロ・lucide統一」準拠）。
+`PROVIDER_BADGES` の絵文字は廃止。lucide-react アイコン + カテゴリ色の組合せで識別する。
 
 ### 守るべき不変量
 
 新プロバイダを追加するとき、以下が破られたら**追加を中止して UI 設計を見直す**:
 
-- WelcomeLanding に新しい行が増えていない
+- WelcomeLanding（前のチャットの最初の画面）に新しい行が増えていない
 - SettingsModal のスクロール量が増えていない（accordion 折り畳みで吸収）
 - ChatPane の色種が4色を超えていない
-- 議論モードの UI 操作ステップが増えていない
+- 議論モード（前のチャット）の UI 操作ステップが増えていない
 
 ## 設計方針
 
 詳細は [DESIGN.md](./DESIGN.md) 参照。要点:
-- VSCode との差別化軸: **AI を動かすことに特化**（コード編集は外部）
-- マルチAI対応の provider 抽象を Rust 側に置く（`src-tauri/src/providers/` に claude.rs / codex.rs / gemini.rs ほか11本）
+- VSCode との差別化軸: **AI を動かすことに特化**（中身の確認や小さな直しはアプリ内のエディタ窓で。本格的なコード編集は外部）
+- マルチAI対応の provider 抽象を Rust 側に置く（`src-tauri/src/providers/` に claude.rs・codex.rs・gemini.rs ほか）
 - React 側は NormalizedEvent を購読する設計（プロバイダ依存を漏らさない）
-
-## 既存 unipilot/ との関係
-
-- `repos/unipilot/` はそのまま温存（Phase 2/3 完成版として別物の位置付け）
-- `repos/unicrew/` は配布専用、ToS 完全適合版
-- 将来 unipilot/ 側の機能追加があれば、ToS 適合できるものだけ unicrew/ に取り込む
 
 ## 開発時の制約
 
-- Windows 11 + PowerShell が想定環境（unipilot から継承）
+- Windows 11 + PowerShell が想定環境
 - `tokio::sync::Mutex` 必須（std版はNG、`!Send` 制約）
 - `build_silent_command` の PATHEXT 解決ヘルパは継承（npm.cmd / claude.cmd 対応）
 - アバター画像は data URL 方式（Tauri asset protocol 不使用）
@@ -129,7 +127,6 @@ N人から3人選ぶUIは作らない。プリセット5〜6種を並べ、カ�
 ## やる前に必ず読む
 
 - DESIGN.md — アーキテクチャ全景
-- ../unipilot/ — 旧実装（参考用、コピー元）
 - Anthropic ToS の最新版（CLI exempt の文言確認）
 
 

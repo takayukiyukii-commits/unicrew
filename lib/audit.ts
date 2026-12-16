@@ -32,6 +32,7 @@ export const PROVIDER_COMPANY: Record<Provider, string> = {
   codex: "openai",
   "codex-acp": "openai",
   gemini: "google",
+  antigravity: "google",
   goose: "block",
   opencode: "opencode",
   kiro: "aws",

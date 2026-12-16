@@ -71,8 +71,8 @@ export const PLUGIN_DESCRIPTIONS: Record<string, BilingualDescription> = {
     benefitJa: "古いモデル前提のコードを Opus 4.5 流に書き直す手伝い",
   },
   "hookify@claude-code-plugins": {
-    ja: "Claude Code の hooks 機能を簡単に組むためのテンプレ",
-    en: "Templates and helpers for setting up Claude Code hooks",
+    ja: "Claude の hooks 機能を簡単に組むためのテンプレ",
+    en: "Templates and helpers for setting up Claude hooks",
     benefitJa: "「保存時にフォーマット」「コミット前にテスト」を hooks で自動化",
   },
   "plugin-dev@claude-code-plugins": {
@@ -89,7 +89,7 @@ export const PLUGIN_DESCRIPTIONS: Record<string, BilingualDescription> = {
   // === OpenAI 公式（openai-codex）===
   "codex@openai-codex": {
     ja: "Claude から OpenAI Codex を呼び出して結果を比較",
-    en: "Bridge to invoke OpenAI Codex from Claude Code and compare outputs",
+    en: "Bridge to invoke OpenAI Codex from Claude and compare outputs",
     benefitJa: "Claude と Codex の両方の意見が同じスレッドで聞ける",
   },
 
@@ -139,8 +139,8 @@ export const PLUGIN_DESCRIPTIONS: Record<string, BilingualDescription> = {
     en: "Structured debugging session agent",
   },
   "developer-growth-analysis@awesome-claude-plugins": {
-    ja: "Claude Code の利用履歴から学習ギャップを分析",
-    en: "Analyze your Claude Code chat history for skill gaps and growth opportunities",
+    ja: "Claude の利用履歴から学習ギャップを分析",
+    en: "Analyze your Claude chat history for skill gaps and growth opportunities",
   },
   "documentation-generator@awesome-claude-plugins": {
     ja: "コードからドキュメントを生成",

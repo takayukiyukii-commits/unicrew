@@ -16,14 +16,38 @@ pub mod providers;
 pub mod trust;
 pub mod observability;
 mod attention;
+mod agent_session;
+mod model_catalog;
+mod claude_details;
+mod tool_switches;
+mod mcp_names;
+mod mcp_extra;
+mod local_tools;
+pub use local_tools::run_if_stdio;
+pub use cli_command::run_if_shim;
+mod short_text;
 mod voice;
+mod local_voice;
+mod process_group;
+mod provider_account;
 mod thread_store;
+mod keep_awake;
+mod background_power;
+mod clean_exit;
+mod diagnostics;
 pub mod pty;
+mod project_action;
+mod quit_shortcut;
+mod recent_workspaces;
+mod cli_command;
+mod custom_screen;
 pub mod egress;
 pub mod vm;
+mod wsl;
+mod mcp_apps;
 
 use providers::types::{AuthMode, NormalizedEvent, PermissionMode, SpawnOpts};
-use providers::{build_provider, SessionHandle};
+use providers::build_provider;
 
 const KEYRING_SERVICE: &str = "unicrew";
 const KEYRING_USER: &str = "anthropic-api-key";
@@ -167,10 +191,10 @@ async fn transcribe_audio(audio_base64: String, mime: String) -> Result<String, 
     {
         Ok(k) => k,
         Err(_) => {
-            return Err(
-                "OpenAI API キーが未設定です。設定 → 接続 → 音声入力 から登録してください。"
-                    .into(),
-            )
+            return Err(ui_lang::tr(
+                "OpenAI API キーが未設定です。「設定」から登録してください。",
+                "No OpenAI API key is set. Add one in Settings.",
+            ))
         }
     };
     let bytes = base64::engine::general_purpose::STANDARD
@@ -403,6 +427,10 @@ fn percent_decode_utf8(input: &str) -> String {
 }
 
 fn expand_user_path(input: &str) -> std::path::PathBuf {
+    user_path(input, true)
+}
+
+fn user_path(input: &str, decode: bool) -> std::path::PathBuf {
     let mut s = input.trim();
     if s.len() >= 2
         && ((s.starts_with('"') && s.ends_with('"'))
@@ -412,7 +440,7 @@ fn expand_user_path(input: &str) -> std::path::PathBuf {
     }
     // %XX が残っていれば復元（どの入口でも全角括弧パス等を解決できるように）。
     let decoded_holder;
-    let s: &str = if s.contains('%') {
+    let s: &str = if decode && s.contains('%') {
         decoded_holder = percent_decode_utf8(s);
         &decoded_holder
     } else {
@@ -2067,7 +2095,7 @@ fn extract_semver(raw: &str) -> Option<String> {
 async fn npm_view_latest(pkg: &str) -> Option<String> {
     let mut cmd = build_silent_command("npm");
     cmd.args(["view", pkg, "version"]);
-    let out = cmd.output().await.ok()?;
+    let out = status_output(&mut cmd).await.ok()?.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2124,20 +2152,14 @@ async fn cli_versions() -> Result<CliVersions, String> {
     // 4 つのコマンドを並列実行（npm view は外部HTTP）
     let (claude_raw, codex_raw, claude_latest, codex_latest) = tokio::join!(
         async {
-            build_silent_command("claude")
-                .arg("--version")
-                .output()
-                .await
-                .ok()
+            status_output(build_silent_command("claude").arg("--version"))
+                .await.ok()?.ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         },
         async {
-            build_silent_command("codex")
-                .arg("--version")
-                .output()
-                .await
-                .ok()
+            status_output(build_silent_command("codex").arg("--version"))
+                .await.ok()?.ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         },
@@ -2150,7 +2172,7 @@ async fn cli_versions() -> Result<CliVersions, String> {
 
     Ok(CliVersions {
         claude: build_version_info(
-            "Claude Code",
+            "Claude",
             "@anthropic-ai/claude-code",
             claude_current,
             claude_latest,
@@ -2376,7 +2398,7 @@ async fn check_addon_updates() -> Result<AddonUpdateSummary, String> {
                 detail: None,
             });
         };
-        push_cli("claude", "Claude Code", &v.claude);
+        push_cli("claude", "Claude", &v.claude);
         push_cli("codex", "Codex", &v.codex);
     }
 
@@ -2698,11 +2720,18 @@ struct ClaudeStatus {
     hint: String,
 }
 
+// 状態だけを調べるために今回起動した子に限り、応答待ちを打ち切る。
+// 調べられなかった場合と、インストールされていない場合を分けて画面に伝える。
+async fn status_output(cmd: &mut Command) -> Result<std::io::Result<std::process::Output>, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(8), cmd.kill_on_drop(true).output())
+        .await.map_err(|_| "PROVIDER_STATUS_TIMEOUT".to_string())
+}
+
 #[tauri::command]
 async fn claude_status() -> Result<ClaudeStatus, String> {
     // Check claude CLI presence by running `claude --version`
     // build_silent_command 経由で .cmd シムも解決する（npm install 経由でも動く）
-    let output = build_silent_command("claude").arg("--version").output().await;
+    let output = status_output(build_silent_command("claude").arg("--version")).await?;
     let (installed, version) = match output {
         Ok(o) if o.status.success() => {
             let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -2714,10 +2743,8 @@ async fn claude_status() -> Result<ClaudeStatus, String> {
     // ログイン判定は `claude auth status --json` を一次情報源にする
     // （credentials ファイルの場所推測はインストール形態で揺れるため補助に降格）。
     let logged_in = if installed {
-        let auth_out = build_silent_command("claude")
-            .args(["auth", "status", "--json"])
-            .output()
-            .await;
+        let auth_out = status_output(build_silent_command("claude")
+            .args(["auth", "status", "--json"])).await?;
         let by_cli = match auth_out {
             Ok(o) if o.status.success() => {
                 serde_json::from_slice::<serde_json::Value>(&o.stdout)
@@ -2749,9 +2776,9 @@ async fn claude_status() -> Result<ClaudeStatus, String> {
     };
 
     let hint = if !installed {
-        "Claude Code が見つかりません。先にインストールしてください。".into()
+        "Claude が見つかりません。先にインストールしてください。".into()
     } else if !logged_in {
-        "Claude Code はインストール済み。次は『Claude にログイン』を押してください。".into()
+        "Claude はインストール済み。次は『Claude にログイン』を押してください。".into()
     } else {
         "準備OK。Claude のサブスクリプションで動作します。".into()
     };
@@ -2818,6 +2845,31 @@ pub(crate) fn find_executable_in_dir(
     None
 }
 
+/// PATH の中の `file`。作業フォルダの中身を拾わないよう、絶対パスの場所だけを見る。
+/// Mac・Linux では実行できる物だけを返す。
+pub(crate) fn program_in(path: &std::ffi::OsStr, file: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(file))
+        .find(|found| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                found
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            found.is_file()
+        })
+}
+
+/// Mac・Linux は起動時に augment_cli_path が足した PATH だけで足りる（ほかの CLI の起動と同じ探し方になる）。
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn resolve_on_path(name: &str) -> Option<std::path::PathBuf> {
+    program_in(&std::env::var_os("PATH")?, name)
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn resolve_on_path(name: &str) -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("PATH") {
@@ -2865,6 +2917,10 @@ fn resolve_known_install_location(name: &str) -> Option<std::path::PathBuf> {
         (local_appdata.as_ref(), "Programs/Ollama"),
         // kiro-cli の既定配置（実測）
         (local_appdata.as_ref(), "Kiro-Cli"),
+        // Antigravity CLI の公式インストーラの置き場（実測）
+        (local_appdata.as_ref(), "agy/bin"),
+        // Kimi Code の公式スクリプトの置き場
+        (user_profile.as_ref(), ".kimi-code/bin"),
         // 一般的な ProgramFiles 配置
         (program_files.as_ref(), "Ollama"),
         (program_files_x86.as_ref(), "Ollama"),
@@ -2939,9 +2995,13 @@ fn augment_cli_path() {
             known.push(local.join("Programs").join("OpenAI").join("Codex").join("bin"));
             known.push(local.join("Programs").join("Ollama"));
             known.push(local.join("Kiro-Cli"));
+            known.push(local.join("agy").join("bin"));
             // winget 本体（App Execution Alias）。PATH から漏れている PC では
             // フォールバック側の winget install が「起動すらできない」になる。
             known.push(local.join("Microsoft").join("WindowsApps"));
+        }
+        if let Some(h) = home.as_ref() {
+            known.push(h.join(".kimi-code").join("bin"));
         }
         if let Some(pf) = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from) {
             known.push(pf.join("nodejs"));
@@ -2983,6 +3043,7 @@ fn augment_cli_path() {
             known.push(h.join(".bun/bin"));
             known.push(h.join(".deno/bin"));
             known.push(h.join(".cargo/bin"));
+            known.push(h.join(".kimi-code/bin"));
             // Node / ツールのバージョンマネージャ各種。
             // どれか1つでも使っていると、GUI 起動時の最小 PATH からは全部見えない。
             known.push(h.join(".local/share/pnpm"));
@@ -3037,6 +3098,18 @@ fn merge_path_dirs(
 }
 
 pub fn build_silent_command(program: &str) -> Command {
+    let mut cmd = silent_command(program);
+    // AI の通信の記録で「どの AI がどこへ」を見分ける名札（中継が動いていないときは何もしない）。
+    // AI でない道具（git・node など）には付けない。つなぎ役の node には、起動側が AI の名札を写す。
+    if let Some(proxy) = egress::ai_proxy(program) {
+        for key in egress::PROXY_VARS {
+            cmd.env(key, &proxy);
+        }
+    }
+    cmd
+}
+
+fn silent_command(program: &str) -> Command {
     #[cfg(target_os = "windows")]
     {
         if let Some(resolved) = resolve_on_path(program) {
@@ -3045,6 +3118,7 @@ pub fn build_silent_command(program: &str) -> Command {
             return cmd;
         }
     }
+    #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
@@ -3264,7 +3338,9 @@ mod install_lock_tests {
 
 #[cfg(test)]
 mod path_norm_tests {
-    use super::{expand_user_path, percent_decode_utf8};
+    #[cfg(target_os = "windows")]
+    use super::expand_user_path;
+    use super::percent_decode_utf8;
 
     #[test]
     fn percent_decode_fullwidth_parens() {
@@ -3306,7 +3382,7 @@ mod path_norm_tests {
 
 #[cfg(test)]
 mod login_helper_tests {
-    use super::{find_first_url, strip_ansi_simple};
+    use super::{codex_working, find_first_url, read_codex_login, run_login_in_terminal, strip_ansi_simple};
 
     #[test]
     fn strip_ansi_removes_csi_and_osc() {
@@ -3333,6 +3409,82 @@ mod login_helper_tests {
         assert_eq!(find_first_url("see https:// for info"), None);
         assert_eq!(find_first_url("no url here"), None);
     }
+
+    /// すぐ終わる子を、ログインの CLI の代わりに動かす。戻り値は、知らせが届いた順。
+    fn run(script: &str) -> Vec<String> {
+        let mut cmd = portable_pty::CommandBuilder::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+        cmd.args([if cfg!(windows) { "/c" } else { "-c" }, script]);
+        let (told, news) = std::sync::mpsc::channel();
+        let end = told.clone();
+        run_login_in_terminal(
+            cmd,
+            move |url| told.send(url).unwrap(),
+            move |ok| end.send(format!("done {ok}")).unwrap(),
+        ).unwrap();
+        let mut seen: Vec<String> = Vec::new();
+        while !seen.last().is_some_and(|s| s.starts_with("done")) {
+            seen.push(news.recv_timeout(std::time::Duration::from_secs(8)).expect("終わりの知らせが来ない"));
+        }
+        seen
+    }
+
+    #[test]
+    fn a_login_that_ended_is_reported_with_its_result() {
+        assert_eq!(run("exit 0"), ["done true"]);
+        assert_eq!(run("exit 3"), ["done false"]);
+        // 終わる直前に出した物も、終わりの知らせより先に読む。取りこぼしは毎回は出ない。
+        for _ in 0..10 {
+            assert_eq!(run("echo https://example.com/oauth?state=abc&& exit 3"), ["https://example.com/oauth?state=abc", "done false"]);
+            assert_eq!(run("echo Login successful&& exit 3"), ["done true"]);
+        }
+    }
+
+    /// CLI が開いた物が端末を持ち続けても、待ち続けない。
+    #[cfg(unix)]
+    #[test]
+    fn a_login_ends_even_if_something_keeps_the_terminal() {
+        let began = std::time::Instant::now();
+        assert_eq!(run("trap '' HUP; sleep 12 & exit 0"), ["done true"]);
+        assert!(began.elapsed() < std::time::Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn only_the_codex_sign_in_page_is_told_and_while_codex_waits() {
+        use tokio::io::AsyncWriteExt;
+        let (mut codex, output) = tokio::io::duplex(64);
+        let (told, page) = tokio::sync::oneshot::channel();
+        let reading = tokio::spawn(read_codex_login(output, move |url| told.send(url).unwrap()));
+        let url = "https://auth.openai.com/oauth/authorize?client_id=a&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=s";
+        codex.write_all(format!("warning: see https://example.com/docs?a=b\nStarting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\n{url}\n\n").as_bytes()).await.unwrap();
+        // Codex はサインインが済むまで終わらない。その間に届く。
+        let page = tokio::time::timeout(std::time::Duration::from_secs(5), page).await.unwrap().unwrap();
+        assert_eq!(page, url);
+        // 後の行も読み切る。2つ目の URL は知らせない（知らせると told の二重使用で落ちる）。
+        codex.write_all(format!("{url}\n{}", "x\n".repeat(200)).as_bytes()).await.unwrap();
+        drop(codex);
+        reading.await.unwrap();
+    }
+
+    #[test]
+    fn signing_in_to_codex_again_waits_for_every_ai_on_the_same_sign_in() {
+        struct Idle;
+        #[async_trait::async_trait]
+        impl crate::providers::SessionHandle for Idle {
+            async fn send_user_message(&mut self, _: &str) -> Result<(), crate::providers::types::ProviderError> { Ok(()) }
+            async fn send_permission_response(&mut self, _: &str, _: &str) -> Result<(), crate::providers::types::ProviderError> { Ok(()) }
+            async fn stop(&mut self) -> Result<(), crate::providers::types::ProviderError> { Ok(()) }
+        }
+        for (provider, working, refused) in [("codex", true, true), ("codex-acp", true, true), ("codex", false, false), ("claude", true, false)] {
+            let session = crate::AgentSession {
+                provider: provider.into(), local_tools: None, mcp_apps: None,
+                control: crate::agent_session::Control::new("main".into(), Box::new(Idle)),
+                span: tokio::sync::Mutex::new(None), folder: None,
+                working: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(working)),
+            };
+            let sessions = std::collections::HashMap::from([("s".to_owned(), std::sync::Arc::new(session))]);
+            assert_eq!(codex_working(&sessions), refused, "{provider} {working}");
+        }
+    }
 }
 
 /// 蓄積テキストから最初の https:// URL を抜き出す。
@@ -3352,14 +3504,12 @@ fn find_first_url(text: &str) -> Option<String> {
 }
 
 #[tauri::command]
-async fn start_claude_login(app: AppHandle) -> Result<(), String> {
+async fn start_claude_login(app: AppHandle, attempt_id: Option<String>) -> Result<(), String> {
     // 旧実装はパイプ（非TTY）で `claude` を起動していたが、現行 claude CLI は
     // 非TTYだと print モード扱いになり対話ログインが一切始まらない（無出力で終了
     // →「ログインに失敗しました」）。TTY必須のため PTY 上で
     // `claude auth login --claudeai` を実行する。CLI 自身がブラウザを開き、
     // フォールバックURLも出力するので、それを検出して UI に渡す。
-    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-
     #[cfg(target_os = "windows")]
     let resolved = resolve_on_path("claude")
         .map(|p| p.to_string_lossy().to_string())
@@ -3367,18 +3517,7 @@ async fn start_claude_login(app: AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     let resolved = "claude".to_string();
 
-    let pty = native_pty_system();
-    // cols は OAuth URL（400文字超）が折り返されないよう大きく取る
-    let pair = pty
-        .openpty(PtySize {
-            rows: 40,
-            cols: 512,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| format!("openpty 失敗: {e}"))?;
-
-    let mut cmd = CommandBuilder::new(&resolved);
+    let mut cmd = portable_pty::CommandBuilder::new(&resolved);
     cmd.arg("auth");
     cmd.arg("login");
     cmd.arg("--claudeai");
@@ -3387,68 +3526,79 @@ async fn start_claude_login(app: AppHandle) -> Result<(), String> {
     }
     cmd.env("TERM", "xterm-256color");
 
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("Claude Code の起動に失敗しました: {e}"))?;
-    drop(pair.slave);
+    let (browser_app, browser_id) = (app.clone(), attempt_id.clone());
+    run_login_in_terminal(
+        cmd,
+        // CLI 自身がブラウザを開くため、ここでは開かず URL を UI に
+        // 渡すだけにする（二重タブ防止。開かない環境はリンク押下）。
+        move |url| {
+            let _ = browser_app.emit("claude_login:browser_opened", serde_json::json!({ "id": browser_id, "url": url }));
+        },
+        move |success| {
+            let _ = app.emit("claude_login:done", serde_json::json!({ "id": attempt_id, "success": success }));
+        },
+    )
+}
 
+/// ログインの CLI を端末の中で動かし、開く URL（1回だけ）と、終わりの成否を知らせる。
+fn run_login_in_terminal(
+    cmd: portable_pty::CommandBuilder,
+    opened: impl FnOnce(String) + Send + 'static,
+    done: impl FnOnce(bool) + Send + 'static,
+) -> Result<(), String> {
+    // cols は OAuth URL（400文字超）が折り返されないよう大きく取る
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 40,
+            cols: 512,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("openpty 失敗: {e}"))?;
     let mut reader = pair
         .master
         .try_clone_reader()
         .map_err(|e| format!("clone_reader 失敗: {e}"))?;
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("Claude の起動に失敗しました: {e}"))?;
+    drop(pair.slave);
+    let master = pair.master;
 
-    let app_clone = app.clone();
+    let (read_all, all_read) = std::sync::mpsc::channel();
     // portable-pty は同期IOのため std::thread で読む（pty.rs と同方針）
     std::thread::spawn(move || {
-        // master を thread 内で生かしておく（drop すると PTY が閉じる）
-        let master = pair.master;
+        use std::io::Read;
         let mut acc = String::new();
-        let mut emitted_len = 0usize;
-        let mut opened = false;
+        let mut opened = Some(opened);
         let mut success = false;
         let mut buf = [0u8; 8192];
-        use std::io::Read;
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    acc.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    let clean = strip_ansi_simple(&acc);
-                    // 新規分の行をUIへ（デバッグ表示用）
-                    let from = emitted_len.min(clean.len());
-                    for line in clean[from..].lines() {
-                        let t = line.trim();
-                        if !t.is_empty() {
-                            let _ = app_clone.emit("claude_login:line", t.to_string());
-                        }
-                    }
-                    emitted_len = clean.len();
-                    if !opened {
-                        if let Some(url) = find_first_url(&clean) {
-                            opened = true;
-                            // CLI 自身がブラウザを開くため、ここでは開かず URL を UI に
-                            // 渡すだけにする（二重タブ防止。開かない環境はリンク押下）。
-                            let _ = app_clone
-                                .emit("claude_login:browser_opened", url.clone());
-                        }
-                    }
-                    if !success
-                        && (clean.contains("Login successful")
-                            || clean.contains("Logged in")
-                            || clean.contains("ログインに成功"))
-                    {
-                        success = true;
-                    }
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            acc.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let clean = strip_ansi_simple(&acc);
+            if opened.is_some() {
+                if let Some(url) = find_first_url(&clean) {
+                    opened.take().unwrap()(url);
                 }
-                Err(_) => break,
             }
+            success = success
+                || clean.contains("Login successful")
+                || clean.contains("Logged in")
+                || clean.contains("ログインに成功");
         }
-        let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
-        let _ = app_clone.emit("claude_login:done", success || exit_ok);
-        drop(master);
+        let _ = read_all.send(success);
     });
-
+    // Windows は、子が終わっても master を手放すまで read が返らない（pty.rs の見張りと同じ）。
+    // 終わりは子を直接待って知る。
+    std::thread::spawn(move || {
+        let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        // 手放した後も、残りの出力は読み終わりまで届く。古い Windows は手放す処理が戻らないことがあるので、ここでは待たない。
+        std::thread::spawn(move || drop(master));
+        // CLI が開いた物が端末を持ち続けると、読み終わりは来ない。
+        let said_ok = all_read.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false);
+        done(said_ok || exit_ok);
+    });
     Ok(())
 }
 
@@ -3689,7 +3839,7 @@ struct CodexStatus {
 async fn codex_status() -> Result<CodexStatus, String> {
     let mut cmd = build_silent_command("codex");
     cmd.arg("--version");
-    let output = cmd.output().await;
+    let output = status_output(&mut cmd).await?;
     let (installed, version) = match output {
         Ok(o) if o.status.success() => {
             let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -3838,8 +3988,31 @@ async fn install_codex(app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// Codex のログインを使って作業中の AI があるか。codex-acp も同じログインを使う（ログアウトと同じ条件）。
+fn codex_working(sessions: &HashMap<String, std::sync::Arc<AgentSession>>) -> bool {
+    sessions.values().any(|s| s.busy() && matches!(s.provider.as_str(), "codex" | "codex-acp"))
+}
+
+/// Codex の出力から、認証のページの URL だけを1回知らせる。ほかの行はどこにも渡さない。
+/// 途中で読むのをやめると Codex が書けなくなるので、最後まで読む。
+async fn read_codex_login(output: impl tokio::io::AsyncRead + Unpin, opened: impl FnOnce(String)) {
+    let mut opened = Some(opened);
+    let mut lines = BufReader::new(output).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(url) = find_first_url(&line).filter(|url| url.contains("redirect_uri=")) {
+            if let Some(opened) = opened.take() {
+                opened(url);
+            }
+        }
+    }
+}
+
 #[tauri::command]
-async fn start_codex_login(app: AppHandle) -> Result<(), String> {
+async fn start_codex_login(app: AppHandle, state: State<'_, AgentState>, attempt_id: Option<String>) -> Result<(), String> {
+    // codex login は、始めたところで今のログインを外す。作業中の AI を途中で止めない。
+    if codex_working(&*state.sessions.lock().await) {
+        return Err("BUSY".into());
+    }
     let mut cmd = build_silent_command("codex");
     cmd.arg("login");
     cmd.stdin(Stdio::piped());
@@ -3852,52 +4025,18 @@ async fn start_codex_login(app: AppHandle) -> Result<(), String> {
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
 
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut reader = BufReader::new(stdout).lines();
-        let mut opened = false;
-        while let Ok(Some(line)) = reader.next_line().await {
-            let _ = app_clone.emit("codex_login:line", &line);
-            if !opened {
-                for prefix in ["https://", "http://"].iter() {
-                    if let Some(idx) = line.find(prefix) {
-                        let tail = &line[idx..];
-                        let end = tail
-                            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                            .unwrap_or(tail.len());
-                        let url = &tail[..end];
-                        if let Err(e) = tauri_plugin_shell::ShellExt::shell(&app_clone)
-                            .open(url, None)
-                        {
-                            let _ = app_clone.emit(
-                                "codex_login:line",
-                                format!("ブラウザを開けませんでした: {}", e),
-                            );
-                        } else {
-                            opened = true;
-                            let _ =
-                                app_clone.emit("codex_login:browser_opened", url.to_string());
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    // URL は標準エラーに出る。ブラウザーは Codex が開くので、ここでは開かない。
+    let (browser_app, browser_id) = (app.clone(), attempt_id.clone());
+    let opened = move |url: String| {
+        let _ = browser_app.emit("codex_login:browser_opened", serde_json::json!({ "id": browser_id, "url": url }));
+    };
+    tauri::async_runtime::spawn(read_codex_login(stdout, opened.clone()));
+    tauri::async_runtime::spawn(read_codex_login(stderr, opened));
 
-    let app_err = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut reader = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            let _ = app_err.emit("codex_login:stderr", line);
-        }
-    });
-
-    let app_done = app.clone();
     tauri::async_runtime::spawn(async move {
         let exit = child.wait().await;
         let success = matches!(&exit, Ok(s) if s.success());
-        let _ = app_done.emit("codex_login:done", success);
+        let _ = app.emit("codex_login:done", serde_json::json!({ "id": attempt_id, "success": success }));
     });
     Ok(())
 }
@@ -3907,7 +4046,7 @@ async fn start_codex_login(app: AppHandle) -> Result<(), String> {
 #[derive(Debug, Serialize)]
 struct GeminiStatus {
     installed: bool,
-    /// gemini-cli の OAuth ログイン or `GEMINI_API_KEY` env のいずれかで使える状態
+    /// gemini-cli のログインの記録がある。個人向けの Google ログインは 2026-06-18 に終わったので、使えるとは言い切れない
     logged_in: bool,
     version: Option<String>,
     /// API キー（`GEMINI_API_KEY` env）が現在セットされてるか。UIでは「APIキーモードで使える」と表示
@@ -3919,7 +4058,7 @@ struct GeminiStatus {
 async fn gemini_status() -> Result<GeminiStatus, String> {
     let mut cmd = build_silent_command("gemini");
     cmd.arg("--version");
-    let output = cmd.output().await;
+    let output = status_output(&mut cmd).await?;
     let (installed, version) = match output {
         Ok(o) if o.status.success() => {
             let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -3957,7 +4096,9 @@ async fn gemini_status() -> Result<GeminiStatus, String> {
     let hint = if !installed {
         "Gemini CLI が見つかりません。先にインストールしてください。".into()
     } else if !logged_in && !has_api_key_env {
-        "Gemini CLI はインストール済み。OAuth ログインまたは API キー登録が必要です。".into()
+        "Gemini CLI はインストール済み。会社の契約でのログインまたは API キー登録が必要です。".into()
+    } else if !has_api_key_env {
+        "ログインの記録があります（使えるかは未確認）。".into()
     } else {
         "準備OK。Gemini が利用可能です。".into()
     };
@@ -4060,14 +4201,14 @@ fn acp_cli_command_name(provider: &str) -> Option<&'static str> {
         // detection 専用（install_acp_cli は manual install のみ）
         "codex-acp" => Some("codex-acp"),
         "kiro" => Some("kiro-cli"),
-        // Qwen Code（Sprint 3）。ACP ではないが、CLI install/status 検出は同じ仕組みに乗せる。
+        // Qwen Code。ACP 対応（qwen --acp）。npm 配布で auto install 可。
         "qwen" => Some("qwen"),
-        // Kimi Code（Sprint 3）。ACP 対応（kimi acp）。Python+uv ベースで自動 install 非対応 → manual 枠。
+        // Kimi Code（Sprint 3）。ACP 対応（kimi acp）。公式の入れ方はスクリプト。自動 install 非対応 → manual 枠。
         "kimi" => Some("kimi"),
         // Grok CLI（xAI 公式・2026-08-27）。ACP 対応（grok agent stdio）。npm 配布で auto install 可。
         "grok" => Some("grok"),
         // Cursor Agent（2026-08-27）。stream-json 経路。Windows ネイティブ版が無いため
-        // ここでの検出は mac/Linux 用（Windows は WSL 内にあれば実行はできるが検出は未対応）。
+        // Windows は WSL の中を見る（acp_cli_status）。
         "cursor" => Some("cursor-agent"),
         _ => None,
     }
@@ -4078,20 +4219,21 @@ async fn acp_cli_status(provider: String) -> Result<AcpCliStatus, String> {
     let bin = acp_cli_command_name(&provider)
         .ok_or_else(|| format!("unknown acp cli: {}", provider))?;
 
+    #[cfg(target_os = "windows")]
+    if provider == "cursor" {
+        let version = providers::cursor::version_in_wsl().await?;
+        return Ok(AcpCliStatus { provider, installed: version.is_some(), version });
+    }
+
     // Step 1: バイナリ存在確認。PATH 探索 + 既知 install location フォールバック。
     // 見つかれば installed=true。`--version` 未対応バイナリ（codex-acp 等）もここで救う。
     #[cfg(target_os = "windows")]
     let exists = resolve_on_path(bin).is_some();
+    // Unix では存在と版を一度で確かめる。終了コードが 0 でない場合も起動できれば導入済み。
     #[cfg(not(target_os = "windows"))]
-    let exists = {
-        // Unix: `which`/path 確認は std で完結。`Command::new(bin).spawn()` を試して
-        // NotFound 系 error なら installed=false、それ以外（exit !=0 でも）は installed=true。
-        let probe = build_silent_command(bin).arg("--version").output().await;
-        match probe {
-            Ok(_) => true,
-            Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
-        }
-    };
+    let probe = status_output(build_silent_command(bin).arg("--version")).await?;
+    #[cfg(not(target_os = "windows"))]
+    let exists = !matches!(&probe, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
 
     if !exists {
         return Ok(AcpCliStatus {
@@ -4102,7 +4244,8 @@ async fn acp_cli_status(provider: String) -> Result<AcpCliStatus, String> {
     }
 
     // Step 2: バージョン取得は best-effort。--version 非対応のバイナリでも installed は維持。
-    let probe = build_silent_command(bin).arg("--version").output().await;
+    #[cfg(target_os = "windows")]
+    let probe = status_output(build_silent_command(bin).arg("--version")).await?;
     let version = match probe {
         Ok(o) if o.status.success() => {
             let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -4147,7 +4290,7 @@ fn resolve_acp_install_command(provider: &str) -> Result<(String, Vec<String>), 
         }
         "codex-acp" => {
             // zed-industries/codex-acp は npm パッケージ。`codex-acp` バイナリが
-            // PATH に出る。実行時に OPENAI_API_KEY env が必要だが、install 自体は
+            // PATH に出る。実行時は Codex と同じログインを使う。install 自体は
             // npm のみで完結する。
             Ok((
                 "npm".to_string(),
@@ -4189,7 +4332,7 @@ fn resolve_acp_install_command(provider: &str) -> Result<(String, Vec<String>), 
         ),
         "qwen" => {
             // QwenLM/qwen-code は npm パッケージ（Apache-2.0）。`qwen` バイナリが PATH に出る。
-            // 実行時に DASHSCOPE_API_KEY env が必要。
+            // 接続先と鍵は、入れた後に利用者が `qwen` の `/auth` で選ぶ。
             Ok((
                 "npm".to_string(),
                 vec![
@@ -4200,7 +4343,7 @@ fn resolve_acp_install_command(provider: &str) -> Result<(String, Vec<String>), 
             ))
         }
         "kimi" => Err(
-            "Kimi Code CLI の自動インストールは未対応です。公式手順 https://code.kimi.com/ または `uv tool install kimi-cli` を使ってください（Python 3.12+ / uv 必須）。"
+            "Kimi Code CLI の自動インストールは未対応です。公式の手順 https://github.com/MoonshotAI/kimi-code で入れてください（Python は要りません）。"
                 .to_string(),
         ),
         "grok" => {
@@ -4404,19 +4547,73 @@ async fn install_acp_cli(app: AppHandle, provider: String) -> Result<(), String>
     Ok(())
 }
 
-// ---------- Agent (Pure CLI Conductor) ----------
+// ---------- AI の起動と会話 ----------
 //
-// 旧版（unipilot）は Node sidecar 経由で `claude-agent-sdk` / `codex-sdk` を呼び出していた。
-// 新版（unicrew 配布版）は Anthropic / OpenAI 公式 CLI を直接 subprocess として spawn し、
-// stream-json で会話する Pure CLI Conductor 方式に統一。
-//
-// 詳細は DESIGN.md / AGENTS.md を参照。SDK は import しない（ToS 適合のため）。
+// 各社の公式 CLI を、この PC で本人のログインのまま動かす。つなぎ方は providers/ の会社ごとの実装にある。
+// ログイン情報は読まない・運ばない。詳細は DESIGN.md / AGENTS.md を参照。
+
+// 接続を残しているだけの AI と、作業中の AI を区別して同じ場所での二重実行を防ぐ。
+struct AgentSession {
+    provider: String,
+    local_tools: Option<local_tools::Bridge>,
+    mcp_apps: Option<std::sync::Arc<mcp_apps::Bridge>>,
+    control: agent_session::Control,
+    span: Mutex<Option<observability::SessionSpan>>,
+    folder: Option<String>,
+    working: std::sync::Arc<AtomicBool>,
+}
+
+impl AgentSession {
+    /// 仕事の途中・止めている途中・道具の画面から頼まれた操作の途中。
+    fn busy(&self) -> bool {
+        self.control.closing() || self.working.load(Ordering::Acquire) || self.mcp_apps.as_ref().is_some_and(|b| b.busy())
+    }
+}
 
 #[derive(Default)]
 struct AgentState {
-    sessions: Mutex<HashMap<String, Box<dyn SessionHandle>>>,
-    /// セッション ID → OTel span ハンドル。agent_start で追加し、agent_stop / drop で閉じる。
-    spans: Mutex<HashMap<String, observability::SessionSpan>>,
+    sessions: Mutex<HashMap<String, std::sync::Arc<AgentSession>>>,
+}
+
+/// このフォルダ（中・外側を含む）で作業中、または終了処理中の AI があるか。
+/// 番号ではなく場所で見る。番号の形は画面ごとに違い、見落とすと作業中のファイルを戻したり消したりする。
+fn working_in(sessions: &HashMap<String, std::sync::Arc<AgentSession>>, dir: &std::path::Path) -> bool {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    sessions.values().any(|session| {
+        session.busy()
+            && session.folder.as_deref().is_some_and(|folder| project_action::overlaps(&dir, folder))
+    })
+}
+
+/// AI の出来事を画面へ流し、1回の返事が終わったところで「作業中」の印を外す。
+/// 送り手が全部いなくなったとき（AI の処理が終わったとき）も外す。残すと、同じ場所での「ここに戻す」などが断られ続ける。
+async fn forward_events(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<NormalizedEvent>,
+    working: &AtomicBool,
+    emit: impl Fn(&str),
+) {
+    while let Some(event) = events.recv().await {
+        if event.ends_turn() {
+            working.store(false, Ordering::Release);
+        }
+        if matches!(event, NormalizedEvent::TurnEnded) {
+            continue;
+        }
+        // 旧 SidecarOut と同じ JSON 形式で emit（React 側を変えなくて済む）
+        if let Ok(text) = serde_json::to_string(&event) {
+            emit(&text);
+        }
+    }
+    working.store(false, Ordering::Release);
+}
+
+#[tauri::command]
+async fn agent_model_catalog(
+    provider: String,
+    requested: Option<String>,
+    place: Option<String>,
+) -> Result<model_catalog::Catalog, String> {
+    model_catalog::read(&provider, requested.as_deref(), place.as_deref()).await
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -4425,6 +4622,26 @@ struct AgentStartRequest {
     workspace: Option<String>,
     system_prompt: String,
     model: String,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    auto_compact_window: Option<String>,
+    /// Codex の速さ（"priority" か "default"）。省略なら利用者の CLI 設定のまま。
+    #[serde(default)]
+    service_tier: Option<String>,
+    /// Codex を動かす WSL の名前。省略ならこの PC。
+    #[serde(default)]
+    wsl_distro: Option<String>,
+    /// Claude のつなぎ方。省略は SDK（計画 4.7）。
+    #[serde(default)]
+    claude_connection: providers::claude_sdk::Connection,
+    /// MCP の道具が返す画面を会話に出す（追補636）。Windows の Claude（SDK）だけ。
+    #[serde(default)]
+    mcp_apps: bool,
+    #[serde(default)]
+    claude_details: Option<claude_details::Details>,
+    #[serde(default)]
+    tool_switches: tool_switches::Switches,
     /// "subscription" (CLI が持つ OAuth) or "apikey"
     auth_mode: String,
     /// Required only when auth_mode == "apikey"
@@ -4436,6 +4653,8 @@ struct AgentStartRequest {
     /// Claude: `--resume <sid>` / Codex: `exec resume <sid>` に渡される。
     #[serde(default)]
     resume_cli_session_id: Option<String>,
+    #[serde(default)]
+    resume_on_this_pc: bool,
     /// "acceptEdits"（既定）または "plan"。Shift+Tab で切替されるパーミッションモード。
     #[serde(default = "default_permission_mode")]
     permission_mode: String,
@@ -4449,41 +4668,92 @@ fn default_permission_mode() -> String {
     "acceptEdits".to_string()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct AgentSendRequest {
     session_id: String,
     text: String,
-    /// 添付画像（パスのみ）。Claude 経路ではこれを base64 の image ブロックに
-    /// して本物の画像として渡す。他プロバイダは無視する（従来どおり本文の
-    /// パス行だけが渡る）。
-    ///
-    /// `serde(default)` なので、画像を送らない既存の呼び出しはそのまま通る。
     #[serde(default)]
     images: Vec<crate::providers::images::InputImage>,
+    /// 利用者が確認した画像そのもの。パスとの混在は認めない。
+    #[serde(default)]
+    snapshots: Vec<crate::providers::Snapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct AgentStopRequest {
     session_id: String,
+    #[serde(default)]
+    force: bool,
 }
 
 #[tauri::command]
 async fn agent_start(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
-    req: AgentStartRequest,
+    mut req: AgentStartRequest,
 ) -> Result<(), String> {
     let provider = build_provider(&req.provider)
         .ok_or_else(|| format!("unknown provider: {}", req.provider))?;
 
+    req.tool_switches.validate(&req.provider)?;
+    if let Some(distro) = &req.wsl_distro {
+        wsl::check_place(&req.provider, distro).await?;
+        // 道具とスキルは Windows の実行ファイルと場所を渡す作りなので、WSL の中では動かない
+        if !req.tool_switches.empty() {
+            return Err(ui_lang::tr("WSL の Codex では、会話の道具・スキル・MCP の設定をまだ使えません。", "Chat tools, skill switches, and MCP settings aren't available for Codex in WSL yet."));
+        }
+    }
+    if req.provider == "claude" {
+        req.tool_switches.check_cli(&req.provider).await?;
+    }
+    let catalog = model_catalog::validate(
+        &req.provider,
+        &req.model,
+        req.effort.as_deref(),
+        req.auto_compact_window.as_deref(),
+        req.claude_details,
+        req.wsl_distro.as_deref(),
+    )
+    .await?;
+    let service_tier = model_catalog::service_tier(
+        &req.provider,
+        &req.model,
+        req.service_tier.as_deref(),
+        catalog,
+        req.wsl_distro.as_deref(),
+    )
+    .await?;
+    let folder = req.workspace.clone().filter(|s| !s.is_empty());
+    req.tool_switches.approve_mcp(&window, &req.provider, folder.as_deref()).await?;
+    if let Some(dir) = folder.as_deref() {
+        project_action::ensure_idle(std::path::Path::new(dir))?;
+    }
+    let (auth_mode, api_key) = AuthMode::for_provider(&req.provider, &req.auth_mode, req.api_key.take());
+    let working = std::sync::Arc::new(AtomicBool::new(false));
+    let local_tools = req.tool_switches.attach_local(&window, &req.session_id, &req.provider, folder.as_deref(), working.clone()).await?;
+    // Mac と Linux では、画面を箱の中に閉じ込められることを確かめられていないので使わない。
+    let apps = (cfg!(windows) && req.mcp_apps && req.provider == "claude"
+        && req.claude_connection == providers::claude_sdk::Connection::Sdk)
+        .then(|| mcp_apps::dir(&app)).flatten()
+        .map(|dir| std::sync::Arc::new(mcp_apps::Bridge::new(dir, &req.session_id)));
     let opts = SpawnOpts {
         session_id: req.session_id.clone(),
         workspace: req.workspace,
         system_prompt: req.system_prompt,
         model: req.model,
-        auth_mode: AuthMode::from_str(&req.auth_mode),
-        api_key: req.api_key,
+        effort: req.effort,
+        auto_compact_window: req.auto_compact_window,
+        service_tier,
+        wsl_distro: req.wsl_distro,
+        claude_connection: req.claude_connection,
+        apps: apps.clone(),
+        claude_details: req.claude_details,
+        tool_switches: req.tool_switches,
+        auth_mode,
+        api_key,
         resume_cli_session_id: req.resume_cli_session_id,
+        resume_on_this_pc: req.resume_on_this_pc,
         permission_mode: PermissionMode::from_str(&req.permission_mode),
     };
 
@@ -4491,13 +4761,12 @@ async fn agent_start(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<NormalizedEvent>();
 
     let app_clone = app.clone();
+    let turn = working.clone();
     tauri::async_runtime::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            // 旧 SidecarOut と同じ JSON 形式で emit（React 側を変えなくて済む）
-            if let Ok(s) = serde_json::to_string(&ev) {
-                let _ = app_clone.emit("agent:event", &s);
-            }
-        }
+        forward_events(&mut rx, &turn, |text| {
+            let _ = app_clone.emit("agent:event", text);
+        })
+        .await;
     });
 
     let provider_id: &'static str = match req.provider.as_str() {
@@ -4508,6 +4777,7 @@ async fn agent_start(
         "opencode" => "opencode",
         "codex-acp" => "codex-acp",
         "kiro" => "kiro",
+        "antigravity" => "antigravity",
         _ => "unknown",
     };
     let span = observability::start_session_span(req.session_id.clone(), provider_id);
@@ -4521,13 +4791,27 @@ async fn agent_start(
         }
     };
 
-    state
-        .sessions
-        .lock()
-        .await
-        .insert(req.session_id.clone(), handle);
-    state.spans.lock().await.insert(req.session_id, span);
-    Ok(())
+    let owner = window.label().to_string();
+    let control = agent_session::Control::new(owner.clone(), handle);
+    {
+        let mut sessions = state.sessions.lock().await;
+        if let std::collections::hash_map::Entry::Vacant(slot) = sessions.entry(req.session_id) {
+            slot.insert(std::sync::Arc::new(AgentSession {
+                provider: req.provider,
+                local_tools,
+                mcp_apps: apps,
+                control,
+                folder,
+                working,
+                span: Mutex::new(Some(span)),
+            }));
+            return Ok(());
+        }
+    }
+    // 同じ番号で既存の接続を置き換えない。後から届いた起動だけを取り消す。
+    span.finish_err("AGENT_DUPLICATE");
+    control.stop(&owner, true).await?;
+    Err("AGENT_DUPLICATE".into())
 }
 
 #[tauri::command]
@@ -4535,15 +4819,53 @@ async fn agent_send(
     state: State<'_, AgentState>,
     req: AgentSendRequest,
 ) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().await;
-    let session = sessions
-        .get_mut(&req.session_id)
+    let images = if req.snapshots.is_empty() {
+        req.images
+    } else {
+        if !req.images.is_empty() {
+            return Err("添付の形式が混在しています".into());
+        }
+        tokio::task::spawn_blocking(move || crate::providers::prepare_images(req.snapshots))
+            .await
+            .map_err(|_| "画像を確認できませんでした")??
+    };
+    let session = state.sessions.lock().await.get(&req.session_id).cloned()
         .ok_or_else(|| format!("session not found: {}", req.session_id))?;
-    session
-        .send_user_message_with_images(&req.text, &req.images)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut operation = session.control.operation().await?;
+    let already_working = {
+        // 同じフォルダでのコマンド起動との照合までを一覧の鍵で守る。送信では鍵を離す。
+        let sessions = state.sessions.lock().await;
+        if session.control.closing() || !sessions.get(&req.session_id)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &session)) {
+            return Err("AGENT_CLOSING".into());
+        }
+        if let Some(dir) = session.folder.as_deref() {
+            project_action::ensure_idle(std::path::Path::new(dir))?;
+        }
+        session.working.swap(true, Ordering::AcqRel)
+    };
+    if let Err(error) = operation.message(&req.text, &images).await {
+        if !already_working {
+            session.working.store(false, Ordering::Release);
+        }
+        return Err(error.to_string());
+    }
     Ok(())
+}
+
+#[tauri::command]
+async fn conversation_tool_answer(
+    window: tauri::WebviewWindow,
+    state: State<'_, AgentState>,
+    session_id: String,
+    request_id: String,
+    ok: bool,
+    message: String,
+) -> Result<(), String> {
+    let session = state.sessions.lock().await.get(&session_id).cloned().ok_or(local_tools::FAILED)?;
+    if session.control.closing() { return Err(local_tools::FAILED.into()); }
+    session.local_tools.as_ref().ok_or(local_tools::FAILED)?
+        .answer(window.label(), &request_id, ok, message).await
 }
 
 #[tauri::command]
@@ -4553,31 +4875,32 @@ async fn agent_permission_response(
     request_id: String,
     decision: String,
 ) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().await;
-    let session = sessions
-        .get_mut(&session_id)
+    let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| format!("session not found: {}", session_id))?;
-    session
-        .send_permission_response(&request_id, &decision)
-        .await
-        .map_err(|e| e.to_string())?;
+    session.control.operation().await?.permission(&request_id, &decision).await?;
     Ok(())
 }
 
 #[tauri::command]
 async fn agent_stop(
+    window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
     req: AgentStopRequest,
 ) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().await;
-    if let Some(mut handle) = sessions.remove(&req.session_id) {
-        // ブロックすると UI が固まるのでバックグラウンドで kill＋wait
-        tauri::async_runtime::spawn(async move {
-            let _ = handle.stop().await;
-        });
+    // 待機中も一覧に残す。復元や作業場所の整理は、終了確認が済むまで進めない。
+    let Some(session) = state.sessions.lock().await.get(&req.session_id).cloned() else {
+        // 通常の停止は既に終了済みでもよい。強制停止は起動途中との区別がつかない。
+        return if req.force { Err("AGENT_STOP_CHANGED".into()) } else { Ok(()) };
+    };
+    session.control.stop(window.label(), req.force).await?;
+    if let Some(tools) = &session.local_tools { tools.revoke(); }
+    {
+        let mut sessions = state.sessions.lock().await;
+        if sessions.get(&req.session_id).is_some_and(|s| std::sync::Arc::ptr_eq(s, &session)) {
+            sessions.remove(&req.session_id);
+        }
     }
-    drop(sessions);
-    if let Some(span) = state.spans.lock().await.remove(&req.session_id) {
+    if let Some(span) = session.span.lock().await.take() {
         span.finish_ok();
     }
     Ok(())
@@ -4586,11 +4909,36 @@ async fn agent_stop(
 // ---------- Lightweight FS helpers (workspace-scoped is enforced by the Agent SDK cwd) ----------
 
 #[tauri::command]
-async fn read_text_file(path: String) -> Result<String, String> {
+async fn read_text_file(path: String, prefer_literal: Option<bool>) -> Result<String, String> {
+    // 見本を開くときは、名前の一部に %20 などがある実ファイルを優先。
+    // その名前が存在しないときだけ、旧記録にある文字の変換を試す。
+    if prefer_literal == Some(true) && path.contains('%') {
+        let original = user_path(&path, false);
+        match tokio::fs::read_to_string(original).await {
+            Ok(text) => return Ok(text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
     let p = expand_user_path(&path);
     tokio::fs::read_to_string(&p)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn preview_text_prefers_real_name_before_decoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+    std::fs::write(path("見本 .html"), "space").unwrap();
+    let open = || read_text_file(path("見本%20.html"), Some(true));
+    assert_eq!(open().await.unwrap(), "space");
+    std::fs::write(path("見本%20.html"), "percent").unwrap();
+    assert_eq!(open().await.unwrap(), "percent");
+    assert_eq!(read_text_file(path("見本%20.html"), None).await.unwrap(), "space");
+    std::fs::write(path("見本%20.html"), [255u8]).unwrap();
+    assert!(open().await.is_err());
 }
 
 #[derive(Debug, Serialize)]
@@ -4681,9 +5029,27 @@ async fn resolve_file_candidate(
 
 /// パスの実在確認（③改: 実在しない絶対パスで壊れたエディタ画面を開かないための事前チェック）。
 #[tauri::command]
-async fn path_exists(path: String) -> Result<bool, String> {
+async fn path_exists(path: String, literal_directory: Option<bool>) -> Result<bool, String> {
+    if literal_directory == Some(true) {
+        // ターミナルを起動するときと同じ名前で、実在するフォルダかを確かめる。
+        return Ok(tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()));
+    }
     let p = expand_user_path(&path);
     Ok(tokio::fs::try_exists(&p).await.unwrap_or(false))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn literal_directory_matches_shell_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("原稿%20");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("note");
+    std::fs::write(&file, "text").unwrap();
+    let check = |path: &std::path::Path| path_exists(path.to_string_lossy().into_owned(), Some(true));
+    assert!(check(&folder).await.unwrap());
+    assert!(!check(&file).await.unwrap());
+    assert!(!check(&dir.path().join("原稿 ")).await.unwrap());
 }
 
 /// 設計書⑤: シェル情報（default_shell の返り値）。
@@ -4893,15 +5259,14 @@ mod file_candidate_tests {
     }
 }
 
-/// 画像など任意のファイルをバイナリ読みして base64 で返す。
-/// プレビュー窓は editor と同じく fs プラグイン(スコープ制限)ではなく
-/// この自前コマンドで読む（plugin-fs 直読みは "forbidden path" になる）。
+/// 閉じる前の確認を終えたエディターだけが自分の窓を閉じられる。
+/// ほかの窓を指定できる権限は付けない。
 #[tauri::command]
-async fn read_file_base64(path: String) -> Result<String, String> {
-    use base64::Engine;
-    let p = expand_user_path(&path);
-    let bytes = tokio::fs::read(&p).await.map_err(|e| e.to_string())?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+async fn close_editor_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "editor" {
+        return Err("エディターの窓から閉じてください".into());
+    }
+    window.destroy().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -5016,18 +5381,15 @@ async fn reveal_in_file_manager(path: String) -> Result<(), String> {
     let p = expand_user_path(&path);
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", p.to_string_lossy()))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(format!("/select,{}", p.to_string_lossy()));
+        egress::spawn_outside(cmd).map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
-            .arg("-R")
-            .arg(&p)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg("-R").arg(&p);
+        egress::spawn_outside(cmd).map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
@@ -5036,10 +5398,9 @@ async fn reveal_in_file_manager(path: String) -> Result<(), String> {
         } else {
             p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone())
         };
-        std::process::Command::new("xdg-open")
-            .arg(&target)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(&target);
+        egress::spawn_outside(cmd).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -5049,8 +5410,8 @@ async fn reveal_in_file_manager(path: String) -> Result<(), String> {
 // 並列・議論モードは全スロットが同じ workspace を acceptEdits（自動編集）で共有していた
 // （4極議論なら4プロセスが同じフォルダを同時に書き換えうる）。git worktree で AI ごとに
 // 独立したチェックアウトを切り、cwd を差し替えるだけで 11 プロバイダ全部に効かせる。
-// - worktree の実体はリポジトリの外（AppData/worktrees 配下）に置き、利用者の `git status` を汚さない
-// - ブランチ名は unicrew/<thread8>/<slot>。AI の成果はブランチとして残る（削除しない）
+// - 保存先は既定の AppData/worktrees または選択したフォルダの unicrew-worktrees。
+// - ブランチ名は 接頭辞/会話ID/名前。既定は unicrew/<会話ID>/chat。
 // - 取り込み（merge）で衝突したら abort して人に渡す。自動では解決しない
 
 #[derive(Debug, Serialize)]
@@ -5063,8 +5424,14 @@ struct GitProbe {
 #[derive(Debug, Serialize)]
 struct WorktreeInfo {
     path: String,
+    workspace: String,
     branch: String,
     toplevel: String,
+    start: String,
+    #[serde(rename = "sourceBranch")]
+    source_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modules: Option<worktree_modules::ResultInfo>,
 }
 
 #[derive(Debug, Serialize)]
@@ -5103,6 +5470,17 @@ fn short_hash(s: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.to_lowercase().replace('\\', "/").hash(&mut h);
     format!("{:016x}", h.finish())[..12].to_string()
+}
+
+/// Git が返すパスには前後の空白も含まれる。行の区切りだけを外す。
+async fn git_path(cwd: &std::path::Path, option: &str) -> Result<String, String> {
+    let raw = git_raw(cwd, &["rev-parse", option]).await?;
+    let mut path = String::from_utf8(raw).map_err(|_| "フォルダ名を読み取れませんでした".to_string())?;
+    if path.ends_with('\n') {
+        path.pop();
+        if cfg!(windows) && path.ends_with('\r') { path.pop(); }
+    }
+    Ok(path)
 }
 
 /// git を1回実行して stdout（trim済み）を返す。失敗時は stderr（無ければ stdout）を Err にする。
@@ -5146,7 +5524,7 @@ async fn git_probe(workspace: String) -> Result<GitProbe, String> {
     if !ws.is_dir() {
         return Ok(GitProbe { is_repo: false, has_head: false, toplevel: None });
     }
-    let toplevel = match git_out(&ws, &["rev-parse", "--show-toplevel"]).await {
+    let toplevel = match git_path(&ws, "--show-toplevel").await {
         Ok(t) => t,
         Err(_) => return Ok(GitProbe { is_repo: false, has_head: false, toplevel: None }),
     };
@@ -5156,72 +5534,118 @@ async fn git_probe(workspace: String) -> Result<GitProbe, String> {
     Ok(GitProbe { is_repo: true, has_head, toplevel: Some(toplevel) })
 }
 
-/// スロット用の worktree を用意する（冪等：既にあればそのまま返す）。
+mod classic_git;
+mod worktree_plan;
+mod worktree_origin;
+mod worktree_modules;
+mod worktree_handoff;
+mod worktree_cleanup;
+
+#[tauri::command]
+async fn worktree_bases(workspace: String) -> Result<Vec<worktree_plan::Base>, String> {
+    worktree_plan::bases(std::path::Path::new(&workspace)).await
+}
+
+/// 新規の作業場所を作成する。再開時は保存した場所を検証して使う。
 #[tauri::command]
 async fn worktree_prepare(
     app: AppHandle,
     workspace: String,
     thread_id: String,
     slot_id: String,
+    options: Option<worktree_plan::Options>,
+) -> Result<WorktreeInfo, String> {
+    let _guard = branch_switch::WRITE.try_lock().map_err(|_| "BRANCH_SHARED")?;
+    prepare_in(worktrees_root(&app)?, workspace, thread_id, slot_id, options.unwrap_or_default()).await
+}
+
+async fn prepare_in(
+    root: std::path::PathBuf, workspace: String, thread_id: String, slot_id: String,
+    options: worktree_plan::Options,
 ) -> Result<WorktreeInfo, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = git_out(&ws, &["rev-parse", "--show-toplevel"])
+    let prefix = git_path(&ws, "--show-prefix").await.map_err(classify_git_error)?;
+    let toplevel = git_path(&ws, "--show-toplevel")
         .await
         .map_err(|_| "このフォルダは git 管理外です（git init すると AI ごとの作業場を分けられます）".to_string())?;
-    git_out(&ws, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .await
-        .map_err(|_| "まだコミットが1つもありません（最初のコミットを作ると作業場を分けられます）".to_string())?;
+    // 選択したサブフォルダを上位のフォルダに広げない。未保存のファイルもコピーしない。
+    let head = worktree_plan::start(&ws, options.base.as_ref(), options.origin.as_ref()).await?;
+    if let Some(request) = &options.modules {
+        worktree_modules::verify(&ws, &head, request).await?;
+    }
+    let source_branch = branch_switch::position(&ws).await.ok()
+        .filter(|(_, current)| current == &head).map(|(name, _)| name);
+    if !prefix.is_empty() {
+        let spec = format!("{}:{}", head, prefix.trim_end_matches('/'));
+        if git_out_env(std::path::Path::new(&toplevel), &["cat-file", "-t", &spec],
+            &[("GIT_NO_LAZY_FETCH", "1")]).await.as_deref() != Ok("tree") {
+            return Err("NO_TRACKED_FOLDER".into());
+        }
+    }
     let top = std::path::PathBuf::from(&toplevel);
     let t8 = thread_key(&thread_id);
     let slot = sanitize_id(&slot_id, 16);
     if t8.is_empty() || slot.is_empty() {
         return Err("スレッド/スロットIDが不正です".into());
     }
-    let branch = format!("unicrew/{}/{}", t8, slot);
-    let base = worktrees_root(&app)?.join(short_hash(&toplevel)).join(&t8);
-    tokio::fs::create_dir_all(&base)
-        .await
-        .map_err(|e| e.to_string())?;
-    let path = base.join(&slot);
+    let first = options.prefix.as_deref().unwrap_or("unicrew");
+    let last = options.name.as_deref().unwrap_or(&slot);
+    if !worktree_plan::valid_part(first) || !worktree_plan::valid_part(last) ||
+        !worktree_plan::valid_part(&t8) || !worktree_plan::valid_part(&slot) {
+        return Err("BAD_BRANCH_NAME".into());
+    }
+    let branch = format!("{first}/{t8}/{last}");
+    let path = worktree_plan::destination(&root, options.directory.as_deref(), &short_hash(&toplevel), &t8, &slot)?;
     let path_s = path.to_string_lossy().to_string();
-    // 既に有効な worktree ならそのまま使う（再起動・再開で同じ場所に戻る）
-    if path.join(".git").exists()
-        && git_out(&path, &["rev-parse", "--is-inside-work-tree"]).await.is_ok()
-    {
-        return Ok(WorktreeInfo { path: path_s, branch, toplevel });
+    // 同じ名前のブランチやフォルダの内容を変更しない。ほかの作業場所も整理しない。
+    if path.try_exists().map_err(|e| e.to_string())? {
+        return Err("WORKTREE_EXISTS".into());
     }
-    // 残骸（消されたフォルダの登録など）を掃除してから作り直す
-    let _ = git_out(&top, &["worktree", "prune"]).await;
-    if path.exists() {
-        let _ = tokio::fs::remove_dir_all(&path).await;
-    }
-    git_out(&top, &["worktree", "add", "-B", &branch, &path_s, "HEAD"])
-        .await
-        .map_err(|e| format!("worktree を作れませんでした: {}", e))?;
-    Ok(WorktreeInfo { path: path_s, branch, toplevel })
+    let cores = if options.parallel_checkout {
+        std::thread::available_parallelism().map_or(1, |count| count.get())
+    } else { 1 };
+    let args = worktree_plan::add_args(&branch, &path_s, &head, options.parallel_checkout, cores);
+    git_out_env(&top, &args,
+        &[("GIT_NO_LAZY_FETCH", "1"), ("GIT_LFS_SKIP_SMUDGE", "1")])
+        .await.map_err(|e| format!("worktree を作れませんでした: {}", e))?;
+    let modules = match options.modules.as_ref().filter(|req| req.plan.present) {
+        Some(request) => Some(worktree_modules::populate(&path, request).await),
+        None => None,
+    };
+    let work = path.join(prefix);
+    Ok(WorktreeInfo { path: path_s, workspace: work.to_string_lossy().into_owned(), branch, toplevel, start: head, source_branch, modules })
 }
 
-/// スロットの worktree を消す（ブランチは残す＝AI の成果を勝手に捨てない）。
 #[tauri::command]
-async fn worktree_remove(app: AppHandle, workspace: String, path: String) -> Result<(), String> {
-    let ws = std::path::PathBuf::from(&workspace);
-    let p = std::path::PathBuf::from(&path);
-    if p.exists() {
-        // 安全弁: UNICREW の worktree 置き場の外は消さない
-        let root = worktrees_root(&app)?;
-        let cp = std::fs::canonicalize(&p).map_err(|e| e.to_string())?;
-        let cr = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
-        if !cp.starts_with(&cr) {
-            return Err("worktree の場所が想定外なので削除しません".into());
-        }
-        let _ = git_out(&ws, &["worktree", "remove", "--force", &path]).await;
-        if p.exists() {
-            tokio::fs::remove_dir_all(&p)
-                .await
-                .map_err(|e| e.to_string())?;
+async fn check_worktree(
+    workspace: String,
+    root: String,
+    branch: String,
+    other_workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
+    let ws = std::path::Path::new(&workspace);
+    let top = git_path(ws, "--show-toplevel").await?;
+    let actual = git_out(ws, &["symbolic-ref", "--quiet", "HEAD"]).await?;
+    let canonical = |p: &str| std::fs::canonicalize(p).map_err(|e| e.to_string());
+    if !worktree_plan::valid_branch(&branch) || actual != format!("refs/heads/{branch}")
+        || !std::path::Path::new(&root).join(".git").is_file() || canonical(&root)? != canonical(&top)?
+        || !canonical(&workspace)?.starts_with(canonical(&root)?) {
+        return Err("WORKTREE_CHANGED".into());
+    }
+    // 見た目の違うパスでも、ジャンクションなどで同じ場所を指していたら同時に使わない。
+    if let Some(others) = other_workspaces {
+        let actual_root = canonical(&root)?;
+        for other in others {
+            match canonical(&other) {
+                Ok(path) if path.starts_with(&actual_root) || actual_root.starts_with(&path) => {
+                    return Err("WORKTREE_SHARED".into());
+                }
+                Ok(_) => {}
+                Err(_) if matches!(std::path::Path::new(&other).try_exists(), Ok(false)) => {}
+                Err(_) => return Err("WORKTREE_UNVERIFIED".into()),
+            }
         }
     }
-    let _ = git_out(&ws, &["worktree", "prune"]).await;
     Ok(())
 }
 
@@ -5235,7 +5659,7 @@ async fn worktree_integrate(
     mode: String,
 ) -> Result<IntegrateResult, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = git_out(&ws, &["rev-parse", "--show-toplevel"]).await?;
+    let toplevel = git_path(&ws, "--show-toplevel").await?;
     let top = std::path::PathBuf::from(&toplevel);
     if !branch.starts_with("unicrew/") || branch.contains("..") {
         return Err("UNICREW が作ったブランチ以外は取り込みません".into());
@@ -5318,7 +5742,7 @@ async fn git_init_workspace(workspace: String) -> Result<String, String> {
     if !ws.is_dir() {
         return Err("フォルダが見つかりません".into());
     }
-    let is_repo = git_out(&ws, &["rev-parse", "--show-toplevel"]).await.is_ok();
+    let is_repo = git_path(&ws, "--show-toplevel").await.is_ok();
     if !is_repo {
         git_out(&ws, &["init", "-q"]).await?;
         // 巨大な生成物を最初のコミットに巻き込まないための最小 .gitignore（無いときだけ）
@@ -5408,8 +5832,10 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 fn classify_git_error(e: String) -> String {
     if e.starts_with("git を起動できませんでした") {
         format!("git が見つかりません（変更の表示・巻き戻し・監査には git が要ります）: {}", e)
-    } else {
+    } else if e.starts_with("fatal: not a git repository") {
         "NOT_A_REPO".to_string()
+    } else {
+        e
     }
 }
 
@@ -5456,12 +5882,19 @@ fn temp_index_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("tmp");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    temp_index_in(&dir)
+}
+
+fn temp_index_in(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // 同じ瞬間に複数の AI が記録しても、同じ名前にしない（時計の刻みだけでは重なることがある）。
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    Ok(dir.join(format!("index-{}-{}", std::process::id(), nanos)))
+    Ok(dir.join(format!("index-{}-{}-{}", std::process::id(), nanos, count)))
 }
 
 /// 今の作業ツリー（未追跡含む・.gitignore 尊重）を一時 index に写して tree oid を返す。
@@ -5470,7 +5903,13 @@ async fn snapshot_tree(
     app: &AppHandle,
     cwd: &std::path::Path,
 ) -> Result<(String, std::path::PathBuf), String> {
-    let index = temp_index_path(app)?;
+    snapshot_tree_in(temp_index_path(app)?, cwd).await
+}
+
+async fn snapshot_tree_in(
+    index: std::path::PathBuf,
+    cwd: &std::path::Path,
+) -> Result<(String, std::path::PathBuf), String> {
     let index_s = index.to_string_lossy().to_string();
     let envs = [("GIT_INDEX_FILE", index_s.as_str())];
     // 🚨 失敗しても一時 index を必ず消す（2026-09-04 監査: `?` の早期 return で
@@ -5490,24 +5929,6 @@ async fn snapshot_tree(
             let _ = tokio::fs::remove_file(&index).await;
             Err(e)
         }
-    }
-}
-
-/// 作業フォルダがリポジトリのどこにあるか（`docs/` のような末尾スラッシュ付き。直下なら空）。
-///
-/// 🚨 2026-09-04 監査（自分の修正の監査の回）で足した。tree のスコープだけに頼ると、
-/// 記録と復元の間に **作業フォルダの外で HEAD が動いた**とき、外のファイルまで差分に出て
-/// 書き戻しの対象になる（実測で「利用者がコミット済みの変更が巻き戻る」を再現）。
-/// 復元と差分は、この prefix でパスを明示的に絞る。
-async fn repo_prefix(ws: &std::path::Path) -> String {
-    let p = git_out(ws, &["rev-parse", "--show-prefix"])
-        .await
-        .unwrap_or_default();
-    let p = p.trim().replace('\\', "/");
-    if p.is_empty() || p.ends_with('/') {
-        p
-    } else {
-        format!("{}/", p)
     }
 }
 
@@ -5595,12 +6016,90 @@ fn parse_name_status_z(raw: &[u8]) -> HashMap<String, String> {
     out
 }
 
+/// チャットの変更一覧。未追跡ファイルの中身を Git に保存せず、名前だけを読む。
+#[derive(Debug, Serialize, PartialEq)]
+struct StatusList {
+    history: Option<branch_history::History>,
+    paths: Vec<StatusPath>,
+    truncated: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+struct StatusPath {
+    file: String,
+    staged: bool,
+    working: bool,
+}
+
+fn status_paths(raw: &[u8]) -> Result<StatusList, String> {
+    let mut paths = Vec::<StatusPath>::new();
+    let mut seen = HashMap::<&str, usize>::new();
+    for record in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let path = record.get(3..).filter(|p| !p.is_empty() && record[2] == b' ')
+            .ok_or("変更の一覧を読み取れませんでした")?;
+        let name = std::str::from_utf8(path).map_err(|_| "ファイル名を読み取れませんでした")?;
+        // 競合中は通常のステージに本文がない。作業ファイルと HEAD の比較だけを出す。
+        let conflict = matches!(&record[..2], b"DD" | b"AU" | b"UD" | b"UA" | b"DU" | b"AA" | b"UU");
+        let staged = !conflict && !matches!(record[0], b' ' | b'?');
+        let working = !staged || record[1] != b' ';
+        // 削除をステージして同じ場所にファイルを作り直すと、Git は同じ名前を2回返す。
+        if let Some(&index) = seen.get(name) {
+            paths[index].working |= working;
+            paths[index].staged |= staged;
+            continue;
+        }
+        if paths.len() == CHANGES_MAX_FILES {
+            return Ok(StatusList { paths, truncated: true, history: None });
+        }
+        seen.insert(name, paths.len());
+        paths.push(StatusPath { file: name.to_owned(), staged, working });
+    }
+    Ok(StatusList { paths, truncated: false, history: None })
+}
+
+#[tauri::command]
+async fn workspace_status(workspace: String) -> Result<StatusList, String> {
+    let ws = std::path::Path::new(&workspace);
+    let start = branch_history::position(ws).await.map_err(classify_git_error)?;
+    // -z で改行もファイル名の一部として扱う。改名は削除と追加の2行で比較する。
+    let raw = git_raw_env(std::path::Path::new(&workspace), &[
+        "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+        "--untracked-files=all", "--", ".",
+    ], &[("LC_ALL", "C"), ("GIT_NO_LAZY_FETCH", "1")]).await.map_err(classify_git_error)?;
+    let mut result = status_paths(&raw)?;
+    result.history = Some(branch_history::finish(ws, start).await?);
+    Ok(result)
+}
+
+mod branch_history;
+mod commit_history;
+mod side_review;
+mod document_copy;
+mod document_open;
+mod external_editor;
+mod browser_keys;
+mod browser_surface;
+mod browser_record;
+mod android_preview;
+mod branch_switch;
+mod checkpoint_changes;
+mod checkpoint_review;
+mod composer_reference;
+#[cfg(desktop)]
+mod conversation_window;
+mod project_search;
+mod github_activity;
+mod project_folder;
+mod repository_start;
+mod directory_id;
+mod project_repository;
+
 /// ターン開始時の作業ツリーを tree オブジェクトとして記録し oid を返す（利用者の index/HEAD は動かさない）。
 /// ユーザー送信のたびに呼び、「このターンで変わったファイル」の基準にする。
 #[tauri::command]
 async fn workspace_snapshot(app: AppHandle, workspace: String) -> Result<String, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    git_out(&ws, &["rev-parse", "--show-toplevel"])
+    git_path(&ws, "--show-toplevel")
         .await
         .map_err(|_| "このフォルダは git 管理外です".to_string())?;
     let (tree, index) = snapshot_tree(&app, &ws).await?;
@@ -5622,7 +6121,7 @@ async fn workspace_changes(
     // 🚨 「git 管理外」と「git が動かない」を混ぜない（2026-09-04 監査）。
     //    NOT_A_REPO は UI が変更ブロックごと消す合図なので、git 未導入・起動失敗を
     //    ここに畳むと「AI が変えたのに何も出ない」が黙って起きる。
-    git_out(&ws, &["rev-parse", "--show-toplevel"])
+    git_path(&ws, "--show-toplevel")
         .await
         .map_err(classify_git_error)?;
     let (base, base_kind) = resolve_base(&ws, since_ref.as_deref()).await;
@@ -5671,9 +6170,10 @@ async fn workspace_file_diff(
     workspace: String,
     file: String,
     since_ref: Option<String>,
+    comparison: Option<String>,
 ) -> Result<FileDiff, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = git_out(&ws, &["rev-parse", "--show-toplevel"])
+    let toplevel = git_path(&ws, "--show-toplevel")
         .await
         .map_err(|_| "このフォルダは git 管理外です".to_string())?;
     let top = std::path::PathBuf::from(&toplevel);
@@ -5687,10 +6187,18 @@ async fn workspace_file_diff(
     {
         return Err("リポジトリ内の相対パスだけ開けます".into());
     }
-    let (base, _) = resolve_base(&ws, since_ref.as_deref()).await;
-    let spec = format!("{}:{}", base, rel);
-    // 基準側：無ければ「追加されたファイル」として空
-    let original = git_raw(&top, &["show", &spec]).await.unwrap_or_default();
+    let side = comparison.as_deref();
+    let original = if side == Some("unstaged") {
+        index_content(&top, &rel).await?
+    } else {
+        let (base, _) = resolve_base(&ws, since_ref.as_deref()).await;
+        let spec = format!("{}:{}", base, rel);
+        // 基準側：無ければ「追加されたファイル」として空
+        git_raw(&top, &["show", &spec]).await.unwrap_or_default()
+    };
+    if side == Some("staged") {
+        return Ok(diff_text(original, index_content(&top, &rel).await?));
+    }
     // 🚨 symlink はたどらない（2026-09-04 監査）。`fs::read` はリンク先を読むので、
     //    リポジトリ内に外部ファイルへの symlink があると、その中身がエディタに出てしまう。
     let now_path = top.join(&rel);
@@ -5708,18 +6216,37 @@ async fn workspace_file_diff(
     }
     // 今側：無ければ「削除されたファイル」として空
     let modified = tokio::fs::read(&now_path).await.unwrap_or_default();
+    Ok(diff_text(original, modified))
+}
+
+/// ステージ済みの削除と Git の読込失敗を区別する。名前はすべて文字通りに扱う。
+async fn index_content(top: &std::path::Path, rel: &str) -> Result<Vec<u8>, String> {
+    let entry = git_raw(top, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel]).await?;
+    if entry.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut parts = entry.splitn(2, |&b| b == b'\t');
+    let meta = std::str::from_utf8(parts.next().unwrap_or_default()).unwrap_or_default();
+    if !meta.ends_with(" 0") || parts.next().and_then(|s| s.strip_suffix(&[0])) != Some(rel.as_bytes()) {
+        return Err("ステージの状態が変わりました。変更の一覧を更新してください".into());
+    }
+    let oid = meta.split_whitespace().nth(1).ok_or("ステージの内容を読めませんでした")?;
+    git_raw(top, &["cat-file", "blob", oid]).await
+}
+
+fn diff_text(original: Vec<u8>, modified: Vec<u8>) -> FileDiff {
     let too_large = original.len() > DIFF_MAX_BYTES || modified.len() > DIFF_MAX_BYTES;
     let is_bin = |b: &[u8]| b.iter().take(8192).any(|c| *c == 0);
     let binary = is_bin(&original) || is_bin(&modified);
     if too_large || binary {
-        return Ok(FileDiff { original: String::new(), modified: String::new(), binary, too_large });
+        return FileDiff { original: String::new(), modified: String::new(), binary, too_large };
     }
-    Ok(FileDiff {
+    FileDiff {
         original: String::from_utf8_lossy(&original).to_string(),
         modified: String::from_utf8_lossy(&modified).to_string(),
         binary: false,
         too_large: false,
-    })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -5744,7 +6271,7 @@ async fn workspace_patch(
     max_bytes: Option<usize>,
 ) -> Result<WorkspacePatch, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    git_out(&ws, &["rev-parse", "--show-toplevel"])
+    git_path(&ws, "--show-toplevel")
         .await
         .map_err(classify_git_error)?;
     let (base, base_kind) = resolve_base(&ws, since_ref.as_deref()).await;
@@ -5779,6 +6306,84 @@ async fn workspace_patch(
 
 #[cfg(test)]
 mod changes_parse_tests {
+    #[tokio::test]
+    async fn worktree_separates_jobs_and_never_replaces_a_branch() {
+        use super::{check_worktree, git_out, prepare_in};
+        let root = std::env::temp_dir().join(format!("unicrew-split-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let source = root.join("source");
+        let folder = source.join(" sub dir");
+        let places = root.join("jobs");
+        std::fs::create_dir_all(&folder).unwrap();
+        let make = |id: &str| prepare_in(places.clone(), folder.to_string_lossy().into_owned(), id.into(), "chat".into(), Default::default());
+        git_out(&source, &["init", "-q"]).await.unwrap();
+        assert!(matches!(make("empty").await, Err(e) if e == "NO_HEAD"));
+        std::fs::create_dir(source.join("sub dir")).unwrap();
+        std::fs::write(source.join("sub dir/a.txt"), "other").unwrap();
+        std::fs::write(folder.join("a.txt"), "base").unwrap();
+        git_out(&source, &["add", "."]).await.unwrap();
+        git_out(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "base"]).await.unwrap();
+        std::fs::write(folder.join("a.txt"), "local").unwrap();
+        let job = make("one").await.unwrap();
+        let work = std::path::Path::new(&job.workspace);
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "base");
+        std::fs::write(work.join("a.txt"), "job").unwrap();
+        assert!(make("one").await.is_err());
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "job");
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "local");
+        check_worktree(job.workspace.clone(), job.path.clone(), job.branch.clone(), None).await.unwrap();
+        assert!(check_worktree(job.workspace.clone(), job.path.clone(), "unicrew/missing/chat".into(), None).await.is_err());
+        assert!(check_worktree(job.workspace.clone(), source.to_string_lossy().into_owned(), job.branch, None).await.is_err());
+        git_out(&source, &["branch", "unicrew/two/chat"]).await.unwrap();
+        assert!(make("two").await.is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn staged_and_working_are_separate_when_edits_cancel() {
+        let dir = std::env::temp_dir().join(format!("unicrew-index-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let ws = dir.to_string_lossy().to_string();
+        let name = "test [1].txt";
+        super::git_out(&dir, &["init", "-q"]).await.unwrap();
+        std::fs::write(dir.join(name), "old").unwrap();
+        super::git_out(&dir, &["add", "--", "."]).await.unwrap();
+        let base = super::git_out(&dir, &["write-tree"]).await.unwrap();
+        std::fs::write(dir.join(name), "new").unwrap();
+        super::git_out(&dir, &["add", "--", "."]).await.unwrap();
+        std::fs::write(dir.join(name), "old").unwrap();
+        let compare = |side: &str| super::workspace_file_diff(ws.clone(), name.into(), Some(base.clone()), Some(side.into()));
+        let staged = compare("staged").await.unwrap();
+        let working = compare("unstaged").await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((staged.original.as_str(), staged.modified.as_str()), ("old", "new"));
+        assert_eq!((working.original.as_str(), working.modified.as_str()), ("new", "old"));
+    }
+
+    #[test]
+    fn chat_status_preserves_paths_and_bounds_the_list() {
+        let got = super::status_paths(b" M a b\0?? c\nd\0D  old\0").unwrap();
+        assert_eq!(got.paths.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["a b", "c\nd", "old"]);
+        assert!(!got.paths[0].staged && got.paths[0].working);
+        assert!(!got.paths[1].staged && got.paths[1].working);
+        assert!(got.paths[2].staged && !got.paths[2].working);
+        let mixed = super::status_paths(b"MM file\0UU merge\0").unwrap();
+        assert!(mixed.paths[0].staged && mixed.paths[0].working);
+        assert!(!mixed.paths[1].staged && mixed.paths[1].working);
+        assert_eq!(super::classify_git_error("fatal: not a git repository: .git".into()), "NOT_A_REPO");
+        assert_ne!(super::classify_git_error("fatal: index file corrupt".into()), "NOT_A_REPO");
+        assert!(!got.truncated);
+        assert!(super::status_paths(b"M\0").is_err());
+        let recreated = super::status_paths(b"D  a.txt\0?? a.txt\0").unwrap();
+        assert_eq!(recreated.paths.len(), 1);
+        assert!(recreated.paths[0].staged && recreated.paths[0].working);
+        let many: String = (0..=super::CHANGES_MAX_FILES).map(|i| format!("?? x{i}\0")).collect();
+        let got = super::status_paths(many.as_bytes()).unwrap();
+        assert!(got.truncated);
+        assert_eq!(got.paths.len(), super::CHANGES_MAX_FILES);
+    }
+
     use super::{parse_name_status_z, parse_numstat_z};
 
     #[test]
@@ -5814,12 +6419,12 @@ mod changes_parse_tests {
 // ---------- チェックポイント／巻き戻し（v0.4.0・ターンごとに作業ツリーを固定し、ファイルだけ戻す） ----------
 //
 // 差分ビューと同じ土台（一時 index → write-tree）で得た tree を commit-tree で包み、
-// refs/unicrew/checkpoints/<thread8>/<seq> に固定する。HEAD・index・作業ツリーは動かさない。
+// refs/unicrew/checkpoints/<会話の鍵>/scope-<作業場所等のハッシュ>/<連番> に固定する。HEAD・index・作業ツリーは動かさない。
 // - 参照を持つのは git gc に消されないため（無参照のオブジェクトは既定で2週間後に消える）
 // - 復元は「ファイルだけ」。会話は消さない（UI 側の責任）。HEAD とブランチも動かさない
 // - 復元の直前に今の状態も同じ場所に記録する（戻す先を間違えても git から取り出せる）
 // - .gitignore されたもの（node_modules 等）はどちらの tree にも無いので触らない
-// - 上限は1スレッド 50 参照。超えたら古い順に update-ref -d
+// - 上限は会話と作業範囲の組み合わせごとに50参照。超えたら古い順に update-ref -d
 // - worktree 隔離中も cwd を差し替えるだけで効く（refs は worktree 間で共有される）
 
 const CHECKPOINT_MAX: usize = 50;
@@ -5880,13 +6485,19 @@ async fn list_checkpoints(top: &std::path::Path, prefix: &str) -> Vec<(u32, Stri
 /// tree を commit で包んで参照に固定する。直前の記録と同じ tree なら作らずにそれを返す。
 async fn checkpoint_write(
     top: &std::path::Path,
+    workspace: &std::path::Path,
+    thread_id: &str,
     prefix: &str,
+    head: &str,
     tree: &str,
     message: &str,
 ) -> Result<Checkpoint, String> {
     let existing = list_checkpoints(top, prefix).await;
+    checkpoint_changes::Scope::confirm(top, workspace, thread_id, prefix).await?;
+    checkpoint_review::verify_head(top, head).await?;
     if let Some((seq, oid, t)) = existing.last() {
-        if t == tree {
+        if t == tree && git_out(top, &["rev-parse", "--verify", &format!("{oid}^")]).await.as_deref() == Ok(head) {
+            checkpoint_review::verify_head(top, head).await?;
             return Ok(Checkpoint {
                 oid: oid.clone(),
                 tree: tree.to_string(),
@@ -5896,34 +6507,33 @@ async fn checkpoint_write(
             });
         }
     }
-    // 親は HEAD（あれば）。無くても commit-tree は作れる（コミット無しリポジトリ）
-    let head = git_out(top, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.ok();
-    let mut args: Vec<&str> = vec![
+    // 比較時のコミットを親に固定する。途中で進んだ HEAD を改めて親にしない。
+    let args: Vec<&str> = vec![
         "-c",
         "user.name=UNICREW",
         "-c",
         "user.email=unicrew@localhost",
         "commit-tree",
         tree,
+        "-p",
+        head,
         "-m",
         message,
     ];
-    if let Some(h) = head.as_deref() {
-        args.push("-p");
-        args.push(h);
-    }
     let oid = git_out(top, &args).await?;
     // 🚨 採番は compare-and-swap（2026-09-04 監査の実測）。
     //    並列/議論モードの送信は cwd ごとに checkpoint_create を同時に呼ぶ。worktree は refs を
     //    共有するので、「最大 seq を読む→+1→update-ref」だと同じ参照名に後勝ちで書き込み、
     //    負けた作業場の記録は参照を失って「ここに戻す」が所有確認に落ちる（実測: 4本中3本が消失・3/3回再現）。
-    //    update-ref に旧値（新規なら 40 個の 0）を渡し、取られていたら採番からやり直す。
-    const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+    //    新しい参照の旧値は、このリポジトリの識別子と同じ長さの 0。
+    let zero_oid = "0".repeat(oid.len());
     let mut seq = existing.last().map(|x| x.0 + 1).unwrap_or(1);
     let mut refname = format!("{}{}", prefix, seq);
     let mut attempt = 0;
     loop {
-        match git_out(top, &["update-ref", &refname, &oid, ZERO_OID]).await {
+        checkpoint_changes::Scope::confirm(top, workspace, thread_id, prefix).await?;
+        checkpoint_review::verify_head(top, head).await?;
+        match git_out(top, &["update-ref", &refname, &oid, &zero_oid]).await {
             Ok(_) => break,
             Err(e) => {
                 attempt += 1;
@@ -6004,132 +6614,148 @@ async fn checkpoint_create(
     app: AppHandle,
     workspace: String,
     thread_id: String,
+    other_workspaces: Vec<String>,
 ) -> Result<Checkpoint, String> {
+    let _write = branch_switch::WRITE.try_lock().map_err(|_| "CHECKPOINT_BUSY")?;
     let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = git_out(&ws, &["rev-parse", "--show-toplevel"])
+    let toplevel = git_path(&ws, "--show-toplevel")
         .await
         .map_err(classify_git_error)?;
     let top = std::path::PathBuf::from(&toplevel);
-    let prefix = checkpoint_prefix(&thread_id)?;
+    let scope = checkpoint_changes::Scope::read(&top, &ws).await?;
+    let prefix = scope.reference(&top, &thread_id).await?;
+    checkpoint_review::available(&app, &top, &other_workspaces)?;
+    if worktree_handoff::unfinished(&top).await? { return Err("CHECKPOINT_BUSY".into()); }
+    let head = git_out(&top, &["rev-parse", "--verify", "HEAD"]).await.map_err(|_| "CHECKPOINT_GIT")?;
     // 🚨 記録の範囲は「作業フォルダ」であって「リポジトリ全体」ではない（2026-09-04 監査の実測）。
     //    top で snapshot すると、workspace がサブフォルダのとき、AI に渡していない場所の
     //    利用者の手作業まで記録・復元の対象になり、差分ビュー（ws 基準）とも基準がズレる。
     //    ws を cwd にすると `add -A -- .` が作業フォルダ配下だけを写し、外は HEAD のまま残る。
     let (tree, index) = snapshot_tree(&app, &ws).await?;
     let _ = tokio::fs::remove_file(&index).await;
+    checkpoint_review::available(&app, &top, &other_workspaces)?;
+    if git_out(&top, &["rev-parse", "--verify", "HEAD"]).await? != head {
+        return Err("CHECKPOINT_CHANGED".into());
+    }
     let t8 = thread_key(&thread_id);
-    checkpoint_write(&top, &prefix, &tree, &format!("UNICREW checkpoint {}", t8)).await
+    checkpoint_write(&top, &ws, &thread_id, &prefix, &head, &tree, &format!("UNICREW checkpoint {}", t8)).await
 }
 
-/// 記録した時点にファイルだけ戻す。HEAD・index・ブランチは動かさない。会話は消さない。
+/// 変更と削除の一覧を確認するだけ。作業ファイル、利用者の index、HEAD は動かさない。
 #[tauri::command]
-async fn checkpoint_restore(
+async fn checkpoint_preview(
     app: AppHandle,
     workspace: String,
     thread_id: String,
     oid: String,
+    other_workspaces: Vec<String>,
+) -> Result<checkpoint_review::Review, String> {
+    let _write = branch_switch::WRITE.try_lock().map_err(|_| "CHECKPOINT_BUSY")?;
+    Ok(checkpoint_review::inspect(&app, workspace, thread_id, oid, &other_workspaces).await?.review)
+}
+
+/// 確認した一覧に一致する場合だけファイルを戻す。会話の処理は画面側が行う。
+#[tauri::command]
+async fn checkpoint_restore(
+    app: AppHandle,
+    state: State<'_, AgentState>,
+    expected: checkpoint_review::Review,
+    other_workspaces: Vec<String>,
 ) -> Result<RestoreResult, String> {
-    if !is_hex_oid(&oid) {
-        return Err("記録の識別子が不正です".into());
-    }
-    let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = git_out(&ws, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|_| "このフォルダは git 管理外です".to_string())?;
-    let top = std::path::PathBuf::from(&toplevel);
-    let prefix = checkpoint_prefix(&thread_id)?;
-    // UNICREW がこのスレッドで記録したもの以外には戻さない（任意の commit に checkout させない）
-    let owners = git_out(&top, &["for-each-ref", "--points-at", &oid, &prefix])
-        .await
-        .unwrap_or_default();
-    if owners.trim().is_empty() {
-        return Err("この時点の記録が見つかりません（上限を超えて消えたか、別のスレッドの記録です）".into());
-    }
-    let target_tree = git_out(&top, &["rev-parse", &format!("{}^{{tree}}", oid)]).await?;
-    // 安全網：戻す直前の状態を同じ場所に記録する（範囲は checkpoint_create と同じ ws スコープ）
-    let (now_tree, idx) = snapshot_tree(&app, &ws).await?;
-    let _ = tokio::fs::remove_file(&idx).await;
-    let safety = checkpoint_write(&top, &prefix, &now_tree, "UNICREW: 巻き戻し前の状態").await?;
-    if now_tree == target_tree {
+    // 通信断と、作業ファイルをまだ変更していない段階の中止を画面で区別する。
+    restore_checked(app, state, expected, other_workspaces).await.map_err(|error| {
+        if error.starts_with("CHECKPOINT_PARTIAL:") { error }
+        else { format!("CHECKPOINT_BEFORE:{error}") }
+    })
+}
+
+async fn restore_checked(
+    app: AppHandle,
+    state: State<'_, AgentState>,
+    expected: checkpoint_review::Review,
+    other_workspaces: Vec<String>,
+) -> Result<RestoreResult, String> {
+    let _write = branch_switch::WRITE.try_lock().map_err(|_| "CHECKPOINT_BUSY")?;
+    let thread_id = expected.thread_id.clone();
+    let ws = std::path::PathBuf::from(&expected.workspace);
+    checkpoint_review::stopped(&state, &thread_id, &ws).await?;
+    let checkpoint_review::Checked { top, scope, review, changes } = checkpoint_review::inspect(
+        &app, expected.workspace.clone(), thread_id.clone(), expected.oid.clone(), &other_workspaces,
+    ).await?;
+    review.confirm(&expected)?;
+    let prefix = review.reference();
+    let target_tree = review.target();
+    let now_tree = review.current();
+    let safety = checkpoint_write(&top, &ws, &thread_id, prefix, review.head(), now_tree, "UNICREW: 巻き戻し前の状態").await?;
+    let to_checkout = &changes.restore;
+    let to_delete = &changes.remove;
+    if to_checkout.is_empty() && to_delete.is_empty() {
         return Ok(RestoreResult { restored: 0, deleted: 0, safety_oid: safety.oid });
     }
-    // 記録 → 今 の差。A（記録に無く今ある）は消す、それ以外は記録の内容で書き戻す
-    let raw = git_raw(
-        &top,
-        &["diff-tree", "-r", "--name-status", "-z", "--no-renames", &target_tree, &now_tree],
-    )
-    .await?;
-    let statuses = parse_name_status_z(&raw);
-    // 🚨 作業フォルダの外は絶対に触らない（2026-09-04 監査・実測で巻き戻り事故を再現）。
-    //    tree のスコープに頼らず、パスで絞る。古い形式（リポジトリ全体）の記録が混ざっても安全。
-    let prefix = repo_prefix(&ws).await;
-    let mut to_delete: Vec<String> = Vec::new();
-    let mut to_checkout: Vec<String> = Vec::new();
-    for (path, st) in statuses {
-        if !safe_rel_path(&path) {
-            continue;
-        }
-        if !prefix.is_empty() && !path.starts_with(&prefix) {
-            continue;
-        }
-        if st == "A" {
-            to_delete.push(path);
-        } else {
-            to_checkout.push(path);
-        }
-    }
-    to_delete.sort();
-    to_checkout.sort();
     // 記録の tree を一時 index に読み、そこから該当ファイルだけ作業ツリーへ書き出す
     let index = temp_index_path(&app)?;
     let index_s = index.to_string_lossy().to_string();
     let envs = [("GIT_INDEX_FILE", index_s.as_str())];
     let result: Result<(), String> = async {
         git_out_env(&top, &["read-tree", &target_tree], &envs).await?;
-        if !to_checkout.is_empty() {
-            let mut input = Vec::new();
-            for p in &to_checkout {
-                input.extend_from_slice(p.as_bytes());
-                input.push(0);
-            }
-            git_stdin_env(&top, &["checkout-index", "-f", "-z", "--stdin"], &envs, &input).await?;
+        // 比較後の上書き保存を拾う。種類やサイズが同じでも内容が違えば中止する。
+        let (checked, temporary) = snapshot_tree(&app, &ws).await?;
+        let _ = tokio::fs::remove_file(&temporary).await;
+        review.recheck(&top, &ws).await?;
+        checkpoint_review::stopped(&state, &thread_id, &ws).await?;
+        checkpoint_review::available(&app, &top, &other_workspaces)?;
+        if checked != now_tree {
+            return Err("CHECKPOINT_CHANGED".into());
         }
-        Ok(())
+        changes.write_reviewed(&top, &index_s, &safety.oid).await
     }
     .await;
     let _ = tokio::fs::remove_file(&index).await;
     result?;
-    let mut deleted = 0usize;
-    for p in &to_delete {
-        let full = top.join(p);
-        if tokio::fs::remove_file(&full).await.is_ok() {
+    let deleted = async {
+        let mut deleted = 0usize;
+        if !to_delete.is_empty() {
+            review.recheck(&top, &ws).await?;
+        }
+        for p in to_delete {
+            checkpoint_review::stopped(&state, &thread_id, &ws).await?;
+            checkpoint_review::available(&app, &top, &other_workspaces)?;
+            if !changes.removal_unchanged(&top, p).await {
+                return Err(format!("ファイルの状態が変わりました。巻き戻す前の記録は {} です", safety.oid));
+            }
+            let full = top.join(p);
+            tokio::fs::remove_file(&full).await.map_err(|e| {
+                format!("巻き戻しの途中で止まりました。直前の記録は {} です。{}", safety.oid, e)
+            })?;
             deleted += 1;
-            // 空になったフォルダは片付ける（toplevel より上には行かない）
-            let mut dir = full.parent().map(|d| d.to_path_buf());
+            // ファイルがなくなっても、選んだ作業フォルダ自体とその上は残す。
+            let mut dir = full.parent();
             while let Some(d) = dir {
-                if d == top || !d.starts_with(&top) {
+                if d == scope.folder || !d.starts_with(&scope.folder) || std::fs::remove_dir(d).is_err() {
                     break;
                 }
-                if std::fs::remove_dir(&d).is_err() {
-                    break;
-                }
-                dir = d.parent().map(|x| x.to_path_buf());
+                dir = d.parent();
             }
         }
-    }
+        Ok::<usize, String>(deleted)
+    }.await.map_err(|error| {
+        eprintln!("[unicrew/checkpoint] 巻き戻し中に状態が変わりました。{error}");
+        format!("CHECKPOINT_PARTIAL:{}", safety.oid)
+    })?;
     Ok(RestoreResult { restored: to_checkout.len(), deleted, safety_oid: safety.oid })
 }
 
-/// スレッド削除時に、そのスレッドの記録（参照）を全部消す。git 管理外なら 0。
+/// 会話削除時に、この作業場所・ブランチに結び付いた記録だけを消す。Git 管理外なら 0。
 #[tauri::command]
 async fn checkpoint_remove_thread(workspace: String, thread_id: String) -> Result<u32, String> {
     let ws = std::path::PathBuf::from(&workspace);
-    let toplevel = match git_out(&ws, &["rev-parse", "--show-toplevel"]).await {
+    let toplevel = match git_path(&ws, "--show-toplevel").await {
         Ok(t) => t,
         Err(_) => return Ok(0),
     };
     let top = std::path::PathBuf::from(&toplevel);
-    let prefix = checkpoint_prefix(&thread_id)?;
+    let scope = checkpoint_changes::Scope::read(&top, &ws).await?;
+    let prefix = scope.reference(&top, &thread_id).await?;
     let mut n = 0u32;
     for (seq, _, _) in list_checkpoints(&top, &prefix).await {
         if git_out(&top, &["update-ref", "-d", &format!("{}{}", prefix, seq)]).await.is_ok() {
@@ -6139,8 +6765,7 @@ async fn checkpoint_remove_thread(workspace: String, thread_id: String) -> Resul
     Ok(n)
 }
 
-/// 復元の対象パスを「作業フォルダ配下」に絞る判定（`checkpoint_restore` と同じ規則）。
-/// テストから直接叩けるように切り出してある。
+/// 復元の対象パスを作業フォルダ配下に絞る。
 fn restore_path_allowed(path: &str, prefix: &str) -> bool {
     safe_rel_path(path) && (prefix.is_empty() || path.starts_with(prefix))
 }
@@ -6208,11 +6833,28 @@ pub fn run() {
     // 🚨 何よりも先に PATH を補強する。これ以降に spawn される子プロセス
     //（CLI の検出・インストール・エージェント実行のすべて）がこの PATH を継承する。
     augment_cli_path();
+    #[cfg(windows)]
+    mcp_apps::stop_prefetch();
     // AI の通信の記録の中継を立てる（以降に起動する子プロセスが受け継ぐ）。失敗しても本体は動く
     egress::init();
 
     observability::init(None);
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    #[cfg(desktop)]
+    conversation_window::prepare(&mut context);
+    custom_screen::install(&mut context);
+    let builder = tauri::Builder::default();
+    // 単一起動（追補635）：すでに動いているときの2回目の起動（端末の `unicrew <フォルダ>` など）は、
+    // 新しく立ち上げず、動いている方を前に出してフォルダを渡す。最初に登録する決まり。
+    // 開発版・手元で作った版は配布版と同じ名前で保存先を共有するので付けない（入っている UNICREW の起動を横取りしないため）。
+    let builder = if cli_command::installed_build() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cli_command::second_launch(app, argv)
+        }))
+    } else {
+        builder
+    };
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
@@ -6226,23 +6868,58 @@ pub fn run() {
         // 自動アップデート用。フロントから @tauri-apps/plugin-updater 経由で check / download_and_install を叩く。
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(mcp_apps::guard())
+        .plugin(custom_screen::guard())
         .manage(AgentState::default())
+        .manage(project_search::SearchState::default())
+        .manage(cli_command::PendingOpen::default())
         // 通知領域のアイコン（作業完了の印・開く・終了）。失敗しても本体は動かす
         .setup(|app| {
+            if let Ok(dir) = app.path().resource_dir() {
+                providers::claude_sdk::set_resource_dir(dir);
+            }
+            // 端末からの依頼は、先に預かる。下で聞いているあいだに時間がたつと、古い依頼として捨ててしまうため。
+            cli_command::on_start(app.handle());
+            providers::end_with_app(app.handle());
+            // 窓を作る直前に聞く。これより前だと2回目の起動でも聞いてしまい、後だと元の画面がもう読まれている。
+            custom_screen::ask_on_start(app.handle());
+            #[cfg(desktop)]
+            conversation_window::create_main(app.handle())?;
+            attention::mark_own_screen(app.handle());
             if let Err(e) = attention::setup_tray(app.handle()) {
                 eprintln!("[unicrew/tray] 通知領域のアイコンを作れませんでした: {e}");
             }
             Ok(())
         })
-        // 「×で閉じても常駐」が ON のときだけ、メイン窓の × を「隠す」に変える
+        // メイン窓の ×：「×で閉じても常駐」が ON なら隠す。OFF なら途切れる作業を確かめてから閉じる
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if attention::hide_instead_of_close(window) {
+                if attention::hide_instead_of_close(window) || attention::review_close(window) {
                     api.prevent_close();
+                }
+            }
+            // メイン窓が本当に消えたら、PC を眠らせない指定を外す（別の窓が残っていて
+            // アプリが終わらないときも、作業を見張る画面はもう無いため）。隠すだけのときはここに来ない
+            if let tauri::WindowEvent::Destroyed = event {
+                browser_surface::release(window.label());
+                if window.label() == "editor" {
+                    attention::forget_editor_quit();
+                }
+                if window.label() == "main" {
+                    #[cfg(desktop)]
+                    conversation_window::close_views(window.app_handle());
+                    keep_awake::release_on_exit();
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            providers::claude_sdk::claude_connection_status,
+            mcp_apps::mcp_app_open,
+            mcp_apps::mcp_app_forget,
+            mcp_apps::mcp_app_call,
+            mcp_apps::mcp_app_cancel,
+            #[cfg(desktop)]
+            conversation_window::conversation_view,
             thread_store::threads_load_all,
             thread_store::thread_write,
             thread_store::thread_delete,
@@ -6253,16 +6930,81 @@ pub fn run() {
             set_api_key,
             delete_api_key,
             default_workspace_path,
+            recent_workspaces::recent_workspaces,
+            recent_workspaces::recent_workspace_available,
+            recent_workspaces::workspace_missing,
+            cli_command::cli_command_status,
+            cli_command::cli_command_set,
+            cli_command::cli_take_open_folder,
+            custom_screen::custom_screen_status,
+            custom_screen::custom_screen_choose,
+            custom_screen::custom_screen_remove,
             git_probe,
+            project_repository::project_repository,
+            repository_start::plan_repository_start,
+            repository_start::apply_repository_start,
+            project_folder::plan_project_folder,
+            project_folder::create_project_folder,
+            worktree_bases,
+            worktree_origin::worktree_origin_plan,
+            worktree_origin::worktree_origin_fetch,
+            worktree_origin::background_git_fetch,
+            worktree_modules::worktree_modules_plan,
+            worktree_modules::worktree_modules_status,
+            branch_switch::branch_preview,
+            branch_switch::branch_apply,
+            branch_switch::branch_fetch,
+            branch_switch::default_branch::branch_default_plan,
+            branch_switch::default_branch::branch_default_fetch,
+            branch_switch::default_branch::branch_default_apply,
+            branch_switch::branch_upstream,
+            branch_switch::branch_current,
+            branch_switch::branch_check,
+            github_activity::github_project,
+            github_activity::github_activity,
+            github_activity::pull_list::github_pull_list,
+            github_activity::review::github_review,
+            github_activity::actions::github_review_change,
+            github_activity::pull_status::github_pull_status,
+            github_activity::logs::github_job_log,
+            worktree_handoff::worktree_handoff_preview,
+            worktree_handoff::worktree_handoff_apply,
+            worktree_handoff::worktree_handoff_verify,
             worktree_prepare,
-            worktree_remove,
+            classic_git::classic_worktree_prepare,
+            classic_git::classic_checkpoint_create,
+            classic_git::classic_checkpoint_restore,
+            check_worktree,
+            worktree_cleanup::worktree_inspect,
+            worktree_cleanup::worktree_remove,
             worktree_integrate,
             git_init_workspace,
             workspace_snapshot,
             workspace_changes,
+            workspace_status,
+            commit_history::commit_page,
+            commit_history::commit_files,
+            commit_history::commit_content,
+            side_review::review_content,
+            document_copy::save_conversation_copy,
+            document_copy::save_color_theme,
+            document_open::open_saved_document,
+            document_open::open_web_page,
+            browser_surface::browser_available,
+            browser_surface::browser_window,
+            browser_surface::browser_take,
+            browser_surface::browser_surface,
+            browser_record::record_page,
+            android_preview::android_preview,
+            document_copy::save_browser_recording,
+            external_editor::external_editors,
+            external_editor::open_in_external_editor,
+            side_review::large_change,
+            diagnostics::resource_snapshot,
             workspace_file_diff,
             workspace_patch,
             checkpoint_create,
+            checkpoint_preview,
             checkpoint_restore,
             checkpoint_remove_thread,
             save_avatar_image,
@@ -6274,6 +7016,12 @@ pub fn run() {
             install_claude_code,
             codex_status,
             start_codex_login,
+            provider_account::antigravity_status,
+            provider_account::start_antigravity_login,
+            provider_account::provider_key_present,
+            provider_account::provider_logout,
+            providers::acp_transport::manage::acp_sessions_list,
+            providers::acp_transport::manage::acp_session_read,
             install_codex,
             gemini_status,
             install_gemini,
@@ -6281,6 +7029,9 @@ pub fn run() {
             install_acp_cli,
             ollama_pull,
             cli_versions,
+            agent_model_catalog,
+            short_text::short_text,
+            short_text::cancel_short_text,
             update_cli,
             check_addon_updates,
             apply_addon_update,
@@ -6288,18 +7039,38 @@ pub fn run() {
             agent_send,
             agent_stop,
             agent_permission_response,
+            conversation_tool_answer,
             pty::pty_open,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            project_action::project_actions,
+            project_action::project_action_approve,
+            project_action::project_action_start,
+            project_action::project_action_status,
+            project_action::project_action_stop,
             read_text_file,
             file_tail,
             resolve_file_candidate,
             path_exists,
             default_shell,
-            read_file_base64,
+            side_review::read_document_preview,
+            side_review::read_preview_text,
+            side_review::save_review_text,
+            side_review::save_editor_text,
+            document_copy::save_annotated_image,
+            document_copy::save_file_copy,
             write_text_file,
+            close_editor_window,
+            attention::answer_editor_quit,
+            attention::answer_tray_quit,
+            quit_shortcut::quit_risks,
+            quit_shortcut::quit_from_shortcut,
             list_directory,
+            composer_reference::reference_names,
+            mcp_names::agent_mcp_names,
+            project_search::project_search,
+            project_search::cancel_project_search,
             fs_rename,
             fs_delete,
             fs_create_file,
@@ -6336,10 +7107,22 @@ pub fn run() {
             graphify_update,
             get_lan_ip,
             attention::set_tray_resident,
+            attention::set_work_title,
             attention::set_unread_badge,
             attention::notify_work_done,
             attention::notify_with_actions,
             voice::start_voice_typing,
+            local_voice::voice_models,
+            local_voice::voice_download_model,
+            local_voice::transcribe_local,
+            local_voice::cancel_local_voice,
+            local_voice::live::voice_live,
+            local_voice::live::voice_live_push,
+            local_voice::live::voice_live_finish,
+            keep_awake::set_keep_awake,
+            background_power::background_power,
+            clean_exit::register_launch,
+            clean_exit::clean_exited_launches,
             ui_lang::set_ui_locale,
             egress::egress_overview,
             egress::egress_set_mode,
@@ -6349,19 +7132,25 @@ pub fn run() {
             egress::egress_lan_add,
             egress::egress_lan_remove,
             egress::egress_clear,
+            wsl::wsl_user_distro,
+            wsl::wsl_distros,
+            wsl::codex_wsl_status,
             vm::room_status,
             vm::room_create,
             vm::room_install_wsl,
             vm::room_remove,
             vm::room_prepare,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app, event| {
             // 終了時に、会話の書き残しを書き切ってから終わる（src/thread_store.rs・最大5秒）。
             // それでも保存できなかった会話は記録して、次の起動で知らせる
             if let tauri::RunEvent::Exit = event {
+                providers::end_all();
                 thread_store::flush_on_exit(app, std::time::Duration::from_secs(5));
+                keep_awake::release_on_exit();
+                clean_exit::record(app);
             }
         });
 }
@@ -6418,5 +7207,83 @@ mod plugin_input_validation_tests {
         // .tmp が残っていない
         assert!(!path.with_extension("tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use crate::providers::types::ProviderError;
+
+    struct Idle;
+    #[async_trait::async_trait]
+    impl crate::providers::SessionHandle for Idle {
+        async fn send_user_message(&mut self, _: &str) -> Result<(), ProviderError> { Ok(()) }
+        async fn send_permission_response(&mut self, _: &str, _: &str) -> Result<(), ProviderError> { Ok(()) }
+        async fn stop(&mut self) -> Result<(), ProviderError> { Ok(()) }
+    }
+
+    fn error() -> NormalizedEvent {
+        NormalizedEvent::Error { session_id: "office.1".into(), message: "warning: failed to refresh".into() }
+    }
+
+    /// 前のチャットも中心の会話も同じ印を使う。印が残ると、そのフォルダの「ここに戻す」などが断られ続ける。
+    #[tokio::test]
+    async fn a_reply_that_fails_frees_its_folder_but_a_warning_does_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let result = NormalizedEvent::Result { session_id: "s".into(), subtype: "error".into(), cost_usd: None, usage: None };
+        for (name, events, busy) in [
+            ("warning", vec![error()], true),
+            ("failure", vec![NormalizedEvent::TurnEnded, error()], false),
+            ("result", vec![result], false),
+        ] {
+            let working = std::sync::Arc::new(AtomicBool::new(true));
+            let mut sessions = HashMap::new();
+            sessions.insert(name.to_string(), std::sync::Arc::new(AgentSession {
+                provider: "claude".into(),
+                local_tools: None,
+                mcp_apps: None,
+                control: agent_session::Control::new("main".into(), Box::new(Idle)),
+                span: Mutex::new(None),
+                folder: Some(folder.path().to_string_lossy().into_owned()),
+                working: working.clone(),
+            }));
+            assert!(working_in(&sessions, folder.path()));
+            let count = events.iter().filter(|e| !matches!(e, NormalizedEvent::TurnEnded)).count();
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            for event in events { sender.send(event).unwrap(); }
+            let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let output = shown.clone();
+            let flag = working.clone();
+            let task = tokio::spawn(async move {
+                forward_events(&mut receiver, &flag, |text| output.lock().unwrap().push(text.to_owned())).await;
+            });
+            while shown.lock().unwrap().len() < count { tokio::task::yield_now().await; }
+            assert_eq!(working_in(&sessions, folder.path()), busy, "{name}");
+            // 送り手がいなくなった＝AI の処理が終わった
+            drop(sender);
+            task.await.unwrap();
+            assert!(!working_in(&sessions, folder.path()), "{name}");
+            assert_eq!(shown.lock().unwrap().len(), count, "終わりの印は画面に送らない");
+        }
+    }
+
+    #[test]
+    fn programs_are_found_only_in_absolute_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("node");
+        std::fs::write(&file, "").unwrap();
+        let path = std::env::join_paths([std::path::Path::new("relative"), dir.path()]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(program_in(&path, "node"), None, "実行できない物は選ばない");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(program_in(&path, "node"), Some(file));
+        assert_eq!(program_in(&path, "missing"), None);
+        assert_eq!(program_in(std::ffi::OsStr::new(""), "node"), None);
+        // 試験は src-tauri で動くので、作業フォルダから見れば src/lib.rs はある
+        assert_eq!(program_in(std::ffi::OsStr::new("src"), "lib.rs"), None);
     }
 }

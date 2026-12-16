@@ -1,3 +1,4 @@
+import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
 import { askDetail, visibleText } from "./ask-text";
 import { autoLevelOf, emptyRun, MAX_AUTO_ANSWERS, MAX_AUTO_APPROVALS, MAX_AUTO_LOG, step, waitingForBoss } from "./engine";
@@ -143,7 +144,7 @@ describe("最後まで自動で進める：途中で切り替える", () => {
     const member = off.staff.find((s) => !s.lead)!;
     let run = drive(off, emptyRun(off), [
       { t: "boss", text: "作って", at: 10 },
-      ...say(lead, `[[依頼:${member.name}]]\nお願いします。\n[[/依頼]]`, 20),
+      ...say(lead, `[[依頼:${agentAddress(member)}]]\nお願いします。\n[[/依頼]]`, 20),
       ask(member.id, "req-1", 30),
       ask(member.id, "req-2", 31),
     ]).run;
@@ -480,6 +481,8 @@ describe("自動で進める度合い（毎回聞く／ほぼ全自動／完全�
     expect(autoLevelOf({ ...base(), autoMode: true, autoLevel: "tools" })).toBe("tools");
     expect(autoLevelOf({ ...base(), autoMode: true, autoLevel: "ask" })).toBe("ask");
     expect(autoLevelOf({ ...base(), autoLevel: "everything" as never })).toBe("ask");
+    expect(autoLevelOf({ ...base(), autoMode: true, autoLevel: "broken" as never })).toBe("ask");
+    expect(autoLevelOf({ ...base(), autoMode: "false" as never })).toBe("ask");
   });
 
   it("ほぼ全自動：道具の許可は聞かずに通し、記録に残す", () => {
@@ -516,7 +519,7 @@ describe("自動で進める度合い（毎回聞く／ほぼ全自動／完全�
     const member = off.staff.find((s) => !s.lead)!;
     let run = drive(off, emptyRun(off), [
       { t: "boss", text: "作って", at: 10 },
-      ...say(lead, `[[依頼:${member.name}]]\nお願いします。\n[[/依頼]]`, 20),
+      ...say(lead, `[[依頼:${agentAddress(member)}]]\nお願いします。\n[[/依頼]]`, 20),
       ask(member.id, "req-1", 30),
     ]).run;
     const r = drive({ ...off, autoLevel: "tools" }, run, [{ t: "auto", at: 40 }]);

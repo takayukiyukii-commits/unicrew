@@ -1,0 +1,23 @@
+{
+  "vscode": {"label": "VS Code", "win": "Microsoft VS Code/Code.exe", "mac": "Visual Studio Code", "linux": ["code"]},
+  "vscode-insiders": {"label": "VS Code Insiders", "win": "Microsoft VS Code Insiders/Code - Insiders.exe", "mac": "Visual Studio Code - Insiders", "linux": ["code-insiders"]},
+  "cursor": {"label": "Cursor", "win": "cursor/Cursor.exe", "mac": "Cursor", "linux": ["cursor"]},
+  "zed": {"label": "Zed", "win": "Zed/Zed.exe", "mac": "Zed", "linux": ["zed", "zeditor"]},
+  "vscodium": {"label": "VSCodium", "win": "VSCodium/VSCodium.exe", "mac": "VSCodium", "linux": ["codium"]},
+  "trae": {"label": "Trae", "win": "Trae/Trae.exe", "mac": "Trae", "linux": ["trae"]},
+  "kiro": {"label": "Kiro", "win": "Kiro/Kiro.exe", "mac": "Kiro", "linux": []},
+  "antigravity": {"label": "Antigravity", "win": "Antigravity IDE/Antigravity IDE.exe", "mac": "Antigravity IDE", "linux": ["antigravity-ide", "agy-ide"]},
+  "idea": {"label": "IntelliJ IDEA", "mac": "IntelliJ IDEA", "jetbrains": "idea64.exe", "linux": ["idea"]},
+  "aqua": {"label": "Aqua", "mac": "Aqua", "jetbrains": "aqua64.exe", "linux": ["aqua"]},
+  "clion": {"label": "CLion", "mac": "CLion", "jetbrains": "clion64.exe", "linux": ["clion"]},
+  "datagrip": {"label": "DataGrip", "mac": "DataGrip", "jetbrains": "datagrip64.exe", "linux": ["datagrip"]},
+  "dataspell": {"label": "DataSpell", "mac": "DataSpell", "jetbrains": "dataspell64.exe", "linux": ["dataspell"]},
+  "goland": {"label": "GoLand", "mac": "GoLand", "jetbrains": "goland64.exe", "linux": ["goland"]},
+  "phpstorm": {"label": "PhpStorm", "mac": "PhpStorm", "jetbrains": "phpstorm64.exe", "linux": ["phpstorm"]},
+  "pycharm": {"label": "PyCharm", "mac": "PyCharm", "jetbrains": "pycharm64.exe", "linux": ["pycharm"]},
+  "rider": {"label": "Rider", "mac": "Rider", "jetbrains": "rider64.exe", "linux": ["rider"]},
+  "rubymine": {"label": "RubyMine", "mac": "RubyMine", "jetbrains": "rubymine64.exe", "linux": ["rubymine"]},
+  "rustrover": {"label": "RustRover", "mac": "RustRover", "jetbrains": "rustrover64.exe", "linux": ["rustrover"]},
+  "webstorm": {"label": "WebStorm", "mac": "WebStorm", "jetbrains": "webstorm64.exe", "linux": ["webstorm"]},
+  "notepad": {"label": "Notepad", "linux": []}
+}

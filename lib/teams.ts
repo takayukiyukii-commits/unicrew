@@ -3,14 +3,14 @@
 import { t } from "./i18n";
 import { nanoid } from "nanoid";
 import type { AiTeam, ParticipantSlot } from "./types";
-import { PROVIDER_LABELS, normalizeModelId, type Provider } from "./types";
+import { SELECTABLE_PROVIDERS, normalizeModelId, type Provider } from "./types";
 
 // 監査（ファイルタブR1）: インポート/復元の入力上限。巨大JSONでのUIフリーズ・
 // localStorage 肥大を防ぐ。
 const MAX_PARTICIPANTS = 8;
 const MAX_NAME_LEN = 120;
 const MAX_DESC_LEN = 2000;
-const KNOWN_PROVIDERS = new Set(Object.keys(PROVIDER_LABELS));
+const KNOWN_PROVIDERS = new Set<string>(SELECTABLE_PROVIDERS);
 
 /** 未知 provider は claude にフォールバック（許可リスト照合）。 */
 function normalizeProvider(v: unknown): Provider {

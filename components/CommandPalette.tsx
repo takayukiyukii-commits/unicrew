@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import clsx from "clsx";
 import { fuzzyFilter, type FuzzyMatch } from "@/lib/fuzzy";
@@ -48,20 +48,19 @@ export function CommandPalette({ open, onClose, commands }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // 開閉時のリセットと autofocus
-  useEffect(() => {
+  // 開いた直後の入力や Esc も、背後の画面に渡さない。
+  useLayoutEffect(() => {
     if (open) {
       setQuery("");
       setActive(0);
-      // モーダルアニメーション後に focus
-      requestAnimationFrame(() => inputRef.current?.focus());
+      inputRef.current?.focus({ preventScroll: true });
     }
   }, [open]);
 
   const filtered = useMemo(() => {
     const enabled = commands.filter((c) => c.enabled !== false);
     if (!query.trim()) {
-      return enabled.map((cmd) => ({
+      return enabled.filter((cmd) => !cmd.searchOnly).map((cmd) => ({
         item: cmd,
         match: { score: 0, positions: [] } as FuzzyMatch,
       }));
@@ -87,8 +86,8 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 
   if (!open) return null;
 
-  const runActive = () => {
-    const target = filtered[active];
+  const runAt = (index: number) => {
+    const target = filtered[index];
     if (!target) return;
     onClose();
     // Promise を捨てる（エラーは各 run 側で処理する想定）
@@ -104,6 +103,29 @@ export function CommandPalette({ open, onClose, commands }: Props) {
         if (e.target === e.currentTarget) onClose();
       }}
       role="dialog"
+      aria-modal="true"
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        } else if (e.key === "Tab") {
+          const first = inputRef.current;
+          const last = listRef.current?.lastElementChild;
+          if (!filtered.length || !(last instanceof HTMLButtonElement)) {
+            e.preventDefault();
+            first?.focus();
+          } else if (e.shiftKey && e.target === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && e.target === last) {
+            e.preventDefault();
+            first?.focus();
+          }
+        }
+      }}
+      data-command-palette
       aria-label={t("palette.dialogLabel")}
     >
       <div className="w-full max-w-xl bg-white rounded-xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col">
@@ -118,6 +140,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
               setActive(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive((i) => Math.min(filtered.length - 1, i + 1));
@@ -126,10 +149,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                 setActive((i) => Math.max(0, i - 1));
               } else if (e.key === "Enter") {
                 e.preventDefault();
-                runActive();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
+                runAt(active);
               }
             }}
             placeholder={t("palette.placeholder")}
@@ -157,10 +177,8 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                 key={item.id}
                 data-cmd-index={idx}
                 onMouseEnter={() => setActive(idx)}
-                onClick={() => {
-                  setActive(idx);
-                  runActive();
-                }}
+                onFocus={() => setActive(idx)}
+                onClick={() => runAt(idx)}
                 className={clsx(
                   "w-full text-left px-3 py-2 flex items-center gap-2.5",
                   isActive ? "bg-[var(--color-accent-soft)]" : "hover:bg-[var(--color-surface)]",

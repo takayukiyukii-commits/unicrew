@@ -6,6 +6,7 @@
  * 既存の agent (headless) 系とは完全独立。
  */
 
+import { t } from "./i18n";
 import { isTauri } from "./tauri";
 import { loadRoomEnabled, roomPrepare, shouldUseRoom } from "./ai-guard";
 
@@ -42,33 +43,60 @@ export interface PtyOpenParams {
   cwd?: string | null;
   cols: number;
   rows: number;
+  /** もう閉じられたか。部屋の準備を待つ間に閉じられたら、起動しない。 */
+  closed?: () => boolean;
 }
 
-export async function ptyOpen(p: PtyOpenParams): Promise<void> {
+/**
+ * 端末を開き、開いた回の番号を返す（閉じられていて起動しなかったときは null）。
+ * 起動のあとに閉じられたと分かったら、この番号で止める（同じ id で開き直した新しい方を止めないため）。
+ */
+export async function ptyOpen(p: PtyOpenParams): Promise<number | null> {
   const invoke = await invoker();
   let program = p.program;
   let args = p.args ?? [];
   let cwd = p.cwd ?? null;
+  // 部屋の中で動かすと cwd は無くなる。作業中のフォルダを消したり戻したりしないよう、元の場所も渡す。
+  const folder = cwd;
   // AIの守り：「AI を部屋で動かす」がオンなら、Claude Code・Codex は AI 専用の部屋で起動する。
   // 部屋の守りを確かめられないときは roomPrepare が断る（PC の上で黙って起動し直さない）。
   const isWindows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
   if (shouldUseRoom({ enabled: loadRoomEnabled(), isWindows, program, cwd })) {
     if (!cwd || !cwd.trim()) {
-      throw new Error("AI を部屋で動かす設定がオンですが、作業フォルダが決まっていません。フォルダを開いてからもう一度起動してください");
+      throw new Error(t("aiGuard.noFolder"));
     }
     const spec = await roomPrepare(cwd, program, args);
     program = spec.program;
     args = spec.args;
     cwd = null;
+  } else if (isWindows && program === "wsl.exe" && args[0] === "-e") {
+    // Muse など、WSL の中で動く道具。利用者の WSL が無い PC では部屋が既定になるので、名前を指定して部屋へは入れない
+    args = ["-d", await invoke<string>("wsl_user_distro"), ...args];
   }
-  await invoke("pty_open", {
+  if (p.closed?.()) return null;
+  return invoke<number>("pty_open", {
     id: p.id,
     program,
     args,
     cwd,
+    folder,
     cols: p.cols,
     rows: p.rows,
   });
+}
+
+// ペインの外から入力を送る場合も、シェルの起動待ちにあるタスクと混ぜない。
+const pendingTasks = new Map<string, () => void>();
+
+export function registerPendingTask(id: string, cancel: () => void) {
+  pendingTasks.set(id, cancel);
+  return () => {
+    if (pendingTasks.get(id) === cancel) pendingTasks.delete(id);
+  };
+}
+
+export function cancelPtyTask(id: string) {
+  pendingTasks.get(id)?.();
 }
 
 export async function ptyWriteText(id: string, text: string): Promise<void> {
@@ -88,10 +116,11 @@ export async function ptyResize(
   await invoke("pty_resize", { id, cols, rows });
 }
 
-export async function ptyKill(id: string): Promise<void> {
+/** 端末を止める。generation（ptyOpen の返事）を渡すと、その回の端末だけを止める。 */
+export async function ptyKill(id: string, generation?: number): Promise<void> {
   try {
     const invoke = await invoker();
-    await invoke("pty_kill", { id });
+    await invoke("pty_kill", { id, generation: generation ?? null });
   } catch {
     /* noop */
   }

@@ -18,7 +18,7 @@
 //! - prompt は **stdin パイプ**で渡す（改行安全・実測済み）。`-p` は付けたまま
 //! - 🚨 **Windows ネイティブバイナリが存在しない**（インストーラが Linux/Darwin 限定・
 //!   ダウンロード URL も 403）。Windows では **WSL フォールバック**で
-//!   `wsl.exe -e bash -lc 'exec cursor-agent ...'` を起動する（cwd は wsl.exe が
+//!   `wsl.exe -d <利用者の WSL> -e bash -lc 'exec cursor-agent ...'` を起動する（cwd は wsl.exe が
 //!   /mnt/<drive>/... に自動変換する。実測済み）
 //!
 //! ## 認証 / trust
@@ -34,7 +34,7 @@
 //! 持たせる（gemini のような全文再送はしない）。
 
 use crate::providers::types::{NormalizedEvent, PermissionMode, ProviderError, SpawnOpts};
-use crate::providers::{CliProvider, SessionHandle};
+use crate::providers::{CliProvider, Running, SessionHandle};
 use serde_json::Value;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -62,10 +62,14 @@ fn is_safe_token(s: &str) -> bool {
 /// - 非 Windows: `cursor-agent` を直接
 /// - Windows: WSL フォールバック。`bash -lc 'exec ... "$@"' cursor-agent <args...>` 形式で
 ///   引数は "$@" 経由で渡す（シェル文字列に外部入力を埋め込まない）
-fn build_cursor_command(extra_args: &[String]) -> tokio::process::Command {
+fn build_cursor_command(
+    #[cfg(target_os = "windows")] distro: &str,
+    extra_args: &[String],
+) -> tokio::process::Command {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = crate::build_silent_command("wsl.exe");
+        cmd.arg("-d").arg(distro);
         cmd.arg("-e").arg("bash").arg("-lc").arg(
             // login shell でも PATH に無い環境があるため ~/.local/bin をフォールバック
             r#"exec "$(command -v cursor-agent || echo "$HOME/.local/bin/cursor-agent")" "$@""#,
@@ -85,6 +89,75 @@ fn build_cursor_command(extra_args: &[String]) -> tokio::process::Command {
         }
         cmd
     }
+}
+
+/// WSL の中の Cursor の版。入っていなければ None。
+///
+/// 止まっている WSL は起きるまで数十秒かかることがある（実測31秒）。画面は3秒だけ待ち、間に合わなければ
+/// 「確かめられない」を返す。調べるのは裏で続け、見つかったら覚えて次の確認に使う（そのたびに WSL を起こさない）。
+#[cfg(target_os = "windows")]
+pub async fn version_in_wsl() -> Result<Option<String>, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    static LOOKING: AtomicBool = AtomicBool::new(false);
+    let Ok(distro) = crate::wsl::wsl_user_distro().await else {
+        return Ok(None);
+    };
+    let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((_, version)) = seen.filter(|(at, _)| *at == distro) {
+        return Ok(Some(version));
+    }
+    let late = || "PROVIDER_STATUS_TIMEOUT".to_string();
+    if LOOKING.swap(true, Ordering::SeqCst) {
+        return Err(late());
+    }
+    let looking = tokio::spawn(async move {
+        let mut cmd = build_cursor_command(&distro, &["--version".into()]);
+        cmd.stdin(Stdio::null()).kill_on_drop(true);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await;
+        LOOKING.store(false, Ordering::SeqCst);
+        let out = out.map_err(|_| "PROVIDER_STATUS_TIMEOUT".to_string())?.map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((distro, version.clone()));
+        Ok(Some(version))
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(3), looking).await {
+        Ok(done) => done.map_err(|e| e.to_string())?,
+        Err(_) => Err(late()),
+    }
+}
+
+/// Cursor の入力合計は再利用分と新たに保存した分を含む。
+/// Claude のように足し直さないよう、内訳は合計に加算しない名前にそろえる。
+fn cursor_usage(raw: &Value) -> Option<Value> {
+    let fields = raw.as_object()?;
+    let mut usage = serde_json::Map::new();
+    for (key, normalized) in [
+        ("inputTokens", "input_tokens"),
+        ("outputTokens", "output_tokens"),
+        ("cacheReadTokens", "cached_input_tokens"),
+        ("cacheWriteTokens", "cache_write_tokens"),
+    ] {
+        // 同じ合計が異なる表記で届いても一度だけ数える。別の AI 用の加算項目は通さない。
+        let number = |name: &str| fields.get(name).and_then(Value::as_u64);
+        let count = number(key).or_else(|| number(normalized)).or_else(|| {
+            if key == "cacheReadTokens" {
+                number("cache_read_tokens")
+            } else {
+                None
+            }
+        });
+        if let Some(n) = count {
+            usage.insert(normalized.into(), Value::from(n));
+        }
+    }
+    if !usage.contains_key("input_tokens") && !usage.contains_key("output_tokens") {
+        return None;
+    }
+    Some(Value::Object(usage))
 }
 
 /// 1行の cursor stream-json を 0..n 個の NormalizedEvent に変換する（純関数・テスト対象）。
@@ -112,7 +185,8 @@ pub fn parse_cursor_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
                     out.push(NormalizedEvent::CliSessionId {
                         session_id: session_id.to_string(),
                         cli_session_id: sid.to_string(),
-                    });
+                        on_this_pc: false,
+                   });
                 }
             }
             out
@@ -192,7 +266,7 @@ pub fn parse_cursor_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
                 session_id: session_id.to_string(),
                 subtype,
                 cost_usd: None,
-                usage: v.get("usage").cloned(),
+                usage: v.get("usage").and_then(cursor_usage),
             }]
         }
         _ => vec![],
@@ -224,7 +298,8 @@ impl CliProvider for CursorProvider {
             cli_chat_id: Arc::new(Mutex::new(opts.resume_cli_session_id)),
             event_sender,
             stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            child: Arc::new(Mutex::new(None)),
+            running: Arc::new(Mutex::new(None)),
+            turn: Arc::default(),
         }))
     }
 }
@@ -242,7 +317,40 @@ pub struct CursorSessionHandle {
     stopped: Arc<std::sync::atomic::AtomicBool>,
     /// 実行中の cursor-agent（監査R1: stop() で実プロセスを kill できるよう保持する。
     /// --trust で走るため「停止したのにファイル操作が続く」を許さない）
-    child: Arc<Mutex<Option<tokio::process::Child>>>,
+    running: Arc<Mutex<Option<Running>>>,
+    /// 何回目の依頼か。前の依頼の遅い終わりで、次の依頼の印や処理に触らないための番号。
+    turn: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// 1回の依頼の出力を最後まで読む。結果（result）が出たかを返す。
+async fn read_cursor_output(
+    stdout: impl tokio::io::AsyncRead + Unpin,
+    session_id: &str,
+    sender: &UnboundedSender<NormalizedEvent>,
+    chat_id: &Mutex<Option<String>>,
+    stopped: &std::sync::atomic::AtomicBool,
+    completed: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let mut reader = BufReader::new(stdout).lines();
+    let mut finished = false;
+    while let Ok(Some(line)) = reader.next_line().await {
+        if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        for ev in parse_cursor_line(session_id, &line) {
+            // chat id は次ターンの --resume 用に保持
+            if let NormalizedEvent::CliSessionId { cli_session_id, .. } = &ev {
+                let mut guard = chat_id.lock().await;
+                *guard = Some(cli_session_id.clone());
+            }
+            finished |= ev.ends_turn();
+            completed.store(finished, std::sync::atomic::Ordering::Release);
+            if sender.send(ev).is_err() {
+                break;
+            }
+        }
+    }
+    finished
 }
 
 #[async_trait::async_trait]
@@ -293,6 +401,12 @@ impl SessionHandle for CursorSessionHandle {
             text.to_string()
         };
 
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let distro = crate::wsl::wsl_user_distro().await.map_err(ProviderError::SpawnFailed)?;
+            build_cursor_command(&distro, &args)
+        };
+        #[cfg(not(target_os = "windows"))]
         let mut cmd = build_cursor_command(&args);
         // Windows では wsl.exe が cwd を /mnt/<drive>/... に自動変換する（実測済み）
         cmd.current_dir(&workspace);
@@ -300,7 +414,7 @@ impl SessionHandle for CursorSessionHandle {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut running = Running::request(&mut cmd).map_err(|e| {
             ProviderError::SpawnFailed(format!(
                 "cursor-agent を起動できませんでした（macOS/Linux はネイティブ、Windows は WSL + cursor-agent が必要）: {}",
                 e
@@ -308,7 +422,7 @@ impl SessionHandle for CursorSessionHandle {
         })?;
 
         // prompt は stdin で流して close（改行安全・シェルクォート不要）
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = running.child.stdin.take() {
             let bytes = full_prompt.into_bytes();
             tokio::spawn(async move {
                 let _ = stdin.write_all(&bytes).await;
@@ -316,52 +430,48 @@ impl SessionHandle for CursorSessionHandle {
             });
         }
 
-        let stdout = child.stdout.take().ok_or_else(|| {
+        let stdout = running.child.stdout.take().ok_or_else(|| {
             ProviderError::Session("cursor subprocess の stdout が取得できません".into())
         })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
+        let stderr = running.child.stderr.take().ok_or_else(|| {
             ProviderError::Session("cursor subprocess の stderr が取得できません".into())
         })?;
 
         // 監査R1: stop() が実プロセスを kill できるよう handle に保持する。
-        // 前ターンの child が残っていれば reap 済みか完了済みのはずだが、
-        // 念のため置換前に kill する（1スレッド=1ターンの前提を強制）。
-        {
-            let mut guard = self.child.lock().await;
+        // 前ターンの分が残っていれば reap 済みか完了済みのはずだが、
+        // 念のため置換前に止める（1スレッド=1ターンの前提を強制）。
+        let completed = running.completed.clone();
+        let turn = {
+            let mut guard = self.running.lock().await;
             if let Some(mut old) = guard.take() {
-                let _ = old.start_kill();
+                let _ = old.stop().await;
             }
-            *guard = Some(child);
-        }
+            *guard = Some(running);
+            self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+        };
 
         let session_id = self.session_id.clone();
         let event_sender = self.event_sender.clone();
         let chat_id_store = Arc::clone(&self.cli_chat_id);
         let stopped_flag = Arc::clone(&self.stopped);
-        let child_for_reap = Arc::clone(&self.child);
+        let running_for_reap = Arc::clone(&self.running);
+        let latest = Arc::clone(&self.turn);
 
         // stdout: NDJSON を1行ずつ NormalizedEvent へ
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if stopped_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
-                }
-                for ev in parse_cursor_line(&session_id, &line) {
-                    // chat id は次ターンの --resume 用に保持
-                    if let NormalizedEvent::CliSessionId { cli_session_id, .. } = &ev {
-                        let mut guard = chat_id_store.lock().await;
-                        *guard = Some(cli_session_id.clone());
-                    }
-                    if event_sender.send(ev).is_err() {
-                        break;
-                    }
-                }
+            let finished = read_cursor_output(stdout, &session_id, &event_sender, &chat_id_store, &stopped_flag, &completed).await;
+            let mut guard = running_for_reap.lock().await;
+            if latest.load(std::sync::atomic::Ordering::SeqCst) != turn {
+                return;
+            }
+            // 結果を出さずに終わった（失敗・途中で落ちた）ときも、返事の終わりを伝える。
+            if !finished {
+                let _ = event_sender.send(NormalizedEvent::TurnEnded);
             }
             // ゾンビ防止: 出力終端（プロセス終了）後にここで reap する。
             // stop() が先に take していれば None → no-op。
-            if let Some(mut ch) = child_for_reap.lock().await.take() {
-                let _ = ch.wait().await;
+            if let Some(mut ch) = guard.take() {
+                let _ = ch.child.wait().await;
             }
         });
 
@@ -412,12 +522,7 @@ impl SessionHandle for CursorSessionHandle {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // 監査R1: 実行中の cursor-agent を実際に止める（--trust で走るため、
         // 停止後もツール実行が続くことを許さない）。
-        let mut guard = self.child.lock().await;
-        if let Some(mut ch) = guard.take() {
-            let _ = ch.start_kill();
-            let _ = ch.wait().await;
-        }
-        Ok(())
+        super::stop_running(&self.running).await
     }
 }
 
@@ -425,6 +530,50 @@ impl SessionHandle for CursorSessionHandle {
 #[cfg(test)]
 mod parse_tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wsl_is_always_named_and_no_shell_reads_our_arguments() {
+        let cmd = build_cursor_command("My Linux", &["--model".into(), "$(x)".into()]);
+        let args: Vec<_> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[..5], ["-d", "My Linux", "-e", "bash", "-lc"]);
+        assert_eq!(args[6..], ["cursor-agent", "--model", "$(x)"]);
+    }
+
+    /// 手で動かす：この PC の WSL の Cursor を見つける（利用枠は使わない）
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    #[ignore = "WSL の中の cursor-agent がある PC だけ"]
+    async fn finds_cursor_in_the_users_wsl() {
+        let start = std::time::Instant::now();
+        loop {
+            match version_in_wsl().await {
+                Ok(found) => {
+                    println!("CURSOR {found:?} {:?}", start.elapsed());
+                    assert!(found.is_some());
+                    break;
+                }
+                Err(e) => {
+                    assert_eq!(e, "PROVIDER_STATUS_TIMEOUT");
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        }
+        let again = std::time::Instant::now();
+        assert!(version_in_wsl().await.unwrap().is_some());
+        println!("CURSOR again {:?}", again.elapsed());
+    }
+
+    #[tokio::test]
+    async fn output_without_a_result_is_told_apart_from_a_finished_reply() {
+        for (lines, finished) in [(r#"{"type":"result","subtype":"success"}"#, true),
+            (r#"{"type":"result","subtype":"error","is_error":true}"#, true), ("not json", false), ("", false)] {
+            let (sender, _events) = tokio::sync::mpsc::unbounded_channel();
+            let completed = std::sync::atomic::AtomicBool::default();
+            let got = read_cursor_output(lines.as_bytes(), "s", &sender, &Mutex::new(None), &Default::default(), &completed).await;
+            assert_eq!((got, completed.into_inner()), (finished, finished), "{lines}");
+        }
+    }
 
     #[test]
     fn system_init_yields_cli_session_id() {
@@ -476,8 +625,51 @@ mod parse_tests {
         let evs = parse_cursor_line("s1", line);
         assert!(matches!(
             &evs[0],
-            NormalizedEvent::Result { subtype, .. } if subtype == "success"
+            NormalizedEvent::Result { subtype, usage: Some(u), .. }
+                if subtype == "success" && u == &serde_json::json!({"input_tokens": 7980})
         ));
+    }
+
+    #[test]
+    fn usage_totals_include_cache() {
+        let line = r#"{"type":"result","usage":{"inputTokens":100,"cacheReadTokens":60,"cacheWriteTokens":10,"outputTokens":8,"totalTokens":108}}"#;
+        let events = parse_cursor_line("s", line);
+        assert!(matches!(&events[0], NormalizedEvent::Result { usage: Some(u), .. }
+            if u == &serde_json::json!({
+                "input_tokens":100, "output_tokens":8, "cached_input_tokens":60, "cache_write_tokens":10
+            })));
+    }
+
+    #[test]
+    fn mixed_names_keep_totals_without_adding_cache_again() {
+        let raw = serde_json::json!({
+            "inputTokens": 9000, "input_tokens": 8999, "output_tokens": 999,
+            "cache_read_input_tokens": 1200, "cache_creation_input_tokens": 100
+        });
+        let expected = serde_json::json!({"input_tokens": 9000, "output_tokens": 999});
+        assert_eq!(cursor_usage(&raw), Some(expected.clone()));
+        let common = serde_json::json!({
+            "input_tokens": 9000, "output_tokens": 999, "cache_read_input_tokens": 1200
+        });
+        assert_eq!(cursor_usage(&common), Some(expected));
+        let mixed = serde_json::json!({
+            "inputTokens": null, "input_tokens": 9000, "outputTokens": -1, "output_tokens": 1000,
+            "cache_read_tokens": 80, "cache_write_tokens": 10
+        });
+        assert_eq!(cursor_usage(&mixed), Some(serde_json::json!({
+            "input_tokens": 9000, "output_tokens": 1000, "cached_input_tokens": 80, "cache_write_tokens": 10
+        })));
+    }
+
+    #[test]
+    fn missing_or_invalid_usage_is_not_a_free_reply() {
+        let invalid = serde_json::json!({"inputTokens": -1, "outputTokens": "12", "cacheReadTokens": 100});
+        assert_eq!(cursor_usage(&invalid), None);
+        assert_eq!(cursor_usage(&Value::Null), None);
+        let partial = serde_json::json!({"inputTokens": 0, "outputTokens": 1.25});
+        assert_eq!(cursor_usage(&partial), Some(serde_json::json!({"input_tokens": 0})));
+        let common = serde_json::json!({"input_tokens": 8, "output_tokens": 3});
+        assert_eq!(cursor_usage(&common), Some(common));
     }
 
     #[test]
@@ -524,9 +716,18 @@ mod cursor_e2e {
                 workspace: Some("D:\\tmp".to_string()),
                 system_prompt: String::new(),
                 model: String::new(),
+                effort: None,
+                auto_compact_window: None,
+                service_tier: None,
+                wsl_distro: None,
+                claude_connection: Default::default(),
+                apps: None,
+                claude_details: None,
+                tool_switches: Default::default(),
                 auth_mode: AuthMode::Subscription,
                 api_key: None,
                 resume_cli_session_id: None,
+                resume_on_this_pc: false,
                 permission_mode: PermissionMode::Plan,
             };
             let mut handle = provider

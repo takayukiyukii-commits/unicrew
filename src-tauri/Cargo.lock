@@ -2016,6 +2016,8 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4659,6 +4661,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-single-instance"
+version = "2.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db817fe9295e19b7d8357e900af31edb93703dd9fb6de524b007b47b6afc63b0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "windows-sys 0.60.2",
+ "zbus",
+]
+
+[[package]]
 name = "tauri-plugin-store"
 version = "2.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5331,9 +5349,9 @@ dependencies = [
 
 [[package]]
 name = "unicase"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbc4bc3a9f746d862c45cb89d705aa10f187bb96c76001afab07a0d35ce60142"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"
@@ -5355,18 +5373,27 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "unicrew"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "dirs 5.0.1",
+ "getrandom 0.3.4",
+ "image",
  "keyring",
+ "libc",
+ "open",
  "portable-pty",
+ "regex",
  "reqwest",
+ "rfd",
  "serde",
  "serde_json",
+ "sha2",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -5376,14 +5403,20 @@ dependencies = [
  "tauri-plugin-os",
  "tauri-plugin-process",
  "tauri-plugin-shell",
+ "tauri-plugin-single-instance",
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tauri-winrt-notification",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "toml 0.8.2",
  "trash",
+ "webview2-com",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]

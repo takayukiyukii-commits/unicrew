@@ -12,15 +12,20 @@
 //! 🚨 印の画像はファイルを足さず、アプリのアイコンから実行時に作る（版を上げても絵がずれない）。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const TRAY_ID: &str = "unicrew-main";
 const MAIN_WINDOW: &str = "main";
 
 static TRAY_RESIDENT: AtomicBool = AtomicBool::new(false);
+/// 画面が立ち上がって設定を送ってきた。まだなら書きかけも無いので、画面の返事は待たない。
+static SCREEN_READY: AtomicBool = AtomicBool::new(false);
 static TOLD_RESIDENT: AtomicBool = AtomicBool::new(false);
 static UNREAD: AtomicU32 = AtomicU32::new(0);
 
@@ -109,19 +114,325 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+// 通知領域からの「終了」と、窓の「閉じる」は別々に扱う。
+// 取り消しや窓の作り直しをまたいで、前の確認が終了を許可しないようにする。
+static QUIT_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+static QUIT_PENDING: AtomicU32 = AtomicU32::new(0);
+
+fn take_quit(pending: &AtomicU32, id: u32) -> bool {
+    id != 0 && pending.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+
+pub fn forget_editor_quit() {
+    QUIT_PENDING.store(0, Ordering::SeqCst);
+}
+
+pub(super) fn request_quit<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let Some(editor) = app.get_webview_window("editor") else {
+        app.exit(0);
+        return Ok(());
+    };
+    let id = QUIT_SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1).max(1);
+    QUIT_PENDING.store(id, Ordering::SeqCst);
+    let _ = editor.unminimize();
+    let _ = editor.show();
+    let _ = editor.set_focus();
+    if let Err(err) = app.emit_to(tauri::EventTarget::window("editor"), "editor://quit-requested", id) {
+        take_quit(&QUIT_PENDING, id);
+        return Err(format!("エディターの終了確認に失敗しました: {err}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn answer_editor_quit(window: tauri::WebviewWindow, id: u32, confirmed: bool) -> Result<(), String> {
+    if window.label() != "editor" || !take_quit(&QUIT_PENDING, id) {
+        return Err("終了の要求が変わりました".into());
+    }
+    if confirmed {
+        window.app_handle().exit(0);
+    }
+    Ok(())
+}
+
+// 通知領域の「終了」と、常駐を切った人の×。書きかけは画面しか知らないので、先に画面へ確認の文を頼む。
+// 画面が固まっている・隠れて止まっているときも終われるように、返事が無ければこちらだけで確認を出す。
+const SCREEN_REPLY: Duration = Duration::from_secs(3);
+const UNSEEN: Duration = Duration::from_millis(300);
+/// 確認の窓が前に出るまでの猶予。この間の続け押しは、頼み直しと読まない。
+const SHOWING: Duration = Duration::from_secs(1);
+static TRAY_PENDING: AtomicU32 = AtomicU32::new(0);
+static CLOSE_PENDING: AtomicU32 = AtomicU32::new(0);
+/// 確認を出したのに、人の答えをまだ受け取っていない（出した時刻）。
+static UNANSWERED: Mutex<Option<Instant>> = Mutex::new(None);
+/// 続けて2回、人には押せない速さで確認が返った＝確認の窓を出せていない。1回だけなら Alt+F4 の二度押しで消えたと読む。
+const BLIND: u32 = 2;
+/// 続けてと数える間。古い失敗を理由に、次の終了で確認を飛ばさない。
+const BLIND_FOR: Duration = Duration::from_secs(10);
+/// 速すぎる返りが続いた数と、最後の時刻。
+static EARLY: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// 確認の後にすること。途切れるものが無いまま×が押されたら、メインの窓だけを閉じ、エディターや資料の窓は残す。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Leave {
+    App,
+    Window,
+}
+
+/// もう一度「終了」や×が押されたときにすること。
+#[derive(Debug, PartialEq)]
+enum Again {
+    Ask,
+    Wait,
+    Go,
+}
+
+/// waiting＝画面の返事待ち。asked＝答えの無い確認を出してからの時間。early＝速すぎる返りが続いた数と、最後からの時間。
+fn again(waiting: bool, asked: Option<Duration>, early: Option<(u32, Duration)>) -> Again {
+    match asked {
+        // 確認に答えが無いまま、もう一度選ばれた＝確認の窓が見えていない。終われなくしない。
+        Some(time) if time >= SHOWING => Again::Go,
+        Some(_) => Again::Wait,
+        None if waiting => Again::Wait,
+        None => match early {
+            Some((times, time)) if times >= BLIND && time < SHOWING => Again::Wait,
+            Some((times, time)) if times >= BLIND && time < BLIND_FOR => Again::Go,
+            _ => Again::Ask,
+        },
+    }
+}
+
+/// 続いた数。間が空いたら数え直す。
+fn count_early(before: Option<(u32, Duration)>) -> u32 {
+    match before {
+        Some((times, time)) if time < BLIND_FOR => times + 1,
+        _ => 1,
+    }
+}
+
+fn early() -> Option<(u32, Duration)> {
+    EARLY.lock().unwrap_or_else(|e| e.into_inner()).map(|(times, at)| (times, at.elapsed()))
+}
+
+fn set_early(times: Option<u32>) {
+    *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = times.map(|times| (times, Instant::now()));
+}
+
+/// 待たせた押しでも時刻を進める。キーを押しっぱなしにしただけで、確認なしに終わらせない。
+fn keep_waiting() {
+    if let Some((times, _)) = early().filter(|(_, time)| *time < BLIND_FOR) {
+        set_early(Some(times));
+    }
+}
+
+fn set_unanswered(at: Option<Instant>) {
+    *UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()) = at;
+}
+
+fn unanswered() -> Option<Duration> {
+    UNANSWERED.lock().unwrap_or_else(|e| e.into_inner()).map(|at| at.elapsed())
+}
+
+/// 終了の確認に出す文。
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct QuitAsk {
+    body: String,
+    ok: String,
+    cancel: String,
+}
+
+/// 画面の助けなしで作る確認の文。途切れるものが無いと分かったときだけ None（そのまま終わる）。
+fn fallback_ask(risks: Result<Vec<crate::quit_shortcut::Risk>, String>, how: Leave, english: bool) -> Option<QuitAsk> {
+    use crate::quit_shortcut::Risk;
+    let tr = |ja: &'static str, en: &'static str| if english { en } else { ja };
+    let lines: Vec<&str> = match risks {
+        // ×だけなら資料の窓は残る。ほかに途切れるものが無ければ聞かない。
+        Ok(risks) if how == Leave::Window && risks.iter().all(|risk| *risk == Risk::Preview) => vec![],
+        Ok(risks) => risks
+            .iter()
+            .map(|risk| match risk {
+                Risk::Agent => tr("作業中の AI があります。", "An AI is still working."),
+                Risk::Terminal => tr("ターミナルや実行中の処理も閉じます。", "Terminals and running processes will also close."),
+                Risk::Preview => tr("資料の別窓も閉じます。保存前の変更は失われます。", "Separate file windows will also close, and unsaved changes will be lost."),
+            })
+            .collect(),
+        Err(_) => vec![tr("作業の状態を確かめられませんでした。途中の作業があれば止まります。", "Couldn't check what is running. Any work in progress will stop.")],
+    };
+    (!lines.is_empty()).then(|| QuitAsk {
+        body: format!("{}\n\n{}", lines.join("\n"), tr("UNICREW を終了しますか？", "Quit UNICREW?")),
+        ok: tr("終了する", "Quit").into(),
+        cancel: tr("終了しない", "Don't quit").into(),
+    })
+}
+
+/// 人が答えたか。窓が出せないと、人には押せない速さで「終了しない」が返る。
+fn answered(confirmed: bool, shown_for: Duration) -> bool {
+    confirmed || shown_for >= UNSEEN
+}
+
+fn leave<R: Runtime>(app: &AppHandle<R>, how: Leave) {
+    let done = match how {
+        Leave::App => request_quit(app),
+        Leave::Window => match app.get_webview_window(MAIN_WINDOW) {
+            Some(main) => main.destroy().map_err(|error| error.to_string()),
+            None => Ok(()),
+        },
+    };
+    if let Err(error) = done {
+        eprintln!("[unicrew/quit] {error}");
+    }
+}
+
+fn confirm_quit<R: Runtime>(app: &AppHandle<R>, ask: Option<QuitAsk>, how: Leave) {
+    let Some(ask) = ask else { return leave(app, how) };
+    show_main(app);
+    set_unanswered(Some(Instant::now()));
+    let mut dialog = app
+        .dialog()
+        .message(ask.body)
+        .title("UNICREW")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(ask.ok, ask.cancel));
+    if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
+        dialog = dialog.parent(&main);
+    }
+    let handle = app.clone();
+    let shown = Instant::now();
+    dialog.show(move |confirmed| {
+        set_unanswered(None);
+        set_early((!answered(confirmed, shown.elapsed())).then(|| count_early(early())));
+        // 聞いた文のとおり全部終える。メインの窓だけを閉じると、AI とターミナルが画面の無いまま動き続ける。
+        if confirmed {
+            leave(&handle, Leave::App);
+        }
+    });
+}
+
+fn quit_from_tray<R: Runtime>(app: &AppHandle<R>) {
+    match again(false, unanswered(), early()) {
+        Again::Ask => {
+            // ×の返事を待っていても、アプリごと終えるほうを優先する。
+            CLOSE_PENDING.store(0, Ordering::SeqCst);
+            ask_leave(app, Leave::App);
+        }
+        Again::Wait => keep_waiting(),
+        Again::Go => {
+            set_unanswered(None);
+            set_early(None);
+            leave(app, Leave::App);
+        }
+    }
+}
+
+/// メインの窓の × が押されたとき（常駐が OFF）。確かめ終わるまで閉じるのを止めるなら true。
+pub fn review_close<R: Runtime>(window: &tauri::Window<R>) -> bool {
+    if window.label() != MAIN_WINDOW {
+        return false;
+    }
+    let waiting = [&TRAY_PENDING, &CLOSE_PENDING].iter().any(|id| id.load(Ordering::SeqCst) != 0);
+    match again(waiting, unanswered(), early()) {
+        Again::Ask => ask_leave(window.app_handle(), Leave::Window),
+        Again::Wait => keep_waiting(),
+        Again::Go => {
+            set_unanswered(None);
+            set_early(None);
+            leave(window.app_handle(), Leave::App);
+        }
+    }
+    true
+}
+
+/// 返事待ちの番号の置き場と、画面に送る知らせの名前（lib/tauri.ts の listenTrayQuit が受ける）。
+fn quit_event(how: Leave) -> (&'static AtomicU32, &'static str) {
+    match how {
+        Leave::App => (&TRAY_PENDING, "tray://quit-requested"),
+        Leave::Window => (&CLOSE_PENDING, "window://close-requested"),
+    }
+}
+
+fn ask_leave<R: Runtime>(app: &AppHandle<R>, how: Leave) {
+    let (pending, event) = quit_event(how);
+    let id = QUIT_SEQUENCE.fetch_add(1, Ordering::SeqCst).wrapping_add(1).max(1);
+    pending.store(id, Ordering::SeqCst);
+    let asked = SCREEN_READY.load(Ordering::SeqCst)
+        && app.get_webview_window(MAIN_WINDOW).is_some()
+        && app.emit_to(tauri::EventTarget::window(MAIN_WINDOW), event, id).is_ok();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if asked {
+            std::thread::sleep(SCREEN_REPLY);
+        }
+        if take_quit(pending, id) {
+            let risks = crate::quit_shortcut::current_risks(&app, &app.state::<crate::AgentState>());
+            confirm_quit(&app, fallback_ask(risks, how, crate::ui_lang::is_en()), how);
+        }
+    });
+}
+
+/// 画面が調べた結果。途切れるものが無ければ ask は空で、そのまま終わる。
+/// stay＝画面の側がもう止めて知らせている（録画中の×）。確認を重ねない。
+#[tauri::command]
+pub async fn answer_tray_quit(
+    window: tauri::WebviewWindow,
+    id: u32,
+    ask: Option<QuitAsk>,
+    stay: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW {
+        return Err("終了の要求が変わりました".into());
+    }
+    let how = if take_quit(&TRAY_PENDING, id) {
+        Leave::App
+    } else if take_quit(&CLOSE_PENDING, id) {
+        Leave::Window
+    } else {
+        return Err("終了の要求が変わりました".into());
+    };
+    if stay != Some(true) {
+        confirm_quit(window.app_handle(), ask, how);
+    }
+    Ok(())
+}
+
+/// 通知領域の項目（開く・終了）。画面の案内の文は、この名前で書いてある。
+fn tray_labels(english: bool) -> [&'static str; 2] {
+    if english { ["Open UNICREW", "Quit UNICREW"] } else { ["UNICREW を開く", "UNICREW を終了"] }
+}
+
+/// 通知領域のアイコンに重ねたときの文。
+fn tray_tip(english: bool, count: u32) -> String {
+    match count {
+        0 => "UNICREW Beta".into(),
+        _ if english => format!("UNICREW Beta — finished tasks: {count}"),
+        _ => format!("UNICREW Beta — 終わった作業が {count} 件あります"),
+    }
+}
+
+fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let [open, quit] = tray_labels(crate::ui_lang::is_en());
+    let open = MenuItem::with_id(app, "unicrew-open", open, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "unicrew-quit", quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &quit])
+}
+
+/// 表示言語が変わったとき、通知領域の項目も同じ言語にする。
+pub fn relabel_tray<R: Runtime>(app: &AppHandle<R>) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), tray_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
+        let _ = tray.set_tooltip(Some(tray_tip(crate::ui_lang::is_en(), UNREAD.load(Ordering::Relaxed))));
+    }
+}
+
 /// 起動時に1回呼ぶ。トレイのアイコンを作る。
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "unicrew-open", "UNICREW を開く", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "unicrew-quit", "UNICREW を終了", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = tray_menu(app)?;
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("UNICREW")
+        .tooltip("UNICREW Beta")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id.as_ref() {
             "unicrew-open" => show_main(app),
-            // 常駐中でも確実に終われる道。exit は CloseRequested を通らない
-            "unicrew-quit" => app.exit(0),
+            "unicrew-quit" => quit_from_tray(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -157,12 +468,7 @@ pub fn apply_unread<R: Runtime>(app: &AppHandle<R>, count: u32) {
             };
             let _ = tray.set_icon(Some(img));
         }
-        let tip = if count > 0 {
-            format!("UNICREW — 終わった作業が {} 件あります", count)
-        } else {
-            "UNICREW".to_string()
-        };
-        let _ = tray.set_tooltip(Some(tip));
+        let _ = tray.set_tooltip(Some(tray_tip(crate::ui_lang::is_en(), count)));
     }
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         #[cfg(target_os = "windows")]
@@ -205,8 +511,11 @@ pub fn hide_instead_of_close<R: Runtime>(window: &tauri::Window<R>) -> bool {
     if !TOLD_RESIDENT.swap(true, Ordering::Relaxed) {
         let _ = notify(
             window.app_handle(),
-            "UNICREW は通知領域で動いています",
-            "作業が終わったらお知らせします。終了するときは通知領域のアイコンを右クリック →「UNICREW を終了」",
+            &crate::ui_lang::tr("UNICREW は通知領域で動いています", "UNICREW is still running in the system tray"),
+            &crate::ui_lang::tr(
+                "作業が終わったらお知らせします。終了するときは通知領域のアイコンを右クリック →「UNICREW を終了」",
+                "You'll be notified when work finishes. To quit, right-click the tray icon and choose “Quit UNICREW”.",
+            ),
         );
     }
     true
@@ -215,6 +524,60 @@ pub fn hide_instead_of_close<R: Runtime>(window: &tauri::Window<R>) -> bool {
 #[tauri::command]
 pub fn set_tray_resident(enabled: bool) {
     TRAY_RESIDENT.store(enabled, Ordering::Relaxed);
+    SCREEN_READY.store(true, Ordering::SeqCst);
+}
+
+// 窓の題に本文や作業場所の名前を出さない。状態は決められた値だけを受け取る。
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkStatus {
+    Working,
+    Permission,
+    Approval,
+    Input,
+    Idle,
+    Budget,
+    Limit,
+}
+
+fn work_title(status: Option<WorkStatus>, english: bool, own_screen: bool) -> String {
+    let mark = match (own_screen, english) {
+        (false, _) => "",
+        (true, false) => "（自分で作った画面）",
+        (true, true) => " (your own screen)",
+    };
+    let (ja, en) = match status {
+        Some(WorkStatus::Working) => ("作業中", "Working"),
+        Some(WorkStatus::Permission) => ("許可待ち", "Needs permission"),
+        Some(WorkStatus::Approval) => ("承認待ち", "Needs approval"),
+        Some(WorkStatus::Input) => ("回答待ち", "Needs your input"),
+        Some(WorkStatus::Idle) => ("待機中", "Idle"),
+        Some(WorkStatus::Budget) => ("使用量の上限で停止", "Stopped at the usage limit"),
+        Some(WorkStatus::Limit) => ("利用枠の回復待ち", "Waiting for the usage limit to reset"),
+        None => return format!("UNICREW Beta{mark}"),
+    };
+    format!("{} · UNICREW Beta{mark}", if english { en } else { ja })
+}
+
+/// 自分で作った画面で開いたとき、窓の題に印を付ける。画面の側が題を送ってこなくても分かるよう、窓を作ったらすぐに付ける。
+pub fn mark_own_screen(app: &AppHandle) {
+    if let (Some(english), Some(window)) = (crate::custom_screen::active(), app.get_webview_window(MAIN_WINDOW)) {
+        let _ = window.set_title(&work_title(None, english, true));
+    }
+}
+
+#[tauri::command]
+pub fn set_work_title(
+    window: tauri::WebviewWindow,
+    status: Option<WorkStatus>,
+    english: bool,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW {
+        return Err("main window required".to_owned());
+    }
+    window
+        .set_title(&work_title(status, english, crate::custom_screen::active().is_some()))
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -323,6 +686,131 @@ pub fn notify_with_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_items_follow_the_display_language() {
+        assert_eq!(tray_labels(false), ["UNICREW を開く", "UNICREW を終了"]);
+        assert_eq!(tray_labels(true), ["Open UNICREW", "Quit UNICREW"]);
+        assert_eq!(tray_tip(false, 2), "UNICREW Beta — 終わった作業が 2 件あります");
+        assert_eq!(tray_tip(true, 2), "UNICREW Beta — finished tasks: 2");
+        assert_eq!(tray_tip(true, 0), "UNICREW Beta");
+        // 画面の案内が、その言語の項目の名前を指している
+        for (english, words) in [
+            (false, include_str!("../../lib/messages/ja/common.json")),
+            (true, include_str!("../../lib/messages/en/common.json")),
+        ] {
+            let words: serde_json::Value = serde_json::from_str(words).unwrap();
+            for key in ["settings.work.trayBody", "editor.guardFailed", "customScreen.recover"] {
+                assert!(words[key].as_str().unwrap().contains(tray_labels(english)[1]), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn window_status_has_no_free_text_and_matches_the_ui() {
+        let ja: serde_json::Value =
+            serde_json::from_str(include_str!("../../lib/messages/ja/chat.json")).unwrap();
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../lib/messages/en/chat.json")).unwrap();
+        for key in [
+            "working",
+            "permission",
+            "approval",
+            "input",
+            "idle",
+            "budget",
+            "limit",
+        ] {
+            let status: WorkStatus = serde_json::from_value(key.into()).unwrap();
+            for (english, labels) in [(false, &ja), (true, &en)] {
+                let label = labels[format!("live.{key}")].as_str().unwrap();
+                assert_eq!(
+                    work_title(Some(status), english, false),
+                    format!("{label} · UNICREW Beta")
+                );
+                let mark = if english { " (your own screen)" } else { "（自分で作った画面）" };
+                assert_eq!(work_title(Some(status), english, true), format!("{label} · UNICREW Beta{mark}"));
+            }
+        }
+        assert!(serde_json::from_value::<WorkStatus>("private file".into()).is_err());
+        assert_eq!(work_title(None, true, false), "UNICREW Beta");
+        assert_eq!(work_title(None, false, false), "UNICREW Beta");
+        assert_eq!(work_title(None, false, true), "UNICREW Beta（自分で作った画面）");
+    }
+
+    #[test]
+    fn only_latest_editor_quit_can_be_answered_once() {
+        let pending = AtomicU32::new(0);
+        assert!(!take_quit(&pending, 0));
+        assert!(!take_quit(&pending, 1));
+        pending.store(2, Ordering::SeqCst);
+        assert!(!take_quit(&pending, 1));
+        assert!(take_quit(&pending, 2));
+        assert!(!take_quit(&pending, 2));
+    }
+
+    #[test]
+    fn tray_quit_asks_when_work_would_stop_or_is_unknown() {
+        use crate::quit_shortcut::Risk::*;
+        assert_eq!(fallback_ask(Ok(vec![]), Leave::App, false), None);
+        let ask = fallback_ask(Ok(vec![Agent, Terminal, Preview]), Leave::App, false).unwrap();
+        for word in ["AI", "ターミナル", "資料", "終了しますか"] {
+            assert!(ask.body.contains(word), "{word}");
+        }
+        // 途切れるものが無い×は、資料の窓を残して閉じるだけ。聞くときは全部終えるので、資料の窓も数える。
+        assert_eq!(fallback_ask(Ok(vec![]), Leave::Window, false), None);
+        assert_eq!(fallback_ask(Ok(vec![Preview]), Leave::Window, false), None);
+        let ask = fallback_ask(Ok(vec![Agent, Terminal, Preview]), Leave::Window, false).unwrap();
+        for word in ["AI", "ターミナル", "資料"] {
+            assert!(ask.body.contains(word), "{word}");
+        }
+        for how in [Leave::App, Leave::Window] {
+            assert!(fallback_ask(Err("QUIT_WRITING".into()), how, false).is_some());
+        }
+        // 英語の人に、日本語の文を混ぜない
+        for risks in [Ok(vec![Agent, Terminal, Preview]), Err("QUIT_WRITING".into())] {
+            let ask = fallback_ask(risks, Leave::App, true).unwrap();
+            assert!([ask.body, ask.ok, ask.cancel].concat().is_ascii());
+        }
+    }
+
+    #[test]
+    fn repeated_close_asks_once_but_never_traps_the_user() {
+        assert_eq!(again(false, None, None), Again::Ask);
+        assert_eq!(again(true, None, None), Again::Wait, "返事待ちの続け押しで待ち時間を延ばさない");
+        for waiting in [false, true] {
+            assert_eq!(again(waiting, Some(Duration::from_millis(200)), None), Again::Wait, "二度押しで確認を飛ばさない");
+            assert_eq!(again(waiting, Some(SHOWING), None), Again::Go, "確認の窓が出ていない");
+        }
+    }
+
+    #[test]
+    fn the_close_button_reaches_the_screen_that_knows_the_drafts() {
+        assert!(include_str!("lib.rs").contains("|| attention::review_close(window)"));
+        let screen = include_str!("../../lib/tauri.ts");
+        for how in [Leave::App, Leave::Window] {
+            assert!(screen.contains(&format!("on(\"{}\"", quit_event(how).1)), "{how:?}");
+        }
+    }
+
+    #[test]
+    fn an_unseen_confirm_does_not_block_the_next_quit() {
+        let soon = Duration::from_millis(200);
+        let later = Duration::from_secs(3);
+        let once = count_early(None);
+        // Alt+F4 の二度押しで確認が消えただけなら、次も必ず聞く。
+        for time in [soon, later, BLIND_FOR] {
+            assert_eq!(again(false, None, Some((once, time))), Again::Ask, "{time:?}");
+        }
+        let twice = count_early(Some((once, later)));
+        assert_eq!(again(false, None, Some((twice, soon))), Again::Wait, "押しっぱなしで終わらせない");
+        assert_eq!(again(false, None, Some((twice, later))), Again::Go, "確認の窓を出せていない");
+        assert_eq!(again(false, None, Some((twice, BLIND_FOR))), Again::Ask, "古い失敗で確認を飛ばさない");
+        assert_eq!(count_early(Some((twice, BLIND_FOR))), 1);
+        assert!(!answered(false, Duration::from_millis(5)), "窓が出せずにすぐ戻った");
+        assert!(answered(false, Duration::from_secs(1)), "人が「終了しない」を押した");
+        assert!(answered(true, Duration::from_millis(5)));
+    }
 
     #[test]
     fn badge_paints_top_right_and_keeps_the_rest() {

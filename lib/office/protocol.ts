@@ -1,26 +1,27 @@
+import { agentAddress, agentName, taskKind } from "./agents";
 /**
- * 取りまとめ役（lead）と UNICREW の間の「合図」の決まり。
+ * 依頼を受ける AI（lead）と UNICREW の間の「合図」の決まり。
  *
- * 取りまとめ役は返事の中に合図を書いて手を止める。UNICREW がそれを読んで、
- * 社員に仕事を渡す／社長に聞く／社長に見せる／仕事を終える、を行う。
+ * 依頼を受ける AIは返事の中に合図を書いて手を止める。UNICREW がそれを読んで、
+ * AIに仕事を渡す／利用者に聞く／利用者に見せる／仕事を終える、を行う。
  * 合図は普通の文字なので、どの会社の AI でも書ける（道具の名前に頼らない）。
  *
- *   [[依頼:名前]] 頼む内容 [[/依頼]]      … 社員に仕事を渡す（1回の返事に何人分でも）
- *   [[質問]] 聞きたいこと [[/質問]]        … 社長に聞く
- *   [[確認:題名]] 説明（ファイル: 場所） [[/確認]] … 社長に見せて OK をもらう
- *   [[返事]] お客さんへの返事の下書き [[/返事]] … 相談の受け箱に出す（送るのは社長）
+ *   [[依頼:宛先ID]] 頼む内容 [[/依頼]]      … AIに仕事を渡す（1回の返事に何人分でも）
+ *   [[質問]] 聞きたいこと [[/質問]]        … 利用者に聞く
+ *   [[確認:題名]] 説明（ファイル: 場所） [[/確認]] … 利用者に見せて OK をもらう
+ *   [[返事]] お客さんへの返事の下書き [[/返事]] … 相談の受け箱に出す（送るのは利用者）
  *   [[完了]]                               … この仕事は終わり
  */
 import type { Office, Staff } from "./types";
 
 export interface Delegation {
-  /** 合図に書かれた名前（そのまま） */
+  /** 合図に書かれた宛先ID（そのまま） */
   to: string;
   text: string;
 }
 
 export interface LeadDirectives {
-  /** 合図を取り除いた、社長に見せる文 */
+  /** 合図を取り除いた、利用者に見せる文 */
   plain: string;
   delegations: Delegation[];
   question: string | null;
@@ -85,13 +86,26 @@ export function parseLeadDirectives(text: string): LeadDirectives {
   };
 }
 
+const NAMES = ["依頼", "質問", "確認", "返事", "完了"];
+const UNCLOSED = new RegExp(`${OPEN}\\s*(?:依頼|質問|確認|返事)\\s*(?:${COLON}[^\\]］\\n]*)?${CLOSE}[\\s\\S]*$`);
+
+/** 書き終わる前に止めた返事から、合図を除いた文。閉じていない合図と、書きかけの合図の頭も、後ろごと除く。 */
+export function unfinishedPlain(text: string): string {
+  const fences = maskFences(text);
+  const rest = parseMasked(fences.masked).plain.replace(UNCLOSED, "");
+  const tail = /(\[\[?|［［?)([^[\]［］\n]*)[\]］]?$/.exec(rest);
+  const name = tail?.[2].trim() ?? "";
+  const cut = tail && (name ? tail[1].length === 2 && NAMES.some((n) => n.startsWith(name) || name.startsWith(n)) : !/[\]］]$/.test(tail[0]));
+  return fences.restore(cut ? rest.slice(0, tail.index) : rest).trim();
+}
+
 function parseMasked(text: string): LeadDirectives {
   let rest = text;
   const delegations: Delegation[] = [];
   rest = rest.replace(block("依頼", true), (_m, to: string | undefined, body: string) => {
     const name = (to ?? "").trim();
     const t = body.trim();
-    // 宛名が空でも捨てない（取りまとめ役に「誰に頼むのか」を言い直してもらう）
+    // 宛名が空でも捨てない（依頼を受ける AIに「誰に頼むのか」を言い直してもらう）
     if (t) delegations.push({ to: name || "（宛名なし）", text: t });
     return "";
   });
@@ -127,61 +141,65 @@ function parseMasked(text: string): LeadDirectives {
   return { plain: rest.replace(/\n{3,}/g, "\n\n").trim(), delegations, question, approval, reply, done };
 }
 
-/** 合図に書かれた名前から社員を探す（姓だけ・「さん」付き・担当名でも当たる）。取りまとめ役自身は除く。 */
-export function findStaffByName(office: Office, raw: string): Staff | null {
-  const norm = (s: string) => s.replace(/[\s　]/g, "").replace(/(さん|様|氏|君|くん|ちゃん)$/, "");
-  const q = norm(raw);
-  if (!q) return null;
-  const members = office.staff.filter((s) => !s.lead);
-  const byId = members.find((s) => s.id === raw.trim());
-  if (byId) return byId;
-  const exact = members.filter((s) => norm(s.name) === q);
-  if (exact.length === 1) return exact[0];
-  // 同じ名前が2人いるときは決めない（取りまとめ役に、役割で言い直してもらう）
-  if (exact.length > 1) return null;
-  const byPart = members.filter((s) => norm(s.name).startsWith(q) || norm(s.name).endsWith(q) || norm(s.role) === q);
-  if (byPart.length === 1) return byPart[0];
-  const loose = members.filter((s) => norm(s.name).includes(q) || q.includes(norm(s.name)) || norm(s.role).includes(q));
-  return loose.length === 1 ? loose[0] : null;
+/** 古い番号、部分一致、読み替えによる別の宛先への配送を許さない。 */
+export function findStaffByAddress(office: Office, raw: string): Staff | null {
+  const id = raw.trim();
+  if (!id) return null;
+  const targets = office.staff.filter((s) => agentAddress(s) === id);
+  return targets.length === 1 && !targets[0].lead ? targets[0] : null;
+}
+
+function destinations(office: Office) {
+  return office.staff.filter((s) => !s.lead && agentAddress(s)).map((s) => {
+    const dept = taskKind(s);
+    return `- ${agentName(office, s)}${dept ? `（${dept}）` : ""} 宛先ID: ${agentAddress(s)}`;
+  }).join("\n");
 }
 
 function deptName(office: Office, s: Staff): string {
   return office.departments.find((d) => d.id === s.deptId)?.name ?? "";
 }
 
-/** 取りまとめ役に渡す決まり（system prompt）。 */
+/** その AI だけに足す決まり。画面に出せない動きをさせない。 */
+const PROVIDER_RULES: Readonly<Record<string, string>> = {
+  kimi: "- 選択肢を出して聞く道具は使わないでください（答えを返せません）。聞きたいことは、返事の文に書いてください。",
+  qwen: "- 組み立てや試験など、終わりのあるコマンドは裏で動かさず、終わるまで待ってから返事を終えてください（後から届く結果は、利用者に見えません）。",
+};
+const providerRules = (staff: Staff) => Object.hasOwn(PROVIDER_RULES, staff.provider) ? [PROVIDER_RULES[staff.provider]] : [];
+
+/** 依頼を受ける AIに渡す決まり（system prompt）。 */
 export function leadSystemPrompt(office: Office, lead: Staff): string {
-  const roster = office.staff
-    .filter((s) => !s.lead)
-    .map((s) => `- ${s.name}（${[deptName(office, s), s.role].filter(Boolean).join("・")}）`)
-    .join("\n");
+  const roster = destinations(office);
   return [
-    `あなたは「${office.name}」${office.tagline ? `（${office.tagline}）` : ""}の${lead.role}、${lead.name}です。`,
-    "社長（この会社の持ち主）から仕事を受け、誰に何を頼むかを決めて、社員に振ります。社長と話すのはあなただけです。",
+    `作業対象: ${office.name}${office.tagline ? `（${office.tagline}）` : ""}`,
+    "利用者から仕事を受け、必要な作業をほかの AI に依頼し、報告をまとめて利用者に返してください。",
     "",
-    "## 社員",
-    roster || "（まだ社員がいません。あなたが自分で仕事をしてください）",
+    "## 依頼できる AI と宛先ID",
+    roster || "（依頼できる AI がないため、直接作業してください）",
     "",
     "## 進め方の決まり",
-    "あなたの返事の中に、次の合図を書くと、その通りに会社が動きます。合図を書いたら、その返事はそこで終えてください。",
+    "あなたの返事の中に、次の合図を書くと、UNICREW が処理します。合図を書いたら、その返事はそこで終えてください。",
     "",
-    "1. 社員に仕事を頼む（何人分でも並べて書ける。並べた分は同時に進む）",
-    "[[依頼:社員の名前]]",
-    "頼む内容。その人はこの文しか読めないので、目的・材料の場所・作る物・置き場所を省かずに書く。",
+    "1. ほかの AI に仕事を頼む（宛先IDを正確に転記。複数の依頼は同時に進む）",
+    "[[依頼:宛先ID]]",
+    "頼む内容。依頼先はこの文しか読めないので、目的・材料の場所・作る物・置き場所を省かずに書く。",
     "[[/依頼]]",
     "",
-    "2. 社長に聞く（1回に1つだけ。選びやすいように番号つきの案を出す）",
+    "2. 利用者に聞く（1回に1つだけ。選びやすいように番号つきの案を出す）",
     "[[質問]]",
     "聞きたいこと",
+    "理由: どの判断に必要かを1行で書く",
+    "1. 選択肢の内容",
+    "2. 選択肢の内容（ほかにもあれば1行に1つずつ番号を付ける）",
     "[[/質問]]",
     "",
-    "3. できた物を社長に見せて、OK をもらう",
+    "3. できた物を利用者に見せて、OK をもらう",
     "[[確認:見せる物の名前]]",
     "何ができたかを短く。",
     "ファイル: 見せるファイルの場所（あれば1つ）",
     "[[/確認]]",
     "",
-    "4. お客さんからの相談に、返事の下書きを出す（送るのは社長です。あなたは送りません）",
+    "4. お客さんからの相談に、返事の下書きを出す（送るのは利用者です。あなたは送りません）",
     "[[返事]]",
     "お客さんにそのまま送れる文",
     "[[/返事]]",
@@ -189,60 +207,61 @@ export function leadSystemPrompt(office: Office, lead: Staff): string {
     "5. 仕事が全部終わった",
     "[[完了]]",
     "",
-    "- 社員に頼んだあとは、報告が届くまで待ちます。報告は「◯◯さんからの報告」として届きます。",
-    "- 社長が決めること（方針・好み・お金・外に出すこと）は、勝手に決めずに質問か確認を出してください。",
-    "- 社員がいる仕事は、自分でやらずに頼んでください。社員に合う人がいない小さな仕事だけ、自分でやってかまいません。",
-    "- 合図の外に書いた文は、そのまま社長に届きます。短く、何がどうなったかを書いてください。",
+    "- 依頼のあとは、報告が届くまで待ってください。",
+    "- 利用者が決めること（方針・好み・お金・外に出すこと）は、勝手に決めずに質問か確認を出してください。",
+    "- 依頼に適した AI に任せてください。小さな仕事で適した AI がなければ直接作業してください。",
+    "- 合図の外に書いた文は、そのまま利用者に届きます。短く、何がどうなったかを書いてください。",
     "- 終わっていないこと・確かめていないことは、終わったように書かないでください。",
+    ...providerRules(lead),
     "",
     "## あなたの仕事のやり方",
     lead.manual.trim() || "（特に決まりはありません）",
   ].join("\n");
 }
 
-/** 社員に渡す決まり（system prompt）。 */
+/** AIに渡す決まり（system prompt）。 */
 export function memberSystemPrompt(office: Office, staff: Staff, lead: Staff | null): string {
   const dept = deptName(office, staff);
   return [
-    `あなたは「${office.name}」${office.tagline ? `（${office.tagline}）` : ""}の${dept ? `${dept}の` : ""}${staff.role}、${staff.name}です。`,
-    `仕事は${lead ? `${lead.role}の${lead.name}さん` : "取りまとめ役"}から届きます。頼まれた仕事を、作業フォルダの中で最後までやってください。`,
+    `作業対象: ${office.name}${office.tagline ? `（${office.tagline}）` : ""}${dept ? ` / ${dept}` : ""}`,
+    `${lead ? `報告先: ${agentName(office, lead)}。` : ""}頼まれた仕事を、作業フォルダの中で最後までやってください。`,
     "",
     "## 決まり",
-    "- 社長には直接聞けません。分からないことは、自分で決めて進め、何をどう決めたかを報告に書いてください。",
+    "- 利用者には直接聞けません。分からないことは、自分で決めて進め、何をどう決めたかを報告に書いてください。",
     "- 最後の返事が、そのまま報告として届きます。次の3つを短く書いてください。①やったこと ②作った・直したファイルの場所 ③気になる点や、確かめていないこと",
     "- 頼まれていないことまで広げないでください。",
     "- 終わっていないこと・確かめていないことは、終わったように書かないでください。",
+    ...providerRules(staff),
     "",
     "## あなたの仕事のやり方",
     staff.manual.trim() || "（特に決まりはありません）",
   ].join("\n");
 }
 
-/** 社員への依頼文。 */
-export function delegationMessage(lead: Staff, text: string): string {
-  return `【${lead.name}さんからの依頼】\n${text}`;
+/** AIへの依頼文。 */
+export function delegationMessage(office: Office, lead: Staff, text: string): string {
+  return `【${agentName(office, lead)}からの依頼】\n${text}`;
 }
 
-/** 社員の報告をまとめて、取りまとめ役に渡す文。 */
+/** AIの報告をまとめて、依頼を受ける AIに渡す文。 */
 export function reportsMessage(
   reports: { name: string; text: string; files: string[]; failed: boolean }[],
   note = "",
 ): string {
   const parts = reports.map((r) => {
     const files = r.files.length > 0 ? `\n作った・直したファイル:\n${r.files.map((f) => `- ${f}`).join("\n")}` : "";
-    const head = r.failed ? `【${r.name}さんは途中で止まりました】` : `【${r.name}さんからの報告】`;
+    const head = r.failed ? `【${r.name}は途中で止まりました】` : `【${r.name}からの報告】`;
     return `${head}\n${r.text.trim() || "（報告の文がありませんでした）"}${files}`;
   });
   if (note) parts.push(note);
   return `${parts.join("\n\n")}\n\n次にやることを、進め方の決まりの合図で書いてください。`;
 }
 
-export function unknownStaffMessage(names: string[], office: Office): string {
-  const roster = office.staff.filter((s) => !s.lead).map((s) => s.name).join("、");
-  return `次の名前の社員が見つかりませんでした: ${names.join("、")}\nいまの社員は ${roster || "（いません）"} です。名前を合わせて、もう一度 依頼の合図を書いてください。`;
+export function unknownStaffMessage(office: Office): string {
+  return `宛先IDを確認できないため、その依頼は送っていません。別の宛先を推測せず、必要なら利用者に確認してください。現在の依頼先:\n${destinations(office) || "（なし）"}`;
 }
 
-/** お客さんからの相談を、取りまとめ役に渡す文。 */
+/** お客さんからの相談を、依頼を受ける AIに渡す文。 */
 export function inquiryMessage(text: string): string {
-  return `【お客さんからの相談が届きました】\n${text}\n\n返事の下書きを作ってください（必要なら社員に頼む）。できたら 返事の合図で書いてください。金額・日程・約束は、根拠があるものだけ書き、無ければ【要確認】と書いてください。`;
+  return `【お客さんからの相談が届きました】\n${text}\n\n返事の下書きを作ってください（必要ならほかの AI に頼む）。できたら 返事の合図で書いてください。金額・日程・約束は、根拠があるものだけ書き、無ければ【要確認】と書いてください。`;
 }

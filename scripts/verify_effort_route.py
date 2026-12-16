@@ -190,22 +190,6 @@ def check_grok(catalog: dict[str, list[str]]) -> list[tuple[str, str, str]]:
     ]
 
 
-def check_kimi(catalog: dict[str, list[str]]) -> list[tuple[str, str, str]]:
-    if not which("kimi"):
-        return [("kimi: --thinking の存在", UNKNOWN, "kimi が PATH にない")]
-    code, out = run(["kimi", "--help"], timeout=90)
-    has_on = "--thinking" in out
-    has_off = "--no-thinking" in out
-    ok = has_on and has_off and sorted(catalog.get("kimi", [])) == ["fast", "think"]
-    return [
-        (
-            "kimi: --thinking / --no-thinking の存在",
-            OK if ok else NG,
-            f"--thinking={has_on} / --no-thinking={has_off}",
-        )
-    ]
-
-
 def check_unsupported(catalog: dict[str, list[str]]) -> list[tuple[str, str, str]]:
     """
     「対応していない」と決めた CLI に、実はフラグが生えていないかを見る。
@@ -288,7 +272,6 @@ def main() -> int:
     rows += check_claude(catalog, args.deep)
     rows += check_codex(catalog)
     rows += check_grok(catalog)
-    rows += check_kimi(catalog)
     rows += check_unsupported(catalog)
 
     width = max(len(r[0]) for r in rows) + 2

@@ -3,6 +3,7 @@ import {
   armVoiceSend,
   cutVoiceSend,
   disarmVoiceSend,
+  isHandKey,
   isVoiceSendArmed,
   stripVoiceSend,
   VOICE_SEND_WINDOW_MS,
@@ -55,4 +56,17 @@ describe("arm", () => {
     expect(isVoiceSendArmed(1000 + VOICE_SEND_WINDOW_MS)).toBe(false);
     disarmVoiceSend();
   });
+});
+
+it("手で押したキーと、音声入力が付ける印を見分ける", () => {
+  const key = (key: string, code: string, keyCode: number) => isHandKey({ key, code, keyCode });
+  expect(key("1", "Digit1", 49)).toBe(true);
+  expect(key("Enter", "Enter", 13)).toBe(true);
+  // 日本語入力がオンのまま打った 1／キーの場所が付かない画面のキーボード
+  expect(key("Process", "Digit1", 229)).toBe(true);
+  expect(key("1", "", 49)).toBe(true);
+  expect(key("Process", "", 229)).toBe(false);
+  expect(key("は", "", 231)).toBe(false);
+  // 右Alt（音声入力を開くキー）を押しただけでは、手で打ったことにしない
+  expect(key("Alt", "AltRight", 18)).toBe(false);
 });

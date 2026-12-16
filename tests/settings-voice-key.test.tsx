@@ -1,0 +1,141 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("@/components/DocumentLicenses", () => ({ DocumentLicenses: () => null }));
+vi.mock("@/components/MicrophoneTest", () => ({ MicrophoneTest: () => null }));
+vi.mock("@/components/VoiceSettings", () => ({ VoiceSettings: () => null }));
+vi.mock("@/components/CharactersSection", () => ({ CharactersSection: () => null }));
+vi.mock("@/components/PaletteSettings", () => ({ PaletteSettings: () => null }));
+vi.mock("@/components/SurfaceSettingsPanel", () => ({ SurfaceSettingsPanel: () => null }));
+vi.mock("@/components/ReadingSettings", () => ({ ReadingSettings: () => null }));
+vi.mock("@/components/GitWritingSettings", () => ({ GitWritingSettings: () => null }));
+vi.mock("@/components/ShortWriterSettings", () => ({ ShortWriterSettings: () => null }));
+vi.mock("@/components/ModelListSettings", () => ({ ModelListSettings: () => null }));
+vi.mock("@/components/NewChatSettings", () => ({ NewChatSettings: () => null }));
+vi.mock("@/components/RecentWorkspaces", () => ({ RecentWorkspaces: () => null }));
+vi.mock("@/components/ConversationToolSettings", () => ({ ConversationToolSettings: () => null }));
+vi.mock("@/components/McpSettings", () => ({ McpSettings: () => null }));
+vi.mock("@/components/SkillSettings", () => ({ SkillSettings: () => null }));
+vi.mock("@/components/ProjectSettings", () => ({ ProjectSettings: () => null }));
+vi.mock("@/components/ConversationSettings", () => ({ ConversationSettings: () => null }));
+vi.mock("@/components/SideTabsSettings", () => ({ SideTabsSettings: () => null }));
+vi.mock("@/components/BrowserSettings", () => ({ BrowserSettings: () => null }));
+vi.mock("@/components/PreviewWidth", () => ({ PreviewWidthSetting: () => null }));
+vi.mock("@/components/PreferredEditorSetting", () => ({ PreferredEditorSetting: () => null }));
+vi.mock("@/components/ReviewSettings", () => ({ ReviewSettings: () => null }));
+vi.mock("@/components/DeviceUsage", () => ({ DeviceUsage: () => null }));
+vi.mock("@/components/PriceSettings", () => ({ PriceSettings: () => null }));
+vi.mock("@/components/CompactSettings", () => ({ CompactSettings: () => null }));
+vi.mock("@/components/CodexSpeedSettings", () => ({ CodexSpeedSettings: () => null }));
+vi.mock("@/components/ClaudeConnectionSettings", () => ({ ClaudeConnectionSettings: () => null }));
+vi.mock("@/components/ShortcutSettings", () => ({ ShortcutSettings: () => null }));
+vi.mock("@/components/ConversationAutomation", () => ({ ConversationAutomation: () => null }));
+vi.mock("@/components/DisplayNameSettings", () => ({ DisplayNameSettings: () => null }));
+vi.mock("@/components/SettingsNav", () => ({ SettingsNav: () => null }));
+vi.mock("@/components/ProviderOverview", () => ({ ProviderSummary: () => null }));
+vi.mock("@/components/BackgroundSettings", () => ({ BackgroundSettings: () => null }));
+vi.mock("@/components/WorktreeSettings", () => ({ WorktreeSettings: () => null }));
+vi.mock("@/components/Diagnostics", () => ({ Diagnostics: () => null }));
+vi.mock("@/components/AndroidPreview", () => ({ androidAvailable: () => false, AndroidSettings: () => null }));
+const keys = vi.hoisted(() => ({ getApiKey: vi.fn(), getOpenAiApiKey: vi.fn(), setApiKey: vi.fn(), setOpenAiApiKey: vi.fn() }));
+vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()), isTauri: () => false, ...keys }));
+
+import { SettingsModal } from "@/components/SettingsModal";
+import { setLocale } from "@/lib/i18n";
+import type { AppSettings } from "@/lib/types";
+import type { UnicrewUpdate } from "@/lib/use-unicrew-update";
+
+const settings: AppSettings = { authMode: "subscription", showActivity: true, advancedMode: false, beginnerMode: false };
+const appUpdate: UnicrewUpdate = { info: null, checking: false, installing: false, onCheck: async () => null, onInstall: async () => {}, errorMsg: null, checkFailed: null, progress: "" };
+let host: HTMLDivElement;
+let root: Root;
+const save = vi.fn((_next: AppSettings) => true);
+const guard = vi.fn();
+const open = async () => {
+  await act(async () => root.render(<SettingsModal open appUpdate={appUpdate} settings={settings} onClose={() => {}} onSave={save} onOpenAiGuard={guard} />));
+};
+const find = <T extends HTMLElement>(id: string) => host.querySelector<T>(`[data-testid="setting-${id}"]`)!;
+const type = async (value: string) => act(async () => {
+  const field = find<HTMLInputElement>("voiceKey");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const blur = async () => act(async () => { find("voiceKey").dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  setLocale("ja");
+  keys.getApiKey.mockResolvedValue(null);
+  keys.getOpenAiApiKey.mockResolvedValue("before");
+  keys.setOpenAiApiKey.mockResolvedValue(undefined);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("押して話すの鍵は、打ち直したときだけ保存し、もう一方の鍵には触らない", async () => {
+  await open();
+  expect(find<HTMLInputElement>("voiceKey").value).toBe("before");
+  await blur();
+  expect(keys.setOpenAiApiKey).not.toHaveBeenCalled();
+  await type("after");
+  await blur();
+  expect(keys.setOpenAiApiKey.mock.calls).toEqual([["after"]]);
+  expect(keys.setApiKey).not.toHaveBeenCalled();
+});
+
+it("鍵を読めなかったとき、空の欄で上書きしない", async () => {
+  keys.getOpenAiApiKey.mockRejectedValue(new Error("locked"));
+  await open();
+  await type("x");
+  await type("");
+  await blur();
+  expect(keys.setOpenAiApiKey).not.toHaveBeenCalled();
+});
+
+it("前のチャットのやさしい言葉は、いまの設定から読み、作業の詳細と組で変える", async () => {
+  await open();
+  const box = find<HTMLInputElement>("beginnerMode");
+  expect(box.checked).toBe(false);
+  await act(async () => box.click());
+  expect(save.mock.calls[0][0]).toEqual({ ...settings, beginnerMode: true, showActivity: false });
+});
+
+it("右Alt の短押しは Windows で出し、オフだけを保存する。声を外へ出さない人には出さない", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+  await open();
+  const box = find<HTMLInputElement>("pttTap");
+  expect(box.checked).toBe(true);
+  await act(async () => box.click());
+  expect(save.mock.calls[0][0]).toEqual({ ...settings, pttTap: false });
+  await act(async () => root.render(<SettingsModal open appUpdate={appUpdate} settings={{ ...settings, voiceInput: "local" }} onClose={() => {}} onSave={save} />));
+  expect(find("pttTap")).toBeNull();
+  agent.mockReturnValue("Mozilla/5.0 (Macintosh)");
+  await open();
+  expect(find("pttTap")).toBeNull();
+  agent.mockRestore();
+});
+
+it("AI の守りを開くときは、打ち直した鍵を書いてから移る", async () => {
+  await open();
+  await type("after");
+  await act(async () => find("aiGuard").click());
+  expect(keys.setOpenAiApiKey).toHaveBeenCalledWith("after");
+  expect(guard).toHaveBeenCalledTimes(1);
+});
+
+it("新しい版の知らせから開くと、更新の欄へ移って入れるボタンが出る", async () => {
+  Element.prototype.scrollIntoView ??= () => {};
+  const found: UnicrewUpdate = { ...appUpdate, info: { available: true, version: "9.9.9", body: "", __token: 1 } };
+  await act(async () => root.render(<SettingsModal open showUpdate appUpdate={found} settings={settings} onClose={() => {}} onSave={save} />));
+  expect(document.activeElement).toBe(find("selfUpdate"));
+  expect(find("selfUpdate").closest("section")!.textContent).toContain("9.9.9");
+});

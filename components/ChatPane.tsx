@@ -55,6 +55,7 @@ import { formatElapsed, formatThinking, formatTokens } from "@/lib/format";
 import { useTranslation } from "@/lib/i18n";
 import { isVoiceSendArmed, armVoiceSend, stripVoiceSend } from "@/lib/voice-send";
 import { Markdown } from "./Markdown";
+import { RoomOutsideNote } from "./RoomOutsideNote";
 
 interface ActiveDraftLite {
   threadId: string;
@@ -93,6 +94,10 @@ interface Props {
   onSend: (text: string, attachments?: MessageAttachment[]) => void;
   /** 応答中に送られて順次送信待ちになっている件数（ターミナル風連投）。 */
   queuedCount?: number;
+  /** 利用者が止めたので、送信待ちを流さずに置いている。続けるか消すかを選んでもらう。 */
+  queueHeld?: boolean;
+  onResumeQueue?: () => void;
+  onClearQueue?: () => void;
   onAbort: () => void;
   /** "single" = 単一表示 / "primary" = 並列の左 / "split" = 並列の右 */
   paneRole?: "single" | "primary" | "split";
@@ -153,6 +158,9 @@ export function ChatPane({
   threadDrafts,
   onSend,
   queuedCount = 0,
+  queueHeld = false,
+  onResumeQueue,
+  onClearQueue,
   onAbort,
   paneRole = "single",
   onSplit,
@@ -390,7 +398,9 @@ export function ChatPane({
   }
 
   return (
-    <main className={`flex-1 flex flex-col min-w-0 min-h-0 ${paneBorderClass}`}>
+    // 終了の確認（QuitShortcut）が数える印。隠れているペインでも付けておく。
+    <main data-quit-draft={input.trim() || attachments.length > 0 ? "" : undefined}
+      className={`flex-1 flex flex-col min-w-0 min-h-0 ${paneBorderClass}`}>
       <div className="shrink-0 border-b border-[var(--color-border)] px-4 py-1.5 flex items-center gap-2 bg-white">
         {character && (
           <CharacterAvatar character={character} size={20} />
@@ -527,6 +537,7 @@ export function ChatPane({
               setFindIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 findStep(e.shiftKey ? -1 : 1);
@@ -670,8 +681,12 @@ export function ChatPane({
           <div className="max-w-4xl mx-auto mb-2 flex items-center gap-1.5 text-[11px] text-[var(--color-accent)]">
             <Clock size={12} className="shrink-0" />
             <span>
-              {t("chat.queuedHint").replace("{n}", String(queuedCount))}
+              {queueHeld ? t("classic.queueHeld", { n: queuedCount }) : t("chat.queuedHint").replace("{n}", String(queuedCount))}
             </span>
+            {queueHeld && <>
+              <button type="button" onClick={onResumeQueue} className="rounded border border-[var(--color-accent)] px-2 py-0.5 font-medium">{t("classic.queueResume")}</button>
+              <button type="button" onClick={onClearQueue} className="rounded border border-[var(--color-border)] px-2 py-0.5 text-[var(--color-muted)]">{t("classic.queueClear")}</button>
+            </>}
           </div>
         )}
         {attachments.length > 0 && (
@@ -757,6 +772,8 @@ export function ChatPane({
               ta.setSelectionRange(ta.value.length, ta.value.length);
               return true;
             }}
+            setDraft={setInput}
+            saySend
           />
           {isStreaming ? (
             <>
@@ -801,6 +818,7 @@ export function ChatPane({
             </button>
           )}
         </div>
+        <div className="max-w-4xl mx-auto mt-1"><RoomOutsideNote /></div>
         <div className="max-w-4xl mx-auto mt-2 text-[11px] text-[var(--color-muted)] text-center">
           {t("chat.betaNotice")}
         </div>

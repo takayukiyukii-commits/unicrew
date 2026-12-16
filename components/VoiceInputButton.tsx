@@ -1,32 +1,45 @@
 "use client";
 
-/**
- * 音声入力ボタン（2026-10-07 作り直し）。
- *
- * Windows 標準の音声入力（Win+H）を呼び出す。押す前に、入力先（チャットの入力欄・
- * ターミナル）へフォーカスを当てるのが呼び出し側の役目（focusTarget）。
- * 話した言葉は、カーソルのある場所にそのまま文字で入る。
- * - API キー不要・追加料金なし（以前の OpenAI 書き起こし方式は v0.2.47 で外されていた）
- * - 実体は src-tauri/src/voice.rs
- */
+// システムの音声入力を既定にし、端末内を選んだ場合は確認してから下書きに追加する。
+import { bindVoiceKey, captureVoiceHold } from "@/lib/voice/shortcut";
+import { useLayoutEffect, useRef, useState } from "react";
+import { loadSettings } from "@/lib/storage";
+import { terminalVoiceTarget } from "@/lib/voice/terminal";
+import { VoiceDialog, type SpeechTarget } from "./VoiceDialog";
 import { Mic } from "lucide-react";
 import { isTauri } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
 import { useTranslation } from "@/lib/i18n";
-import { armVoiceSend } from "@/lib/voice-send";
+import type { PttFocus } from "@/lib/push-to-talk";
+import { disarmVoiceSend } from "@/lib/voice-send";
+import { startSystemDictation, useTapDictation } from "@/lib/voice/system";
 
 interface Props {
-  /** 入力先にフォーカスを当てる。当てられなかったら false を返す */
-  focusTarget: () => boolean;
+  /** 入力先にフォーカスを当てる。当てられなかったら false、許可の確認を待っていて話せないなら "waiting" を返す */
+  focusTarget: () => PttFocus;
   disabled?: boolean;
   size?: number;
   className?: string;
+  inlineHint?: boolean;
+  setDraft?: (value: string) => void;
+  /** 「送信」と言うと送れる入力先か（聞き取っているのは、前のチャットとターミナルだけ） */
+  saySend?: boolean;
+  name?: string;
 }
 
-export function VoiceInputButton({ focusTarget, disabled, size = 16, className }: Props) {
+export function VoiceInputButton({ focusTarget, disabled, size = 16, className, inlineHint, setDraft, saySend, name }: Props) {
   const { t } = useTranslation();
-  const start = async () => {
-    if (!focusTarget()) {
+  const tap = useTapDictation();
+  const [target, setTarget] = useState<SpeechTarget>();
+  const button = useRef<HTMLButtonElement>(null);
+  const start = async (key?: KeyboardEvent) => {
+    if (target || disabled) return;
+    const placed = focusTarget();
+    if (placed === "waiting") {
+      showToast(t("ptt.waiting", { target: name ?? t("ptt.target.terminal") }), "error");
+      return;
+    }
+    if (!placed) {
       showToast(t("voice.noTarget"), "error");
       return;
     }
@@ -34,24 +47,53 @@ export function VoiceInputButton({ focusTarget, disabled, size = 16, className }
       showToast(t("voice.appOnly"), "error");
       return;
     }
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("start_voice_typing");
-      // ここから一定時間、「送信」と言ったら送る（キーボードの「送信」では送らない）
-      armVoiceSend();
-      showToast(t("voice.started"));
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e), "error");
+    let settings = loadSettings();
+    if (key && settings.voiceInput !== "local") return;
+    if (settings.voiceInput === undefined) {
+      try {
+        if (await startSystemDictation() === "started") {
+          showToast(t(saySend ? "voice.started" : "voice.startedDraft"));
+          return;
+        }
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e), "error");
+        return;
+      }
+      // 設定が読めないか、押した直後に「この端末で文字にする」へ変わった
+      settings = loadSettings();
     }
+    disarmVoiceSend();
+    if (settings.voiceInput !== "local") {
+      showToast(t("voice.error.invalid"), "error");
+      return;
+    }
+    const element = button.current?.ownerDocument.activeElement;
+    if (!(element instanceof HTMLTextAreaElement)) {
+      showToast(t("voice.noTarget"), "error");
+      return;
+    }
+    const paste = setDraft ? undefined : terminalVoiceTarget(element);
+    if (!setDraft && !paste) {
+      showToast(t("voice.noTarget"), "error");
+      return;
+    }
+    setTarget({
+      settings, element, paste,
+      hold: key ? captureVoiceHold(key, settings.voiceShortcutMode ?? "auto") : undefined,
+      before: { value: element.value, start: element.selectionStart, end: element.selectionEnd },
+    });
   };
-  return (
-    <button
+  useLayoutEffect(() => {
+    if (setDraft && button.current) return bindVoiceKey(button.current, start);
+  });
+  return (<>
+    <button ref={button}
       type="button"
       // mousedown でフォーカスが移らないようにする（入力欄のカーソル位置を保つ）
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => void start()}
       disabled={disabled}
-      title={`${t("voice.mic")}\n${t("ptt.hint")}`}
+      title={inlineHint ? undefined : `${t("voice.mic")}\n${t(tap ? "ptt.hintLive" : "ptt.hint")}`}
       aria-label={t("voice.mic")}
       data-testid="voice-input"
       className={
@@ -61,5 +103,7 @@ export function VoiceInputButton({ focusTarget, disabled, size = 16, className }
     >
       <Mic size={size} />
     </button>
-  );
+    {target && <VoiceDialog target={target} setDraft={setDraft} name={name} disabled={disabled}
+      close={() => setTarget(undefined)} />}
+  </>);
 }

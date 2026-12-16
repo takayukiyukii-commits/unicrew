@@ -1,5 +1,7 @@
 "use client";
 
+import editableExtensions from "./editable-extensions.json";
+
 /**
  * AI の応答文に含まれるファイル名／パスを検出して、クリックで別ウィンドウのエディタ
  * （openFileInEditorWindow）で開けるようにするための補助。
@@ -17,64 +19,7 @@
  */
 
 /** クリック可能と見なすファイル拡張子（小文字）。 */
-const CLICKABLE_EXTENSIONS = new Set([
-  // ドキュメント
-  "md",
-  "txt",
-  "rst",
-  "adoc",
-  // コード
-  "ts",
-  "tsx",
-  "js",
-  "jsx",
-  "mjs",
-  "cjs",
-  "json",
-  "jsonc",
-  "yaml",
-  "yml",
-  "toml",
-  "py",
-  "rs",
-  "go",
-  "rb",
-  "java",
-  "kt",
-  "swift",
-  "c",
-  "h",
-  "cpp",
-  "hpp",
-  "cs",
-  "php",
-  "sh",
-  "bash",
-  "zsh",
-  "ps1",
-  "sql",
-  // 設定
-  "env",
-  "ini",
-  "conf",
-  "config",
-  // フロント
-  "html",
-  "htm",
-  "css",
-  "scss",
-  "sass",
-  "less",
-  "vue",
-  "svelte",
-  "astro",
-  // ログ・データ
-  "log",
-  "csv",
-  "tsv",
-  "xml",
-  "map",
-]);
+const CLICKABLE_EXTENSIONS = new Set(editableExtensions);
 
 /**
  * テキストエディタではなく OS 既定アプリで開くべき拡張子（PDF・画像・Office等）。
@@ -88,6 +33,17 @@ const EXTERNAL_EXTENSIONS = new Set([
   "gif",
   "webp",
   "svg",
+  "bmp",
+  "avif",
+  "ico",
+  "epub",
+  "db",
+  "sqlite",
+  "sqlite3",
+  "ttf",
+  "otf",
+  "woff",
+  "woff2",
   "docx",
   "xlsx",
   "pptx",
@@ -95,6 +51,14 @@ const EXTERNAL_EXTENSIONS = new Set([
   "mp4",
   "mp3",
   "wav",
+  "m4a",
+  "aac",
+  "flac",
+  "ogg",
+  "mov",
+  "webm",
+  "mkv",
+  "avi",
 ]);
 
 /** リンク化してよい拡張子か（エディタ用＋外部アプリ用の和集合）。 */
@@ -102,7 +66,13 @@ function isLinkableExt(ext: string): boolean {
   return CLICKABLE_EXTENSIONS.has(ext) || EXTERNAL_EXTENSIONS.has(ext);
 }
 
-/** このパスは OS 既定アプリで開くべきか（openFileSmart の分岐に使う）。 */
+/** バイナリーはエディタに渡さない。 */
+export function editorSupports(path: string): boolean {
+  const ext = path.match(/\.([A-Za-z0-9]{1,8})$/)?.[1]?.toLowerCase();
+  return !!ext && CLICKABLE_EXTENSIONS.has(ext);
+}
+
+/** 端末から開いたときも、文章として読み込まない拡張子を区別する。 */
 export function isExternalOpenPath(path: string): boolean {
   const m = path.match(/\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?$/);
   return m != null && EXTERNAL_EXTENSIONS.has(m[1].toLowerCase());

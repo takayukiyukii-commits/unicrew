@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useClock } from "@/components/TimeFormat";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpCircle,
   Blocks,
@@ -68,12 +69,13 @@ import { describePlugin, type Locale } from "@/lib/plugin-descriptions";
 import { PluginAvatar } from "./PluginAvatar";
 import { withTracking, UNILINKS } from "@/lib/outbound";
 import { useTranslation } from "@/lib/i18n";
+import { loadSettings } from "@/lib/storage";
 
 interface Props {
   workspace?: string | null;
   advancedMode?: boolean;
   onAdvancedModeChange?: (next: boolean) => void;
-  /** 起動時の自動アップデートチェックを行うか（既定 true）。 */
+  /** 「機能の追加」を開いた際の自動アップデートチェックを行うか（既定 true）。 */
   autoCheckAddonUpdates?: boolean;
   /**
    * 自動チェックで検知した更新をバックグラウンド適用するか（既定 false）。
@@ -173,6 +175,7 @@ export function AddonsSection({
   initialTab,
 }: Props) {
   const { locale, t: tr, setLocale: applyLocale } = useTranslation();
+  const clock = useClock();
   const coerceTab = (v: string | undefined): TabId =>
     (TABS.find((t) => t.id === v)?.id as TabId) ?? "claude-plugin";
   const [active, setActive] = useState<TabId>(coerceTab(initialTab));
@@ -211,6 +214,7 @@ export function AddonsSection({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<string | null>(null);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+  const updatingRef = useRef(false);
 
   // 言語選好は lib/i18n の useTranslation 経由でグローバル管理。
   // 旧 "unicrew.addons.locale" キーは setLocale 側で同期される（後方互換）。
@@ -360,7 +364,8 @@ export function AddonsSection({
    * 自動呼び出し（マウント時 1 日 1 回）と「いま確認」ボタンの両方から使う。
    */
   const checkUpdates = useCallback(async (silent = false) => {
-    if (checkingUpdates) return;
+    if (updatingRef.current) return;
+    updatingRef.current = true;
     setCheckingUpdates(true);
     if (!silent) {
       setError(null);
@@ -390,21 +395,26 @@ export function AddonsSection({
           "unicrew.addons.updates.lastCheckedAt",
           String(res.checked_at),
         );
-      } catch {
-        /* noop */
+      } catch (error) {
+        console.warn("アドオンの確認時刻を保存できませんでした", error);
+        return;
       }
+      // React が再描画する前でも、いま確認した対象だけを自動適用へ渡せるようにする。
+      return m;
     } catch (e) {
-      if (!silent) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
+      if (!silent) setError(e instanceof Error ? e.message : String(e));
+      else console.warn("アドオンの自動確認ができませんでした", e);
     } finally {
+      updatingRef.current = false;
       setCheckingUpdates(false);
     }
-  }, [checkingUpdates, tr]);
+  }, [tr]);
 
   /** 1 アイテム適用。成功時はそのアイテムを updates Map から外す。 */
   const applyOneUpdate = useCallback(
     async (item: AddonUpdateItem) => {
+      if (updatingRef.current) return;
+      updatingRef.current = true;
       const key = `${item.kind}:${item.id}`;
       setPendingUpdate(key);
       setError(null);
@@ -420,6 +430,7 @@ export function AddonsSection({
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
+        updatingRef.current = false;
         setPendingUpdate(null);
       }
     },
@@ -427,14 +438,19 @@ export function AddonsSection({
   );
 
   /** 全 has_update を順次適用。失敗してもループは続けて、最後にまとめてエラー表示。 */
-  const applyAllUpdates = useCallback(async () => {
-    if (bulkUpdating || updates.size === 0) return;
+  const applyAllUpdates = useCallback(async (
+    found: ReadonlyMap<string, AddonUpdateItem> = updates, stillAllowed?: () => boolean,
+  ) => {
+    if (updatingRef.current || found.size === 0) return;
+    updatingRef.current = true;
     setBulkUpdating(true);
     setError(null);
     setInfo(null);
     const errors: string[] = [];
-    const items = Array.from(updates.values());
-    for (const item of items) {
+    let attempted = 0;
+    for (const item of found.values()) {
+      if (stillAllowed && !stillAllowed()) break;
+      attempted++;
       const key = `${item.kind}:${item.id}`;
       setPendingUpdate(key);
       try {
@@ -450,44 +466,49 @@ export function AddonsSection({
         setPendingUpdate(null);
       }
     }
+    updatingRef.current = false;
     setBulkUpdating(false);
+    if (!attempted) return;
     await reload();
     if (errors.length === 0) {
-      setInfo(tr("addons.updates.bulkApplied", { count: items.length }));
+      setInfo(tr("addons.updates.bulkApplied", { count: attempted }));
     } else {
       setError(
-        tr("addons.updates.bulkPartial", { ok: items.length - errors.length, fail: errors.length }) +
+        tr("addons.updates.bulkPartial", { ok: attempted - errors.length, fail: errors.length }) +
           errors.join("\n"),
       );
     }
-  }, [bulkUpdating, updates, reload, tr]);
+  }, [updates, reload, tr]);
 
-  // マウント時に 1 日 1 回の自動チェック（localStorage の前回時刻と比較）。
-  // 設定で OFF になっていれば手動チェックボタンに任せて自動チェックは行わない。
-  // 失敗は静かに飲み込む（オフライン等）。
+  // 窓をまたいで1日1回。手動の確認では自動適用しない。
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const last = parseInt(
-      localStorage.getItem("unicrew.addons.updates.lastCheckedAt") || "0",
-      10,
-    );
-    if (!autoCheckAddonUpdates) {
-      setUpdatesCheckedAt(last || null);
-      return;
-    }
-    const ONE_DAY = 24 * 60 * 60 * 1000;
-    if (!last || Date.now() - last > ONE_DAY) {
-      void (async () => {
-        await checkUpdates(true);
-        // 自動適用がオプトインで ON なら、検知直後にそのままバックグラウンドで適用。
-        // 既に「更新中…」状態のセットを待つので、ボタンクリックと二重発火しない。
-        if (autoApplyAddonUpdates) {
-          await applyAllUpdates();
-        }
-      })();
-    } else {
-      setUpdatesCheckedAt(last);
-    }
+    let cancelled = false;
+    const stillAllowed = () => {
+      if (cancelled || autoApplyAddonUpdates !== true) return false;
+      // 確認中に別の窓で取り消された場合も、次の更新には進まない。
+      const saved = loadSettings();
+      return (saved.autoCheckAddonUpdates ?? true) === true && saved.autoApplyAddonUpdates === true;
+    };
+    const refresh = async () => {
+      if (cancelled) return;
+      const last = Number(localStorage.getItem("unicrew.addons.updates.lastCheckedAt"));
+      if (autoCheckAddonUpdates !== true || (last && Date.now() - last <= 86400000)) {
+        setUpdatesCheckedAt(last || null);
+        return;
+      }
+      const found = await checkUpdates(true);
+      if (found?.size && stillAllowed()) await applyAllUpdates(found, stillAllowed);
+    };
+    // 再マウントで破棄される処理を先に取り消す。時刻の確認もロックの内側で行う。
+    void Promise.resolve().then(async () => {
+      if (cancelled) return;
+      if (!navigator.locks) return refresh();
+      await navigator.locks.request("unicrew:addon-auto-update", { ifAvailable: true }, async (lock) => {
+        if (lock) await refresh();
+      });
+    }).catch((error) => console.warn("アドオンの更新を確認できませんでした", error));
+    return () => { cancelled = true; };
+    // 一覧や処理中フラグの再描画は再確認のきっかけにしない。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheckAddonUpdates, autoApplyAddonUpdates]);
 
@@ -547,15 +568,7 @@ export function AddonsSection({
                   {" "}
                   <span className="opacity-70">
                     {tr("addons.updates.lastChecked", {
-                      time: new Date(updatesCheckedAt).toLocaleString(
-                        locale === "ja" ? "ja-JP" : "en-US",
-                        {
-                          month: "numeric",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        },
-                      ),
+                      time: clock.date(updatesCheckedAt, "check"),
                     })}
                   </span>
                 </>
@@ -565,7 +578,7 @@ export function AddonsSection({
           <button
             type="button"
             onClick={() => void applyAllUpdates()}
-            disabled={bulkUpdating || pendingUpdate !== null}
+            disabled={checkingUpdates || bulkUpdating || pendingUpdate !== null}
             className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-600 text-white text-[12px] font-medium hover:opacity-90 disabled:opacity-50"
           >
             {bulkUpdating ? (
@@ -587,7 +600,7 @@ export function AddonsSection({
         {/* アップデート確認ボタン。タブ切替に関係なくチェック対象は全カテゴリ。 */}
         <button
           onClick={() => void checkUpdates(false)}
-          disabled={checkingUpdates}
+          disabled={checkingUpdates || bulkUpdating || pendingUpdate !== null}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-md border border-[var(--color-border)] hover:bg-white transition disabled:opacity-50"
           title={tr("addons.updates.checkTooltip")}
         >
@@ -718,6 +731,7 @@ export function AddonsSection({
                     updating={
                       updateKey != null && pendingUpdate === updateKey
                     }
+                    updateDisabled={checkingUpdates || bulkUpdating || pendingUpdate !== null}
                     onUpdate={
                       updateInfo
                         ? () => void applyOneUpdate(updateInfo)
@@ -842,6 +856,7 @@ function InstalledRow({
   uninstalling,
   updateInfo,
   updating,
+  updateDisabled,
   onUpdate,
   onToggle,
   onUninstall,
@@ -853,6 +868,7 @@ function InstalledRow({
   /** 「このアイテムにアップデートあり」情報。null なら最新 or 検知対象外。 */
   updateInfo?: AddonUpdateItem | null;
   updating?: boolean;
+  updateDisabled?: boolean;
   onUpdate?: () => void;
   onToggle?: (next: boolean) => void;
   onUninstall?: () => void;
@@ -915,7 +931,7 @@ function InstalledRow({
         {updateInfo && onUpdate && (
           <button
             type="button"
-            disabled={updating}
+            disabled={updating || updateDisabled}
             onClick={onUpdate}
             title={
               updateInfo.detail ??

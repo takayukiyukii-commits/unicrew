@@ -1,6 +1,6 @@
 [package]
 name = "unicrew"
-version = "0.9.3"
+version = "0.10.0"
 description = "UNICREW - AIを動かすことに特化したマルチAIデスクトップ。"
 authors = ["uniLinks / ZUBOLAND"]
 edition = "2021"
@@ -23,6 +23,8 @@ tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2.0"
 tauri-plugin-fs = "2.0"
 tauri-plugin-shell = "2.0"
+# 手で選んだ文書に限り、Windowsはコマンドを組み立てずOSに直接渡す。
+open = { version = "5.3.4", features = ["shellexecute-on-windows"] }
 tauri-plugin-store = "2.1"
 tauri-plugin-os = "2.0"
 tauri-plugin-process = "2.0"
@@ -33,11 +35,17 @@ tauri-plugin-updater = "2.0"
 keyring = { version = "3.6", features = ["windows-native", "apple-native", "linux-native"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+regex = "1"
+sha2 = "0.10"
+getrandom = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 tokio = { version = "1.40", features = ["full"] }
 trash = "5"
 tokio-util = { version = "0.7", features = ["compat"] }
 anyhow = "1.0"
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tempfile = "3"
 toml = "0.8"
 dirs = "5.0"
 # reqwest 0.13: rustls-tls フィーチャーは "rustls" + "rustls-native-certs" に分割された（2026-05-10 移行）
@@ -48,17 +56,32 @@ thiserror = "2.0"
 # 業界標準 ACP（Agent Client Protocol）— Zed 主導のオープンプロトコル。
 # Goose / OpenCode / Codex-acp / Kiro 等の ACP 対応 agent と型付き JSON-RPC で通信する。
 # Sprint 1（2026-05-13）追加。providers/acp_transport.rs と providers/goose.rs から使用。
-agent-client-protocol = "0.11"
+agent-client-protocol = { version = "0.11", features = ["unstable_session_usage"] }
 
 # 対話モード PTY（VSCode 統合ターミナルと同じく本物の対話 CLI を擬似端末で動かす）。
 # ハイブリッド方針 B の土台。providers/ とは独立。
 portable-pty = "0.8"
 tauri-plugin-clipboard-manager = "2"
+# 2回目の起動を、動いている UNICREW に渡す（端末の `unicrew <フォルダ>`・追補635）。配布版だけで使う。
+tauri-plugin-single-instance = "2.4"
 
 # 通知にボタン（許可する／許可しない／OKを出す）を付ける（src/attention.rs）。
 # tauri-plugin-notification が中で使っている物と同じ版を、Windows のときだけ直接呼ぶ（プラグインはボタンを出せない）。
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
+# 窓ができる前に出す小窓（src/custom_screen.rs）。tauri-plugin-dialog が中で使っている物と同じ版を直接呼ぶ。
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
+# Tauri が既に使っている版。ウェブページ側にはアプリの呼出し口を付けない。
+webview2-com = "=0.38.2"
+windows = { version = "=0.61.3", features = ["Win32_System_Com_StructuredStorage"] }
+wry = { version = "=0.55.1", default-features = false, features = ["os-webview"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_Environment", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Globalization"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tao = { version = "=0.35.2", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 default = ["custom-protocol"]

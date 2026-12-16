@@ -130,7 +130,7 @@ export function tagLabel(tag: string, lang: "ja" | "en" = "ja"): string {
   const room = tag.startsWith("room-");
   const base = room ? tag.slice(5) : tag;
   const names: Record<string, string> = {
-    claude: "Claude Code",
+    claude: "Claude",
     codex: "Codex",
     gemini: "Gemini CLI",
     grok: "Grok CLI",
@@ -138,6 +138,7 @@ export function tagLabel(tag: string, lang: "ja" | "en" = "ja"): string {
     qwen: "Qwen Code",
     kimi: "Kimi CLI",
     goose: "Goose",
+    agy: "Antigravity",
     terminal: lang === "ja" ? "ターミナル" : "Terminal",
     selftest: lang === "ja" ? "部屋の確かめ" : "Room check",
     other: lang === "ja" ? "そのほかの道具" : "Other tools",

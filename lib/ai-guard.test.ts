@@ -22,10 +22,10 @@ describe("AIの守り：部屋に入れるかの判断", () => {
 
 describe("AIの守り：表示", () => {
   it("名札を画面の名前にする", () => {
-    expect(tagLabel("claude")).toBe("Claude Code");
+    expect(tagLabel("claude")).toBe("Claude");
     expect(tagLabel("room-codex")).toBe("Codex（部屋の中）");
     expect(tagLabel("other")).toBe("そのほかの道具");
-    expect(tagLabel("room-claude", "en")).toBe("Claude Code (in room)");
+    expect(tagLabel("room-claude", "en")).toBe("Claude (in room)");
   });
 
   it("量を読みやすくする", () => {

@@ -108,6 +108,8 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "crates.io",
     "rust-lang.org",
     "sentry.io",
+    // PC の中で文字起こしする部品の配布元
+    "openaipublic.azureedge.net",
 ];
 
 const MAX_EVENTS: usize = 500;
@@ -786,7 +788,7 @@ pub fn proxy_url(port: u16, tag: &str) -> String {
 pub fn tag_for_program(program: &str) -> String {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     let base = base.trim_end_matches(".exe").trim_end_matches(".cmd").trim_end_matches(".ps1").trim_end_matches(".bat");
-    let known = &KNOWN_TAGS[..11];
+    let known = &KNOWN_TAGS[..AI_TAGS];
     if let Some(k) = known.iter().find(|k| base == **k || base.starts_with(&format!("{k}-"))) {
         return k.to_string();
     }
@@ -796,10 +798,55 @@ pub fn tag_for_program(program: &str) -> String {
     }
 }
 
-/// 名札として記録に残してよい名前（先頭11個は AI の道具。tag_for_program もこの順で使う）。
+/// AI の道具を起動するときに渡す中継の宛先。AI でない道具と、中継が動いていないときは無し。
+pub fn ai_proxy(program: &str) -> Option<String> {
+    let st = state().filter(|s| s.disabled_reason.is_none() && s.port != 0)?;
+    let tag = tag_for_program(program);
+    KNOWN_TAGS[..AI_TAGS].contains(&tag.as_str()).then(|| proxy_url(st.port, &tag))
+}
+
+/// UNICREW より長く動くアプリ（外部のエディタなど）には中継を引き継がせない。
+/// 引き継ぐと、UNICREW を閉じたあとに消えた番号へつなぎに行き、そのアプリの通信が全部失敗する。
+pub fn detach_env(cmd: &mut std::process::Command) {
+    if !state().is_some_and(|s| s.disabled_reason.is_none() && s.port != 0) {
+        return;
+    }
+    detach(cmd, BEFORE.get());
+}
+
+/// UNICREW の外のアプリ（ファイル管理・既定のアプリ）を、中継を引き継がせずに立ち上げる。
+pub fn spawn_outside(mut cmd: std::process::Command) -> std::io::Result<()> {
+    use std::process::Stdio;
+    detach_env(&mut cmd);
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // 終わった処理を残さない（Mac・Linux では待たないと一覧に残り続ける）。
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn detach(cmd: &mut std::process::Command, before: Option<&Before>) {
+    for key in PROXY_VARS {
+        cmd.env_remove(key);
+    }
+    let saved = before.map(|b| b.as_slice()).unwrap_or(&[]);
+    for key in OVERWRITTEN {
+        match saved.iter().find(|(name, _)| name == key) {
+            Some((_, value)) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
+}
+
+/// 中継を立てるときに上書きする変数。利用者が入れていた値は控えておく。
+const OVERWRITTEN: &[&str] = &["NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"];
+type Before = Vec<(&'static str, std::ffi::OsString)>;
+static BEFORE: OnceLock<Before> = OnceLock::new();
+
+/// 名札として記録に残してよい名前（先頭 AI_TAGS 個は AI の道具。tag_for_program もこの順で使う）。
 pub const KNOWN_TAGS: &[&str] = &[
-    "claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "ollama", "terminal", "selftest",
+    "claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "ollama", "agy", "terminal", "selftest",
 ];
+const AI_TAGS: usize = 12;
 
 pub const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
 /// すでに中継があるかを見る変数（ALL_PROXY だけで会社の中継を指している PC もある）。
@@ -938,6 +985,7 @@ fn start_with_env(dir: Option<PathBuf>) {
     for k in PROXY_VARS {
         std::env::set_var(k, &url);
     }
+    let _ = BEFORE.set(OVERWRITTEN.iter().filter_map(|key| Some((*key, std::env::var_os(key)?))).collect());
     let no = "localhost,127.0.0.1,::1";
     std::env::set_var("NO_PROXY", no);
     std::env::set_var("no_proxy", no);
@@ -1381,4 +1429,35 @@ mod tests {
         assert_eq!((v[0].count, v[0].blocked, v[0].fixed), (4, 3, 1));
     }
 
+
+    #[test]
+    fn 外のエディタには中継を渡さず_利用者の値は戻す() {
+        let mut cmd = std::process::Command::new("editor");
+        for key in PROXY_VARS.iter().chain(OVERWRITTEN) {
+            cmd.env(key, "unicrew");
+        }
+        let before: Before = vec![("NO_PROXY", "company.example".into()), ("no_proxy", "company.example".into())];
+        detach(&mut cmd, Some(&before));
+        for (key, value) in cmd.get_envs() {
+            assert_ne!(value, Some(std::ffi::OsStr::new("unicrew")), "{key:?}");
+        }
+        assert!(cmd.get_envs().any(|(key, value)| key.eq_ignore_ascii_case("NO_PROXY") && value == Some(std::ffi::OsStr::new("company.example"))));
+    }
+
+    /// どの OS の枝も書き忘れないよう、外のアプリの起動は spawn_outside だけで行う（open は OS に直接渡す口）。
+    #[test]
+    fn ファイル管理アプリの起動は全部_中継を外す口を通る() {
+        let source = include_str!("lib.rs");
+        let body = source.split("async fn reveal_in_file_manager").nth(1).unwrap().split("\n}").next().unwrap();
+        assert_eq!(body.matches("Command::new(").count(), 3);
+        assert_eq!(body.matches("egress::spawn_outside(cmd)").count(), 3);
+        assert!(!body.contains(".spawn()"));
+    }
+
+    #[test]
+    fn 中継が無いときは_AI_の起動にも何も足さない() {
+        assert!(tag_for_program("agy") == "agy" && tag_for_program("C:/x/claude.cmd") == "claude");
+        assert_eq!(tag_for_program("node"), "other");
+        assert!(state().is_some_and(|s| s.port != 0) || ai_proxy("claude").is_none());
+    }
 }

@@ -3,9 +3,8 @@
 //! Google 公式 `gemini`（@google/gemini-cli）を subprocess として呼ぶ。
 //!
 //! 実装方針:
-//!  - claude/codex のような stream-json は gemini-cli が未提供のため、
-//!    `gemini -p "<prompt>"` の単発実行モードでstdoutを全部AssistantTextとして流す
-//!  - ストリーミング表示は line-buffered 単位（gemini-cliが標準出力をflushする粒度）
+//!  - 依頼ごとに `gemini -p ... --output-format stream-json` を起動する。
+//!  - 利用者の発言やツールの中身を返信として表示せず、最後の集計だけを使用量に渡す。
 //!  - 永続セッションは gemini-cli の checkpoint 機能を使わず、
 //!    ハンドル内に "ユーザー発言/応答" の履歴を保持して毎ターン丸ごと渡し直す
 //!    （gemini-cli 側がstatelessなため）
@@ -14,18 +13,26 @@
 //!  - サブスクモード: gemini-cli が `~/.config/google/...` 等の認証を握る前提で env 干渉しない
 //!  - APIキー: `GEMINI_API_KEY` を env で渡す
 //!
-//! 注意:
-//!  - tool 実行のJSON通知は流さない（geminiの単発exec モードに通知配管がない）。
-//!    そのため UNICREW の Activity Panel 上で gemini のツール実行は
-//!    「テキスト応答内のコードブロック」として見える。
-
-use crate::providers::types::{AuthMode, NormalizedEvent, ProviderError, SpawnOpts};
-use crate::providers::{CliProvider, SessionHandle};
+use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
+use crate::providers::{CliProvider, Running, SessionHandle};
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
+
+/// 画面なしで起動すると、依頼を読む前に決まった終了コードで終わることがある（gemini-cli 0.41.2 と 0.73.0 の packages/core/src/utils/errors.ts）。
+/// 画面が次にすることを案内するための印（lib/office/agent-failure.ts と同じ文字）に直す。
+fn refused(code: Option<i32>) -> Option<&'static str> {
+    match code? {
+        // FatalAuthenticationError：ログインも API キーも無い
+        41 => Some("gemini_login_error"),
+        // FatalUntrustedWorkspaceError：作業フォルダをまだ信頼していない。
+        // 代わりに信頼する指定（--skip-trust など）は付けない。フォルダの中の設定や道具が勝手に動くため。
+        55 => Some("gemini_untrusted_error"),
+        _ => None,
+    }
+}
 
 pub struct GeminiProvider;
 
@@ -54,13 +61,12 @@ impl CliProvider for GeminiProvider {
             session_id: opts.session_id,
             workspace: opts.workspace,
             model: opts.model,
-            auth_mode: opts.auth_mode,
-            api_key: opts.api_key,
             system_prompt: opts.system_prompt,
             history: Arc::new(Mutex::new(Vec::new())),
             event_sender,
-            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            child: Arc::new(Mutex::new(None)),
+            stopped: false,
+            unconfirmed: false,
+            running: None,
         }))
     }
 }
@@ -69,19 +75,98 @@ pub struct GeminiSessionHandle {
     session_id: String,
     workspace: Option<String>,
     model: String,
-    auth_mode: AuthMode,
-    api_key: Option<String>,
     system_prompt: String,
     /// (user, assistant) ペアの履歴。毎ターン丸ごと再送する。
     history: Arc<Mutex<Vec<(String, String)>>>,
     event_sender: UnboundedSender<NormalizedEvent>,
-    /// 停止フラグ（監査R1: 停止後のイベント流出を止める）
-    stopped: Arc<std::sync::atomic::AtomicBool>,
-    /// 実行中の gemini（監査R1: stop() で実プロセスを kill するために保持）
-    child: Arc<Mutex<Option<tokio::process::Child>>>,
+    stopped: bool,
+    unconfirmed: bool,
+    // 起動ごとに停止の宛先を分ける。終了した依頼が次のプロセスを回収しない。
+    running: Option<(oneshot::Sender<()>, tokio::task::JoinHandle<Result<(), ProviderError>>)>,
+}
+
+#[derive(Default)]
+struct GeminiTurn {
+    answer: String,
+    status: Option<bool>,
+    usage: Option<serde_json::Value>,
+    invalid: bool,
+    failed: bool,
+}
+
+impl GeminiTurn {
+    fn line(&mut self, line: &str) -> Option<String> {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            // 起動時の案内は返信に混ぜず、途中で切れた JSON は成功扱いしない。
+            self.invalid |= line.trim_start().starts_with('{');
+            return None;
+        };
+        match value["type"].as_str()? {
+            "message" if value["role"] == "assistant" => {
+                let Some(text) = value["content"].as_str() else {
+                    self.invalid = true;
+                    return None;
+                };
+                if self.status.is_some() {
+                    self.invalid = true;
+                    return None;
+                }
+                self.answer.push_str(text);
+                return Some(text.to_owned());
+            }
+            // 回数上限などで中断しても、CLI が最後に success を出すことがある。
+            "error"
+                if value["severity"] != "warning"
+                    || value["message"] == "Loop detected, stopping execution" =>
+            {
+                self.failed = true
+            }
+            "tool_result" if value["error"]["type"] == "stop_execution" => self.failed = true,
+            "result" if self.status.is_none() => {
+                self.status = Some(value["status"] == "success");
+                self.usage = super::prompt_usage::gemini(&value["stats"]);
+            }
+            "result" => self.invalid = true,
+            _ => {}
+        }
+        None
+    }
+
+    fn subtype(&self, exit_ok: bool) -> &'static str {
+        if self.invalid || self.status.is_none() {
+            "gemini_stream_error"
+        } else if self.failed || !exit_ok || self.status != Some(true) {
+            "gemini_run_error"
+        } else if self.answer.trim().is_empty() {
+            "gemini_empty_error"
+        } else {
+            "success"
+        }
+    }
 }
 
 impl GeminiSessionHandle {
+    // 通信を終えたことと、起動した処理が終了したことを分ける。
+    async fn finish(&mut self, stop: bool) -> Result<(), ProviderError> {
+        if let Some((cancel, task)) = self.running.as_ref() {
+            if !stop && !cancel.is_closed() && !task.is_finished() {
+                return Err(ProviderError::Session("Gemini は前の依頼に回答中です。".into()));
+            }
+        }
+        if let Some((cancel, task)) = self.running.take() {
+            if stop {
+                let _ = cancel.send(());
+            }
+            self.unconfirmed = true;
+            task.await.map_err(|e| ProviderError::Session(e.to_string()))??;
+            self.unconfirmed = false;
+        }
+        if self.unconfirmed {
+            return Err(ProviderError::Session("Gemini の終了を確認できませんでした。".into()));
+        }
+        Ok(())
+    }
+
     /// gemini-cli に渡す最終プロンプトを構築する。
     /// system_prompt + 過去履歴 + 今回のユーザー発言をプレーンテキストで合成。
     async fn build_full_prompt(&self, user_text: &str) -> String {
@@ -94,21 +179,138 @@ impl GeminiSessionHandle {
         }
         for (i, (user, assistant)) in history.iter().enumerate() {
             out.push_str(&format!("## ターン{} ユーザー\n{}\n\n", i + 1, user));
-            out.push_str(&format!("## ターン{} あなたの回答\n{}\n\n", i + 1, assistant));
+            out.push_str(&format!(
+                "## ターン{} あなたの回答\n{}\n\n",
+                i + 1,
+                assistant
+            ));
         }
         out.push_str("## 今回のユーザーからの依頼\n");
         out.push_str(user_text);
         out
+    }
+
+    fn launch(
+        &mut self,
+        mut cmd: tokio::process::Command,
+        text: &str,
+        full_prompt: String,
+    ) -> Result<(), ProviderError> {
+        // stdin で本文を流す → close（drop で EOF）
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let mut running = Running::request(&mut cmd).map_err(|e| {
+            ProviderError::SpawnFailed(format!(
+                "gemini CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
+                e
+            ))
+        })?;
+
+        let mut stdin = running
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| ProviderError::Session("Gemini に依頼を渡せませんでした。".into()))?;
+        let stdout = running
+            .child
+            .stdout
+            .take()
+            .ok_or_else(|| ProviderError::Session("Gemini の返信を読めませんでした。".into()))?;
+        let mut stderr = running.child.stderr.take().ok_or_else(|| {
+            ProviderError::Session("Gemini の実行結果を読めませんでした。".into())
+        })?;
+        let (cancel, mut cancelled) = oneshot::channel();
+        let session_id = self.session_id.clone();
+        let sender = self.event_sender.clone();
+        let history = Arc::clone(&self.history);
+        let question = text.to_owned();
+        let worker = tokio::spawn(async move {
+            let mut turn = GeminiTurn::default();
+            let completed = running.completed.clone();
+            let write = async move {
+                stdin.write_all(full_prompt.as_bytes()).await?;
+                stdin.shutdown().await
+            };
+            let read = async {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Some(line) = lines.next_line().await? {
+                    let text = turn.line(&line);
+                    if turn.status.is_some() {
+                        completed.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    if let Some(text) = text {
+                        sender
+                            .send(NormalizedEvent::AssistantText {
+                                session_id: session_id.clone(),
+                                text,
+                            })
+                            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+                    }
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            // 標準エラーには環境依存の診断も流れる。本文や履歴に入れず、
+            // 返信の終了通知とプロセスの終了結果を両方確認して一度だけ完了を伝える。
+            let mut sink = tokio::io::sink();
+            let result = tokio::select! {
+                biased;
+                _ = &mut cancelled => {
+                    return running.stop().await;
+                }
+                result = async {
+                    tokio::try_join!(write, read, tokio::io::copy(&mut stderr, &mut sink), running.child.wait())
+                } => result,
+            };
+            let mut ended = Ok(());
+            let subtype = match result {
+                Ok((_, _, _, status)) => refused(status.code()).unwrap_or_else(|| turn.subtype(status.success())),
+                Err(err) => {
+                    // 依頼を読まずに終わると、終了より先に書き込みが切れることがある。終わり方を少しだけ待って見る。
+                    let exit = tokio::time::timeout(std::time::Duration::from_secs(2), running.child.wait()).await;
+                    if let Some(mark) = exit.ok().and_then(Result::ok).and_then(|status| refused(status.code())) {
+                        mark
+                    } else {
+                        eprintln!(
+                            "[unicrew/gemini] 入出力を完了できませんでした ({:?})",
+                            err.kind()
+                        );
+                        ended = running.stop().await;
+                        "gemini_io_error"
+                    }
+                }
+            };
+            let mut saved = history.lock().await;
+            if cancelled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                return ended;
+            }
+            drop(cancelled);
+            if subtype == "success" {
+                saved.push((question, turn.answer));
+            }
+            let _ = sender.send(NormalizedEvent::Result {
+                session_id,
+                subtype: subtype.into(),
+                cost_usd: None,
+                usage: turn.usage,
+            });
+            ended
+        });
+        self.running = Some((cancel, worker));
+
+        Ok(())
     }
 }
 
 #[async_trait::async_trait]
 impl SessionHandle for GeminiSessionHandle {
     async fn send_user_message(&mut self, text: &str) -> Result<(), ProviderError> {
-        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.stopped {
             return Ok(());
         }
 
+        self.finish(false).await?;
         let full_prompt = self.build_full_prompt(text).await;
         let mut cmd = crate::build_silent_command("gemini");
         // Windows の gemini.cmd へ multi-line 引数を渡すと、Rust 1.77+ が CVE-2024-24576
@@ -116,7 +318,9 @@ impl SessionHandle for GeminiSessionHandle {
         // Gemini CLI は `-p` arg を stdin 入力に追記する仕様（"Appended to input on stdin"）なので、
         // 本文は全て stdin に流し、`-p` には短い placeholder を置く。
         // 履歴は UNICREW 側が握って毎ターン丸ごと再送する。
-        cmd.arg("-p").arg("(prompt provided via stdin above)");
+        cmd.arg("-p")
+            .arg("(prompt provided via stdin above)")
+            .args(["--output-format", "stream-json"]);
         if !self.model.is_empty() {
             cmd.arg("-m").arg(&self.model);
         }
@@ -124,140 +328,9 @@ impl SessionHandle for GeminiSessionHandle {
             cmd.current_dir(ws);
         }
 
-        // 認証モード制御
-        match self.auth_mode {
-            AuthMode::Subscription => {
-                // gemini-cli は ~/.gemini や OAuth で認証するのでAPIキーenvを抜く
-                cmd.env_remove("GEMINI_API_KEY");
-                cmd.env_remove("GOOGLE_API_KEY");
-            }
-            AuthMode::ApiKey => {
-                if let Some(k) = self.api_key.as_ref() {
-                    cmd.env("GEMINI_API_KEY", k);
-                }
-            }
-        }
-
-        // stdin で本文を流す → close（drop で EOF）
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ProviderError::SpawnFailed(format!(
-                "gemini CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
-                e
-            ))
-        })?;
-
-        // stdin に full_prompt を流して close
-        if let Some(mut stdin) = child.stdin.take() {
-            let bytes = full_prompt.into_bytes();
-            tokio::spawn(async move {
-                let _ = stdin.write_all(&bytes).await;
-                let _ = stdin.shutdown().await;
-            });
-        }
-
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ProviderError::Session("gemini subprocess の stdout が取得できません".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ProviderError::Session("gemini subprocess の stderr が取得できません".into())
-        })?;
-
-        // 監査R1: stop() で実プロセスを kill できるよう handle に保持
-        {
-            let mut guard = self.child.lock().await;
-            if let Some(mut old) = guard.take() {
-                let _ = old.start_kill();
-            }
-            *guard = Some(child);
-        }
-
-        let session_id = self.session_id.clone();
-        let event_sender = self.event_sender.clone();
-        let history = Arc::clone(&self.history);
-        let user_text_owned = text.to_string();
-        let stopped_flag = Arc::clone(&self.stopped);
-        let child_for_reap = Arc::clone(&self.child);
-
-        // stdout 読み取り：行ごとに AssistantText として流し、累積も記録
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            let mut accumulated = String::new();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if stopped_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    // 停止後は履歴にも UI にも流さない
-                    if let Some(mut ch) = child_for_reap.lock().await.take() {
-                        let _ = ch.wait().await;
-                    }
-                    return;
-                }
-                if !line.is_empty() {
-                    accumulated.push_str(&line);
-                    accumulated.push('\n');
-                }
-                let chunk = if line.is_empty() {
-                    "\n".to_string()
-                } else {
-                    format!("{}\n", line)
-                };
-                if event_sender
-                    .send(NormalizedEvent::AssistantText {
-                        session_id: session_id.clone(),
-                        text: chunk,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            // 履歴に保存（次ターンで丸ごと再送するため）
-            {
-                let mut h = history.lock().await;
-                h.push((user_text_owned, accumulated.trim().to_string()));
-            }
-            // 完了通知
-            let _ = event_sender.send(NormalizedEvent::Result {
-                session_id: session_id.clone(),
-                subtype: "success".to_string(),
-                cost_usd: None,
-                usage: None,
-            });
-            // ゾンビ防止: stop() が先に take していれば no-op
-            if let Some(mut ch) = child_for_reap.lock().await.take() {
-                let _ = ch.wait().await;
-            }
-        });
-
-        // stderr：エラーらしき行だけ Error イベントへ
-        let session_id_for_stderr = self.session_id.clone();
-        let event_sender_stderr = self.event_sender.clone();
-        let stopped_flag_err = Arc::clone(&self.stopped);
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if stopped_flag_err.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
-                }
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let lower = line.to_lowercase();
-                if lower.contains("error")
-                    || lower.contains("failed")
-                    || lower.contains("api key")
-                {
-                    let _ = event_sender_stderr.send(NormalizedEvent::Error {
-                        session_id: session_id_for_stderr.clone(),
-                        message: line,
-                    });
-                }
-            }
-        });
-
-        Ok(())
+        // 認証は gemini-cli に任せる。本人が環境変数に置いた GEMINI_API_KEY もそのまま使わせる
+        // （設定画面が「環境変数で使える」と案内しているため。UNICREW は値を読まない）。
+        self.launch(cmd, text, full_prompt)
     }
 
     async fn send_permission_response(
@@ -270,14 +343,265 @@ impl SessionHandle for GeminiSessionHandle {
     }
 
     async fn stop(&mut self) -> Result<(), ProviderError> {
-        self.stopped
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        // 監査R1: 実行中の gemini を実際に止める
-        let mut guard = self.child.lock().await;
-        if let Some(mut ch) = guard.take() {
-            let _ = ch.start_kill();
-            let _ = ch.wait().await;
+        self.stopped = true;
+        self.finish(true).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_assistant_text_is_streamed_and_remembered() {
+        let mut turn = GeminiTurn::default();
+        let lines = [
+            "準備中",
+            r#"{"type":"init","session_id":"local"}"#,
+            r#"{"type":"message","role":"user","content":"依頼"}"#,
+            r#"{"type":"tool_result","content":"読み取り結果"}"#,
+            r#"{"type":"message","role":"assistant","content":"前半","delta":true}"#,
+            r#"{"type":"message","role":"assistant","content":"\n後半","delta":true}"#,
+            r#"{"type":"result","status":"success","stats":{"input_tokens":80,"cached":10,"output_tokens":4}}"#,
+        ];
+        let streamed = lines
+            .iter()
+            .filter_map(|line| turn.line(line))
+            .collect::<String>();
+        assert_eq!(streamed, "前半\n後半");
+        assert_eq!(turn.answer, streamed);
+        assert_eq!(turn.subtype(true), "success");
+        assert_eq!(turn.subtype(false), "gemini_run_error");
+        assert_eq!(
+            turn.usage.unwrap(),
+            serde_json::json!({
+                "input_tokens":80,"cached_input_tokens":10,"output_tokens":4
+            })
+        );
+    }
+
+    #[test]
+    fn earlier_error_is_not_erased_by_final_success() {
+        for (severity, expected) in [("error", "gemini_run_error"), ("warning", "success")] {
+            let mut turn = GeminiTurn::default();
+            turn.line(r#"{"type":"message","role":"assistant","content":"途中"}"#);
+            turn.line(&serde_json::json!({"type":"error","severity":severity}).to_string());
+            turn.line(r#"{"type":"result","status":"success","stats":{"input_tokens":5,"output_tokens":2}}"#);
+            assert_eq!(turn.subtype(true), expected);
+            assert_eq!(turn.usage.unwrap()["input_tokens"], 5);
         }
-        Ok(())
+    }
+
+    #[test]
+    fn explicit_stops_are_different_from_recoverable_warnings() {
+        for (line, expected) in [
+            (
+                r#"{"type":"error","severity":"warning","message":"Loop detected, stopping execution"}"#,
+                "gemini_run_error",
+            ),
+            (
+                r#"{"type":"tool_result","error":{"type":"stop_execution"}}"#,
+                "gemini_run_error",
+            ),
+            (
+                r#"{"type":"tool_result","error":{"type":"TOOL_EXECUTION_ERROR"}}"#,
+                "success",
+            ),
+        ] {
+            let mut turn = GeminiTurn::default();
+            turn.line(r#"{"type":"message","role":"assistant","content":"途中"}"#);
+            turn.line(line);
+            turn.line(r#"{"type":"result","status":"success"}"#);
+            assert_eq!(turn.subtype(true), expected);
+        }
+    }
+
+    #[test]
+    fn incomplete_failed_or_ambiguous_streams_do_not_succeed() {
+        let mut turn = GeminiTurn::default();
+        let done = r#"{"type":"result","status":"success"}"#;
+        turn.line(done);
+        assert_eq!(turn.subtype(true), "gemini_empty_error");
+        assert!(turn.usage.is_none());
+        for line in ["", "{", r#"{"type":"result","status":"error"}"#, done] {
+            let mut turn = GeminiTurn::default();
+            turn.line(r#"{"type":"message","role":"assistant","content":"途中"}"#);
+            turn.line(line);
+            if line == done || line == "{" {
+                turn.line(done);
+            }
+            assert_ne!(turn.subtype(true), "success");
+        }
+    }
+
+    // テスト実行ファイル自身に決まった応答を出させる。実際の Gemini は起動しない。
+    #[test]
+    fn local_reply_fixture() {
+        let Ok(mode) = std::env::var("UNICREW_GEMINI_TEST_REPLY") else {
+            return;
+        };
+        use std::io::{Read, Write};
+        if let Ok(code) = mode.parse::<i32>() {
+            eprintln!("始める前に終わるときの診断、画面に出さない");
+            std::process::exit(code);
+        }
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).unwrap();
+        assert!(text.ends_with("試験の依頼"));
+        eprintln!("準備中の診断、本文に混ぜない");
+        println!();
+        println!(
+            "{}",
+            r#"{"type":"message","role":"user","content":"入力の控え"}"#
+        );
+        println!(
+            "{}",
+            r#"{"type":"message","role":"assistant","content":"試験の返信","delta":true}"#
+        );
+        std::io::stdout().flush().unwrap();
+        if mode == "wait" {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+        }
+        if mode == "error" {
+            println!(
+                "{}",
+                r#"{"type":"error","severity":"error","message":"途中で停止"}"#
+            );
+        }
+        println!(
+            "{}",
+            r#"{"type":"result","status":"success","stats":{"input_tokens":80,"output_tokens":7,"cached":30}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_exit_cannot_be_retried_as_success() {
+        let (cancel, requested) = oneshot::channel();
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut session = GeminiSessionHandle {
+            session_id: "test".into(),
+            workspace: None, model: String::new(),
+            system_prompt: String::new(), history: Default::default(),
+            event_sender: tx, stopped: false, unconfirmed: false,
+            running: Some((cancel, tokio::spawn(async move {
+                requested.await.unwrap();
+                Err(ProviderError::Session("試験".into()))
+            }))),
+        };
+        assert!(session.finish(false).await.is_err());
+        assert!(session.stop().await.is_err());
+        assert!(session.stop().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_early_exit_is_told_apart_even_when_the_request_is_not_read() {
+        use tokio::time::{timeout, Duration};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut session = GeminiSessionHandle {
+            session_id: "test".into(),
+            workspace: None,
+            model: String::new(),
+            system_prompt: String::new(),
+            history: Default::default(),
+            event_sender: tx,
+            stopped: false,
+            unconfirmed: false,
+            running: None,
+        };
+        // 長い依頼は受け皿に入りきらず、書き込みの途中で相手が終わる。
+        for (code, long, expected) in [
+            ("55", false, &["gemini_untrusted_error"][..]),
+            ("55", true, &["gemini_untrusted_error"]),
+            ("41", false, &["gemini_login_error"]),
+            ("41", true, &["gemini_login_error"]),
+            ("1", false, &["gemini_stream_error", "gemini_io_error"]),
+            ("1", true, &["gemini_io_error"]),
+        ] {
+            let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "providers::gemini::tests::local_reply_fixture", "--nocapture"])
+                .env("UNICREW_GEMINI_TEST_REPLY", code);
+            let prompt = "試験の依頼".repeat(if long { 200_000 } else { 1 });
+            session.launch(cmd, "試験の依頼", prompt).unwrap();
+            let Some(NormalizedEvent::Result { subtype, usage: None, .. }) =
+                timeout(Duration::from_secs(10), rx.recv()).await.unwrap()
+            else {
+                panic!()
+            };
+            assert!(expected.contains(&subtype.as_str()), "{code} {long} {subtype}");
+            timeout(Duration::from_secs(5), async {
+                while session.finish(false).await.is_err() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(session.history.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn separate_cli_runs_send_one_result_and_retain_only_successful_history() {
+        use tokio::time::{timeout, Duration};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut session = GeminiSessionHandle {
+            session_id: "test".into(),
+            workspace: None,
+            model: String::new(),
+            system_prompt: String::new(),
+            history: Default::default(),
+            event_sender: tx,
+            stopped: false,
+            unconfirmed: false,
+            running: None,
+        };
+        let limit = Duration::from_secs(5);
+        for mode in ["success", "error", "wait"] {
+            let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "providers::gemini::tests::local_reply_fixture",
+                "--nocapture",
+            ])
+            .env("UNICREW_GEMINI_TEST_REPLY", mode);
+            let prompt = session.build_full_prompt("試験の依頼").await;
+            assert_eq!(
+                prompt.matches("試験の返信").count(),
+                usize::from(mode != "success")
+            );
+            session.launch(cmd, "試験の依頼", prompt).unwrap();
+            let Some(NormalizedEvent::AssistantText { text, .. }) =
+                timeout(limit, rx.recv()).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(text, "試験の返信");
+            if mode == "wait" {
+                timeout(limit, session.stop()).await.unwrap().unwrap();
+                assert!(rx.try_recv().is_err());
+                break;
+            }
+            let Some(NormalizedEvent::Result {
+                subtype,
+                usage: Some(usage),
+                ..
+            }) = timeout(limit, rx.recv()).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                subtype,
+                if mode == "success" {
+                    "success"
+                } else {
+                    "gemini_run_error"
+                }
+            );
+            assert_eq!(
+                usage,
+                serde_json::json!({"input_tokens":80,"output_tokens":7,"cached_input_tokens":30})
+            );
+        }
+        assert_eq!(session.history.lock().await.len(), 1);
     }
 }

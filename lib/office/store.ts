@@ -1,3 +1,5 @@
+import { noticeView } from "./notice-view";
+import { agentStamp, numberAgents, rosterKey } from "./agents";
 /**
  * 会社（Office）と、その「いま」（OfficeRun）の保存。
  *
@@ -5,14 +7,30 @@
  * 🚨 保存が失敗しても画面は止めない（保存できなかったことを返し、画面が知らせる）。
  * 🚨 読めなかった保存は、消さずに `<キー>.broken` に残す（空の内容で上書きして、直す手がかりを失わないため）。
  */
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { forgetScreens } from "../mcp-apps/screen";
+import { removingWorktree } from "../worktree-window";
+import { readResults } from "./routine-history";
+import { canSeparate, groupProjects, type Project } from "./projects";
 import type { Locale } from "../i18n";
 import { ASK_DETAIL_MAX } from "./ask-text";
-import { emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, reconcileRun } from "./engine";
-import type { Office, OfficeRun } from "./types";
+import { restoreImportedChat } from "./imported-chat";
+import { BOSS_PREFIX, emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, MAX_THREAD_LINES, MAX_WORK_TOOLS, reconcileRun } from "./engine";
+import { readLimitWait } from "./limit-wait";
+import { validBudget } from "./token-budget";
+import { isOid, transcript, type RewindCopy } from "./rewind";
+import { readShortUsage } from "../short-text";
+import { readHistory, readLimits } from "./usage";
+import type { Office, OfficeRun, TurnWork } from "./types";
 
 const OFFICES_KEY = "unicrew.offices.v1";
-const ACTIVE_KEY = "unicrew.offices.active.v1";
+export const PROJECTS_KEY = "unicrew.projects.v1";
+const ACTIVE_KEY = "unicrew.projects.active.v1";
+const PROJECT_RUN = "unicrew.projects.run.v1.";
 const RUN_PREFIX = "unicrew.office.run.v1.";
+/** 取り込み済みの旧会社の番号 → そのときの旧「いま」の印。新しい一覧から消えても残す（本人が消した会話を戻さないため）。 */
+const IMPORTED_KEY = "unicrew.projects.imported.v1";
 
 /** 読めなかった保存（壊れた記録）を、消さずに別の名前で残した先。画面で知らせるために覚えておく。 */
 const broken: string[] = [];
@@ -32,6 +50,7 @@ function read<T>(key: string): T | null {
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     if (raw) keepBroken(key, raw);
+    else guarded.add(key);
     return null;
   }
 }
@@ -53,6 +72,7 @@ function keepBroken(key: string, raw: string): void {
 
 /** 試験用：覚えている控え・守っている保存先を忘れる。 */
 export function __resetStoreForTest(): void {
+  lastLocalRun = null;
   broken.length = 0;
   guarded.clear();
 }
@@ -73,15 +93,29 @@ function isRecord(x: unknown): x is Record<string, unknown> {
 }
 
 /** 会社として使える形か（社員・部署の1人ずつまで見る。形の違う要素が混ざっていたら使わない）。 */
-function isOffice(x: unknown): x is Office {
+export function isOffice(x: unknown): x is Office {
   if (!isRecord(x)) return false;
   const o = x as Partial<Office>;
   return typeof o.id === "string" && typeof o.name === "string" && Array.isArray(o.staff) && Array.isArray(o.departments)
-    && o.staff.every((s) => isRecord(s) && typeof s.id === "string" && typeof s.name === "string" && typeof s.role === "string" && typeof s.provider === "string" && isRecord(s.look))
+    && o.staff.every((s) => isRecord(s) && typeof s.id === "string" && !!s.id && (s.provider == null || typeof s.provider === "string") && typeof s.manual === "string")
+    && new Set(o.staff.map((s) => s.id)).size === o.staff.length
     && o.departments.every((d) => isRecord(d) && typeof d.id === "string" && typeof d.name === "string");
 }
 
-export function loadOffices(): Office[] {
+/**
+ * 取りまとめ役をちょうど1人にそろえる（印の無い会社は名簿の先頭の人、2人以上なら先の人だけ）。
+ * engine・runner・画面がそれぞれ `lead` の印で役目を決めるので、読み込むときにそろえておく
+ */
+export function withOneLead(o: Office): Office {
+  o = numberAgents(o);
+  if (o.staff.length === 0) return o;
+  const first = o.staff.findIndex((s) => s.lead);
+  const keep = first < 0 ? 0 : first;
+  if (o.staff.every((s, i) => (i === keep) === (s.lead === true))) return o;
+  return { ...o, staff: o.staff.map((s, i) => ({ ...s, lead: i === keep })) };
+}
+
+export function legacyConversations(): Office[] {
   const list = read<unknown>(OFFICES_KEY);
   if (list === null) return [];
   if (!Array.isArray(list)) {
@@ -98,15 +132,214 @@ export function loadOffices(): Office[] {
       /* 続ける */
     }
   }
-  return good;
+  return good.map(withOneLead);
+}
+
+type StoredProject = Project & { unregistered?: true };
+
+function validProjects(saved: unknown): saved is StoredProject[] {
+  return Array.isArray(saved) && saved.every((p) => {
+    if (!isRecord(p) || !Array.isArray(p.conversations) || !p.conversations.every(isOffice)) return false;
+    if (!Object.hasOwn(p, "unregistered")) return true;
+    // 解除した記録の場所は、復元時に表示したフォルダと全会話の実際の場所が一致する場合だけ使う。
+    if (p.unregistered !== true || !p.workspace || typeof p.workspace !== "string") return false;
+    const groups = groupProjects(p.conversations);
+    return groups.length === 1 && groups[0].id === p.id && groups[0].workspace === p.workspace;
+  });
+}
+
+export function allProjectsClosed(raw: string) {
+  try {
+    const list: unknown = JSON.parse(raw);
+    return validProjects(list) && list.every((p) => p.unregistered);
+  } catch { return false; }
+}
+
+// 解除した会話も同じ一覧に残す。使用量の集計や作業フォルダの保護対象からは外さない。
+export function closedProjects(): Project[] | null {
+  try {
+    const raw = localStorage.getItem(PROJECTS_KEY);
+    if (raw === null) return [];
+    const list: unknown = JSON.parse(raw);
+    return validProjects(list) ? list.filter((p) => p.unregistered) : null;
+  } catch { return null; }
+}
+
+/** 旧一覧には書かない（本人が会話を消したときの clearRecords だけ）。新しい一覧が空でも、削除済みの会話を復活させない。 */
+export function loadOffices(): Office[] {
+  const saved = read<unknown>(PROJECTS_KEY);
+  if (saved === null && !guarded.has(PROJECTS_KEY) && !broken.includes(PROJECTS_KEY + ".broken")) {
+    return legacyConversations().map((item) => ({ ...item, legacy: true }));
+  }
+  if (validProjects(saved)) {
+    return saved.flatMap((p) => p.unregistered ? [] : p.conversations).map(withOneLead);
+  }
+  // 記録が壊れているときに、自動保存で空の一覧を確定させない。
+  if (saved !== null) keepBroken(PROJECTS_KEY, JSON.stringify(saved));
+  guarded.add(PROJECTS_KEY);
+  return [];
+}
+
+const digest = (text: string) => bytesToHex(sha256(utf8ToBytes(text))).slice(0, 24);
+
+function readImported(): Record<string, string> | null {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(IMPORTED_KEY) ?? "null");
+    return isRecord(saved) && Object.values(saved).every((v) => typeof v === "string") ? saved as Record<string, string> : null;
+  } catch {
+    return null;
+  }
+}
+
+const logOf = (run: unknown) => (isRecord(run) && Array.isArray(run.log) ? run.log.filter(isRecord) : []);
+
+/**
+ * 旧「いま」と、仕事がどこまで進んだかの印（やり取りが無ければ空）。読めない記録は null。
+ * 前の版は開いただけでも記録を書き直し、「開き直しました」等の知らせを足し、長い記録は先頭から削る。
+ * それを「進んだ」と読まないよう、本人と AI の新しいやり取り・相談・成果物だけを見る
+ */
+function olderRun(id: string) {
+  try {
+    const raw = localStorage.getItem(RUN_PREFIX + id);
+    if (raw === null) return null;
+    const run: unknown = JSON.parse(raw);
+    if (!isRecord(run) || run.officeId !== id || !isRecord(run.staff)) return null;
+    const rows = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord) : []);
+    const log = logOf(run).filter((m) => m.kind !== "system");
+    const work = [log.slice(-20).map((m) => [m.id, m.text]), rows(run.inbox).slice(0, 20).map((q) => [q.id, q.text, q.reply]),
+      rows(run.deliveries).map((d) => d.id)];
+    return { run, log, mark: work.some((w) => w.length) ? digest(JSON.stringify(work)) : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** 控えが無い保存で、旧側だけにある新しいやり取りがあるか。新しい側で消した・巻き戻した分は数えない。 */
+function aheadOf(older: Record<string, unknown>[], raw: string): boolean {
+  try {
+    const run: unknown = JSON.parse(raw);
+    const now = logOf(run);
+    const ids = new Set([...now, ...logOf(isRecord(run) && isRecord(run.rewind) ? run.rewind.before : null)].map((m) => m.id));
+    const at = (list: typeof now) => list.map((m) => Number(m.at)).filter(Number.isFinite);
+    const common = at(older.filter((m) => ids.has(m.id)));
+    const since = common.length ? Math.max(...common) : Math.min(...at(now), Infinity);
+    return older.some((m) => !ids.has(m.id) && (!now.length || Number(m.at) > since));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 前の版に戻して作った会社・進めた会話を足す。起動時、loadOffices の前に呼ぶ。旧記録は読むだけ。
+ * - 新しい一覧（登録を外した分も含む）にも控えにも無い旧会社は、そのまま足す
+ * - 旧「いま」が控えから進んでいれば、新しい側を上書きせず別の会話として足す。新しい側でまだ保存していない会話は旧記録をそのまま読むので足さない
+ * - 控えにあって一覧に無い会話は本人が消した物。そのあと前の版で進めたときだけ、進めた分を足す
+ * - 控えが無い（開発版で作った）保存では、消したのか前の版で作ったのか分からない。失わないほうを選んで一度だけ足す
+ * 番号は中身から決めるので、途中で保存に失敗しても、窓が2つでも、同じ会話は増えない
+ */
+export function importOlderConversations(title: (name: string) => string): boolean {
+  if (typeof window === "undefined" || removingWorktree()) return false;
+  const current = loadOffices();
+  const closed = closedProjects();
+  if (!closed || guarded.has(PROJECTS_KEY)) return false;
+  const seen = readImported();
+  const next: Record<string, string> = { ...seen };
+  const ids = new Set([...current, ...closed.flatMap((p) => p.conversations)].map((o) => o.id));
+  const names = new Set(current.map((o) => o.name));
+  const added: Office[] = [];
+  const written: string[] = [];
+  try {
+    for (const o of legacyConversations()) {
+      const known = seen?.[o.id];
+      const older = olderRun(o.id);
+      const mark = older?.mark ?? "";
+      if (!ids.has(o.id) && known === undefined) {
+        added.push({ ...o, legacy: true });
+        ids.add(o.id);
+        next[o.id] = mark;
+        continue;
+      }
+      if (known === undefined) next[o.id] = mark;
+      if (!older || !mark || known === mark) continue;
+      const raw = localStorage.getItem(PROJECT_RUN + o.id);
+      const shown = current.find((c) => c.id === o.id);
+      const readsOlder = raw === null && (known === undefined ||
+        (shown?.legacy === true && o.staff.every((s) => shown.staff.some((m) => m.id === s.id))));
+      if (readsOlder || (known === undefined && !aheadOf(older.log, raw!))) {
+        next[o.id] = mark;
+        continue;
+      }
+      const id = digest(o.id + "\n" + mark);
+      if (!ids.has(id)) {
+        const key = PROJECT_RUN + id;
+        if (localStorage.getItem(key) === null) {
+          try {
+            localStorage.setItem(key, JSON.stringify({ ...older.run, officeId: id }));
+          } catch (error) {
+            // 控えを進めないので、空きができた次の起動で足せる。旧記録は「過去の会話」から読める
+            console.warn("前の版で進めた会話を取り込めませんでした", error);
+            if (known === undefined) delete next[o.id];
+            continue;
+          }
+          written.push(key);
+        }
+        const base = title(o.name);
+        let name = base;
+        for (let n = 2; names.has(name); n++) name = base + " (" + n + ")";
+        names.add(name);
+        added.push({ ...o, id, name });
+        ids.add(id);
+      }
+      next[o.id] = mark;
+    }
+    // 一覧に足せてから控える。逆にすると、足せなかった会話を「本人が消した」と読んでしまう
+    if (added.length && !writeRoster([...current, ...added], closed)) {
+      for (const key of written) localStorage.removeItem(key);
+      return false;
+    }
+    if (!seen || JSON.stringify(seen) !== JSON.stringify(next)) write(IMPORTED_KEY, next);
+  } catch (error) {
+    console.warn("前の版の会話を確認できませんでした", error);
+    return false;
+  }
+  return added.length > 0;
 }
 
 export function saveOffices(offices: Office[]): boolean {
-  return write(OFFICES_KEY, offices);
+  const closed = closedProjects();
+  return closed !== null && writeRoster(offices, closed);
+}
+
+function writeRoster(offices: Office[], closed: Project[]) {
+  if (removingWorktree() || guarded.has(OFFICES_KEY) || guarded.has(PROJECTS_KEY)) return false;
+  const archived = closed.flatMap((p) => p.conversations);
+  const ids = new Set(archived.map((o) => o.id));
+  const imports = new Set(archived.map((o) => o.importedKey).filter(Boolean));
+  if (ids.size !== archived.length || offices.some((o) => ids.has(o.id) ||
+      (o.importedKey && imports.has(o.importedKey)))) return false;
+  const saved = write(PROJECTS_KEY, [...groupProjects(offices), ...closed.map((p) => ({ ...p, unregistered: true }))]);
+  if (saved) window.dispatchEvent(new Event("unicrew:roster"));
+  return saved;
+}
+
+// 登録状態だけを1回の書き込みで変える。会話本文、下書き、ファイルには触らない。
+export function changeRegistration(visible: Office[], project: Project, restore: boolean): Office[] | null {
+  const before = loadOffices();
+  const closed = closedProjects();
+  if (!closed || JSON.stringify(before) !== JSON.stringify(visible) ||
+      new Set(before.map((o) => o.id)).size !== before.length) return null;
+  const groups = restore ? closed : groupProjects(before);
+  const found = groups.find((g) => JSON.stringify(g) === JSON.stringify(project));
+  if (!found?.workspace) return null;
+  const members = new Set(found.conversations.map((o) => o.id));
+  const next = restore ? [...before, ...found.conversations.map(withOneLead)] : before.filter((o) => !members.has(o.id));
+  if (new Set(next.map((o) => o.id)).size !== next.length) return null;
+  const rest = restore ? closed.filter((g) => g !== found) : [...closed, found];
+  return writeRoster(next, rest) ? next : null;
 }
 
 export function loadActiveOfficeId(): string | null {
-  const v = read<string>(ACTIVE_KEY);
+  const v = read<string>(ACTIVE_KEY) ?? read<string>("unicrew.offices.active.v1");
   return typeof v === "string" ? v : null;
 }
 
@@ -127,8 +360,47 @@ function count(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 }
 
+/** 返事に付いた作業の記録を読み戻す（形が合わなければ null） */
+function workOf(v: unknown): TurnWork | null {
+  if (!isRecord(v) || typeof v.ms !== "number" || !Number.isFinite(v.ms) || v.ms < 0 || !Array.isArray(v.tools)) return null;
+  const tools = v.tools
+    .filter((x): x is TurnWork["tools"][number] => isRecord(x) && typeof x.text === "string" && typeof x.error === "boolean")
+    .slice(0, MAX_WORK_TOOLS)
+    .map((x) => ({ text: x.text.slice(0, 300), error: x.error }));
+  const total = Number.isSafeInteger(v.total) ? Math.max(tools.length, Number(v.total)) : tools.length;
+  const known = tools.filter((x) => x.error).length;
+  const failures = Number.isSafeInteger(v.failures) ? Math.min(known + total - tools.length, Math.max(known, Number(v.failures))) : known;
+  return tools.length > 0 ? { ms: v.ms, tools, total, failures } : null;
+}
+
+/** 社員ごとの会話を読み戻す（形の合う行だけ・上限の行数まで） */
+function threadsOf(v: unknown, office: Office): NonNullable<OfficeRun["threads"]> {
+  const out: NonNullable<OfficeRun["threads"]> = {};
+  if (!isRecord(v)) return out;
+  const ids = new Set(office.staff.map((s) => s.id));
+  for (const [sid, lines] of Object.entries(v)) {
+    // 名簿にいない人（消した社員）の会話は読み戻さない
+    if (!ids.has(sid) || !Array.isArray(lines)) continue;
+    const ok = lines.filter(
+      (x): x is NonNullable<OfficeRun["threads"]>[string][number] =>
+        isRecord(x) && typeof x.id === "string" && typeof x.text === "string" && typeof x.at === "number" &&
+        (x.role === "in" || x.role === "direct" || x.role === "out" || x.role === "tool" || x.role === "system"),
+    );
+    if (ok.length > 0) {
+      const member = office.staff.find((m) => m.id === sid)!;
+      const lead = office.staff.find((m) => m.lead);
+      // 氏名だけの旧記録は表示に使わず、内部 ID に対応する AI をここで固定する。
+      out[sid] = ok.slice(-MAX_THREAD_LINES).map((line) => ({
+        ...line, agent: line.agent ?? agentStamp(office, member),
+        ...(line.role === "in" && lead ? { sender: line.sender ?? agentStamp(office, lead) } : {}),
+      }));
+    }
+  }
+  return out;
+}
+
 /** 自動で通した操作の記録を読み戻す（形の合う物だけ・id が重なったら先の物だけ・上限の件数まで）。 */
-function autoLogOf(v: unknown): NonNullable<OfficeRun["autoLog"]> {
+function autoLogOf(v: unknown, office: Office): NonNullable<OfficeRun["autoLog"]> {
   const out: NonNullable<OfficeRun["autoLog"]> = [];
   if (!Array.isArray(v)) return out;
   const seen = new Set<string>();
@@ -137,9 +409,22 @@ function autoLogOf(v: unknown): NonNullable<OfficeRun["autoLog"]> {
     if (!isRecord(x) || typeof x.id !== "string" || x.id === "" || seen.has(x.id)) continue;
     if (typeof x.text !== "string" || typeof x.staffId !== "string" || typeof x.at !== "number" || !Number.isFinite(x.at)) continue;
     seen.add(x.id);
-    out.push({ id: x.id, staffId: x.staffId, at: x.at, text: x.text.slice(0, ASK_DETAIL_MAX + 400) });
+    const member = office.staff.find((s) => s.id === x.staffId);
+    const agent = isRecord(x.agent) ? x.agent as import("./agents").AgentStamp : member && agentStamp(office, member);
+    out.push({ id: x.id, staffId: x.staffId, at: x.at, agent, text: x.text.slice(0, ASK_DETAIL_MAX + 400) });
   }
   return out;
+}
+
+function readRewind(value: unknown, office: Office): RewindCopy | undefined {
+  if (!isRecord(value) || !isRecord(value.before) || !Array.isArray(value.before.log) ||
+      typeof value.at !== "number" || !Number.isFinite(value.at)) return;
+  const files = value.files;
+  if (files !== "checked" && files !== "unchanged" && files !== "pending" && files !== "restored" && files !== "unknown") return;
+  // 控えを読み込むときも通常の履歴と同じ検査を通し、接続番号や入れ子の控えは読み込まない。
+  const prior = repairRun({ ...value.before, officeId: office.id, staff: {}, rewind: undefined }, office);
+  if (!prior) return;
+  return { at: value.at, files, before: transcript(prior), ...(isOid(value.safety) ? { safety: value.safety } : {}) };
 }
 
 /** 保存されていた「いま」を、欠けている所を既定の値で埋めて使える形にする。直せない形なら null。 */
@@ -153,45 +438,196 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     const merged = { ...base.staff[id] ?? emptyStaffRuntime(), ...(rt as object) } as OfficeRun["staff"][string];
     if (!["idle", "working", "waiting", "done"].includes(merged.status)) merged.status = "idle";
     if (!isRecord(merged.tools)) merged.tools = {};
+    if (!Number.isSafeInteger(merged.unsplitTokens) || (merged.unsplitTokens ?? 0) <= 0) delete merged.unsplitTokens;
     if (typeof merged.draft !== "string") merged.draft = "";
+    const pos = merged.placement;
+    if (!pos || !["normal", "archived", "pinned", "later"].includes(pos.mode) ||
+      (pos.until !== undefined && (!Number.isSafeInteger(pos.until) || pos.until < 0))) delete merged.placement;
     staff[id] = merged;
   }
   const arr = <T,>(v: unknown, fallback: T[]): T[] => (Array.isArray(v) ? (v.filter((x) => isRecord(x)) as T[]) : fallback);
   const usage = isRecord(s.usage) ? { ...base.usage, ...(s.usage as object) } : base.usage;
+  if (!Number.isSafeInteger(usage.unsplitTokens) || (usage.unsplitTokens ?? 0) <= 0) delete usage.unsplitTokens;
   for (const k of ["leadTurns", "staffTurns", "inputTokens", "outputTokens", "activeMs"] as const) if (typeof usage[k] !== "number" || !Number.isFinite(usage[k])) usage[k] = 0;
+  if (!validBudget(usage.tokenBudget) && usage.tokenBudget !== 0) delete usage.tokenBudget;
+  if (!usage.tokenBudget || usage.budgetStopped !== true) delete usage.budgetStopped;
   if (typeof usage.startedAt !== "number") usage.startedAt = null;
+  if (typeof usage.title !== "string" || !usage.title) delete usage.title;
   if (typeof usage.activeSince !== "number") usage.activeSince = null;
   return {
     ...base,
+    importedChat: restoreImportedChat(s.importedChat),
     staff: { ...base.staff, ...staff },
-    log: arr(s.log, base.log).filter((m) => typeof (m as { text?: unknown }).text === "string"),
+    log: arr<OfficeRun["log"][number]>(s.log, base.log)
+      .filter((m) => typeof (m as { text?: unknown }).text === "string")
+      .map((m) => {
+        // 作業の記録は形が合うときだけ残す（壊れていたら返事だけ見せる）
+        const speaker = office.staff.find((p) => p.id === m.staffId);
+        if (!m.agent && speaker) m = { ...m, agent: agentStamp(office, speaker) };
+        if (m.steering === "sending") m = { ...m, steering: "unknown" };
+        if (m.work === undefined) return m;
+        const w = workOf(m.work);
+        if (w) return { ...m, work: w };
+        const rest = { ...m };
+        delete rest.work;
+        return rest;
+      }),
     approval: isRecord(s.approval) && typeof s.approval.title === "string" && typeof s.approval.staffId === "string" ? (s.approval as unknown as OfficeRun["approval"]) : null,
     permissions: arr(s.permissions, base.permissions),
-    deliveries: arr(s.deliveries, base.deliveries).filter((d) => isRecord((d as { artifact?: unknown }).artifact)),
-    notices: arr(s.notices, base.notices),
+    deliveries: arr(s.deliveries, base.deliveries).filter((d) => isRecord((d as { artifact?: unknown }).artifact)).map((d) => {
+      const author = office.staff.find((m) => m.id === d.staffId);
+      return author && !d.agent ? { ...d, agent: agentStamp(office, author) } : d;
+    }),
+    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string")
+      .map((notice) => noticeView(office, notice)),
     inbox: arr(s.inbox, base.inbox),
     cheerAt: typeof s.cheerAt === "number" ? s.cheerAt : 0,
     usage,
+    routineResults: readResults(s.routineResults),
+    rewind: readRewind(s.rewind, office),
+    history: readHistory(s.history),
+    limits: readLimits(s.limits),
+    limitWait: readLimitWait(s.limitWait),
     awaiting: Array.isArray(s.awaiting) ? s.awaiting.filter((x): x is string => typeof x === "string") : [],
     reports: arr(s.reports, base.reports),
-    pending: Array.isArray(s.pending) ? s.pending.filter((x): x is string => typeof x === "string") : [],
+    pending: Array.isArray(s.pending) ? s.pending.filter((x): x is string => typeof x === "string")
+      .map((line) => line.replace(/^【社長から】\n/, BOSS_PREFIX)) : [],
     busy: s.busy === true,
     briefed: s.briefed === true,
     // 自動で進めた回数と、自動で通した許可の記録（開き直しても上限と記録を引き継ぐ）
     autoAnswers: count(s.autoAnswers),
     autoApprovals: count(s.autoApprovals),
-    autoLog: autoLogOf(s.autoLog),
+    reviewRoster: typeof s.reviewRoster === "string" ? s.reviewRoster :
+      (s.approval || Array.isArray(s.log) && s.log.some((m) => m?.kind === "question" && !m.answered)) ? rosterKey(office) : undefined,
+    autoLog: autoLogOf(s.autoLog, office),
+    threads: threadsOf(s.threads, office),
+    ...(Array.isArray(s.screens) ? { screens: arr<{ id: string }>(s.screens, []).filter((x) => typeof x.id === "string").slice(-100) } : {}),
   };
+}
+
+// この窓で最後に読み書きした会話だけを覚える。別窓で進んだ記録に定期の指示を重ねない。
+let lastLocalRun: { id: string; raw: string | null; clean?: OfficeRun; recovered?: OfficeRun } | null = null;
+
+function rememberRun(id: string) {
+  try {
+    lastLocalRun = { id, raw: localStorage.getItem(PROJECT_RUN + id) };
+  } catch {
+    lastLocalRun = null;
+  }
+}
+
+export function isRunCurrent(id: string): boolean {
+  try {
+    return lastLocalRun?.id === id && lastLocalRun.raw === localStorage.getItem(PROJECT_RUN + id);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 設定で明細を開いた時点の、保存済みの数字だけを返す。
+ * loadRun は再開処理や別窓との照合にも使うので、集計では呼び出さない。
+ */
+export function readDeviceUsage() {
+  const rows: ReturnType<typeof readHistory> = [];
+  let incomplete = false;
+  const seen = new Set<string>();
+  const collect = (item: unknown, legacy: boolean) => {
+    if (!isOffice(item) || !item.id || seen.has(item.id)) {
+      incomplete = true;
+      return;
+    }
+    seen.add(item.id);
+    try {
+      // 正式な保存がある場合、古い会社の記録や巻き戻しの控えを重ねて数えない。
+      const current = localStorage.getItem(PROJECT_RUN + item.id);
+      const raw = current ?? (legacy || item.legacy === true ? localStorage.getItem(RUN_PREFIX + item.id) : null);
+      if (raw === null) return;
+      const record: unknown = JSON.parse(raw);
+      if (!isRecord(record) || record.officeId !== item.id || !isRecord(record.staff)) {
+        incomplete = true;
+        return;
+      }
+      if (record.history === undefined) return;
+      if (!Array.isArray(record.history)) {
+        incomplete = true;
+        return;
+      }
+      const valid = record.history.filter((r) => isRecord(r) &&
+        Number.isSafeInteger(r.input) && Number(r.input) >= 0 &&
+        Number.isSafeInteger(r.output) && Number(r.output) >= 0);
+      const saved = readHistory(valid);
+      if (saved.length !== record.history.length) incomplete = true;
+      rows.push(...saved);
+    } catch {
+      // ほかの会話の集計は続け、合計に含められなかったことを画面に出す。
+      incomplete = true;
+    }
+  };
+  try {
+    const projects = localStorage.getItem(PROJECTS_KEY);
+    if (projects === null) {
+      const legacy: unknown = JSON.parse(localStorage.getItem(OFFICES_KEY) ?? "[]");
+      if (!Array.isArray(legacy)) return null;
+      for (const item of legacy) collect(item, true);
+    } else {
+      const groups: unknown = JSON.parse(projects);
+      if (!Array.isArray(groups)) return null;
+      for (const group of groups) {
+        if (!isRecord(group) || !Array.isArray(group.conversations)) {
+          incomplete = true;
+          continue;
+        }
+        for (const item of group.conversations) collect(item, false);
+      }
+    }
+    const short = readShortUsage();
+    if (short) rows.push(...short);
+    else incomplete = true;
+    return { rows, incomplete, at: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+// 保存時点の状態で確かめる。実行中の仕事を再起動時の「停止済み」に変換しない。
+export function canRunProjectAction(office: Office) {
+  const key = PROJECT_RUN + office.id;
+  if (!isRunCurrent(office.id) || lastLocalRun?.recovered || guarded.has(key) || broken.includes(key + ".broken")) return false;
+  try {
+    const raw = lastLocalRun?.raw;
+    const run = raw ? repairRun(JSON.parse(raw), office) : lastLocalRun?.clean ??
+      (office.legacy && localStorage.getItem(RUN_PREFIX + office.id) ? null : emptyRun(office));
+    const state = run?.routineResults?.[0]?.state;
+    return !!run && canSeparate(run) && !run.reports.length && state !== "waiting" && state !== "running";
+  } catch {
+    return false;
+  }
 }
 
 /** 開き直したときに読む。動いていた仕事は「止まっている」状態に直して返す。 */
 export function loadRun(office: Office, locale: Locale = "ja"): OfficeRun {
-  const key = RUN_PREFIX + office.id;
-  const saved = read<unknown>(key);
+  rememberRun(office.id);
+  const current = PROJECT_RUN + office.id;
+  let key = current;
+  let saved = read<unknown>(current);
+  if (saved === null && !guarded.has(current) && !broken.includes(current + ".broken") &&
+      (office.legacy || read<unknown>(PROJECTS_KEY) === null)) {
+    key = RUN_PREFIX + office.id;
+    saved = read<unknown>(key);
+  }
   if (saved === null) return emptyRun(office);
   try {
     const repaired = repairRun(saved, office);
-    if (repaired) return reconcileRun(repaired, office, { afterRestart: true, locale });
+    if (repaired) {
+      const restored = reconcileRun(repaired, office, { afterRestart: true, locale });
+      if (lastLocalRun && key === current) {
+        lastLocalRun.clean = restored;
+        if (repaired.busy || repaired.permissions.length || repaired.pending?.length || repaired.routineResults?.[0]?.state === "waiting" ||
+            restored.routineResults?.[0]?.state !== repaired.routineResults?.[0]?.state) lastLocalRun.recovered = restored;
+      }
+      return restored;
+    }
   } catch {
     /* 下で控えを残して、空から始める */
   }
@@ -203,17 +639,190 @@ export function loadRun(office: Office, locale: Locale = "ja"): OfficeRun {
   return emptyRun(office);
 }
 
-export function saveRun(run: OfficeRun): boolean {
-  // 書きかけの返事と道具の中身は保存しない（大きい・開き直したら使わない）
-  const staff: OfficeRun["staff"] = {};
-  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", tools: {} };
-  return write(RUN_PREFIX + run.officeId, { ...run, staff });
+/** 読んだだけの窓は復元した表示で別の窓の仕事を上書きしない。 */
+export const isCleanRun = (run: OfficeRun) => lastLocalRun?.clean === run;
+export const needsRecoverySave = (run: OfficeRun) => lastLocalRun?.recovered === run;
+
+export function saveRun(run: OfficeRun, recovery = false): boolean {
+  if (isCleanRun(run) && !recovery) return true;
+  if (lastLocalRun?.recovered && (!recovery || !needsRecoverySave(run))) return false;
+  if (!isRunCurrent(run.officeId)) return false;
+  try {
+    const raw = serializeRun(run);
+    const key = PROJECT_RUN + run.officeId;
+    if (guarded.has(key) || !isRunCurrent(run.officeId)) return false;
+    localStorage.setItem(key, raw);
+    lastLocalRun = { id: run.officeId, raw, clean: run };
+    if (run.routineResults?.length) window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: run.officeId }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function deleteRun(officeId: string): void {
+function serializeRun(run: OfficeRun) {
+  // 書きかけの返事と道具の中身は保存しない。
+  const staff: OfficeRun["staff"] = {};
+  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", tools: {} };
+  return JSON.stringify({ ...run, staff });
+}
+
+/** 新しい会話の履歴を先に保存する。元の会話の保存先や照合先は切り替えない。 */
+export function saveFork(source: string, saved: Office[], next: Office, state: OfficeRun) {
+  const key = PROJECT_RUN + next.id;
+  if (state.officeId !== next.id || guarded.has(key) || !isRunCurrent(source) ||
+      !saved.some((o) => o.id === source) || saved.some((o) => o.id === next.id)) return false;
   try {
-    window.localStorage.removeItem(RUN_PREFIX + officeId);
+    const raw = serializeRun(state);
+    if (localStorage.getItem(key) !== null || localStorage.getItem(key + ".broken") !== null) return false;
+    localStorage.setItem(key, raw);
+    if (isRunCurrent(source) && JSON.stringify(loadOffices()) === JSON.stringify(saved) &&
+        saveOffices([...saved, next])) return true;
+    // 追加前の一覧が変わった、または容量が足りない。今回だけの控えを取り消す。
+    if (localStorage.getItem(key) === raw && !loadOffices().some((o) => o.id === next.id)) localStorage.removeItem(key);
+  } catch (error) {
+    console.warn("分けた会話を保存できませんでした", error);
+  }
+  return false;
+}
+
+/** 表示中の会話の照合先は切り替えずに、裏で動く一つの仕事の記録を管理する。 */
+export function openRoutineRun(office: Office, locale: Locale) {
+  const key = PROJECT_RUN + office.id;
+  if (!office.worktree || office.legacy || guarded.has(key) || broken.includes(key + ".broken")) return null;
+  try {
+    let raw = localStorage.getItem(key);
+    const original = raw;
+    const prior = raw === null ? emptyRun(office) : repairRun(JSON.parse(raw), office);
+    const state = prior?.routineResults?.[0]?.state;
+    if (!prior || !canSeparate(prior) || prior.reports.length || state === "running" || state === "waiting") return null;
+    const current = () => localStorage.getItem(key) === raw;
+    return {
+      run: reconcileRun(prior, office, { afterRestart: true, locale }),
+      save(run: OfficeRun) {
+        if (run.officeId !== office.id) return false;
+        try {
+          const next = serializeRun(run);
+          if (!current()) return false;
+          localStorage.setItem(key, next);
+          raw = next;
+          window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
+          return true;
+        } catch (error) {
+          console.warn("別の会話で進めている仕事を保存できませんでした", error);
+          return false;
+        }
+      },
+      // 予定の記録を保存できない場合は、送信前にこの窓で書いた分だけを戻す。
+      rollback() {
+        try {
+          if (!current()) return false;
+          if (original === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, original);
+          raw = original;
+          window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
+          return true;
+        } catch (error) {
+          console.warn("送信前の会話に戻せませんでした", error);
+          return false;
+        }
+      },
+      take(run: OfficeRun) {
+        if (!this.save(run)) return false;
+        lastLocalRun = { id: office.id, raw, clean: run };
+        return true;
+      },
+    };
+  } catch (error) {
+    console.warn("定期の仕事の会話を読み込めませんでした", error);
+    return null;
+  }
+}
+
+/** 履歴の表示だけでは選択中の会話や、他窓との照合に使う記録を変更しない。 */
+export const RUN_SAVED = "unicrew:routine-run-saved";
+export const isRunKey = (key: string | null) => key === null || key.startsWith(PROJECT_RUN);
+/** 並べて読む会話の更新検知用。loadRun と違い、保存前の照合対象を変更しない。 */
+export function savedConversation(office: Office) {
+  try {
+    return localStorage.getItem(PROJECT_RUN + office.id) ??
+      (office.legacy ? localStorage.getItem(RUN_PREFIX + office.id) : null);
+  } catch (error) {
+    console.warn("並べて読む会話を取得できませんでした", error);
+    return undefined;
+  }
+}
+
+export function savedResults(officeId: string) {
+  const raw = localStorage.getItem(PROJECT_RUN + officeId);
+  if (!raw) return [];
+  const data = JSON.parse(raw);
+  if (data?.officeId !== officeId) throw new Error("履歴の会話番号が一致しません");
+  const messages = new Map<string, string>();
+  if (Array.isArray(data.log)) {
+    for (const message of data.log) {
+      if (typeof message?.id === "string" && typeof message.text === "string" &&
+          ["lead", "question", "system"].includes(message.kind)) messages.set(message.id, message.text);
+    }
+  }
+  return readResults(data.routineResults).map((row) => ({ ...row, text: row.messageId ? messages.get(row.messageId) : undefined }));
+}
+
+/** 会話の記録と、その会話だけが使う道具の画面を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
+export function deleteRun(officeId: string, before?: string | null): void {
+  try {
+    const saved = before ?? window.localStorage.getItem(PROJECT_RUN + officeId);
+    window.localStorage.removeItem(PROJECT_RUN + officeId);
+    const screens = screensIn(saved);
+    if (!screens.length) return;
+    // 分けた会話は同じ画面を指すので、ほかの会話が使っている物は残す。
+    const used = new Set(Object.keys(window.localStorage).filter((key) => key.startsWith(PROJECT_RUN))
+      .flatMap((key) => screensIn(window.localStorage.getItem(key))));
+    void forgetScreens(screens.filter((id) => !used.has(id)));
   } catch {
     /* 消せなくても続ける */
+  }
+}
+
+/**
+ * 本人が消す会話の記録と、前の版の記録・一覧の行を消す。残すと保存場所が空かず、前の版に戻したときに中身の無い会話が出る。
+ * 一覧を保存する前に閉じられたら、その会話は中身の無い会話として開く（もう一度消せる）。
+ * ほかの会話の行は、読めない物も含めてそのまま残す。新しい一覧を保存できなかったときに元へ戻す関数を返す。
+ */
+export function clearRecords(officeId: string): () => void {
+  const kept: [string, string][] = [];
+  const keep = (key: string) => {
+    const raw = localStorage.getItem(key);
+    if (raw !== null) kept.push([key, raw]);
+    return raw;
+  };
+  try {
+    for (const key of [PROJECT_RUN + officeId, RUN_PREFIX + officeId]) {
+      keep(key);
+      localStorage.removeItem(key);
+    }
+    const list: unknown = JSON.parse(keep(OFFICES_KEY) ?? "null");
+    const rest = Array.isArray(list) ? list.filter((o) => !isRecord(o) || o.id !== officeId) : [];
+    if (Array.isArray(list) && rest.length !== list.length) localStorage.setItem(OFFICES_KEY, JSON.stringify(rest));
+  } catch (error) {
+    console.warn("前の版の一覧から会話を外せませんでした", error);
+  }
+  return () => { for (const [key, raw] of kept) localStorage.setItem(key, raw); };
+}
+
+/** 会話の保存に出てくる、道具の画面の番号（追補636）。巻き戻しの控えや、壊れて読めない会話からも拾えるよう文字のまま探す。 */
+function screensIn(saved: string | null): string[] {
+  return [...new Set([...(saved ?? "").matchAll(/"id":"([0-9a-f]{32})"/g)].map((m) => m[1]))];
+}
+
+/** 過去の会話は再開処理を通さず、当時の担当・作業状況をそのまま参照する。 */
+export function legacyHistory(office: Office) {
+  const saved = read<unknown>(RUN_PREFIX + office.id);
+  if (saved === null) return null;
+  try {
+    return repairRun(saved, office);
+  } catch (error) {
+    console.warn("移行前の会話を読み取れませんでした", error);
+    return null;
   }
 }

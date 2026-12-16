@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useClock } from "@/components/TimeFormat";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Smartphone,
   X,
@@ -26,6 +27,8 @@ interface Props {
 }
 
 type Tab = "claude" | "codex";
+const noPlatformChange = () => () => {};
+
 type CodexPhase = "idle" | "starting" | "ready" | "error";
 
 /**
@@ -40,6 +43,7 @@ type CodexPhase = "idle" | "starting" | "ready" | "error";
  */
 export function RemoteControlModal({ open, onClose, workspace }: Props) {
   const { t } = useTranslation();
+  const clock = useClock();
   const [tab, setTab] = useState<Tab>("claude");
 
   // ── Claude 側 ─────────────────────────────────────────────
@@ -54,8 +58,8 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
   const parserRef = useRef<RemoteControlOutputParser | null>(null);
 
   // ── Codex 側 ─────────────────────────────────────────────
-  const isWindows =
-    typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+  // 静的な画面に合わせてから Windows 専用の注意書きに切り替える。
+  const isWindows = useSyncExternalStore(noPlatformChange, () => navigator.userAgent.includes("Windows"), () => false);
   const [codexPhase, setCodexPhase] = useState<CodexPhase>("idle");
   const [codexPair, setCodexPair] = useState<CodexRcPair | null>(null);
   const [codexErr, setCodexErr] = useState("");
@@ -197,10 +201,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
   const codexExpiryText = (() => {
     const exp = codexPair?.expiresAt;
     if (!exp) return "";
-    const d = new Date(exp * 1000);
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return t("rc.codex.expires", { time: `${hh}:${mm}` });
+    return t("rc.codex.expires", { time: clock.time(exp * 1000) });
   })();
 
   const tabBtn = (id: Tab, label: string) => (

@@ -56,7 +56,7 @@ export const CURATED_MARKETPLACES: CuratedMarketplace[] = [
     label: "Anthropic 公式プラグイン",
     repo: "anthropics/claude-code",
     verified: true,
-    description: "Anthropic が公式に配布する Claude Code 用プラグイン群",
+    description: "Anthropic が公式に配布する Claude 用プラグイン群",
   },
   {
     id: "openai-codex",
@@ -64,7 +64,7 @@ export const CURATED_MARKETPLACES: CuratedMarketplace[] = [
     label: "OpenAI 公式 Codex プラグイン",
     repo: "openai/codex-plugin-cc",
     verified: true,
-    description: "OpenAI が公式に配布する Claude Code から Codex を呼ぶプラグイン",
+    description: "OpenAI が公式に配布する Claude から Codex を呼ぶプラグイン",
   },
   {
     id: "openai-bundled",

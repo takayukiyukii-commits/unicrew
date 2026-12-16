@@ -52,6 +52,33 @@ export function isAwaitingChoice(tail: string): boolean {
   );
 }
 
+/**
+ * 画面の最後に、番号つきの選択肢の並び（確認の画面）が出ているか。isAwaitingChoice より厳しい。
+ * 「作業中のまま残すか」の判断に使う（2026-12-13 監査）。isAwaitingChoice は返事の本文の「Approved」等にも当たり、
+ * それで作業中を外さないと、終わったペインが眠らせない・落ちたときの一覧に残り続けた。
+ * 送ってよいかの判断（Enter で許可してしまわないか）は、広めに止める isAwaitingChoice のほうを使う。
+ */
+export function showsChoiceMenu(tail: string): boolean {
+  const plain = stripAnsi(tail).slice(-800);
+  // 選択のカーソル（❯）が番号の行にある、または確認の問いかけのあとに番号の並びがある。
+  // 番号の並びだけでは決めない（返事の本文の「1. Yes / 2. ...」で作業中が残った＝2026-12-13 監査）
+  if (/❯\s*\d+\.\s*\S/.test(plain)) return true;
+  const ask = plain.search(/Do you want|Would you like|Allow (once|always)|許可しますか|Approve\?/i);
+  if (ask < 0) return false;
+  return /\n\s*1\.\s*\S[\s\S]{0,300}\n\s*2\.\s*\S/.test(plain.slice(ask));
+}
+
+/**
+ * 番号で答える確認が、いま画面に出ているか。話した文字を入れてよいかの判断に使う（「1」と話すだけで答えになる）。
+ * 返事の本文に「Approve」などがあるだけでは止めない。声では画面を流せず、手で何か送るまで話せなくなる。
+ */
+export function showsNumberedAsk(tail: string): boolean {
+  if (showsChoiceMenu(tail)) return true;
+  // 選択中の印は CLI ごとに違う（❯・›・●）。印つきの番号の行と、もう1つの番号の行がある物だけを見る。
+  const plain = stripAnsi(tail).slice(-800);
+  return /[❯›●]\s*\d+\.\s*\S/.test(plain) && (plain.match(/(?:^|\n)[\s│|❯›●]*\d+\.\s*\S/g)?.length ?? 0) > 1;
+}
+
 /** ESC 始まりの制御列（色・カーソル移動・OSC）を取り除く。 */
 export function stripAnsi(s: string): string {
   return s

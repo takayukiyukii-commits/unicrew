@@ -16,6 +16,7 @@ const config = [
       ".next/**",
       ".next-tauri/**",
       "out/**",
+      "public/unicrew-readers/**",
       "node_modules/**",
       "src-tauri/**",
       "THIRD_PARTY_LICENSES/**",

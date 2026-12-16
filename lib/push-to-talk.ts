@@ -59,7 +59,9 @@ export type PttTargetKind = "terminal" | "office" | "run";
 export type PttResult = boolean | "inserted" | "waiting" | "changed";
 /** 送る。mark＝押したときに snap が返した値（押してから送るまでに相手が変わっていないかを見る） */
 export type PttDeliver = (text: string, send: boolean, mark?: unknown) => Promise<PttResult> | PttResult;
-type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean };
+/** 入力する所にカーソルを置いた結果。"waiting"＝AI が許可の確認を待っているので置かなかった（話した「はい」が答えになるのを防ぐ） */
+export type PttFocus = boolean | "waiting";
+type Target = { kind: PttTargetKind; deliver: PttDeliver; snap?: () => unknown; label?: () => string | null; insertOnly?: () => boolean; focus?: () => PttFocus };
 
 const targets = new Map<string, Target>();
 let lastId: string | null = null;
@@ -68,26 +70,40 @@ let lastId: string | null = null;
  * 送り先を登録する（ペイン・欄が出たとき）。戻り値で外す。
  * snap＝押したときの相手の印（RUNner の仕事なら、いま動いている回の番号）／label＝画面に出す送り先の名前（例「2番のターミナル」。無ければ種類の名前）
  * insertOnly＝いま送ると入れるだけになる（ふつうのシェル等）。聞いている間の表示を「入れます」にする（利用者のふりの回 F4）
+ * focus＝入力する所にカーソルを置く（右Alt の短押しで、OS の音声入力に直接書かせるため）
  */
-export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver, snap?: () => unknown, label?: () => string | null, insertOnly?: () => boolean): () => void {
-  const t: Target = { kind, deliver, snap, label, insertOnly };
+export function registerPttTarget(id: string, kind: PttTargetKind, deliver: PttDeliver, snap?: () => unknown, label?: () => string | null, insertOnly?: () => boolean, focus?: () => PttFocus): () => void {
+  const t: Target = { kind, deliver, snap, label, insertOnly, focus };
   targets.set(id, t);
   return () => {
     if (targets.get(id) === t) targets.delete(id);
   };
 }
 
+/** この画面で一度は見えた送り先。別の窓へ移したあとは、この画面に要素が無くなる */
+const seen = new Set<string>();
+
 /** 焦点が当たった要素から、送り先を覚える（data-ptt-id の付いた外枠の中なら、その送り先） */
 export function notePttFocus(el: Element | null): void {
   const host = el && typeof (el as Element).closest === "function" ? (el as Element).closest("[data-ptt-id]") : null;
   const id = host?.getAttribute("data-ptt-id");
-  if (id) lastId = id;
+  if (!id) return;
+  lastId = id;
+  seen.add(id);
+}
+
+/** 開いている窓・確認の画面の裏にある送り先へは話せない。送り先そのものがその窓の中にあるときは話せる */
+export function pttCovered(active: Element | null): boolean {
+  const host = active?.closest?.("[data-ptt-id]") ?? null;
+  return [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')]
+    .some((el) => !el.closest(".hidden, [hidden], [inert]") && !(host && el.contains(host)));
 }
 
 /**
  * 送り先が画面に出ているか。隠れた画面（チャットを開いている間のターミナル・オフィスなど）へは送らない
  * （2026-12-05 監査4回目：チャットで話した指示が、見えないターミナルへ Enter つきで届いていた）。
- * 画面の要素が見つからないとき（試験など）は出ているとみなす。
+ * 最大化したペインの裏・開いている窓の裏（inert）へも送らない。
+ * 画面の要素が一度も見つからないとき（試験など）は出ているとみなす。前は見えていたのに無くなった（別の窓へ移した）ときは、隠れたとみなす。
  */
 function isShown(id: string): boolean {
   if (typeof document === "undefined") return true;
@@ -97,8 +113,9 @@ function isShown(id: string): boolean {
   } catch {
     return true;
   }
-  if (!el) return true;
-  return !el.closest(".hidden, [hidden]");
+  if (!el) return !seen.has(id);
+  seen.add(id);
+  return !el.closest(".hidden, [hidden], [inert]");
 }
 
 /** いまの送り先。覚えた送り先が無い・消えたときは、送り先が1つしか無ければそこ（一度もクリックしなくても使えるように） */
@@ -139,9 +156,21 @@ export async function deliverPtt(id: string, text: string, send: boolean, mark?:
   }
 }
 
+/** 送り先の入力する所にカーソルを置く。画面に出ていない・置けないときは false */
+export function focusPtt(id: string): PttFocus {
+  const t = targets.get(id);
+  if (!t?.focus || !isShown(id)) return false;
+  try {
+    return t.focus();
+  } catch {
+    return false;
+  }
+}
+
 /** 試験用：登録と覚えた送り先を空にする */
 export function resetPttTargetsForTest(): void {
   targets.clear();
+  seen.clear();
   lastId = null;
 }
 

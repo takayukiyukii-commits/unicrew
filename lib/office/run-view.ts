@@ -368,22 +368,33 @@ export interface RunPaneRequest {
   /** ゴールの作業フォルダ（一覧で取れた本当の場所） */
   folder: string;
   title: string;
+  /** 始まりは見ていないが、返事待ちで止まっているのを見つけた（「始まりました」とは知らせない） */
+  found?: boolean;
 }
 
 type RunPaneListener = (req: RunPaneRequest) => void;
 const runPaneListeners = new Set<RunPaneListener>();
+/** 受け取り手がまだいないうちに始まった仕事（見張りは同じ依頼を2回知らせないので、ここで預かる） */
+let heldPanes: RunPaneRequest[] = [];
+const HELD_PANES_MAX = 20;
 
 export function onRunPane(fn: RunPaneListener): () => void {
   runPaneListeners.add(fn);
+  const held = heldPanes;
+  heldPanes = [];
+  for (const req of held) fn(req);
   return () => {
     runPaneListeners.delete(fn);
   };
 }
 
-/** 受け取り手がいなければ false。ゴールの番号の形が合わなければ頼まない */
+/** 受け取り手がいなければ false（預かって、受け取り手ができたら渡す）。ゴールの番号の形が合わなければ頼まない */
 export function requestRunPane(req: RunPaneRequest): boolean {
   if (!GOAL_KEY.test(req.key) || !req.folder) return false;
-  if (runPaneListeners.size === 0) return false;
+  if (runPaneListeners.size === 0) {
+    heldPanes = [...heldPanes.filter((x) => x.key !== req.key), req].slice(-HELD_PANES_MAX);
+    return false;
+  }
   for (const fn of [...runPaneListeners]) fn(req);
   return true;
 }

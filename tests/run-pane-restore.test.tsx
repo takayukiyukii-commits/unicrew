@@ -51,4 +51,20 @@ describe("RUNner の画面で前の一覧から開き直した、長く動いて
     const stop = [...host.querySelectorAll("button")].find((b) => b.textContent === "止める");
     expect(stop, "止めるボタン").toBeDefined();
   });
+
+  it("追加の指示を書きかけなら、終了の確認が数える印を付ける", async () => {
+    await act(async () => {
+      root.render(<RunPane goalKey="abcd1234" folder="D:/run-work/abcd1234" title="long running job" />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(host.querySelector("[data-quit-draft]")).toBeNull();
+    const field = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "書きかけ");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector("[data-quit-draft]")).not.toBeNull();
+  });
 });

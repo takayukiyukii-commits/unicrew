@@ -9,7 +9,7 @@
  * - 「カスタム選択」は <details> の奥に隠す
  *
  * 現状（2026-05-11）: Goose / OpenCode / codex-acp / Kiro は ACP 経由で実装済。
- * Sprint 3 で Qwen Code（独自 stream-json 経路、claude.rs ベース）を追加し
+ * Sprint 3 で Qwen Code を追加し
  * 「4極議論」プリセットを開放、Free モードの一気通貫経路（FreeModeWizard）
  * 完成に伴い `preset-fully-free` の comingSoon フラグを外して解禁。
  */

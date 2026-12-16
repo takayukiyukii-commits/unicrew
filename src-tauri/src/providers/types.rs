@@ -12,10 +12,24 @@ pub struct SpawnOpts {
     pub session_id: String,
     /// 作業ディレクトリ
     pub workspace: Option<String>,
-    /// 効果的なシステムプロンプト（人格＋キャラ合成済）
+    /// 仕事の指示と依頼・報告の決まり
     pub system_prompt: String,
     /// CLI に渡す model alias or full name（"sonnet" "opus" "claude-sonnet-4-6" 等）
     pub model: String,
+    /// モデルが対応する推論の強さ。指定がなければ CLI の設定を使う。
+    pub effort: Option<String>,
+    /// Claude Code の自動短縮の目安。省略なら利用者の CLI 設定を変えない。
+    pub auto_compact_window: Option<String>,
+    /// Codex だけが使う速さの指定。model_catalog::service_tier で確かめた値。
+    pub service_tier: Option<String>,
+    /// Codex だけが使う、動かす WSL の名前。wsl::check_place で確かめた値。無ければこの PC。
+    pub wsl_distro: Option<String>,
+    /// Claude のつなぎ方（SDK か CLI）。Claude 以外は使わない。
+    pub claude_connection: crate::providers::claude_sdk::Connection,
+    /// MCP の道具が返す画面の受け渡し（追補636）。Claude を SDK で動かすときだけ使う。
+    pub(crate) apps: Option<std::sync::Arc<crate::mcp_apps::Bridge>>,
+    pub(crate) tool_switches: crate::tool_switches::Switches,
+    pub(crate) claude_details: Option<crate::claude_details::Details>,
     /// 認証モード："subscription"（OAuth）または "apikey"
     pub auth_mode: AuthMode,
     /// auth_mode == "apikey" のときのみ使う
@@ -24,6 +38,8 @@ pub struct SpawnOpts {
     /// Claude: `--resume <sid>` に使う。Codex: `exec resume <sid>` に使う。
     /// None なら新規セッション。
     pub resume_cli_session_id: Option<String>,
+    /// その番号が、この PC の中の AI で話した会話の物か（CliSessionId の on_this_pc）。取り込んだ会話では、その可能性がある物も true。
+    pub resume_on_this_pc: bool,
     /// Shift+Tab で切替するパーミッションモード（フロントから受け取る）。
     /// AcceptEdits（既定）= 自動編集 / Plan = 読み取り・分析のみ。
     pub permission_mode: PermissionMode,
@@ -54,7 +70,7 @@ impl PermissionMode {
 pub enum AuthMode {
     /// CLI が自前で持っている OAuth トークンを使う（Pro/Max サブスク）
     Subscription,
-    /// ANTHROPIC_API_KEY を CLI に渡す（Anthropic 従量課金 / OpenAI Platform）
+    /// ANTHROPIC_API_KEY を Claude の CLI に渡す（従量課金）。ほかの AI では使わない
     ApiKey,
 }
 
@@ -64,6 +80,29 @@ impl AuthMode {
             "apikey" | "api_key" => AuthMode::ApiKey,
             _ => AuthMode::Subscription,
         }
+    }
+
+    /// 保存してある鍵は Claude（Anthropic）の物。画面側が何を送ってきても、ほかの AI には渡さない。
+    pub fn for_provider(provider: &str, mode: &str, key: Option<String>) -> (Self, Option<String>) {
+        match Self::from_str(mode) {
+            AuthMode::ApiKey if provider == "claude" => (AuthMode::ApiKey, key),
+            _ => (AuthMode::Subscription, None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AuthMode;
+
+    #[test]
+    fn the_saved_key_goes_to_claude_only() {
+        let key = || Some("sk-ant-test".to_string());
+        for provider in ["codex", "gemini", "qwen", "codex-acp", "cursor", "opencode", "goose", "kiro", "kimi", "grok", "antigravity", ""] {
+            assert_eq!(AuthMode::for_provider(provider, "apikey", key()), (AuthMode::Subscription, None), "{provider}");
+        }
+        assert_eq!(AuthMode::for_provider("claude", "apikey", key()), (AuthMode::ApiKey, key()));
+        assert_eq!(AuthMode::for_provider("claude", "subscription", key()), (AuthMode::Subscription, None));
     }
 }
 
@@ -86,7 +125,14 @@ pub enum NormalizedEvent {
         session_id: String,
         /// CLI が割り当てた実セッション ID（Claude の system.init / Codex の task_started から）
         cli_session_id: String,
+        /// この PC の中の AI が答えている会話。次も中の AI で続けられるときだけ、この番号を使う。
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        on_this_pc: bool,
     },
+
+    /// 前の会話を引き継げない。前の番号はもう使わない。新しい会話で始めたときは、新しい番号の CliSessionId の前に送る。
+    #[serde(rename = "resume_lost")]
+    ResumeLost { session_id: String },
 
     #[serde(rename = "assistant_text")]
     AssistantText {
@@ -110,12 +156,34 @@ pub enum NormalizedEvent {
         content: serde_json::Value,
     },
 
+    /// 道具が画面を返した。中身は保存済みで、ここでは番号だけを渡す。
+    #[serde(rename = "mcp_app")]
+    McpApp {
+        session_id: String,
+        tool_use_id: String,
+        id: String,
+        server: String,
+        tool: String,
+    },
+
     #[serde(rename = "permission_request")]
     PermissionRequest {
         session_id: String,
         request_id: String,
         tool_name: String,
         input: serde_json::Value,
+    },
+
+    #[serde(rename = "rate_limit")]
+    RateLimit {
+        session_id: String,
+        window: String,
+        utilization: f64,
+        resets_at: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observed_at: Option<u64>,
     },
 
     #[serde(rename = "usage_delta")]
@@ -129,6 +197,10 @@ pub enum NormalizedEvent {
         cache_read_tokens: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_creation_tokens: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_ttl_minutes: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        iteration_input_tokens: Option<u64>,
     },
 
     #[serde(rename = "result")]
@@ -146,6 +218,25 @@ pub enum NormalizedEvent {
         session_id: String,
         message: String,
     },
+
+    /// 仕事は続けたまま、利用者に伝えること。文ではなく印を送り、画面で言葉にする（lib/agent-marks.ts）。
+    #[serde(rename = "notice")]
+    Notice {
+        session_id: String,
+        code: String,
+    },
+
+    /// 1回の返事が、Result を出さずに終わった（失敗・処理の終了）。Error は途中の知らせにも使うので別に分ける。
+    /// Rust の中だけで使い、画面には送らない。
+    #[serde(skip)]
+    TurnEnded,
+}
+
+impl NormalizedEvent {
+    /// 1回の返事の終わりか。途中の Error では終わりにしない。
+    pub fn ends_turn(&self) -> bool {
+        matches!(self, Self::Result { .. } | Self::TurnEnded)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

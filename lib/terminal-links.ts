@@ -314,10 +314,10 @@ export function classifyOscLink(uri: string): OscLinkTarget | null {
 }
 
 /**
- * openFileSmart（→ Rust の expand_user_path）へ渡すパスにする。
+ * 実際のファイル名は窓の間で保ち、Rust の expand_user_path に渡す直前だけ変換する。
  * Rust 側は「%XX が残っていれば復元」するため、復号済みのパスをそのまま渡すと二重に復号され、
  * 名前に %20 などを含むファイルを開けない・別のファイルを開く（2026-10-13 監査）。% を %25 にして渡す。
  */
 export function toOpenFileArg(path: string): string {
-  return path.replace(/%/g, "%25");
+  return path.replace(/%/g, "%25").replace(/\s+$/u, (spaces) => encodeURIComponent(spaces));
 }

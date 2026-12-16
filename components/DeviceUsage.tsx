@@ -1,0 +1,78 @@
+"use client";
+
+import { useClock } from "@/components/TimeFormat";
+import { useMemo, useState } from "react";
+import { useTranslation } from "@/lib/i18n";
+import { useOfficeT } from "@/lib/office/i18n";
+import { showUsd, usageSummary } from "@/lib/office/pricing";
+import { readDeviceUsage } from "@/lib/office/store";
+import { usePrices } from "@/lib/office/use-prices";
+import { TokenAmounts } from "./office/TokenAmounts";
+import { AgentIcon } from "./office/AgentIcon";
+import { agentTitle } from "@/lib/office/agents";
+
+export function DeviceUsage() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]"
+      onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary data-testid="setting-deviceUsage" className="cursor-pointer font-semibold">{t("settingsItem.deviceUsage")}</summary>
+      {open && <UsageReport />}
+    </details>
+  );
+}
+
+// 集計を開いたときと更新時だけ保存先を読む。閉じたら明細を手放す。
+function UsageReport() {
+  const { t } = useOfficeT();
+  const clock = useClock();
+  const [snapshot, setSnapshot] = useState(readDeviceUsage);
+  const [days, setDays] = useState(7);
+  const [provider, setProvider] = useState("");
+  const prices = usePrices();
+  const summary = useMemo(() => snapshot && usageSummary(snapshot.rows, snapshot.at, days, prices ?? {}, provider),
+    [snapshot, days, prices, provider]);
+  const total = summary?.total;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="rounded-md border bg-[var(--color-surface)] px-2 py-1" onClick={() => setSnapshot(readDeviceUsage())}>
+          {t("usage.refresh")}
+        </button>
+        {snapshot && <span className="text-xs text-[var(--color-secondary-text)]">
+          {t("usage.deviceRead", { at: clock.date(snapshot.at) })}
+        </span>}
+      </div>
+      {!summary || !snapshot ? <p role="alert">{t("usage.unavailable")}</p> : <>
+        {snapshot.incomplete && <p role="status" className="text-amber-800">{t("usage.partial")}</p>}
+        <div className="flex flex-wrap gap-3">
+          <label className="flex items-center gap-2">{t("usage.period")}
+            <select className="rounded-md border bg-[var(--color-surface)] px-2 py-1" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+              {[1, 7, 30, 90].map((n) => <option key={n} value={n}>
+                {n === 1 ? t("usage.hours") : t("usage.days", { n })}
+              </option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-2">{t("usage.provider")}<AgentIcon provider={summary.selected} />
+            <select className="rounded-md border bg-[var(--color-surface)] px-2 py-1" value={summary.selected} onChange={(e) => setProvider(e.target.value)}>
+              <option value="">{t("usage.all")}</option>
+              {summary.providers.map((id) => <option key={id} value={id}>
+                {id === "unknown" ? t("usage.legacy") : agentTitle(id)}
+              </option>)}
+            </select>
+          </label>
+        </div>
+        <div aria-live="polite" className="space-y-1 tabular-nums">
+          {total ? <>
+            <TokenAmounts counts={total} />
+            {total.reported !== null && <p>{t("usage.reported", { amount: showUsd(total.reported) })}</p>}
+            {total.estimated !== null && <p>{t("usage.estimated", { amount: showUsd(total.estimated) })}</p>}
+            {!!total.unknown && <p>{t("usage.unknown", { n: total.unknown })}</p>}
+          </> : t("usage.none")}
+        </div>
+      </>}
+      <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{t("usage.deviceNote")}</p>
+    </div>
+  );
+}

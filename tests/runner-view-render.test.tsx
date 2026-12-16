@@ -47,4 +47,13 @@ describe("RUNner の画面（ターミナルの代わりに仕事の進み具合
     // 開き直しても一覧は残る
     expect(JSON.parse(localStorage.getItem("unicrew.runner.v1") ?? "[]")[0].key).toBe("abcd1234");
   });
+
+  it("画面ができる前に始まった仕事も一覧に出る。見つけただけの仕事は「始まりました」と知らせない", () => {
+    expect(requestRunPane({ key: "abcd0001", folder: "D:/w/abcd0001", title: "返事を待っている仕事", found: true })).toBe(false);
+    const unseen: number[] = [];
+    act(() => root.render(<RunnerView active={false} onUnseenChange={(n) => unseen.push(n)} />));
+    expect(host.querySelector('[data-testid="runpane-abcd0001"]')?.textContent).toBe("返事を待っている仕事");
+    expect(unseen.at(-1)).toBe(1);
+    expect(toasts).toEqual([]);
+  });
 });

@@ -31,6 +31,7 @@ fn main() {
         .map(|p| unicrew_lib::providers::images::InputImage {
             path: p,
             mime: None,
+            ..Default::default()
         })
         .collect();
 

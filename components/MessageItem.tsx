@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { Components } from "react-markdown";
 import { Markdown } from "./Markdown";
 import { Check, Copy, FileText, History, Image as ImageIcon, LifeBuoy, Play, Send, ShieldCheck } from "lucide-react";
 import type { Character, Message, MessageAttachment, MessageStats } from "@/lib/types";
@@ -18,6 +19,7 @@ import { openFileInEditorWindow } from "@/lib/editor-window";
 import { openFileSmart } from "@/lib/open-file";
 import { openPreviewWindow, openExternal } from "@/lib/preview-window";
 import { classifyMarkdownLink } from "@/lib/preview";
+import { isFailedMessage } from "@/lib/message-failure";
 import { useTranslation } from "@/lib/i18n";
 import { avatarSrc } from "@/lib/tauri";
 import clsx from "clsx";
@@ -58,13 +60,6 @@ interface Props {
   };
 }
 
-const ERROR_PATTERNS = ["**エラー**", "**起動エラー**"];
-
-function looksLikeError(content: string): boolean {
-  const t = content.trim();
-  return ERROR_PATTERNS.some((p) => t.startsWith(p));
-}
-
 const EXECUTABLE_LANGS = new Set([
   "bash",
   "sh",
@@ -76,6 +71,46 @@ const EXECUTABLE_LANGS = new Set([
   "console",
   "terminal",
 ]);
+
+// ReactMarkdown は markdown ASTを `<p>`, `<li>`, `<strong>` ... と HTML 要素に近い
+// タグでレンダリングする。これらの中身（children）には plain text のノードが混在する。
+// text ノードを「ファイル名 / 通常テキスト」に分割し、ファイル名だけをクリッカブルに
+// 差し替える共通レンダラを用意し、ブロック要素ごとに適用する（AI の発言だけ）。
+function messageRenderers(
+  workspace: string | null,
+  onExecute?: (command: string, lang: string) => void,
+): Components {
+  const linkify = (children: React.ReactNode) => linkifyFilePaths(children, workspace);
+  return {
+    a: (props) => (
+      <MarkdownLink href={props.href} workspace={workspace}>
+        {props.children}
+      </MarkdownLink>
+    ),
+    code: (props) => (
+      <CodeRenderer
+        inline={(props as { inline?: boolean }).inline}
+        className={props.className}
+        onExecute={onExecute}
+        linkify={linkify}
+      >
+        {props.children}
+      </CodeRenderer>
+    ),
+    p: (props) => <p>{linkify(props.children)}</p>,
+    li: (props) => <li>{linkify(props.children)}</li>,
+    strong: (props) => <strong>{linkify(props.children)}</strong>,
+    em: (props) => <em>{linkify(props.children)}</em>,
+  };
+}
+
+// 設計書②-B/④-A: ReactMarkdown 解析「前」の前処理（AI発言のみ適用）。
+// 折り返し改行で分断されたパスを接合（unwrapPaths）し、パス内の markdown 活性文字を
+// エスケープ（escapeMarkdownInPaths）して、パスが装飾で複数ノードに分断されず
+// 単一テキストノードのまま linkifyFilePaths に届くようにする。見た目は不変。
+const ReplyText = memo(function ReplyText({ text, renderers }: { text: string; renderers: Components }) {
+  return <Markdown components={renderers}>{escapeMarkdownInPaths(unwrapPaths(text))}</Markdown>;
+});
 
 export function MessageItem({
   message,
@@ -90,52 +125,15 @@ export function MessageItem({
 }: Props) {
   const { t } = useTranslation();
   const isUser = message.role === "user";
-  const showSos = !isUser && onSosForError && looksLikeError(message.content);
-  // ReactMarkdown は markdown ASTを `<p>`, `<li>`, `<strong>` ... と HTML 要素に近い
-  // タグでレンダリングする。これらの中身（children）には plain text のノードが混在する。
-  // text ノードを「ファイル名 / 通常テキスト」に分割し、ファイル名だけをクリッカブルに
-  // 差し替える共通レンダラを用意し、ブロック要素ごとに適用する。
-  const linkify = (children: React.ReactNode): React.ReactNode =>
-    isUser ? children : linkifyFilePaths(children, workspace ?? null);
-  // 設計書②-B/④-A: ReactMarkdown 解析「前」の前処理（AI発言のみ適用）。
-  // 折り返し改行で分断されたパスを接合（unwrapPaths）し、パス内の markdown 活性文字を
-  // エスケープ（escapeMarkdownInPaths）して、パスが装飾で複数ノードに分断されず
-  // 単一テキストノードのまま linkifyFilePaths に届くようにする。見た目は不変。
-  const prepMarkdown = (src: string): string =>
-    escapeMarkdownInPaths(unwrapPaths(src));
-  const renderers = {
-    a: (props: { href?: string; children?: React.ReactNode }) => (
-      <MarkdownLink href={props.href} workspace={workspace ?? null}>
-        {props.children}
-      </MarkdownLink>
-    ),
-    code: (props: {
-      inline?: boolean;
-      className?: string;
-      children?: React.ReactNode;
-    }) => (
-      <CodeRenderer
-        inline={props.inline}
-        className={props.className}
-        onExecute={isUser ? undefined : onExecute}
-        linkify={isUser ? undefined : linkify}
-      >
-        {props.children}
-      </CodeRenderer>
-    ),
-    p: (props: { children?: React.ReactNode }) => (
-      <p>{linkify(props.children)}</p>
-    ),
-    li: (props: { children?: React.ReactNode }) => (
-      <li>{linkify(props.children)}</li>
-    ),
-    strong: (props: { children?: React.ReactNode }) => (
-      <strong>{linkify(props.children)}</strong>
-    ),
-    em: (props: { children?: React.ReactNode }) => (
-      <em>{linkify(props.children)}</em>
-    ),
-  };
+  const showSos = !isUser && onSosForError && isFailedMessage(message);
+  const executeRef = useRef(onExecute);
+  useEffect(() => { executeRef.current = onExecute; });
+  const canExecute = !isUser && !!onExecute;
+  // 部品を描画のたびに作ると、React は別の部品とみなして中身を付け直し、選んだ文字が外れる。
+  const renderers = useMemo(
+    () => messageRenderers(workspace ?? null, canExecute ? (command, lang) => executeRef.current?.(command, lang) : undefined),
+    [workspace, canExecute],
+  );
 
   return (
     <div
@@ -201,22 +199,13 @@ export function MessageItem({
           ) : message.blocks && message.blocks.length > 0 ? (
             message.blocks.map((b, i) =>
               b.kind === "text" ? (
-                <Markdown
-                  key={i}
-                  components={renderers}
-                >
-                  {prepMarkdown(b.text)}
-                </Markdown>
+                <ReplyText key={i} text={b.text} renderers={renderers} />
               ) : (
                 <ToolUseBubble key={i} block={b} />
               ),
             )
           ) : (
-            <Markdown
-              components={renderers}
-            >
-              {prepMarkdown(message.content) || "…"}
-            </Markdown>
+            <ReplyText text={message.content || "…"} renderers={renderers} />
           )}
         </div>
         {message.attachments && message.attachments.length > 0 && (

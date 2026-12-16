@@ -5,20 +5,19 @@
  *
  * - Bash の出力にローカル開発サーバ URL（localhost / 127.0.0.1 / 0.0.0.0）が
  *   あれば、その URL を別ウィンドウでプレビュー
- * - Write / Edit / MultiEdit で .html / 画像を作ったら、その file を別ウィンドウで
+ * - Write / Edit / MultiEdit で .html / 画像 / 資料を作ったら、その file を別ウィンドウで
  *   プレビュー
- * - PDF / Office / md などは OS 既定アプリ（= 必要な時はブラウザ）で開く
+ * - 表示できない文書は OS 既定アプリ（= 必要な時はブラウザ）で開く
  */
 
+import { documentType, textDocument } from "./documents/format";
 import type { ToolUseBlock } from "./types";
 
 export type PreviewAction =
   | { mode: "window"; target: { url: string } | { file: string }; label: string }
   | { mode: "external"; target: string; label: string };
 
-const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
-const HTML = /\.(html?|xhtml)$/i;
-const EXTERNAL = /\.(pdf|md|markdown|docx?|pptx?|xlsx?|csv|txt|rtf|odt)$/i;
+const EXTERNAL = /\.(doc|ppt|xls|rtf|odt)$/i;
 // localhost 系の開発サーバ URL（公開URLの誤検出を避けるため意図的に限定）
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/[^\s"'`)]*)?/i;
@@ -46,7 +45,7 @@ export function detectPreview(block: ToolUseBlock): PreviewAction | null {
     const path = String(input.file_path ?? "");
     if (!path) return null;
     const p = fileExt(path);
-    if (HTML.test(p) || IMG.test(p)) {
+    if (textDocument(p) || documentType(p)) {
       return { mode: "window", target: { file: path }, label: "プレビュー" };
     }
     if (EXTERNAL.test(p)) {
@@ -60,8 +59,6 @@ export function detectPreview(block: ToolUseBlock): PreviewAction | null {
 
 import { resolveFilePath } from "./file-link";
 
-const LINK_IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
-const LINK_HTML = /\.(html?|xhtml)$/i;
 const LINK_LOCAL_HOST = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i;
 
 export type LinkAction =
@@ -72,8 +69,8 @@ export type LinkAction =
 /**
  * マークダウンリンクの href を UNICREW のクリック挙動へ分類する純関数。
  *  - localhost 系URL → 別ウィンドウでプレビュー(url)
- *  - ローカルの画像/HTML(file:// や絶対/相対パス) → 別ウィンドウでプレビュー(file)
- *  - それ以外(外部http / pdf等) → OS 既定アプリ/ブラウザ
+ *  - ローカルの画像/資料/HTML(file:// や絶対/相対パス) → 別ウィンドウでプレビュー(file)
+ *  - それ以外(外部http等) → OS 既定アプリ/ブラウザ
  */
 export function classifyMarkdownLink(
   href: string,
@@ -105,7 +102,7 @@ export function classifyMarkdownLink(
     decoded = raw;
   }
   const abs = resolveFilePath(decoded, workspace);
-  if (LINK_IMG.test(abs) || LINK_HTML.test(abs)) {
+  if (documentType(abs) || textDocument(abs)) {
     return { kind: "preview-file", file: abs };
   }
   return { kind: "external", target: abs };

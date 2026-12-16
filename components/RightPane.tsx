@@ -39,7 +39,7 @@ import {
   type GitProbe,
   type WorkspaceChanges as WorkspaceChangesResult,
 } from "@/lib/tauri";
-import { isolatedSlots } from "@/lib/worktree";
+import { isolatedSlots } from "@/lib/slot-worktree";
 import { changeTargets, statusGlyph, turnBaseFor, type ChangeTarget } from "@/lib/changes";
 import { openDiffInEditorWindow } from "@/lib/editor-window";
 import { showToast } from "@/lib/toast";

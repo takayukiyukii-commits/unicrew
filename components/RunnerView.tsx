@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * RUNner の画面（サイドバーの「ターミナル」の下・2026-12-05 社長指示）。
+ * RUNner の画面（サイドバーの「ターミナル」の下）。
  * WEB の RUNner（UNIHUB）で始まった仕事の進み具合を流す。前はターミナルのペインに映していたが、ここへ移した。
  * - 仕事が始まったら（AIオフィスの見張り → onRunPane）、左の一覧に足し、右に進み具合（RunPane）を出す
  * - 画面を切り替えても見張りを続けられるよう、本体（page.tsx）では常に置いたまま隠す
@@ -96,7 +96,7 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
       setItems((cur) => addRunnerItem(cur, req, Date.now()));
       setSelected((s) => s ?? req.key);
       if (!activeRef.current) setUnseen((u) => new Set(u).add(req.key));
-      showToast(tRef.current("runner.started", { title: req.title.slice(0, 30) || req.key }));
+      if (!req.found) showToast(tRef.current("runner.started", { title: req.title.slice(0, 30) || req.key }));
     });
   }, []);
 

@@ -26,6 +26,8 @@ export interface Command {
   run: () => void | Promise<void>;
   /** false なら一覧から除外（コマンド配列を毎回再計算するので大丈夫） */
   enabled?: boolean;
+  /** true なら、何か打つまで一覧に出さない */
+  searchOnly?: boolean;
 }
 
 /** Palette フィルタ用の検索文字列を組み立てる */

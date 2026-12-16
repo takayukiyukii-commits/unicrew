@@ -3,19 +3,22 @@
 //! `claude` CLI（Anthropic公式）を `--input-format stream-json --output-format stream-json --verbose`
 //! のヘッドレスモードで spawn し、永続セッションとして使う。
 //!
+//! つなぎ方は2つ（計画 4.7・設定1つで切り替え）：既定は Agent SDK のつなぎ役（claude_sdk.rs）、
+//! もう1つはこの CLI を直接起動する形。どちらも下で組む同じ引数・環境を使う。
+//!
 //! ToS 遵守メモ:
-//!  - SDK は import しない
 //!  - OAuth トークンは UNICREW 側で読み書きしない（CLI が `~/.claude/credentials` 等で自前管理）
 //!  - サブスクモード時は `ANTHROPIC_API_KEY` を env から外して CLI のサブスク認証経路に乗せる
 
 use crate::providers::images::InputImage;
 use crate::providers::types::{AuthMode, NormalizedEvent, PermissionMode, ProviderError, SpawnOpts};
-use crate::providers::{stream_parser, CliProvider, SessionHandle};
+use crate::providers::claude_sdk::Connection;
+use crate::providers::{stream_parser, CliProvider, Running, SessionHandle};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdin;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
@@ -103,6 +106,44 @@ fn build_permission_decision(
     serde_json::Value::Object(body)
 }
 
+/// 承認を画面に回せない起動で、CLI が道具を断ったターンの終わり（result）に出す案内文。
+/// 断られた道具が無い・result 以外の行なら None。
+fn old_cli_permission_notice(
+    v: &serde_json::Value,
+    cli_version: Option<(u32, u32, u32)>,
+) -> Option<String> {
+    if v.get("type").and_then(|x| x.as_str()) != Some("result") {
+        return None;
+    }
+    let denials = v.get("permission_denials")?.as_array()?;
+    let mut tools: Vec<&str> = denials
+        .iter()
+        .filter_map(|d| d.get("tool_name").and_then(|x| x.as_str()))
+        .collect();
+    if tools.is_empty() {
+        return None;
+    }
+    tools.sort();
+    tools.dedup();
+    let (a, b, c) = MIN_VERSION_FOR_STDIO_PERMISSION_PROMPT;
+    let reason = match cli_version {
+        Some((x, y, z)) => format!(
+            "お使いの Claude（{x}.{y}.{z}）は古いため、UNICREW が許可を確認する画面を出せません（{a}.{b}.{c} 以上が必要です）。"
+        ),
+        None => "Claude のバージョンを確認できなかったため、UNICREW が許可を確認する画面を出せません。".to_string(),
+    };
+    Some(format!(
+        "
+
+---
+⚠️ 次の道具は許可を確認できず、使われませんでした：{}
+{}
+PowerShell などで `claude update` を実行して Claude を更新し、UNICREW を再起動してください。",
+        tools.join("、"),
+        reason
+    ))
+}
+
 pub struct ClaudeProvider;
 
 impl ClaudeProvider {
@@ -123,12 +164,11 @@ impl CliProvider for ClaudeProvider {
         event_sender: UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
         let mut cmd = crate::build_silent_command("claude");
+        opts.tool_switches.claude_servers(&mut cmd).map_err(ProviderError::Session)?;
 
         // ヘッドレス stream-json モード。
-        // 注: --include-partial-messages は付けない。付けると assistant 最終確定メッセージと
-        // stream_event の delta の両方から AssistantText が流れて二重表示になる。
-        // 完全ストリーミングUIが必要になったら parse_assistant 側で text ブロックをスキップする
-        // ように切り替える設計に変える。
+        // --include-partial-messages で、書いている途中の文も受け取る。確定した文も同じ番号で届くので、
+        // 二重に出さないのは parse_claude_line の役目。
         cmd.args([
             "-p",
             "--output-format",
@@ -136,6 +176,7 @@ impl CliProvider for ClaudeProvider {
             "--input-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
         ]);
 
         // 既存セッションを再開（任意）。
@@ -146,7 +187,7 @@ impl CliProvider for ClaudeProvider {
             cmd.arg("--resume").arg(sid);
         }
 
-        // システムプロンプト（人格＋キャラ合成済の文字列）。
+        // システムプロンプト（仕事の指示と依頼・報告の決まり）。
         //
         // Windows で `claude` が `.cmd` シムに resolve される環境（npm install 経由など）だと、
         // Rust 1.77+ の CVE-2024-24576 対策で、改行入りの引数が "batch file arguments are invalid"
@@ -182,10 +223,10 @@ impl CliProvider for ClaudeProvider {
             }
         }
 
-        // モデル
-        if !opts.model.is_empty() {
-            cmd.arg("--model").arg(&opts.model);
-        }
+        // 新規と --resume の両方に、今回のモデルと推論の強さを指定する。
+        crate::model_catalog::set_claude_model(&mut cmd, &opts.model, opts.effort.as_deref());
+        crate::model_catalog::set_claude_window(&mut cmd, opts.auto_compact_window.as_deref());
+        opts.claude_details.unwrap_or_default().apply(&mut cmd, &opts.tool_switches);
 
         // ワークスペース
         if let Some(ws) = &opts.workspace {
@@ -246,30 +287,56 @@ impl CliProvider for ClaudeProvider {
         //
         // 🚨 値 "stdio" を知らない古い CLI は起動即死（終了コード1）する。
         //    そのため実機で確認が取れている版だけに限定する。取れなければ付けない＝従来動作。
-        if let Some(v) = claude_cli_version().await {
-            if v >= MIN_VERSION_FOR_STDIO_PERMISSION_PROMPT {
-                cmd.arg("--permission-prompt-tool").arg("stdio");
-            }
+        let cli_version = claude_cli_version().await;
+        let stdio_permission_prompt =
+            matches!(cli_version, Some(v) if v >= MIN_VERSION_FOR_STDIO_PERMISSION_PROMPT);
+        if stdio_permission_prompt {
+            cmd.arg("--permission-prompt-tool").arg("stdio");
         }
 
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| {
-            ProviderError::SpawnFailed(format!(
-                "claude CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
-                e
-            ))
-        })?;
-
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ProviderError::Session("claude subprocess の stdin が取得できません".into())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ProviderError::Session("claude subprocess の stdout が取得できません".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
+        // SDK で動かせないとき（Node が無い・つなぎ役が始まらずに終わった等）は、同じ引数のまま CLI で起動する。
+        let sdk = if opts.claude_connection == Connection::Sdk {
+            match super::claude_sdk::launch(&cmd, cli_version, opts.apps.is_some()).await {
+                Ok(launched) => Some(launched),
+                Err(reason) => {
+                    eprintln!("[unicrew/claude] SDK で起動できないため CLI で動かします（{reason}）");
+                    super::claude_sdk::note(Connection::Cli, Some(reason));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let via_sdk = sdk.is_some();
+        let (mut running, stdin, stdout) = match sdk {
+            Some(launched) => {
+                super::claude_sdk::note(Connection::Sdk, None);
+                (launched.running, launched.stdin, launched.stdout)
+            }
+            None => {
+                if opts.claude_connection == Connection::Cli {
+                    super::claude_sdk::note(Connection::Cli, None);
+                }
+                let mut running = Running::launch(&mut cmd).map_err(|e| {
+                    ProviderError::SpawnFailed(format!(
+                        "claude CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
+                        e
+                    ))
+                })?;
+                let stdin = running.child.stdin.take().ok_or_else(|| {
+                    ProviderError::Session("claude subprocess の stdin が取得できません".into())
+                })?;
+                let stdout = running.child.stdout.take().ok_or_else(|| {
+                    ProviderError::Session("claude subprocess の stdout が取得できません".into())
+                })?;
+                (running, stdin, BufReader::new(stdout))
+            }
+        };
+        let stderr = running.child.stderr.take().ok_or_else(|| {
             ProviderError::Session("claude subprocess の stderr が取得できません".into())
         })?;
 
@@ -278,39 +345,11 @@ impl CliProvider for ClaudeProvider {
         let pending_for_stdout = pending_permissions.clone();
         let session_id_for_stdout = session_id.clone();
         let event_sender_stdout = event_sender.clone();
-        let stdout_handle = tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            // session start で Ready を送る
-            let _ = event_sender_stdout.send(NormalizedEvent::Ready {
-                session_id: session_id_for_stdout.clone(),
-            });
-            loop {
-                match reader.next_line().await {
-                    Ok(Some(line)) => {
-                        // 承認要求だけは、返信に要る生の値（updatedInput 用の入力と
-                        // permission_suggestions）を先に控える。NormalizedEvent には載せない
-                        // ＝ React 側の型（PendingPermission）を変えずに済ませるため。
-                        if line.contains("control_request") {
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                                if let Some(ask) = stream_parser::extract_permission_request(&v) {
-                                    if let Ok(mut map) = pending_for_stdout.lock() {
-                                        map.insert(ask.request_id, (ask.input, ask.suggestions));
-                                    }
-                                }
-                            }
-                        }
-                        let events = stream_parser::parse_line(&session_id_for_stdout, &line);
-                        for ev in events {
-                            if event_sender_stdout.send(ev).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => break,
-                }
-            }
-        });
+        let apps = opts.apps.clone().filter(|_| via_sdk);
+        let stdout_handle = tokio::spawn(read_claude_output(
+            stdout, session_id_for_stdout, event_sender_stdout, pending_for_stdout,
+            stdio_permission_prompt, cli_version, apps,
+        ));
 
         // stderr は内部ログとして emit（デバッグ用）
         let session_id_for_stderr = session_id.clone();
@@ -334,8 +373,9 @@ impl CliProvider for ClaudeProvider {
 
         Ok(Box::new(ClaudeSessionHandle {
             session_id,
-            stdin,
-            child,
+            stdin: Some(stdin),
+            running,
+            via_sdk,
             _stdout_handle: stdout_handle,
             sysprompt_temp_path,
             pending_permissions,
@@ -343,10 +383,96 @@ impl CliProvider for ClaudeProvider {
     }
 }
 
+/// 標準出力を最後まで読む。返事が結果（result）なしで終わっても、処理が終わればここで返事の終わりを伝える。
+async fn read_claude_output(
+    stdout: impl AsyncBufRead + Unpin,
+    session_id: String,
+    sender: UnboundedSender<NormalizedEvent>,
+    pending: PendingPermissions,
+    stdio_permission_prompt: bool,
+    cli_version: Option<(u32, u32, u32)>,
+    apps: Option<std::sync::Arc<crate::mcp_apps::Bridge>>,
+) {
+    let mut reader = stdout.lines();
+    let mut reply = stream_parser::ClaudeReply::default();
+    // session start で Ready を送る
+    let _ = sender.send(NormalizedEvent::Ready {
+        session_id: session_id.clone(),
+    });
+    loop {
+        match reader.next_line().await {
+            Ok(Some(line)) => {
+                if line.starts_with("{\"type\":\"unicrew_bridge_error\"") {
+                    let detail = serde_json::from_str::<serde_json::Value>(&line)
+                        .ok()
+                        .and_then(|v| v["message"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let _ = sender.send(NormalizedEvent::Error {
+                        session_id: session_id.clone(),
+                        message: format!("Claude（SDK）で問題が起きました：{detail}。設定 → AI の「Claude のつなぎ方」で CLI に切り替えられます。"),
+                    });
+                    continue;
+                }
+                if let Some(apps) = apps.as_ref().filter(|_| line.starts_with("{\"type\":\"unicrew_app_")) {
+                    // 画面の保存はディスクに書くので、ほかの会話を止めない場所で行う。順番は守る。
+                    let (apps, id) = (apps.clone(), session_id.clone());
+                    let shown = tokio::task::spawn_blocking(move || {
+                        apps.receive(&id, &serde_json::from_str(&line).ok()?)
+                    }).await;
+                    if let Ok(Some(ev)) = shown {
+                        let _ = sender.send(ev);
+                    }
+                    continue;
+                }
+                // 承認要求だけは、返信に要る生の値（updatedInput 用の入力と
+                // permission_suggestions）を先に控える。NormalizedEvent には載せない
+                // ＝ React 側の型（PendingPermission）を変えずに済ませるため。
+                if line.contains("control_request") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if let Some(ask) = stream_parser::extract_permission_request(&v) {
+                            if let Ok(mut map) = pending.lock() {
+                                map.insert(ask.request_id, (ask.input, ask.suggestions));
+                            }
+                        }
+                    }
+                }
+                // 承認を画面に回せない起動（CLI が古い／版が読めない）で、CLI が道具を
+                // 黙って断ったときは、ターンの終わりに理由と直し方を出す。
+                // 出さないと、利用者には「許可ダイアログが出ない」としか見えない
+                // （2026-10-05 利用者報告＝CLI 2.1.231 で KUZIRA の道具が全部断られた）。
+                if !stdio_permission_prompt && line.contains("permission_denials") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if let Some(text) = old_cli_permission_notice(&v, cli_version) {
+                            let _ = sender.send(NormalizedEvent::AssistantText {
+                                session_id: session_id.clone(),
+                                text,
+                            });
+                        }
+                    }
+                }
+                let events = stream_parser::parse_claude_line(&session_id, &line, &mut reply);
+                if events.into_iter().any(|ev| sender.send(ev).is_err()) {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    // どの終わり方でも、道具の画面の待ちを残さない。
+    if let Some(apps) = apps {
+        apps.close();
+    }
+    let _ = sender.send(NormalizedEvent::TurnEnded);
+}
+
 pub struct ClaudeSessionHandle {
     session_id: String,
-    stdin: ChildStdin,
-    child: Child,
+    /// 止めるときに手放して、相手に入力の終わり（EOF）を届ける。
+    stdin: Option<ChildStdin>,
+    running: Running,
+    /// SDK のつなぎ役（node）で起動した。止めるときは中の claude ごと終わらせる。
+    via_sdk: bool,
     _stdout_handle: JoinHandle<()>,
     /// `--append-system-prompt-file` 用に書き出した一時ファイル。Drop で削除する。
     sysprompt_temp_path: Option<std::path::PathBuf>,
@@ -400,20 +526,23 @@ impl SessionHandle for ClaudeSessionHandle {
         // （未ログイン/未認証/CLI未インストール等）。生のパイプエラー
         // （Windows: os error 232「パイプを閉じています」）は分かりにくいので、
         // 子プロセスの終了状態を見て実用的な案内へ置き換える。
-        let w = self.stdin.write_all(line.as_bytes()).await;
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(ProviderError::Session("Claude の入力はもう閉じています".into()));
+        };
+        let w = stdin.write_all(line.as_bytes()).await;
         let f = if w.is_ok() {
-            self.stdin.flush().await
+            stdin.flush().await
         } else {
             Ok(())
         };
         if let Err(e) = w.and(f) {
-            if let Ok(Some(status)) = self.child.try_wait() {
+            if let Ok(Some(status)) = self.running.child.try_wait() {
                 let code = status
                     .code()
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "不明".into());
                 return Err(ProviderError::Session(format!(
-                    "Claude が起動直後に終了しました（終了コード {code}）。停止直後の再送と競合したか、未ログインの可能性があります。少し待ってから再送し、改善しなければ設定 → アカウントで Claude Code のログインを確認してください。"
+                    "Claude が起動直後に終了しました（終了コード {code}）。停止直後の再送と競合したか、未ログインの可能性があります。少し待ってから再送し、改善しなければ設定 → アカウントで Claude のログインを確認してください。"
                 )));
             }
             return Err(ProviderError::Io(e));
@@ -455,17 +584,37 @@ impl SessionHandle for ClaudeSessionHandle {
         });
         let mut line = serde_json::to_string(&payload)?;
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await?;
-        self.stdin.flush().await?;
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| ProviderError::Session("Claude の入力はもう閉じています".into()))?;
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.flush().await?;
         Ok(())
     }
 
-    async fn stop(&mut self) -> Result<(), ProviderError> {
-        let _ = self.stdin.shutdown().await;
-        let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
-        let _ = &self.session_id;
+    async fn send_app_line(&mut self, line: &str) -> Result<(), ProviderError> {
+        let stdin = self.stdin.as_mut().filter(|_| self.via_sdk)
+            .ok_or_else(|| ProviderError::Session(crate::mcp_apps::OFF.into()))?;
+        stdin.write_all(format!("{line}\n").as_bytes()).await?;
+        stdin.flush().await?;
         Ok(())
+    }
+
+    async fn close_input(&mut self) {
+        // 入力を手放すと相手に終わり（EOF）が届く。tokio の shutdown では管が閉じないため。
+        drop(self.stdin.take());
+    }
+
+    async fn stop(&mut self) -> Result<(), ProviderError> {
+        let _ = &self.session_id;
+        if self.via_sdk {
+            // 入力を閉じるとつなぎ役が Claude を止めて終わる。終わらなければ下でまとめて止める。
+            // Mac・Linux は、下で Claude に片付ける間（2秒）を与えるので、合わせて3秒に収まるよう短く待つ。
+            let wait = std::time::Duration::from_millis(if cfg!(windows) { 3_000 } else { 800 });
+            let _ = tokio::time::timeout(wait, self.running.child.wait()).await;
+        }
+        self.running.stop().await
     }
 }
 
@@ -473,6 +622,42 @@ impl SessionHandle for ClaudeSessionHandle {
 #[cfg(test)]
 mod claude_permission_tests {
     use super::*;
+
+    /// SDK のつなぎ役も CLI も同じ読み取りを通る。結果が出ない終わり方でも、最後に必ず返事の終わりを伝える。
+    #[tokio::test]
+    async fn every_ending_is_reported_and_a_warning_alone_is_not_an_ending() {
+        for (lines, ends) in [
+            (r#"{"type":"result","subtype":"success"}"#, 2),
+            (r#"{"type":"result","subtype":"error_during_execution"}"#, 2),
+            (r#"{"type":"unicrew_bridge_error","message":"SDK_FAILED"}"#, 1),
+            (r#"{"type":"system","subtype":"init","session_id":"c"}"#, 1),
+            ("", 1),
+        ] {
+            let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+            read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None).await;
+            let mut seen = Vec::new();
+            while let Some(event) = events.recv().await { seen.push(event); }
+            assert_eq!(seen.iter().filter(|e| e.ends_turn()).count(), ends, "{lines}");
+            assert!(matches!(seen.last(), Some(NormalizedEvent::TurnEnded)));
+            assert!(seen.iter().all(|e| !matches!(e, NormalizedEvent::Error { .. }) || !e.ends_turn()));
+        }
+    }
+
+    /// ログイン切れなどの英語の1行を、AI の返事として流さない。
+    #[tokio::test]
+    async fn a_failed_reply_reaches_the_screen_as_a_failure() {
+        let lines = concat!(
+            r#"{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Please run /login"}]}}"#, "\n",
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Please run /login"}"#,
+        );
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None).await;
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await { seen.push(event); }
+        assert!(seen.iter().all(|e| !matches!(e, NormalizedEvent::AssistantText { .. })));
+        assert!(seen.iter().any(|e| matches!(e, NormalizedEvent::Result { subtype, .. }
+            if subtype == "claude_error:authentication_failed::Please run /login")));
+    }
 
     #[test]
     fn semver_is_read_from_version_output() {
@@ -502,6 +687,30 @@ mod claude_permission_tests {
         for v in [(2, 1, 245), (2, 0, 999), (1, 9, 9)] {
             assert!(v < MIN_VERSION_FOR_STDIO_PERMISSION_PROMPT, "{:?}", v);
         }
+    }
+
+    #[test]
+    fn old_cli_denials_produce_update_notice() {
+        let v = serde_json::json!({"type":"result","permission_denials":[
+            {"tool_name":"mcp__kuzira__kz_navigate","tool_use_id":"t1","tool_input":{}},
+            {"tool_name":"mcp__kuzira__kz_navigate","tool_use_id":"t2","tool_input":{}}]});
+        let text = old_cli_permission_notice(&v, Some((2, 1, 231))).expect("notice");
+        assert!(text.contains("mcp__kuzira__kz_navigate"));
+        assert_eq!(text.matches("mcp__kuzira__kz_navigate").count(), 1);
+        assert!(text.contains("2.1.231"));
+        assert!(text.contains("claude update"));
+        // 版が読めないときも案内は出す
+        assert!(old_cli_permission_notice(&v, None).is_some());
+    }
+
+    #[test]
+    fn no_notice_without_denials_or_outside_result() {
+        let empty = serde_json::json!({"type":"result","permission_denials":[]});
+        assert!(old_cli_permission_notice(&empty, Some((2, 1, 231))).is_none());
+        let missing = serde_json::json!({"type":"result"});
+        assert!(old_cli_permission_notice(&missing, Some((2, 1, 231))).is_none());
+        let other = serde_json::json!({"type":"assistant","permission_denials":[{"tool_name":"X"}]});
+        assert!(old_cli_permission_notice(&other, Some((2, 1, 231))).is_none());
     }
 
     #[test]

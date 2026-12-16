@@ -12,9 +12,9 @@
  *   インストーラが Linux/Darwin 限定）。Windows では一覧から除外する
  * - grok は TUI として素の `grok` を起動する（ユーザーの Grok 設定どおり動く）。
  *   構造化チャット側（providers/grok.rs）とは違い、設定輸入の無効化はしない
- * - Antigravity CLI（Google）は `agy`。Windows もそのまま動く（2026-12-06 社長指示で追加・公式 codelab で確認）
+ * - Antigravity CLI（Google）は `agy`。Windows もそのまま動く（2026-12-06 追加・公式 codelab で確認）
  * - Muse Code（Meta）は `muse`。公式は macOS／Linux だけで、Windows は WSL の中でだけ動く。
- *   Windows では既定の WSL の中で `muse` を起動する（WSL に入れていなければ「見つからない」がペインに出る）
+ *   Windows では利用者の WSL の中で `muse` を起動する（どの WSL かは lib/pty.ts が起動の直前に決める。WSL に入れていなければ「見つからない」がペインに出る）
  * - SpaceXAI の「Grok Bot」は窓で開くデスクトップアプリで、ターミナルの中では動かない。ターミナルの Grok は上の grok
  */
 
@@ -34,7 +34,7 @@ export interface TerminalCli {
 }
 
 export const TERMINAL_CLIS: TerminalCli[] = [
-  { id: "claude", label: "Claude Code", program: "claude" },
+  { id: "claude", label: "Claude", program: "claude" },
   { id: "codex", label: "Codex", program: "codex" },
   { id: "gemini", label: "Gemini CLI", program: "gemini" },
   { id: "grok", label: "Grok CLI", program: "grok" },

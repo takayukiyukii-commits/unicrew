@@ -1,3 +1,4 @@
+import { agentAddress, agentName } from "./agents";
 /**
  * 見本の実況。ブラウザだけで開いたとき（開発中の画面確認）に、AI の代わりに決まった流れを返す。
  *
@@ -66,8 +67,8 @@ export function createDemoDriver(emit: Emit, speed = 1): DemoDriver {
           finish(
             staff.id,
             2400,
-            `${t("demo.delegating", { names: picks.map((p) => locale === "ja" ? `${p.name}さん` : p.name).join(locale === "ja" ? "・" : ", ") })}\n${picks
-              .map((p) => `[[依頼:${p.name}]]\nbrief.md を読んで、${p.role}として自分の持ち場を仕上げてください。できた物は作業フォルダに置いてください。\n[[/依頼]]`)
+            `${t("demo.delegating", { names: picks.map((p) => agentName(office, p)).join(locale === "ja" ? "・" : ", ") })}\n${picks
+              .map((p) => `[[依頼:${agentAddress(p)}]]\nbrief.md を読んで、依頼の作業を仕上げてください。できた物は作業フォルダに置いてください。\n[[/依頼]]`)
               .join("\n")}`,
           );
         } else {
@@ -83,7 +84,7 @@ export function createDemoDriver(emit: Emit, speed = 1): DemoDriver {
       tool(staff.id, base, "Read", { file_path: "brief.md" }, 1600);
       tool(staff.id, base + 2200, "Glob", { pattern: "**/*.md" }, 1200);
       tool(staff.id, base + 4000, "Write", { file_path: file }, 2600);
-      finish(staff.id, base + 7200, t("demo.report", { role: staff.role, file }));
+      finish(staff.id, base + 7200, t("demo.report", { role: agentName(office, staff), file }));
     },
     stop(staffId) {
       for (const t of timers.get(staffId) ?? []) clearTimeout(t);

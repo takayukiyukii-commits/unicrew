@@ -23,9 +23,13 @@ function collapse(s: string): string {
   return s.replace(/\s+/g, " ");
 }
 
-function snippetOf(text: string, index: number, qLen: number, context: number): { snippet: string; hitStart: number } {
-  const start = Math.max(0, index - context);
-  const end = Math.min(text.length, index + qLen + context);
+export function snippetOf(text: string, index: number, qLen: number, context: number): { snippet: string; hitStart: number } {
+  // 絵文字などの真ん中で切ると「�」になるので、切れ目を1字ずらす。
+  const inside = (at: number) => /^[\ud800-\udbff][\udc00-\udfff]/.test(text.slice(at - 1, at + 1));
+  let start = Math.max(0, index - context);
+  if (start > 0 && inside(start)) start--;
+  let end = Math.min(text.length, index + qLen + context);
+  if (end < text.length && inside(end)) end++;
   const head = start > 0 ? "…" : "";
   const tail = end < text.length ? "…" : "";
   const body = collapse(text.slice(start, end));

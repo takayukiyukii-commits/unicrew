@@ -1,0 +1,563 @@
+/* 一覧、会話、作業場所。外観を選んでいる場合は、その文字色と背景の組を使う。 */
+.crew-shell {
+  --crew-canvas: var(--color-panel, var(--color-bg));
+  --base-rail: var(--color-surface);
+  --crew-panel: var(--color-surface);
+  --base-selected: var(--color-picked, var(--color-accent-soft));
+  --base-user: var(--base-selected);
+  --crew-compose: var(--color-surface);
+  --base-ink: var(--color-text);
+  --base-muted: var(--color-secondary-text, var(--color-muted));
+  --base-border: var(--color-border);
+  --crew-focus: var(--color-panel-accent, var(--color-accent));
+  --crew-hover: var(--crew-selected);
+  --crew-ink: var(--base-ink);
+  --crew-muted: var(--base-muted);
+  --crew-border: var(--base-border);
+  --crew-selected: var(--base-selected);
+  --crew-rail: var(--base-rail);
+  --crew-user: var(--base-user);
+  font-family: var(--reading-ui, "Segoe UI", "Yu Gothic UI", system-ui, sans-serif);
+  background: var(--crew-canvas);
+  color: var(--crew-ink);
+  container-type: inline-size;
+}
+.crew-shell[data-crew-default=true] {
+  --crew-canvas: #f3f7f4;
+  --base-rail: #e1ece6;
+  --base-selected: #bad7c9;
+  --base-user: #cce1d7;
+  --crew-compose: #eef0ef;
+  --crew-panel: #e9ecea;
+  --base-ink: #382b38;
+  --base-muted: #665d66;
+  --base-border: #dbe3df;
+  --crew-focus: #256147;
+  --crew-hover: #34554412;
+}
+/* T3 Code 64fe9a63 apps/web/src/index.css。濃さと透け具合は面と境界に適用。
+   Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE) */
+@supports (color: color-mix(in srgb, black, white)) {
+  :root[data-toned=true] .crew-shell:not([data-high-contrast=true]) {
+    --crew-ink: color-mix(in srgb, var(--base-ink), var(--contrast-end) var(--appearance-contrast-boost));
+    --crew-muted: color-mix(in srgb, var(--base-muted), var(--crew-ink) var(--appearance-contrast-boost));
+    --crew-border: color-mix(in srgb, color-mix(in srgb, var(--base-border) var(--appearance-contrast-base), var(--crew-canvas)),
+        var(--crew-ink) var(--appearance-contrast-border-boost));
+    --crew-selected: color-mix(in srgb, var(--base-selected) var(--appearance-contrast-base), var(--crew-canvas));
+    --crew-user: color-mix(in srgb, var(--base-user) var(--appearance-contrast-base), var(--crew-canvas));
+    --crew-rail: color-mix(in srgb, var(--base-rail) var(--appearance-contrast-base), var(--crew-canvas));
+  }
+}
+@supports (backdrop-filter: blur(12px)) and (color: color-mix(in srgb, black, transparent)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    :root[data-glass=true] .crew-shell:not([data-high-contrast=true]) :is(.crew-app-menu,.unicrew-side[data-web=false]),
+    :root[data-glass=true] .crew-shell[data-left-floats=true]:not([data-high-contrast=true]) .crew-list {
+      background-color: color-mix(in srgb, var(--glass-base, var(--crew-panel)) var(--glass-opacity), transparent);
+      backdrop-filter: blur(22px) saturate(115%);
+    }
+    .crew-app-menu { --glass-base: var(--crew-canvas); }
+    .crew-list { --glass-base: var(--crew-rail); }
+  }
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+  :root[data-glass=true] .crew-shell { --glass-opacity: 100%; }
+}
+@keyframes crew-reveal { from { opacity: 0; transform: translateX(var(--from-side)); } }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-move-panels=true]:not([data-motion=reduce]) .crew-shell :is(.crew-list:not([hidden]),.unicrew-side[data-closed=false][data-web=false]) {
+    --from-side: 10px;
+    animation: crew-reveal var(--panel-duration) ease-out;
+  }
+  html[data-move-panels=true]:not([data-motion=reduce]) .crew-shell .crew-list:not([hidden]) { --from-side: -10px; }
+}
+.crew-shell .unipilot-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--crew-ink) 24%, transparent) transparent;
+}
+.crew-shell :where(button, summary, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--crew-focus);
+  outline-offset: 1px;
+}
+.crew-shell :is([data-chat-log], .crew-project):focus-visible { outline-offset: -2px; }
+.crew-shade { position: absolute; inset: 0; z-index: 25; background: #1b271f29; }
+.crew-list {
+  flex: none;
+  width: min(256px, 100%);
+  height: 100%;
+  background: var(--crew-rail);
+  overflow-wrap: anywhere;
+  color: var(--crew-ink);
+}
+.crew-list:not([hidden]) { display: flex; flex-direction: column; }
+.crew-shell[data-left-floats=true] > .crew-list { position: absolute; inset: 0 auto 0 0; z-index: 30; box-shadow: 8px 0 28px #16241c18; }
+.crew-list-top, .crew-list-search, .crew-project-actions, .crew-header, .crew-breadcrumb, .crew-header-actions,
+.crew-header-items, .crew-crumb-folder, .crew-recipient, .crew-side-tabs, .crew-place, .crew-place h2, .crew-project > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.crew-list-top, .crew-header { flex: none; min-height: 44px; padding: 6px 8px; gap: 2px; }
+.crew-shell .crew-list-top .crew-icon-button { width: 29px; height: 32px; }
+.crew-shell .crew-list-top [data-collapse-list]:not(:hover,:focus-visible) { color: var(--crew-muted); background: none; }
+.crew-brand {
+  min-width: 0;
+  font-size: .75rem;
+  font-weight: 650;
+  letter-spacing: .02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  gap: 3px;
+  padding: 6px 4px;
+  color: var(--crew-ink);
+  white-space: nowrap;
+}
+.crew-brand > span, .crew-app-menu strong > span {
+  font-size: .625rem;
+  font-weight: 500;
+  margin-inline: 0;
+  padding: 2px 4px;
+  color: var(--crew-muted);
+  border: none;
+  border-radius: 5px;
+  background: var(--crew-hover);
+}
+.crew-brand:hover, .crew-app-menu :is(button,summary):hover { background: var(--crew-hover); }
+.crew-app-menu {
+  position: fixed;
+  margin: 0;
+  width: min(21rem, 100vw - 12px);
+  max-height: min(34rem, 100dvh - 60px);
+  background: var(--crew-canvas);
+  color: var(--crew-ink);
+  font-size: .8125rem;
+  overflow-y: auto;
+  border: 1px solid var(--crew-border);
+  box-shadow: 0 12px 32px #0e191124;
+  border-radius: 14px;
+  padding: 6px;
+}
+.crew-app-menu::backdrop { background: #0c231208; }
+.crew-app-menu details > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: .75rem;
+  border-radius: 6px;
+  padding: 7px 10px;
+  text-align: start;
+}
+.crew-app-menu kbd { font: inherit; font-size: .75rem; color: var(--crew-muted); white-space: nowrap; }
+.crew-list-search, .crew-project-actions { padding: 0 8px 3px; gap: 3px; color: var(--crew-muted); }
+.crew-list-search label:focus-within { background: var(--crew-canvas); outline: 2px solid var(--crew-focus); }
+.crew-list-search input { height: 32px; font-size: .8125rem; background: none; color: var(--crew-ink); }
+.crew-list-search input:focus-visible { outline: 0; }
+.crew-list-search input::placeholder { color: var(--crew-muted); }
+.crew-project-actions { font-weight: 500; font-size: .75rem; padding-inline: 6px 0; }
+.crew-shell .crew-project-actions .crew-icon-button { width: 27px; height: 26px; }
+.crew-project-scope { flex: 1; min-width: 0; height: 26px; padding: 0 2px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-overflow: ellipsis; }
+.crew-project-scope:is(:hover,:focus-visible) { background: var(--crew-hover, var(--color-picked)); color: var(--crew-ink); }
+.crew-project-scope option { background: var(--color-surface); color: var(--color-text); }
+.crew-select { position: relative; }
+.crew-select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.crew-select:has(select:focus-visible) { outline: 2px solid var(--crew-focus); }
+.crew-select:has(select:disabled) { opacity: .6; pointer-events: none; }
+.crew-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.crew-list-item { position: relative; min-width: 0; }
+.crew-list-item > .crew-hint { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); }
+.crew-shell .crew-list-item .crew-arrange { width: 28px; height: 30px; color: var(--crew-muted); }
+.crew-return {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  color: var(--crew-muted); font-size: .75rem; font-weight: 600; border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.crew-list-item > .crew-return { width: 100%; padding-inline-end: 35px; }
+.crew-project {
+  display: block; width: 100%; min-width: 0;
+  text-align: start;
+  border-radius: 10px;
+  padding: 8px 11px;
+  padding-inline-end: 35px;
+  color: var(--crew-ink);
+}
+.crew-project > span { gap: 6px; font-size: .75rem; color: var(--crew-muted); line-height: 18px; }
+.crew-project > strong { font-size: .875rem; font-weight: 600; line-height: 22px; margin-block: 2px; }
+.crew-project > span > svg, .crew-crumb-folder > svg, .crew-place svg { flex: none; }
+.crew-project:hover, .crew-agent-row:hover { background: var(--crew-hover); }
+.crew-project[aria-current=page] { background: var(--crew-selected); }
+.crew-project[aria-current=page] > span { color: var(--crew-ink); }
+.crew-agent-row[aria-current=true] { background: color-mix(in srgb, var(--crew-selected) 70%, var(--crew-rail)); }
+.crew-shell .crew-list .crew-agent-row[aria-current=true] :is(.text-slate-500,.text-slate-600) { color: var(--crew-ink); }
+.crew-sidebar-tools { flex: none; padding: 4px 8px 8px; }
+.crew-sidebar-tools > div:last-child > :nth-child(2) { margin-inline-start: auto; }
+.crew-main { container: crew-main / inline-size; }
+.crew-header { padding-inline: 18px 14px; gap: 12px; justify-content: space-between; }
+.crew-breadcrumb { gap: 10px; font-size: .875rem; }
+.crew-crumb-folder { gap: 9px; color: var(--crew-muted); }
+.crew-breadcrumb h1 { min-width: 2ch; font-size: inherit; font-weight: 600; }
+.crew-recipient { font-size: .75rem; line-height: 1.5; font-weight: 500; color: var(--crew-muted); flex-shrink: 0; }
+.crew-role { margin-inline-start: .5rem; max-width: min(10rem, 18cqi); }
+.crew-compact-brand { flex: none; }
+.crew-header-actions, .crew-header-items { flex: none; gap: 3px; }
+.crew-header-actions { flex-wrap: wrap; justify-content: flex-end; }
+.crew-header-items:empty { display: none; }
+.crew-shell :is(section:has(> [data-chat-log]), .unicrew-chat-footer, [data-agent-body]) {
+  color: var(--crew-ink);
+  background: var(--crew-canvas);
+}
+/* 高コントラストでも本人の色を縁に残し、文字部分に選択中の配色を使う。 */
+.crew-shell[data-high-contrast=true] [data-user-avatar] > div > span {
+  display: grid;
+  place-items: center;
+  height: calc(100% - 4px);
+  width: calc(100% - 4px);
+  border-radius: 50%;
+  background: var(--crew-canvas);
+  color: var(--crew-ink);
+}
+.crew-shell [data-user-card] { background: var(--crew-user); color: var(--crew-ink); }
+.crew-shell .unicrew-companion:has(> [data-chat-log]) { background: var(--crew-panel); }
+.crew-shell .unicrew-companion [data-agent-body] { background: transparent; }
+.crew-shell [data-chat-log] .md-body { color: var(--crew-ink); }
+.crew-shell [data-chat-log] .md-body a { color: var(--crew-focus); }
+.crew-shell :is([data-chat-log] .office-md, [data-format-preview]) :is(pre,code) { background: var(--crew-panel); color: var(--crew-ink); }
+.crew-shell :is([data-chat-log] .office-md, [data-format-preview]) pre code { padding: 0; }
+.crew-shell :is(.crew-list,.crew-header,.crew-pair-tools,.crew-side-body > section > div:not(.unicrew-review),[data-chat-log])
+  :where(.text-slate-500,.text-slate-600,.text-gray-500,.unicrew-message-tools):not([class*="bg-"]) { color: var(--crew-muted); }
+.crew-shell :is(.crew-list,.crew-header,.crew-pair-tools,[data-chat-log])
+  :where(.text-slate-700,.text-slate-800,.text-slate-900):not([class*="bg-"]) { color: var(--crew-ink); }
+.crew-shell .crew-list :where(.text-indigo-700,.text-indigo-600):not(:hover) { color: var(--crew-focus); }
+.crew-shell .crew-list :is(select,input):not([type=search]) { color: var(--crew-ink); background-color: var(--crew-canvas); }
+.crew-shell .crew-list select { max-width: 100%; }
+.crew-shell .crew-list :where(button,summary):hover:not([aria-current],:disabled,[class*="bg-amber"]) { background-color: var(--crew-hover); color: var(--crew-ink); }
+.crew-shell[data-crew-default=false] :is(.crew-project[aria-current],.crew-agent-row[aria-current]) { box-shadow: inset 3px 0 var(--crew-focus); }
+@container crew-main (max-width: 760px) {
+  .crew-header { padding: 5px 8px; gap: 4px; }
+  .crew-breadcrumb { gap: 6px; }
+  .crew-crumb-folder, .crew-compact-brand { display: none; }
+  .crew-header-actions, .crew-header-items { gap: 0; }
+}
+@container crew-main (max-width: 490px) {
+  .crew-header { flex-wrap: wrap; gap: 0; }
+  .crew-breadcrumb { flex: 1 1 100%; }
+  .crew-header-actions { flex: 1 1 auto; }
+  .crew-recipient { margin-inline-start: auto; }
+  .crew-header-items { flex-wrap: wrap; }
+}
+@container crew-main (max-width: 320px) {
+  .crew-role { display: none; }
+}
+
+/* 展開中の資料だけは読む幅を取り、短い一覧のときは会話の中央をずらさない。 */
+.crew-shell .unicrew-side {
+  position: absolute;
+  inset: 50px 16px auto auto;
+  z-index: 11;
+  flex-direction: column;
+  width: min(280px, 100% - 20px);
+  max-height: calc(100% - 66px);
+  border-radius: 16px;
+  color: var(--crew-ink);
+  background: var(--crew-panel);
+  box-shadow: 0 2px 8px #0a271508;
+}
+.crew-shell .unicrew-side:not([data-closed=true]), .crew-shell .unicrew-side:has(dialog[open]) { display: flex; }
+.crew-shell .unicrew-side[data-closed=true]:not(:has(dialog[open])) { display: none; }
+.crew-side-close { display: flex; align-items: center; justify-content: end; padding: 4px 6px 0; }
+.crew-shell .unicrew-side[data-overlay=true] {
+  inset: 10px 10px auto auto;
+  z-index: 30;
+  width: min(21rem, 100% - 20px);
+  max-height: calc(100% - 20px);
+  box-shadow: 0 6px 32px #13292021;
+}
+.crew-side-body { border-radius: inherit; flex: 1 1 auto; }
+.crew-side-body > section:has(.crew-place) {
+  background: transparent;
+  color: var(--crew-ink);
+  height: auto;
+  border-radius: inherit;
+}
+.crew-side-body > section > div:has(> .crew-place) { flex-basis: auto; }
+.crew-place { padding: 10px 10px 4px 14px; font-size: .75rem; color: var(--crew-muted); gap: 6px; flex-shrink: 0; }
+.crew-place h2 { font-size: .875rem; font-weight: 600; gap: 6px; padding: 2px 0; color: var(--crew-ink); }
+.crew-place h2 bdi { overflow: hidden; text-overflow: ellipsis; }
+.crew-side-tabs { gap: 4px; padding: 6px 10px; justify-content: space-between; flex-shrink: 0; }
+.crew-side-tabs .crew-hint { min-width: 0; flex: 1; }
+/* 設定で外した欄（追補644）。開いている間は hidden が外れて出る。 */
+.crew-side-tabs .crew-hint:has(> [hidden]) { display: none; }
+.crew-shell .crew-side-tabs .crew-icon-button { width: 100%; gap: 3px; height: 32px; }
+.crew-side-tabs .crew-icon-button[aria-selected=true] { background: var(--crew-canvas); color: var(--crew-ink); box-shadow: 0 1px 4px #151f1608; }
+.crew-side-count { font-size: .6875rem; line-height: 1; font-variant-numeric: tabular-nums; }
+.crew-side-content { font-size: .8125rem; }
+.crew-shell .crew-side-content :is(input,textarea,select,.bg-white,.bg-slate-50,.bg-slate-100,.bg-slate-200) {
+  background-color: var(--crew-canvas);
+  color: var(--crew-ink);
+  border-color: var(--crew-border);
+}
+.crew-shell .crew-side-content :is(input,textarea)::placeholder { color: var(--crew-muted); opacity: 1; }
+.crew-shell .crew-side-content :is(.text-slate-700,.text-slate-800,.text-slate-900) { color: var(--crew-ink); }
+.crew-shell .crew-side-content :is(.text-indigo-600,.text-indigo-700,.text-indigo-800) { color: var(--crew-focus); }
+.crew-shell .crew-side-content :is(.bg-indigo-500,.bg-indigo-600) { background: var(--crew-ink); color: var(--crew-canvas); }
+.crew-shell .crew-side-content button:not(:disabled):hover { text-decoration: underline; }
+.crew-side-label { font-weight: 600; font-size: .8125rem; overflow-wrap: anywhere; margin-block: 5px; }
+.crew-shell .unicrew-side:has(.unicrew-review) { height: 100%; max-height: 100%; inset-block: 0; border-radius: 0; }
+.crew-shell .unicrew-side[data-overlay=true]:has(.unicrew-review) { width: min(100%, 44rem); inset-inline-end: 0; }
+.crew-shell .unicrew-side[data-overlay=true]:has(.unicrew-review[data-full=true]) { width: 100%; }
+.crew-shell .unicrew-side[data-overlay=false]:has(.unicrew-review) { position: static; flex: none; width: min(48%, 48rem); }
+.crew-shell .unicrew-side[data-overlay=false]:has(.unicrew-review[data-full=true]) { flex: 1; min-width: 0; width: auto; }
+.crew-shell:has(> .unicrew-side[data-closed=false][data-overlay=false]:not([data-web=true]) .unicrew-review[data-full=true]) > .crew-main { display: none; }
+.crew-shell .unicrew-side:has(.unicrew-review) > .crew-side-body { height: 100%; }
+.crew-shell .unicrew-side:has(.unicrew-review) .crew-side-body > section { background: var(--color-surface); color: var(--color-text); }
+@media (max-height: 450px) {
+  .crew-list-top, .crew-header { min-height: 32px; padding-block: 1px; }
+  .crew-place { padding-block: 0; }
+  .crew-side-tabs { padding-block: 2px; }
+  .crew-sidebar-tools { max-height: 28dvh; overflow-y: auto; }
+}
+@media (any-pointer: coarse) {
+  .crew-shell .crew-list-top .crew-icon-button { height: 40px; }
+  .crew-shell .crew-list-item .crew-arrange { width: 38px; height: 40px; }
+  .crew-list-item .crew-project, .crew-list-item > .crew-return { padding-inline-end: 44px; }
+  .crew-shell .crew-project-actions .crew-icon-button, .crew-shell .crew-side-tabs .crew-icon-button { min-width: 32px; height: 38px; }
+  .crew-app-menu details > button { min-height: 40px; }
+}
+@media (forced-colors: active) {
+  .crew-project[aria-current=page], .crew-agent-row[aria-current=true], .crew-side-tabs [aria-selected=true] { outline: 2px solid Highlight; }
+  .crew-shell .crew-list, .crew-shell .unicrew-side { border: 1px solid CanvasText; }
+}
+
+.crew-shell .unicrew-message-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.crew-shell .crew-copy { width: 24px; height: 24px; }
+@media (any-pointer: coarse) {
+  .crew-shell .crew-copy { width: 36px; height: 36px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=reduce]) .crew-shell .unicrew-message-tools { transition: opacity .2s; }
+}
+
+/* 会話を二つ並べるときは、閲覧側の本文・切替操作と開いている作業欄が重ならないようにする。 */
+.crew-shell:has(> .unicrew-side[data-closed=false][data-overlay=false]):not(:has(.unicrew-review)) .crew-pair:has(.unicrew-companion) {
+  margin-inline-end: 312px;
+}
+
+/* 音声入力などの直後も、添付・送信・停止ボタンが通知で隠れないようにする。 */
+@media (max-width: 1700px) {
+  body:has([data-chat-active=true]) [data-notice-host] {
+    top: 60px;
+    bottom: auto;
+    right: max(16px, 50vw - 170px);
+    max-height: 28dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior-y: contain;
+    border-radius: 8px;
+  }
+}
+@media (max-width: 510px) {
+  body:has([data-chat-active=true]) [data-notice-host] { top: 100px; }
+}
+
+/* 小さな画面で作業欄を重ねた時は、通知を別の行に置き、タブや入力を隠さない。 */
+[data-chat-active=true]:has(.unicrew-side[data-overlay=true]) > [data-notice-host] {
+  position: relative;
+  inset: auto;
+  order: -1;
+  align-self: center;
+  flex: none;
+  max-height: 24dvh;
+  overflow-y: auto;
+}
+
+/* ファイル一覧を手前に出すときは会話と端末を縮めず、閉じたら元の原稿に戻す。 */
+[data-chat-active=true] [data-key-region=explorer] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  min-height: 0;
+}
+[data-chat-active=true] [data-key-region=explorer] :where(button:not(:disabled)):hover {
+  color: var(--color-text);
+  background: var(--color-picked, var(--color-surface));
+}
+.crew-files-backdrop { position: absolute; inset: 0; z-index: 40; background: #0b191b36; }
+[data-files-overlay=true] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 41;
+  width: min(20rem, 100% - 42px);
+  box-shadow: 6px 0 28px #10271715;
+  overflow-y: auto;
+}
+[data-files-overlay=true] > div:first-child button { min-width: 36px; min-height: 36px; display: grid; place-items: center; }
+
+/* 実行前の確認は、会話と同じ文字色・背景色の組で区別する。 */
+.crew-decision {
+  overflow-wrap: anywhere;
+  background: var(--crew-panel);
+  color: var(--crew-ink);
+  border: 2px solid #d99a25;
+  border-radius: 12px;
+  padding: 12px;
+}
+.crew-decision button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 34px;
+  border-radius: 1.25rem;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.crew-decision button svg { flex-shrink: 0; }
+.crew-decision-primary { background: var(--crew-ink); color: var(--crew-canvas); }
+.crew-decision-secondary { border: 1px solid var(--crew-ink); }
+.crew-decision-preview { background: var(--crew-canvas); }
+.crew-decision button:disabled { opacity: .55; }
+.crew-decision button:enabled:hover { text-decoration: underline; }
+.crew-shell[data-high-contrast=true] .crew-decision { border-color: var(--crew-ink); }
+/* 閲覧中も資料・メモを閉じない。右欄の幅だけをページ用に広げる。 */
+[data-web-pane] input[data-web-address]:focus-visible { outline: none; }
+.crew-shell .unicrew-side[data-web=false] > [data-web-pane],
+.crew-shell .unicrew-side[data-web=true] > .crew-side-body { display: none; }
+.crew-shell .unicrew-side[data-web=true][data-overlay=false] {
+  position: static;
+  flex: none;
+  width: min(46%, 54rem);
+  height: 100%;
+  max-height: 100%;
+  border-radius: 0;
+}
+.crew-shell .unicrew-side[data-web=true][data-overlay=true] {
+  width: min(44rem, 100% - 20px);
+  height: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+  inset: 10px 10px auto auto;
+}
+.surface-example {
+  display: grid;
+  place-items: center;
+  padding: .5rem 1rem;
+  border-radius: 12px;
+  background: linear-gradient(120deg, var(--color-accent-soft), var(--color-bg) 35%, var(--color-accent) 100%);
+}
+.surface-example > div {
+  display: grid;
+  width: min(100%, 18rem);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: 10px;
+  padding: .5rem .75rem;
+}
+@supports (color: color-mix(in srgb, black, transparent)) {
+  :root:not([data-high-contrast=true]) .surface-example > div {
+    border-color: color-mix(in srgb, var(--color-border), var(--color-text) var(--appearance-contrast-border-boost));
+    color: color-mix(in srgb, var(--color-text), var(--contrast-end) var(--appearance-contrast-boost));
+  }
+  :root:not([data-high-contrast=true]) .surface-example span {
+    background: color-mix(in srgb, var(--color-picked) var(--appearance-contrast-base), transparent);
+  }
+}
+@supports (backdrop-filter: blur(8px)) and (color: color-mix(in srgb, black, transparent)) {
+  @media not (prefers-reduced-transparency: reduce) {
+    :root[data-glass=true]:not([data-high-contrast=true]) .surface-example > div {
+      background-color: color-mix(in srgb, var(--color-surface) var(--glass-opacity), transparent);
+      backdrop-filter: blur(8px);
+    }
+  }
+}
+
+/* 本文の選択やコピーは保ち、検索した箇所だけに色を置く。 */
+.crew-find-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: min(calc(100% - 20px), 27rem);
+  gap: 2px;
+  margin: 4px 10px 6px auto;
+  padding: 3px 4px 3px 10px;
+  border-radius: 12px;
+  background: var(--crew-panel);
+  color: var(--crew-ink);
+  box-shadow: 0 1px 4px #0001, inset 0 0 0 1px var(--crew-border);
+}
+.crew-find-bar input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 5px 3px;
+  font-size: 13px;
+  color: inherit;
+  background: transparent;
+}
+.crew-shell .crew-find-bar input:focus-visible { outline: none; }
+.crew-find-bar:has(input:focus-visible) { outline: 2px solid var(--crew-focus); outline-offset: -1px; }
+.crew-find-bar [role=status] { flex: none; padding-inline: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.crew-shell [data-find-current] { outline: 2px solid var(--crew-focus); outline-offset: -2px; }
+::highlight(crew-find) { color: #302411; background-color: #ffeba3; }
+::highlight(crew-find-current) { color: #fff; background-color: #8d3810; }
+
+/* プロジェクト内の検索はエディタを開くまで入力と一覧を同じ場所に保つ。 */
+[data-project-search] { --search-picked: var(--color-picked, var(--color-accent-soft)); }
+.project-search-fields {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 5px 4px 10px;
+  border-radius: 11px;
+  background: var(--color-panel, var(--color-bg));
+}
+.project-search-fields:has(input:focus-visible), [data-project-search] button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.project-search-fields input { flex: 1; min-width: 0; padding: 5px; outline: 0; color: inherit; background: transparent; }
+.project-search-option { position: relative; min-width: 32px; height: 32px; border-radius: 7px; font: 600 14px/1 monospace; }
+.project-search-option[aria-pressed=true], .project-search-line[aria-selected=true] {
+  background: var(--search-picked);
+  color: var(--color-text);
+}
+.project-search-option[aria-pressed=true] { box-shadow: inset 0 -2px var(--color-accent); }
+.project-search-option [role=tooltip] {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 6px);
+  right: 0;
+  width: max-content;
+  max-width: 55vw;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--color-bg);
+  background: var(--color-text);
+  font: 500 12px/1.4 var(--reading-ui, system-ui);
+}
+.project-search-option:is(:hover,:focus-visible) [role=tooltip] { display: block; }
+.project-search-line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 7px;
+  font: 13px/1.45 var(--reading-code, monospace);
+  text-align: left;
+}
+.project-search-line > span { min-width: 3ch; text-align: right; opacity: .85; }
+.project-search-line mark { color: #302411; background: #ffdf7b; border-radius: 2px; }
+.project-search-line[aria-selected=true] mark { color: white; background: #8d3810; }
+@media (hover: hover) {
+  .project-search-line:hover, .project-search-option:hover { box-shadow: inset 0 0 0 1px var(--color-accent); }
+}
+@media (pointer: coarse) {
+  .project-search-option, .project-search-line { min-height: 40px; }
+}

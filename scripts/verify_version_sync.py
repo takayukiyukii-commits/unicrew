@@ -20,6 +20,7 @@ package.json と Cargo.toml が 0.3.7 なのに whatsnew は 0.3.2 で止まっ�
 | 5 | components/SettingsModal.tsx | `currentVersion="0.x.y"` のベタ書きが無い |
 | 6 | package-lock.json の先頭の version | package.json と同じ（`npm install` で同期される。2026-09-04 実測＝0.2.36 のまま止まっていた） |
 | 7 | next.config.ts の NEXT_PUBLIC_UNICREW_VERSION | package.json を読んでいる（固定値なら package.json と同じ）。ここが焼き込まれて画面に出る |
+| 8 | `--tag vX.Y.Z`（リリースの CI だけ） | タグの版が package.json と同じ |
 
 ERROR が 1 つでもあれば終了コード 1（タグを打たない）。
 
@@ -119,11 +120,13 @@ def hardcoded_current_version(root: Path) -> str | None:
     return m.group(1) if m else None
 
 
-def check(root: Path) -> list[str]:
+def check(root: Path, tag: str | None = None) -> list[str]:
     errors: list[str] = []
     pkg = version_of_package(root)
     if not pkg:
         return ["package.json の version が読めません"]
+    if tag is not None and tag != f"v{pkg}":
+        errors.append(f"タグ {tag} ≠ v{pkg}（package.json）")
     pairs = {
         "src-tauri/Cargo.toml": version_of_cargo_toml(root),
         "src-tauri/tauri.conf.json": version_of_tauri_conf(root),
@@ -154,8 +157,8 @@ def check(root: Path) -> list[str]:
     return errors
 
 
-def report(root: Path) -> int:
-    errors = check(root)
+def report(root: Path, tag: str | None = None) -> int:
+    errors = check(root, tag)
     pkg = version_of_package(root)
     print(f"version: {pkg}")
     for e in errors:
@@ -206,13 +209,17 @@ def selftest() -> int:
         ("SettingsModal にベタ書き", dict(version="0.4.0", hardcode=True), 1),
         ("package-lock.json が古い（2026-09-04 実測の形）", dict(version="0.4.0", pkglock="0.2.36"), 1),
         ("next.config.ts が固定値で古い（2026-09-04 ダブル監査で見つけた検査漏れ）", dict(version="0.4.0", nextconf="0.3.7"), 1),
+        ("タグと版が同じ", dict(version="0.4.0", tag="v0.4.0"), 0),
+        ("タグだけ先に進んでいる", dict(version="0.4.0", tag="v0.5.0"), 1),
+        ("タグに v が無い", dict(version="0.4.0", tag="0.4.0"), 1),
     ]
     failed = 0
     for name, kw, expect in cases:
         tmp = Path(tempfile.mkdtemp(prefix="uc_vsync_"))
         try:
+            tag = kw.pop("tag", None)
             make_fixture(tmp, **kw)
-            n = len(check(tmp))
+            n = len(check(tmp, tag))
             ok = (n == 0) if expect == 0 else (n >= 1)
             print(f"{'OK ' if ok else 'NG '} {name}: ERROR {n}")
             if not ok:
@@ -227,10 +234,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--selftest", action="store_true", help="わざとずらした一式で、落ちるべきときに落ちるかを確かめる")
     ap.add_argument("--root", default=str(ROOT), help="検査するリポジトリ（既定: このスクリプトの親の親）")
+    ap.add_argument("--tag", help="リリースのタグ（vX.Y.Z）。package.json の版と同じかも確かめる")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    return report(Path(args.root))
+    return report(Path(args.root), args.tag)
 
 
 if __name__ == "__main__":

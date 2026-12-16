@@ -22,18 +22,68 @@
 //! - protocol spec: <https://agentclientprotocol.com>
 
 use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
-use crate::providers::{acp_transport, CliProvider, SessionHandle};
+use crate::providers::acp_transport::Model;
+use crate::providers::opencode_local::{choose, on_this_pc, LocalChoice};
+use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
+use serde_json::Value;
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::process::{Child, Command};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, Mutex};
-use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use agent_client_protocol::schema::{
-    InitializeRequest, ProtocolVersion, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SessionNotification,
-};
-use agent_client_protocol::{Client, ConnectionTo};
+/// ネットの無料の AI で動くことを伝える印（lib/agent-marks.ts と同じ文字）。
+const ONLINE_NOTICE: &str = "OPENCODE_ONLINE";
+
+/// 会話に答えさせるモデルと、会話を PC の外へ送るときのお知らせ。続きから始めるときも同じ。
+fn plan(choice: LocalChoice) -> (Model, Option<&'static str>) {
+    match choice {
+        LocalChoice::Local { model, .. } => (Model::Local(format!("ollama/{model}")), None),
+        // 設定に書いたモデルが一覧に無いと、OpenCode は黙って外の AI に替える。中の物を選んだ人の話は、替わったら送らない。
+        LocalChoice::UserChosen { model: Some(model) } if on_this_pc(&model) => (Model::Local(model), None),
+        LocalChoice::UserChosen { model } => (Model::Chosen(model), None),
+        LocalChoice::NoOllama => (Model::Any, Some(ONLINE_NOTICE)),
+    }
+}
+
+/// `opencode export` の記録で、最後に答えたモデルが外の物か。
+/// ACP の返事では分からない（会話のモデルが今の一覧に無いと、OpenCode は既定のモデルの名前を返す）。
+fn answered_outside(record: &Value) -> bool {
+    let Some(last) = record["messages"].as_array().and_then(|all| all.last()) else { return false };
+    // 最後が利用者の発言（返事の前に止めた）なら、ここには無いので false になる
+    match (last["info"]["providerID"].as_str(), last["info"]["modelID"].as_str()) {
+        (Some(provider), Some(model)) => !on_this_pc(&format!("{provider}/{model}")),
+        _ => false,
+    }
+}
+
+/// OpenCode の会話の番号か。それ以外の文字は、起動の引数に渡さない。
+fn usable_id(id: &str) -> bool {
+    id.starts_with("ses_") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// OpenCode がこの PC に残している会話の記録。本文は伏せて受け取る。AI には何も送らない。
+async fn saved_record(id: &str, workspace: Option<&str>) -> Option<Value> {
+    if !usable_id(id) {
+        return None;
+    }
+    let mut cmd = crate::build_silent_command("opencode");
+    cmd.args(["export", "--sanitize", id]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(dir) = workspace {
+        cmd.current_dir(dir);
+    }
+    let mut running = Running::launch(&mut cmd).ok()?;
+    let mut out = running.child.stdout.take()?;
+    let mut text = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(30), out.read_to_end(&mut text)).await;
+    let _ = running.stop().await;
+    serde_json::from_slice(&text).ok()
+}
+
+/// 前の会話を、外の AI で続けてよいか。最後に外の AI が答えていれば、それまでの話はもう外に渡っている。確かめられなければ渡さない。
+async fn may_leave(id: String, workspace: Option<String>) -> bool {
+    saved_record(&id, workspace.as_deref()).await.is_some_and(|record| answered_outside(&record))
+}
 
 pub struct OpenCodeProvider;
 
@@ -55,40 +105,28 @@ impl CliProvider for OpenCodeProvider {
         event_sender: mpsc::UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
         // `opencode acp` を subprocess として起動。
-        let mut cmd = crate::build_silent_command("opencode");
-        cmd.arg("acp");
-        if let Some(ws) = &opts.workspace {
-            cmd.current_dir(ws);
-        }
+        let mut cmd = acp_transport::launch::conversation("opencode", opts.workspace.as_deref())?;
         // このPCの Ollama につなぐ（利用者が OpenCode でモデルを選んでいればそのまま・2026-12-06）
-        let choice = crate::providers::opencode_local::choose(opts.workspace.as_deref().map(std::path::Path::new)).await;
-        let mut notice: Option<String> = None;
-        match &choice {
-            crate::providers::opencode_local::LocalChoice::Local { config, .. } => {
-                cmd.env("OPENCODE_CONFIG_CONTENT", config);
-            }
-            crate::providers::opencode_local::LocalChoice::NoOllama => {
-                notice = Some(crate::ui_lang::tr(
-                    "（UNICREW より）このPCの Ollama が見つからないため、OpenCode はネットの無料のAIで動きます（会話はPCの外へ送られます）。PCの中だけで動かすには、「ファイル」メニューの「無料で使えるAIを準備する」で Ollama を入れて起動してください。\n\n",
-                    "(From UNICREW) Ollama wasn't found on this PC, so OpenCode will use its free online AI (your conversation is sent outside this PC). To keep it on this PC, install and start Ollama from \"Set up a free AI\" in the File menu.\n\n",
-                ));
-            }
-            crate::providers::opencode_local::LocalChoice::UserChosen => {}
+        let choice = choose(opts.workspace.as_deref().map(std::path::Path::new)).await;
+        if let LocalChoice::Local { config, .. } = &choice {
+            cmd.env("OPENCODE_CONFIG_CONTENT", config);
         }
+        let (model, notice) = plan(choice);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // 読む所が無い。つないだままにすると、たまったところで AI が止まる。
+            .stderr(Stdio::null());
 
-        let mut tokio_cmd = Command::from(cmd);
-        let mut child = tokio_cmd
-            .spawn()
+        let mut running = Running::launch(&mut cmd)
             .map_err(|e| ProviderError::SpawnFailed(format!("opencode acp spawn failed: {e}")))?;
 
-        let stdin = child
+        let stdin = running
+            .child
             .stdin
             .take()
             .ok_or_else(|| ProviderError::Session("stdin take failed".to_string()))?;
-        let stdout = child
+        let stdout = running
+            .child
             .stdout
             .take()
             .ok_or_else(|| ProviderError::Session("stdout take failed".to_string()))?;
@@ -97,121 +135,35 @@ impl CliProvider for OpenCodeProvider {
             session_id: opts.session_id.clone(),
         });
 
-        let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<String>();
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel::<String>();
 
-        let session_id = opts.session_id.clone();
-        let session_id_for_loop = session_id.clone();
-        let session_id_for_notif = session_id.clone();
-        let session_id_for_perm = session_id.clone();
-        let session_id_for_turn = session_id.clone();
-        let event_sender_for_loop = event_sender.clone();
-        let event_sender_for_notif = event_sender.clone();
-        let event_sender_for_perm = event_sender.clone();
-        let event_sender_for_turn = event_sender.clone();
-        let event_sender_for_notice = event_sender.clone();
-        let session_id_for_notice = session_id.clone();
+        let session_id_for_loop = opts.session_id.clone();
+        let workspace = opts.workspace;
+        let mut open = acp_transport::SessionOpen { resume: opts.resume_cli_session_id, model, notice, ..Default::default() };
+        if let Some(id) = open.resume.clone().filter(|_| opts.resume_on_this_pc) {
+            open.may_leave = Some(Box::pin(may_leave(id, workspace.clone())));
+        }
+        let event_sender_for_loop = event_sender;
 
         let broker = acp_transport::PermissionBroker::new();
         let broker_for_perm = broker.clone();
 
-        let child_arc = Arc::new(Mutex::new(Some(child)));
-        let child_for_cleanup = child_arc.clone();
+        let running = Arc::new(Mutex::new(Some(running)));
+        let ended = running.clone();
 
         tokio::spawn(async move {
-            let transport = agent_client_protocol::ByteStreams::new(
-                stdin.compat_write(),
-                stdout.compat(),
-            );
-
-            let result = Client
-                .builder()
-                .name("unicrew")
-                .on_receive_notification(
-                    async move |notification: SessionNotification, _cx| {
-                        if let Some(ev) = acp_transport::map_session_update(
-                            &session_id_for_notif,
-                            &notification.update,
-                        ) {
-                            let _ = event_sender_for_notif.send(ev);
-                        }
-                        Ok(())
-                    },
-                    agent_client_protocol::on_receive_notification!(),
-                )
-                .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, _cx| {
-                        let request_id = broker_for_perm.next_request_id("opencode");
-                        let rx = broker_for_perm.register(request_id.clone()).await;
-                        let event = acp_transport::build_permission_request_event(
-                            &session_id_for_perm,
-                            &request_id,
-                            &request,
-                        );
-                        let _ = event_sender_for_perm.send(event);
-                        let outcome = match rx.await {
-                            Ok(decision) => {
-                                acp_transport::select_outcome_for_decision(&request, &decision)
-                            }
-                            Err(_) => RequestPermissionOutcome::Cancelled,
-                        };
-                        responder.respond(RequestPermissionResponse::new(outcome))
-                    },
-                    agent_client_protocol::on_receive_request!(),
-                )
-                .connect_with(
-                    transport,
-                    async move |cx: ConnectionTo<agent_client_protocol::Agent>| {
-                        let _init = cx
-                            .send_request(InitializeRequest::new(ProtocolVersion::LATEST))
-                            .block_task()
-                            .await?;
-
-                        cx.build_session_cwd()?
-                            .block_task()
-                            .run_until(async move |mut session| {
-                                let mut notice = notice;
-                                while let Some(prompt) = prompt_rx.recv().await {
-                                    // ネットのAIで動くときは、最初の返事の頭で知らせる（だまってPCの外へ送らない）
-                                    if let Some(text) = notice.take() {
-                                        let _ = event_sender_for_notice.send(NormalizedEvent::AssistantText {
-                                            session_id: session_id_for_notice.clone(),
-                                            text,
-                                        });
-                                    }
-                                    if let Err(e) = session.send_prompt(&prompt) {
-                                        eprintln!(
-                                            "[unicrew/opencode] send_prompt error: {e:?}"
-                                        );
-                                        acp_transport::emit_turn_complete(
-                                            &session_id_for_turn,
-                                            "error",
-                                            &event_sender_for_turn,
-                                        );
-                                        break;
-                                    }
-                                    if let Err(e) = session.read_to_string().await {
-                                        eprintln!(
-                                            "[unicrew/opencode] read_to_string error: {e:?}"
-                                        );
-                                        acp_transport::emit_turn_complete(
-                                            &session_id_for_turn,
-                                            "error",
-                                            &event_sender_for_turn,
-                                        );
-                                        break;
-                                    }
-                                    acp_transport::emit_turn_complete(
-                                        &session_id_for_turn,
-                                        "success",
-                                        &event_sender_for_turn,
-                                    );
-                                }
-                                Ok(())
-                            })
-                            .await
-                    },
-                )
-                .await;
+            let result = acp_transport::run_session(
+                "opencode",
+                workspace,
+                session_id_for_loop.clone(),
+                event_sender_for_loop.clone(),
+                broker_for_perm,
+                open,
+                prompt_rx,
+                stdin,
+                stdout,
+            )
+            .await;
 
             if let Err(e) = result {
                 let _ = event_sender_for_loop.send(NormalizedEvent::Error {
@@ -220,26 +172,20 @@ impl CliProvider for OpenCodeProvider {
                 });
             }
 
-            let mut guard = child_for_cleanup.lock().await;
-            if let Some(mut ch) = guard.take() {
-                let _ = ch.start_kill();
-            }
+            let _ = super::stop_running(&ended).await;
         });
 
         Ok(Box::new(OpenCodeSessionHandle {
-            session_id,
             prompt_tx,
-            child: child_arc,
+            running,
             broker,
         }))
     }
 }
 
 pub struct OpenCodeSessionHandle {
-    #[allow(dead_code)]
-    session_id: String,
     prompt_tx: mpsc::UnboundedSender<String>,
-    child: Arc<Mutex<Option<Child>>>,
+    running: Arc<Mutex<Option<Running>>>,
     broker: acp_transport::PermissionBroker,
 }
 
@@ -262,11 +208,66 @@ impl SessionHandle for OpenCodeSessionHandle {
     }
 
     async fn stop(&mut self) -> Result<(), ProviderError> {
-        let mut guard = self.child.lock().await;
-        if let Some(mut ch) = guard.take() {
-            let _ = ch.start_kill();
-            let _ = ch.wait().await;
+        super::stop_running(&self.running).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn 起動のたびにモデルを決め_外へ送るときは必ず知らせる() {
+        let local = LocalChoice::Local { config: String::new(), model: "qwen3:8b".into() };
+        assert_eq!(plan(local), (Model::Local("ollama/qwen3:8b".into()), None));
+        let chosen = LocalChoice::UserChosen { model: Some("openai/gpt-5.5".into()) };
+        assert_eq!(plan(chosen), (Model::Chosen(Some("openai/gpt-5.5".into())), None));
+        // 設定で選んだ物でも、この PC の中のモデルなら、中の物として扱う（印が付き、外の AI に替わったら止まる）。
+        let here = LocalChoice::UserChosen { model: Some("ollama/qwen3:8b".into()) };
+        assert_eq!(plan(here), (Model::Local("ollama/qwen3:8b".into()), None));
+        for away in [Some("ollama/qwen3-coder:480b-cloud".to_owned()), None] {
+            assert_eq!(plan(LocalChoice::UserChosen { model: away.clone() }), (Model::Chosen(away), None));
         }
-        Ok(())
+        let (model, notice) = plan(LocalChoice::NoOllama);
+        assert_eq!(model, Model::Any);
+        assert_eq!(notice, Some(ONLINE_NOTICE));
+    }
+
+    /// OpenCode 1.19.6 の `export --sanitize` の形。
+    fn record(models: &[(&str, &str)]) -> Value {
+        json!({ "info": {}, "messages": models.iter().flat_map(|(provider, model)| [
+            json!({ "info": { "role": "user", "model": { "providerID": provider, "modelID": model } }, "parts": [] }),
+            json!({ "info": { "role": "assistant", "providerID": provider, "modelID": model }, "parts": [] }),
+        ]).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn 外の_ai_が最後に答えた会話だけ_外で続けてよい() {
+        const HERE: (&str, &str) = ("ollama", "qwen3:8b");
+        const AWAY: (&str, &str) = ("opencode", "big-pickle");
+        let mut waiting = record(&[AWAY, HERE]);
+        waiting["messages"].as_array_mut().unwrap().pop(); // 中のモデルに頼んで、返事が来る前に止めた
+        for (record, outside) in [
+            (record(&[AWAY]), true),
+            (record(&[HERE, AWAY]), true),
+            (record(&[("ollama", "glm-5:cloud")]), true),
+            (record(&[HERE]), false),
+            (record(&[AWAY, HERE]), false),
+            (waiting, false),
+            (record(&[]), false),
+            (json!({ "messages": [{ "info": { "role": "assistant" } }] }), false),
+        ] {
+            assert_eq!(answered_outside(&record), outside, "{record}");
+        }
+    }
+
+    #[tokio::test]
+    async fn 会話の番号でない文字は_引数に渡さず_外で続けない() {
+        assert!(usable_id("ses_d85fc6004ffevyBjGzv5PEf1hU"));
+        for id in ["", "--help", "ses_1 & calc", "ses_../x"] {
+            assert!(!usable_id(id), "{id}");
+            assert!(!may_leave(id.into(), None).await);
+        }
     }
 }

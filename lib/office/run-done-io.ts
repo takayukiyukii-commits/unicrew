@@ -4,16 +4,17 @@
  * - takeDoneNote：「この仕事に入る」で仕上げたゴールの作業フォルダから AI のメモを拾い、A として置く
  * - readDoneResults：ランナーの結果の記録（_done.log）を読む
  */
-import { fileTail, fsDelete, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
+import { fileTail, fsDelete, fsRename, listDirectory, pathExists, writeTextFile } from "@/lib/tauri";
 import { newControlId, runLogView } from "./run-view";
-import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, doneDir, doneHowto, donePath, doneResults, goalDoneBody, loadTaskQueue, markTaskSent, parseDoneNote, runBaseOf, runStartedSince, taskDoneBody, type DoneResult, type Entered } from "./run-done";
+import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, dropWaitingTasks, doneDir, doneHowto, donePath, doneResults, forgetDone, goalDoneBody, loadTaskQueue, markTaskSent, parseDoneNote, recordsDoneWork, runBaseOf, runStartedSince, taskDoneBody, type DoneResult, type Entered } from "./run-done";
 import { RUN_ENTER_MAX_BYTES } from "./run-resume";
 
 /**
  * 受け箱に置く。置けたら番号、置けなければ null（ランナーが 0.8.4 より古い・置き場が無い 等）。
  * id を渡すとその番号で置く（同じ物を置き直すとき＝ランナーは同じ番号を1回だけ書く）
+ * allowed＝書いている間に取り消されたら false になる。置いた直後に取り消されていたら、引き取る
  */
-export async function placeDone(runBase: string, body: string, givenId?: string): Promise<string | null> {
+export async function placeDone(runBase: string, body: string, givenId?: string, allowed = () => true): Promise<string | null> {
   const dir = doneDir(runBase);
   if (!dir) return null;
   // 🚨 受け箱（_done）はランナーが作る＝これを読むランナーがいる印。UNICREW からは作らない
@@ -26,9 +27,12 @@ export async function placeDone(runBase: string, body: string, givenId?: string)
     // 同じ番号がまだ拾われずに残っていれば、それでよい（書き直さない）
     if (await pathExists(path)) return id;
     // 書き切ってから名前を付け替える（書きかけをランナーに読ませない）
+    if (!allowed()) return null;
     await writeTextFile(`${dir}/${id}.part`, body);
-    await fsRename(`${dir}/${id}.part`, `${id}.json`);
-    return id;
+    if (allowed()) await fsRename(`${dir}/${id}.part`, `${id}.json`);
+    if (allowed()) return id;
+    await takeBack(dir, id);
+    return null;
   } catch {
     return null;
   }
@@ -142,11 +146,61 @@ async function dropIdFile(idPath: string, id: string): Promise<void> {
   if (cur === id) await fsDelete(idPath).catch(() => {});
 }
 
+/** 受け箱から引き取る。先にランナーが読まない名前へ変えて中身を空にする（ゴミ箱へ動かせない PC でも、送られず文も残らない） */
+async function takeBack(dir: string, id: string): Promise<void> {
+  const [json, part] = [`${dir}/${id}.json`, `${dir}/${id}.part`];
+  if (await pathExists(json)) await fsRename(json, `${id}.part`);
+  if (!(await pathExists(part))) return;
+  await writeTextFile(part, "");
+  await fsDelete(part).catch(() => {});
+}
+
+/** オフにしてから引き取り終えた置き場（毎回は調べない） */
+let withdrawnFrom: string | null = null;
+
+/**
+ * 設定をオフにしたとき：送り待ちを捨て、ランナーがまだ拾っていない分も受け箱から引き取る。
+ * 引き取るのは「チャットで終えた仕事」（task_done）だけ。「この仕事に入る」の終わりのメモには触らない。
+ * いつ置いた物でも取り消せるように、覚えている番号でなく、ファイルの中身で見分ける
+ */
+export async function withdrawTasks(runBase: string | null, now = Date.now()): Promise<void> {
+  if (recordsDoneWork()) return;
+  dropWaitingTasks(now);
+  const dir = runBase && runBase !== withdrawnFrom ? doneDir(runBase) : null;
+  try {
+    // 受け箱が見えない間は、引き取り終えたことにしない
+    if (!dir || !(await pathExists(dir))) return;
+    let left = false;
+    for (const { name } of await listDirectory(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const path = `${dir}/${name}`;
+      const id = name.slice(0, -5);
+      const body = (await fileTail(path, 16 * 1024, true))?.text;
+      // 読めない物が1つあっても、ほかは引き取る。ちょうどランナーが拾って無くなっていたら、そのままでよい
+      if (body === undefined) left ||= await pathExists(path);
+      else if (/^\s*\{\s*"kind"\s*:\s*"task_done"/.test(body)) {
+        await takeBack(dir, id);
+        forgetDone(id);
+      }
+    }
+    if (!left) withdrawnFrom = runBase;
+  } catch (error) {
+    // 次の見張りで、もう一度引き取る
+    console.warn("RUNner の受け箱から引き取れませんでした", error);
+  }
+}
+
 /**
  * B の送り待ちを置く（置き場が分かっていて、受け箱を読むランナーがいるときだけ）。置けた物を返す。
  * 番号は足したときに決めた物を使う（同じ仕事を何度置き直しても同じ番号）
+ * 設定（recordDoneWork）がオフなら置かずに、送り待ちを捨てる。途中でオフにした分からも置かない
  */
 export async function sendQueuedTasks(runBase: string, now = Date.now()): Promise<{ id: string; title: string }[]> {
+  if (!recordsDoneWork()) {
+    await withdrawTasks(runBase, now);
+    return [];
+  }
+  withdrawnFrom = null;
   const out: { id: string; title: string }[] = [];
   const waiting = loadTaskQueue(now).filter((x) => !x.sent);
   if (waiting.length === 0 || !(await doneReady(runBase))) return out;
@@ -156,12 +210,15 @@ export async function sendQueuedTasks(runBase: string, now = Date.now()): Promis
       markTaskSent(x.key, now);
       continue;
     }
-    const id = await placeDone(runBase, body, x.id);
+    // 途中でオフにして戻したときも、取り消した分（送り待ちから消えた分）は置かない
+    const allowed = () => recordsDoneWork() && loadTaskQueue(now).some((w) => w.key === x.key && !w.sent);
+    const id = await placeDone(runBase, body, x.id, allowed);
     if (!id) break; // 一時的に書けない：次の回にまとめて送り直す
     markTaskSent(x.key, now);
     out.push({ id, title: x.title });
   }
-  return out;
+  // 途中で取り消したら、置いた分も引き取っている。結果を待たない
+  return recordsDoneWork() ? out : [];
 }
 
 /** ランナーの結果の記録を読む（無ければ空） */

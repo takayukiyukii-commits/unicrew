@@ -16,17 +16,22 @@ const MARK = {
   en: { blank: (n: number) => `[${n} blank lines]`, spaces: (n: number) => `[${n} spaces]`, cut: (n: number) => `[Too long: the remaining ${n} characters are not shown]` },
 } as const;
 
-/** 見えない文字・向きを変える文字・大量の空行と空白を、目に見える印に置き換える。 */
-export function visibleText(s: string, locale: Locale = "ja"): string {
+/** 長い空白と大量の空行を、数を書いた印に縮める。 */
+export function squeeze(s: string, locale: Locale): string {
   const m = MARK[locale === "en" ? "en" : "ja"];
   return s
+    .replace(/[ \t\u3000]{9,}/g, (run) => m.spaces(run.length))
+    .replace(/\n(?:[ \t\u3000\ufffd→]*\n){2,}/g, (run) => `\n${m.blank(run.split("\n").length - 2)}\n`);
+}
+
+/** 見えない文字・向きを変える文字・大量の空行と空白を、目に見える印に置き換える。 */
+export function visibleText(s: string, locale: Locale = "ja"): string {
+  return squeeze(s
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "→")
     // 制御文字・幅の無い文字・文字の向きを変える文字・ふつうの空白と改行以外の空白・空白にしか見えない文字（表示をだませる）。
     // 種類で指定する（個別の番号を並べると、並べ忘れた空白で後ろを隠せる）
-    .replace(/(?![ \n\u3000])[\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}\u2800\u3164\u115f\u1160\uffa0]/gu, "\ufffd")
-    .replace(/[ \u3000]{9,}/g, (run) => m.spaces(run.length))
-    .replace(/\n(?:[ \u3000\ufffd→]*\n){2,}/g, (run) => `\n${m.blank(run.split("\n").length - 2)}\n`);
+    .replace(/(?![ \n\u3000])[\p{Cc}\p{Cf}\p{Zs}\p{Zl}\p{Zp}\u2800\u3164\u115f\u1160\uffa0]/gu, "\ufffd"), locale);
 }
 
 function valueText(v: unknown): string {

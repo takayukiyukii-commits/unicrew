@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { X, Upload, Trash2, ChevronDown, RotateCcw } from "lucide-react";
+import { askUser } from "@/lib/ask-user";
 import { ACCENT_COLORS, blankCharacter } from "@/lib/characters";
 import { PERSONALITIES, getPersonality } from "@/lib/personalities";
-import { MODEL_LABELS, PROVIDER_LABELS } from "@/lib/types";
+import { MODEL_LABELS, PROVIDER_LABELS, SELECTABLE_PROVIDERS } from "@/lib/types";
 import { CategoryDot } from "@/lib/providerVisuals";
 import { CATEGORY_DESCRIPTIONS, PROVIDER_CATEGORY } from "@/lib/providerCategories";
 import type { Character, ModelId, Provider } from "@/lib/types";
@@ -220,7 +221,7 @@ export function CharacterEditModal({
               {t("character.providerLabel")}
             </label>
             <div className="grid grid-cols-2 gap-1.5 mb-1">
-              {(Object.keys(PROVIDER_LABELS) as Provider[]).map((p) => (
+              {SELECTABLE_PROVIDERS.map((p) => (
                 <button
                   key={p}
                   onClick={() => setField("provider", p)}
@@ -302,12 +303,8 @@ export function CharacterEditModal({
           <div>
             {onDelete && initial && !initial.isTemplate && (
               <button
-                onClick={() => {
-                  if (
-                    confirm(
-                      t("character.confirmDelete", { name: initial.name }),
-                    )
-                  ) {
+                onClick={async () => {
+                  if (await askUser(t("character.confirmDelete", { name: initial.name }))) {
                     onDelete(initial);
                   }
                 }}

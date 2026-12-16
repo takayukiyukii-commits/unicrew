@@ -7,6 +7,7 @@
  * - ブラウザ（npm run dev）で動いている場合は安全にno-op／例外で落ちる
  */
 
+
 export type TauriEnv = "tauri" | "browser";
 
 export function detectEnv(): TauriEnv {
@@ -36,7 +37,7 @@ async function loadDialog() {
 // WebView2 等で「コピペができない」事例がある。OS レベルの Tauri clipboard-manager
 // プラグインを第一経路にし、失敗時のみ navigator.clipboard へフォールバックする。
 
-/** 書けたら true（「クリップボードに入れました」と知らせてよいかの判定に使う・監査 2026-12-05 第2回） */
+/** 書けたら true（「クリップボードに入れました」と知らせてよいかの判定に使う）。 */
 export async function writeClipboardText(text: string): Promise<boolean> {
   if (isTauri()) {
     try {
@@ -53,9 +54,17 @@ export async function writeClipboardText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    /* 権限なし等は黙って諦める */
+    return false;
   }
   return false;
+}
+
+/** 成否を画面で知らせる箇所が使う別名。 */
+export const tryWriteClipboard = writeClipboardText;
+
+export async function resourceSnapshot() {
+  const invoke = await loadInvoke();
+  return invoke<import("./diagnostics").Resources>("resource_snapshot");
 }
 
 export async function readClipboardText(): Promise<string> {
@@ -150,6 +159,12 @@ export async function getApiKey(): Promise<string | null> {
   return invoke<string | null>("get_api_key");
 }
 
+/** Claude のつなぎ方の様子（SDK を動かせるか・直前にどちらで動いたか）。値は画面の説明だけに使う。 */
+export async function claudeConnectionStatus(): Promise<unknown> {
+  const invoke = await loadInvoke();
+  return invoke("claude_connection_status");
+}
+
 export async function setApiKey(key: string): Promise<void> {
   if (!isTauri()) {
     devKeySet("unicrew.devApiKey", key);
@@ -168,6 +183,7 @@ export async function pickWorkspace(opts?: {
    * 要望に応えるため、呼び出し側で `loadLastWorkspace()` を渡すのが既定の使い方。
    */
   defaultPath?: string | null;
+  title?: string;
 }): Promise<string | null> {
   if (!isTauri()) {
     alert(
@@ -179,11 +195,21 @@ export async function pickWorkspace(opts?: {
   const path = await dialog.open({
     directory: true,
     multiple: false,
-    title: "ワークスペースとして開くフォルダを選択",
+    title: opts?.title ?? "ワークスペースとして開くフォルダを選択",
     defaultPath: opts?.defaultPath ?? undefined,
   });
   if (!path || Array.isArray(path)) return null;
   return path as string;
+}
+
+/** 本人がファイルを1つ選んだときだけ編集画面に渡す。 */
+export async function pickEditorFile(title: string, folder: string | null): Promise<string | null> {
+  if (!isTauri()) return null;
+  const dialog = await loadDialog();
+  const selected = await dialog.open({
+    directory: false, multiple: false, title, defaultPath: folder ?? undefined,
+  });
+  return typeof selected === "string" && selected ? selected : null;
 }
 
 // ---------- Filesystem ----------
@@ -192,6 +218,52 @@ export interface DirEntry {
   name: string;
   path: string;
   is_dir: boolean;
+}
+
+/** メイン画面で本人が明示的に選ぶまで、過去の作業場所は探さない。 */
+export async function recentWorkspaces(): Promise<unknown> {
+  if (!isTauri()) throw new Error("FOLDERS_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  return invoke<unknown>("recent_workspaces");
+}
+
+export async function recentWorkspaceAvailable(folder: string) {
+  if (!isTauri()) return false;
+  const invoke = await loadInvoke();
+  return await invoke<boolean>("recent_workspace_available", { folder }) === true;
+}
+
+/** 作業場所が無くなったと言い切れるときだけ true。つないだドライブやリンクの先など、確かめない場所は false。 */
+export async function workspaceMissing(folder: string) {
+  if (!isTauri()) return false;
+  try {
+    const invoke = await loadInvoke();
+    return await invoke<boolean>("workspace_missing", { folder }) === true;
+  } catch { return false; }
+}
+
+export async function agentMcpNames(provider: import("./agent-mcp").McpProvider, workspace?: string | null) {
+  const invoke = await loadInvoke();
+  return invoke<import("./agent-mcp").McpNames>("agent_mcp_names", { provider, workspace: workspace ?? null });
+}
+
+export async function referenceNames(workspace: string, directory: string,
+  kind: import("./office/composer-reference").ReferenceKind) {
+  if (!isTauri()) throw new Error("REFERENCE_FOLDER");
+  const invoke = await loadInvoke();
+  return invoke<import("./office/composer-reference").ReferenceList>("reference_names", { workspace, directory, kind });
+}
+
+export async function projectSearch(workspace: string, options: import("./project-search").ProjectQuery, requestId: string) {
+  if (!isTauri()) throw new Error("SEARCH_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  return invoke<import("./project-search").ProjectMatches>("project_search", { workspace, options, requestId });
+}
+
+export async function cancelProjectSearch(requestId: string) {
+  if (!isTauri()) return;
+  const invoke = await loadInvoke();
+  await invoke("cancel_project_search", { requestId });
 }
 
 export async function listDirectory(path: string): Promise<DirEntry[]> {
@@ -221,26 +293,54 @@ export async function fileTail(path: string, maxBytes: number, fromStart = false
   }
 }
 
-export async function pathExists(path: string): Promise<boolean> {
+export async function pathExists(path: string, literalDirectory = false): Promise<boolean> {
   if (!isTauri()) return false;
   try {
     const invoke = await loadInvoke();
-    return await invoke<boolean>("path_exists", { path });
+    return await invoke<boolean>("path_exists", { path, literalDirectory });
   } catch {
     return false;
   }
 }
 
-export async function readTextFile(path: string): Promise<string> {
+export async function readTextFile(path: string, preferLiteral = false): Promise<string> {
   if (!isTauri()) throw new Error("readTextFile は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
-  return invoke<string>("read_text_file", { path });
+  return invoke<string>("read_text_file", { path, preferLiteral });
 }
 
-export async function readFileBase64(path: string): Promise<string> {
-  if (!isTauri()) throw new Error("readFileBase64 は Tauri 環境のみ対応");
+/** 右欄の読み込みには作業フォルダーを必ず渡す。別窓は選んだファイルだけを開く。 */
+export async function readDocumentPreview(file: string, workspace: string | null) {
+  if (!isTauri()) throw Error("REVIEW_FILE");
   const invoke = await loadInvoke();
-  return invoke<string>("read_file_base64", { path });
+  const data = await invoke<ArrayBuffer>("read_document_preview", { file, workspace });
+  if (!(data instanceof ArrayBuffer)) throw Error("REVIEW_FILE");
+  return data;
+}
+
+/** 別窓用。編集する原文と区別し、Rustで読み込む量を先に制限する。 */
+export async function readPreviewText(file: string) {
+  if (!isTauri()) throw Error("REVIEW_FILE");
+  const invoke = await loadInvoke();
+  const part = await invoke<{ text: string; clipped: boolean }>("read_preview_text", { file });
+  if (!part || typeof part.text !== "string" || typeof part.clipped !== "boolean") throw Error("REVIEW_FILE");
+  return part;
+}
+
+/** 読んだときの中身（before）のままなら書いて null。変わっていたら書かずに、いまの中身を返す。 */
+export async function saveReviewText(workspace: string, file: string, before: string, after: string): Promise<string | null> {
+  const invoke = await loadInvoke();
+  const now = await invoke<string | null>("save_review_text", { workspace, file, before, after });
+  if (now !== null && typeof now !== "string") throw Error("REVIEW_WRITE");
+  return now;
+}
+
+/** エディタの窓の保存。約束は saveReviewText と同じで、場所は read_text_file と同じ決まり。 */
+export async function saveEditorText(path: string, before: string, after: string): Promise<string | null> {
+  const invoke = await loadInvoke();
+  const now = await invoke<string | null>("save_editor_text", { path, before, after });
+  if (now !== null && typeof now !== "string") throw Error("REVIEW_WRITE");
+  return now;
 }
 
 export async function writeTextFile(path: string, contents: string): Promise<void> {
@@ -308,13 +408,13 @@ export async function claudeStatus(): Promise<ClaudeStatus> {
   return invoke<ClaudeStatus>("claude_status");
 }
 
-export async function startClaudeLogin(): Promise<void> {
+export async function startClaudeLogin(attemptId?: string): Promise<void> {
   if (!isTauri()) {
     alert("ログイン操作は Tauri アプリ起動時のみ利用できます。");
     return;
   }
   const invoke = await loadInvoke();
-  await invoke("start_claude_login");
+  await invoke("start_claude_login", { attemptId: attemptId ?? null });
 }
 
 export async function installClaudeCode(): Promise<void> {
@@ -360,7 +460,7 @@ export async function gitProbe(workspace: string): Promise<GitProbe | null> {
   return invoke<GitProbe>("git_probe", { workspace });
 }
 
-/** スロット用の worktree を用意する（冪等）。git 管理外・コミット無しは Error を投げる。 */
+/** 「前のチャット」の AI ごとの作業場（冪等：前に作った場所があればそのまま使う）。git 管理外・コミット無しは Error を投げる。 */
 export async function worktreePrepare(
   workspace: string,
   threadId: string,
@@ -368,14 +468,7 @@ export async function worktreePrepare(
 ): Promise<WorktreeInfo> {
   if (!isTauri()) throw new Error("worktree 隔離は Tauri アプリ起動時のみ利用できます");
   const invoke = await loadInvoke();
-  return invoke<WorktreeInfo>("worktree_prepare", { workspace, threadId, slotId });
-}
-
-/** スロットの worktree を消す（ブランチは残る）。 */
-export async function worktreeRemove(workspace: string, path: string): Promise<void> {
-  if (!isTauri()) return;
-  const invoke = await loadInvoke();
-  await invoke("worktree_remove", { workspace, path });
+  return invoke<WorktreeInfo>("classic_worktree_prepare", { workspace, threadId, slotId });
 }
 
 /** AI のブランチを取り込む（merge = --no-ff --no-commit / patch = 差分ファイル書き出し）。 */
@@ -421,6 +514,232 @@ export interface WorkspaceChanges {
   truncated: boolean;
 }
 
+export async function worktreeBases(workspace: string) {
+  const invoke = await loadInvoke();
+  return invoke<import("./worktree").WorktreeBase[]>("worktree_bases", { workspace });
+}
+
+/** 追跡先の確認は手元だけ。接続は承認後の取得命令に限る。 */
+export async function planWorktreeOrigin(workspace: string, base?: import("./worktree").WorktreeBase) {
+  const invoke = await loadInvoke();
+  return invoke<import("./worktree-origin").RemoteStart>("worktree_origin_plan", { workspace, base: base ?? null });
+}
+
+export async function fetchWorktreeOrigin(workspace: string, expected: import("./worktree-origin").RemoteStart) {
+  const invoke = await loadInvoke();
+  return invoke<string>("worktree_origin_fetch", { workspace, expected });
+}
+
+export async function planModules(workspace: string, base?: import("./worktree").WorktreeBase,
+                                  origin?: import("./worktree-origin").FetchedStart) {
+  const invoke = await loadInvoke();
+  return invoke<import("./worktree-modules").ModulePlan>("worktree_modules_plan", {
+    workspace, base: base ?? null, origin: origin ?? null,
+  });
+}
+
+/** 確認だけで、既に作ったフォルダの中身は更新しない。 */
+export async function checkModules(workspace: string, root: string, branch: string,
+                                   mode: import("./worktree-modules").ActiveMode) {
+  const invoke = await loadInvoke();
+  return (await invoke<boolean>("worktree_modules_status", { workspace, root, branch, mode })) === true;
+}
+
+/** 指定がなければ手元の最新コミットから作る。元のブランチは切り替えない。 */
+export async function createWorktree(workspace: string, threadId: string, request: import("./worktree").WorktreeOptions = {},
+                                     origin?: import("./worktree-origin").FetchedStart,
+                                     modules?: import("./worktree-modules").ModuleRequest) {
+  if (!isTauri()) throw new Error("DESKTOP_ONLY");
+  const { fromRemote, submodules, ...local } = request;
+  if (fromRemote !== undefined && fromRemote !== !!origin) throw new Error("WORKTREE_REMOTE_CHANGED");
+  if ((submodules ?? "none") !== (modules?.mode ?? "none")) throw new Error("WORKTREE_MODULES_CHANGED");
+  const options = { ...local, ...(origin ? { origin } : {}), ...(modules ? { modules } : {}) };
+  const invoke = await loadInvoke();
+  return invoke<{ path: string; workspace: string; branch: string; toplevel: string; start?: string; sourceBranch?: string | null;
+    modules?: import("./worktree-modules").ModuleSetup }>(
+    "worktree_prepare", { workspace, threadId, slotId: "chat", options },
+  );
+}
+
+export async function inspectCleanup(parent: string | undefined, target: import("./worktree-cleanup").CleanupTarget, otherWorkspaces: string[]) {
+  if (!isTauri()) throw new Error("DESKTOP_ONLY");
+  const invoke = await loadInvoke();
+  return invoke<import("./worktree-cleanup").CleanupReview>("worktree_inspect", { parent: parent ?? null, target, otherWorkspaces });
+}
+
+export async function removeCheckedWorktree(parent: string | undefined, expected: import("./worktree-cleanup").CleanupReview, otherWorkspaces: string[]) {
+  if (!isTauri()) throw new Error("DESKTOP_ONLY");
+  const invoke = await loadInvoke();
+  return invoke<void>("worktree_remove", { parent: parent ?? null, expected, otherWorkspaces });
+}
+
+type HandoffPair = import("./office/handoff").WorktreePair;
+type HandoffPreview = import("./office/handoff").HandoffPreview;
+
+export async function previewHandoff(pair: HandoffPair) {
+  const invoke = await loadInvoke();
+  return invoke<HandoffPreview>("worktree_handoff_preview", { pair });
+}
+
+export async function verifyHandoff(pair: HandoffPair, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<void>("worktree_handoff_verify", { pair, otherWorkspaces });
+}
+
+export async function applyHandoff(pair: HandoffPair, expected: HandoffPreview, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<void>("worktree_handoff_apply", { pair, expected, otherWorkspaces });
+}
+
+export async function checkWorktree(workspace: string, root: string, branch: string, otherWorkspaces?: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<void>("check_worktree", { workspace, root, branch, otherWorkspaces });
+}
+
+import type { FileReview } from "./office/rewind";
+
+export async function createFilePoint(workspace: string, threadId: string, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<{ oid: string }>("checkpoint_create", { workspace, threadId, otherWorkspaces });
+}
+
+export async function previewFilePoint(workspace: string, threadId: string, oid: string, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<FileReview>("checkpoint_preview", { workspace, threadId, oid, otherWorkspaces });
+}
+
+export async function restoreFilePoint(expected: FileReview, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<{ safety_oid: string; restored: number; deleted: number }>("checkpoint_restore", { expected, otherWorkspaces });
+}
+
+type BranchPlan = import("./office/branch").BranchPlan;
+
+export async function previewBranch(workspace: string, target: string | null) {
+  const invoke = await loadInvoke();
+  return invoke<BranchPlan>("branch_preview", { workspace, target });
+}
+
+export async function currentBranch(workspace: string) {
+  const invoke = await loadInvoke();
+  return invoke<string>("branch_current", { workspace });
+}
+
+export async function branchUpstream(workspace: string, branch: string, head: string) {
+  const invoke = await loadInvoke();
+  return invoke<string>("branch_upstream", { workspace, branch, head });
+}
+
+export async function fetchBranch(workspace: string, branch: string, head: string, expected: string) {
+  const invoke = await loadInvoke();
+  return invoke<string>("branch_fetch", { workspace, branch, head, expected });
+}
+
+export interface DefaultBranchPlan {
+  branch: string; head: string; upstream: string; target: string; previous: string; location: string;
+}
+
+export async function planDefaultBranch(workspace: string, branch: string, head: string) {
+  const invoke = await loadInvoke();
+  return invoke<DefaultBranchPlan>("branch_default_plan", { workspace, branch, head });
+}
+
+export async function fetchDefaultBranch(workspace: string, expected: DefaultBranchPlan) {
+  const invoke = await loadInvoke();
+  return invoke<string>("branch_default_fetch", { workspace, expected });
+}
+
+export async function advanceDefaultBranch(workspace: string, expected: DefaultBranchPlan, commit: string) {
+  const invoke = await loadInvoke();
+  return invoke<void>("branch_default_apply", { workspace, expected, commit });
+}
+
+export async function checkBranch(workspace: string, expected: BranchPlan, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<void>("branch_check", { workspace, expected, otherWorkspaces });
+}
+
+export async function applyBranch(workspace: string, expected: BranchPlan, otherWorkspaces: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<void>("branch_apply", { workspace, expected, otherWorkspaces });
+}
+
+export interface GitHubSource { workspace: string; branch: string; head: string }
+
+export interface GitHubProject { repo: string; searchBranch: string }
+
+export async function githubProject(source: GitHubSource) {
+  const invoke = await loadInvoke();
+  return invoke<GitHubProject>("github_project", { ...source });
+}
+
+export async function githubActivity(source: GitHubSource, project: GitHubProject, section: import("./office/github").GitHubSection) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/github").GitHubActivity>("github_activity", { ...source, project, section });
+}
+
+export async function githubReviewChange(source: GitHubSource, project: GitHubProject,
+  page: import("./office/github-review").ReviewPage, choice: import("./office/github-actions").GitHubChoice, english: boolean) {
+  const invoke = await loadInvoke();
+  return invoke<boolean>("github_review_change", {
+    change: { ...source, project, target: page.target, revision: page.data.revision, choice }, english,
+  });
+}
+
+export async function githubReview(source: GitHubSource, project: GitHubProject, target: import("./office/github-review").ReviewTarget) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/github-review").ReviewResult>("github_review", { ...source, project, target });
+}
+
+export async function githubPullList(source: GitHubSource, project: GitHubProject, after: string | null) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/pull-list").PullPage>("github_pull_list", { ...source, project, after });
+}
+
+export async function githubPullStatus(source: GitHubSource, project: GitHubProject, number: number) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/chat-pull").PullStatus>("github_pull_status", { ...source, project, number });
+}
+
+export async function githubJobLog(source: GitHubSource, project: GitHubProject, number: number, job: import("./office/github").ActionsJob) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/github").ActionsLog>("github_job_log", { ...source, project, number, job });
+}
+
+export async function workspaceStatus(workspace: string) {
+  const invoke = await loadInvoke();
+  return invoke<{
+    paths: { file: string; staged: boolean; working: boolean }[];
+    truncated: boolean;
+    history: {
+      branch: string;
+      comparison: { base: string; ahead: number; behind: number } | null;
+      commits: { id: string; title: string }[];
+    } | null;
+  }>("workspace_status", { workspace });
+}
+
+export async function readReview(req: import("./office/line-review").ReviewRequest): Promise<FileDiff> {
+  const invoke = await loadInvoke();
+  if (req.related) {
+    const { readRelated } = await import("./project-repositories");
+    const { related, ...request } = req;
+    return readRelated(related, request.workspace, () => readReview(request));
+  }
+  const { workspace, file, comparison } = req;
+  if (req.comparison === "commit") {
+    return invoke<FileDiff>("commit_content", { source: { workspace, branch: req.branch, head: req.head }, file, commit: req.commit });
+  }
+  return invoke<FileDiff>("review_content", { workspace, file, comparison,
+    branch: req.comparison === "document" ? null : req.branch,
+    head: req.comparison === "document" ? null : req.head });
+}
+
+export async function largeChange(workspace: string, branch: string | null, files: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<Awaited<ReturnType<typeof workspaceStatus>> | null>("large_change", { workspace, branch, files });
+}
+
 export interface FileDiff {
   /** 基準側（追加ファイルなら空） */
   original: string;
@@ -452,10 +771,11 @@ export async function workspaceFileDiff(
   workspace: string,
   file: string,
   sinceRef?: string,
+  comparison?: "staged" | "unstaged",
 ): Promise<FileDiff> {
   if (!isTauri()) throw new Error("差分ビューは Tauri アプリ起動時のみ利用できます");
   const invoke = await loadInvoke();
-  return invoke<FileDiff>("workspace_file_diff", { workspace, file, sinceRef: sinceRef ?? null });
+  return invoke<FileDiff>("workspace_file_diff", { workspace, file, sinceRef: sinceRef ?? null, comparison: comparison ?? null });
 }
 
 export interface WorkspacePatch {
@@ -506,11 +826,11 @@ export interface RestoreResult {
   safety_oid: string;
 }
 
-/** ターン開始時の作業ツリーを refs/unicrew/checkpoints に固定する。git 管理外は Error("NOT_A_REPO")。非 Tauri では null。 */
+/** 「前のチャット」用。ターン開始時の作業ツリーを refs/unicrew/checkpoints/<会話>/<連番> に固定する（0.9.3 までの記録と同じ形）。git 管理外は Error("NOT_A_REPO")。非 Tauri では null。 */
 export async function checkpointCreate(workspace: string, threadId: string): Promise<Checkpoint | null> {
   if (!isTauri()) return null;
   const invoke = await loadInvoke();
-  return invoke<Checkpoint>("checkpoint_create", { workspace, threadId });
+  return invoke<Checkpoint>("classic_checkpoint_create", { workspace, threadId });
 }
 
 /** 記録した時点にファイルだけ戻す（HEAD・index・ブランチは動かさない）。 */
@@ -521,7 +841,7 @@ export async function checkpointRestore(
 ): Promise<RestoreResult> {
   if (!isTauri()) throw new Error("巻き戻しは Tauri アプリ起動時のみ利用できます");
   const invoke = await loadInvoke();
-  return invoke<RestoreResult>("checkpoint_restore", { workspace, threadId, oid });
+  return invoke<RestoreResult>("classic_checkpoint_restore", { workspace, threadId, oid });
 }
 
 /** スレッド削除時に、そのスレッドの記録（参照）を全部消す。 */
@@ -638,10 +958,8 @@ export async function avatarSrc(path: string): Promise<string> {
 // ---------- Login / Install progress events ----------
 
 export interface LoginProgressHandlers {
-  onLine?: (line: string) => void;
-  onBrowserOpened?: (url: string) => void;
-  onDone?: (success: boolean) => void;
-  onStderr?: (line: string) => void;
+  onBrowserOpened?: (url: string, attemptId: string | null) => void;
+  onDone?: (success: boolean, attemptId: string | null) => void;
 }
 
 export async function listenLoginProgress(
@@ -650,12 +968,10 @@ export async function listenLoginProgress(
   if (!isTauri()) return () => {};
   const ev = await loadEvent();
   const unlistens = await Promise.all([
-    ev.listen<string>("claude_login:line", (e) => h.onLine?.(e.payload)),
-    ev.listen<string>("claude_login:browser_opened", (e) =>
-      h.onBrowserOpened?.(e.payload),
+    ev.listen<{ id: string | null; url: string }>("claude_login:browser_opened", (e) =>
+      h.onBrowserOpened?.(e.payload.url, e.payload.id),
     ),
-    ev.listen<boolean>("claude_login:done", (e) => h.onDone?.(e.payload)),
-    ev.listen<string>("claude_login:stderr", (e) => h.onStderr?.(e.payload)),
+    ev.listen<{ id: string | null; success: boolean }>("claude_login:done", (e) => h.onDone?.(e.payload.success, e.payload.id)),
   ]);
   return () => unlistens.forEach((u) => u());
 }
@@ -699,13 +1015,13 @@ export async function codexStatus(): Promise<CodexStatus> {
   return invoke<CodexStatus>("codex_status");
 }
 
-export async function startCodexLogin(): Promise<void> {
+export async function startCodexLogin(attemptId?: string): Promise<void> {
   if (!isTauri()) {
     alert("ログイン操作は Tauri アプリ起動時のみ利用できます。");
     return;
   }
   const invoke = await loadInvoke();
-  await invoke("start_codex_login");
+  await invoke("start_codex_login", { attemptId: attemptId ?? null });
 }
 
 export async function installCodex(): Promise<void> {
@@ -737,6 +1053,72 @@ export async function geminiStatus(): Promise<GeminiStatus> {
   }
   const invoke = await loadInvoke();
   return invoke<GeminiStatus>("gemini_status");
+}
+
+export interface AntigravityStatus {
+  installed: boolean;
+  version: string | null;
+  /** null は「確かめられなかった」。未ログインとは言わない。 */
+  logged_in: boolean | null;
+}
+
+export async function antigravityStatus(): Promise<AntigravityStatus> {
+  if (!isTauri()) return { installed: false, version: null, logged_in: null };
+  const invoke = await loadInvoke();
+  return invoke<AntigravityStatus>("antigravity_status");
+}
+
+export async function startAntigravityLogin(attemptId?: string): Promise<void> {
+  if (!isTauri()) {
+    alert("ログイン操作は Tauri アプリ起動時のみ利用できます。");
+    return;
+  }
+  const invoke = await loadInvoke();
+  await invoke("start_antigravity_login", { attemptId: attemptId ?? null });
+}
+
+/** ブラウザーは CLI が開く。リンクや出力の行は届かない。 */
+export async function listenAntigravityLoginProgress(h: LoginProgressHandlers): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const ev = await loadEvent();
+  const unlistens = await Promise.all([
+    ev.listen<{ id: string | null }>("antigravity_login:browser_opened", (e) => h.onBrowserOpened?.("", e.payload.id)),
+    ev.listen<{ id: string | null; success: boolean }>("antigravity_login:done", (e) => h.onDone?.(e.payload.success, e.payload.id)),
+  ]);
+  return () => unlistens.forEach((u) => u());
+}
+
+/** ログアウトの後に、料金のかかる API キーで動くようになるか。鍵は有無だけを Rust が見る。 */
+export async function providerKeyPresent(provider: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  const invoke = await loadInvoke();
+  return invoke<boolean>("provider_key_present", { provider });
+}
+
+/** CLI の公式のログアウト。失敗は UNSUPPORTED・BUSY・TIMEOUT・FAILED のどれか。 */
+export async function providerLogout(provider: string): Promise<void> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  await invoke("provider_logout", { provider });
+}
+
+export interface AcpSessionRow { id: string; title: string | null; updated_at: string | null }
+export interface AcpSessionPage { rows: AcpSessionRow[]; next_cursor: string | null }
+export interface AcpLine { role: "user" | "assistant"; text: string }
+export interface AcpSessionText { lines: AcpLine[]; truncated: boolean }
+
+/** AI に残っている、作業フォルダの会話。失敗は UNSUPPORTED・LOGIN・TIMEOUT・FAILED のどれか。 */
+export async function acpSessionsList(provider: string, workspace: string, cursor: string | null): Promise<AcpSessionPage> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  return invoke<AcpSessionPage>("acp_sessions_list", { provider, workspace, cursor });
+}
+
+/** 選んだ会話の過去の発言。失敗の印は acpSessionsList と同じ。 */
+export async function acpSessionRead(provider: string, workspace: string, id: string): Promise<AcpSessionText> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  return invoke<AcpSessionText>("acp_session_read", { provider, workspace, id });
 }
 
 export async function installGemini(): Promise<void> {
@@ -795,9 +1177,9 @@ export type AcpCliProvider =
  * installAcpCli が動く provider だけの subset。
  *
  * - opencode  : 全 OS で `npm install -g opencode-ai`
- * - codex-acp : 全 OS で `npm install -g @zed-industries/codex-acp`（実行時 OPENAI_API_KEY 必須）
+ * - codex-acp : 全 OS で `npm install -g @zed-industries/codex-acp`（Codex と同じログインで動く）
  * - ollama    : Windows のみ `winget install Ollama.Ollama`、macOS/Linux は手動
- * - qwen      : 全 OS で `npm install -g @qwen-code/qwen-code`（実行時 DASHSCOPE_API_KEY 必須、Sprint 3）
+ * - qwen      : 全 OS で `npm install -g @qwen-code/qwen-code`（接続先は入れた後に `qwen` の `/auth` で選ぶ）
  * - goose は winget 公式パッケージが無いため auto 除外（manual 扱い、2026-05-11）
  * - kiro は AWS Builder ID 必須のため auto 除外（manual 扱い）
  */
@@ -978,6 +1360,8 @@ export interface UnicrewUpdateInfo {
 let _updateCache:
   | {
       token: number;
+      /** ダウンロード済み。入れ替えをやめた後にもう一度押しても、取り直さない。 */
+      downloaded?: boolean;
       update: {
         available: boolean;
         version: string;
@@ -1021,11 +1405,13 @@ export async function checkUnicrewUpdate(): Promise<UnicrewUpdateInfo | null> {
 /**
  * 直前の checkUnicrewUpdate で見つかった更新をダウンロード→インストール→再起動する。
  * 失敗時は throw、進捗は progressCb に DownloadEvent が流れる。
+ * beforeInstall は入れ替えの直前に呼ぶ。false ならアプリに手を付けずに戻る（戻り値 false）。
  */
 export async function downloadAndInstallUnicrewUpdate(
   token: number,
   progressCb?: (event: unknown) => void,
-): Promise<void> {
+  beforeInstall?: () => Promise<boolean>,
+): Promise<boolean> {
   if (!isTauri()) {
     throw new Error("Tauri アプリ起動時のみ利用できます");
   }
@@ -1035,21 +1421,84 @@ export async function downloadAndInstallUnicrewUpdate(
   // ダウンロードとインストールを分け、インストールの直前に会話の書き残しを書き切る。
   // Windows の updater はインストール後に終了処理（RunEvent::Exit）を通らずプロセスを終わらせるため、
   // ここで書き切らないと最新の変更が失われ、次回の起動でも知らせられない（2026-10-13 監査）
-  await _updateCache.update.download(progressCb);
+  const target = _updateCache;
+  if (!target.downloaded) {
+    await target.update.download(progressCb);
+    target.downloaded = true;
+  }
+  if (beforeInstall && !(await beforeInstall())) return false;
   try {
     const invoke = await loadInvoke();
     await invoke("threads_flush");
   } catch (e) {
     console.error("[updater] threads_flush failed", e);
   }
-  await _updateCache.update.install();
+  // 終了処理を通らないので、「動いている」印もここで外す（次の起動で「途中で止まった」と誤って出さない）
+  try {
+    const { clearOwnMarker, localStorageKV } = await import("./crash-resume");
+    clearOwnMarker(localStorageKV());
+  } catch {
+    /* 外せなくても更新は続ける */
+  }
+  try {
+    // 入れ替えに使うと中身は片付く。失敗したら次は取り直す。
+    target.downloaded = false;
+    await target.update.install();
+  } catch (e) {
+    // 入れられずに動き続けるので、印の書き直しを戻す
+    try {
+      const { resumeOwnMarker } = await import("./crash-resume");
+      resumeOwnMarker();
+    } catch {
+      /* noop */
+    }
+    throw e;
+  }
   // インストール直後にアプリ再起動（プロセス入れ替え）
   try {
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
   } catch (e) {
     console.error("[updater] relaunch failed", e);
+    // 入れ替わらずに動き続けるので、「動いている」印の書き直しを戻す
+    try {
+      const { resumeOwnMarker } = await import("./crash-resume");
+      resumeOwnMarker();
+    } catch {
+      /* noop */
+    }
   }
+  return true;
+}
+
+// ---------- アプリを止める前の確認 ----------
+
+/** いま止めると途切れるもの（AI・端末・資料の別窓）。終了はしない。 */
+export async function quitRisks(): Promise<unknown> {
+  const invoke = await loadInvoke();
+  return invoke("quit_risks");
+}
+
+/** 通知領域の「終了」と、常駐を切った人の×（closing）の知らせ。番号は answerTrayQuit にそのまま返す。 */
+export async function listenTrayQuit(request: (id: number, closing: boolean) => void): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  const on = (name: string, closing: boolean) => listen<number>(name, ({ payload }) => {
+    if (Number.isSafeInteger(payload) && payload > 0) request(payload, closing);
+  }, { target: { kind: "Window", label: "main" } });
+  const offQuit = await on("tray://quit-requested", false);
+  try {
+    const offClose = await on("window://close-requested", true);
+    return () => { offQuit(); offClose(); };
+  } catch (error) {
+    offQuit();
+    throw error;
+  }
+}
+
+/** ask が null なら、確認なしで終わる。stay なら、確認も出さずに終わらない。 */
+export async function answerTrayQuit(id: number, ask: { body: string; ok: string; cancel: string } | null, stay = false): Promise<void> {
+  const invoke = await loadInvoke();
+  await invoke("answer_tray_quit", { id, ask, stay });
 }
 
 // ---------- Aggregated Addon updates (Phase 1) ----------
@@ -1127,12 +1576,10 @@ export async function listenCodexLoginProgress(
   if (!isTauri()) return () => {};
   const ev = await loadEvent();
   const unlistens = await Promise.all([
-    ev.listen<string>("codex_login:line", (e) => h.onLine?.(e.payload)),
-    ev.listen<string>("codex_login:browser_opened", (e) =>
-      h.onBrowserOpened?.(e.payload),
+    ev.listen<{ id: string | null; url: string }>("codex_login:browser_opened", (e) =>
+      h.onBrowserOpened?.(e.payload.url, e.payload.id),
     ),
-    ev.listen<boolean>("codex_login:done", (e) => h.onDone?.(e.payload)),
-    ev.listen<string>("codex_login:stderr", (e) => h.onStderr?.(e.payload)),
+    ev.listen<{ id: string | null; success: boolean }>("codex_login:done", (e) => h.onDone?.(e.payload.success, e.payload.id)),
   ]);
   return () => unlistens.forEach((u) => u());
 }
@@ -1165,11 +1612,49 @@ export type AuthMode = "subscription" | "apikey";
 import type { Provider } from "./types";
 export type { Provider };
 
+/** この PC にある CLI の情報だけを読む。契約ごとの利用可否や残量は取得しない。 */
+export async function agentModelCatalog(provider: "claude" | "codex", requested?: string, place?: string): Promise<unknown> {
+  if (!isTauri()) return null;
+  const invoke = await loadInvoke();
+  return invoke("agent_model_catalog", { provider, ...(requested ? { requested } : {}), ...(place ? { place } : {}) });
+}
+
+/** 利用者の WSL の名前。AI 専用の部屋は入らない。WSL が無ければ空か失敗。 */
+export async function wslDistros(): Promise<string[]> {
+  if (!isTauri() || !/windows/i.test(navigator.userAgent)) return [];
+  const invoke = await loadInvoke();
+  return invoke<string[]>("wsl_distros");
+}
+
+export interface CodexWslStatus { found: boolean; version: string | null; login: "ok" | "no" | "unknown" }
+
+/** 選んだ WSL の中の Codex を確かめる。WSL が止まっていれば起こす。 */
+export async function codexWslStatus(distro: string): Promise<CodexWslStatus> {
+  const invoke = await loadInvoke();
+  return invoke<CodexWslStatus>("codex_wsl_status", { distro });
+}
+
 export interface AgentStartParams {
   sessionId: string;
   workspace: string | null;
   systemPrompt: string;
   model: string;
+  effort?: string;
+  autoCompactWindow?: import("./office/compact-window").CompactWindow;
+  serviceTier?: import("./office/codex-speed").ServiceTier;
+  /** Codex を動かす WSL の名前。省略はこの PC。 */
+  wslDistro?: string;
+  claudeConnection?: import("./office/claude-connection").ClaudeConnection;
+  /** MCP の道具が返す画面を会話に出す（追補636）。 */
+  mcpApps?: boolean;
+  disabledSkills?: string[];
+  disabledMcp?: string[];
+  conversationTools?: boolean;
+  /** 会話の道具に設定を読む・変える道具を足す（追補630）。conversationTools と一緒に使う。 */
+  settingsTools?: boolean;
+  extraMcp?: import("./agent-servers").ExtraServer[];
+  confirmInJapanese?: boolean;
+  claudeDetails?: import("./office/claude-details").ClaudeDetails;
   authMode: AuthMode;
   apiKey?: string | null;
   provider?: Provider;
@@ -1180,6 +1665,8 @@ export interface AgentStartParams {
    * 値が無効・期限切れだった場合 CLI 側がエラーを返すので、上位で再起動を判断する。
    */
   resumeCliSessionId?: string | null;
+  /** その番号が、この PC の中の AI だけで話した会話の物か（cli_session_id の on_this_pc）。 */
+  resumeOnThisPc?: boolean;
   /**
    * Shift+Tab で切替されるパーミッションモード。
    * "acceptEdits"（既定）= 自動編集 / "plan" = 読み取り・分析のみ。
@@ -1196,10 +1683,28 @@ export async function agentStart(params: AgentStartParams): Promise<void> {
       workspace: params.workspace,
       system_prompt: params.systemPrompt,
       model: params.model,
+      ...(params.effort === undefined ? {} : { effort: params.effort }),
+      ...(params.disabledSkills?.length || params.disabledMcp?.length || params.extraMcp?.length || params.conversationTools ? { tool_switches: {
+        ...(params.conversationTools ? { conversation_tools: true } : {}),
+        ...(params.conversationTools && params.settingsTools ? { settings_tools: true } : {}),
+        ...(params.disabledSkills?.length ? { disabled_skills: params.disabledSkills } : {}),
+        ...(params.disabledMcp?.length ? { disabled_mcp: params.disabledMcp } : {}),
+        ...(params.extraMcp?.length ? { extra_mcp: params.extraMcp, confirm_in_japanese: params.confirmInJapanese === true } : {}),
+      } } : {}),
+      ...(params.autoCompactWindow === undefined ? {} : { auto_compact_window: params.autoCompactWindow }),
+      ...(params.serviceTier === undefined ? {} : { service_tier: params.serviceTier }),
+      ...(params.wslDistro ? { wsl_distro: params.wslDistro } : {}),
+      ...(params.claudeConnection === undefined ? {} : { claude_connection: params.claudeConnection }),
+      ...(params.mcpApps ? { mcp_apps: true } : {}),
+      ...(params.claudeDetails ? { claude_details: {
+        ...(params.claudeDetails.contextWindow !== undefined ? { context_window: params.claudeDetails.contextWindow } : {}),
+        ...(params.claudeDetails.thinking !== undefined ? { thinking: params.claudeDetails.thinking } : {}),
+      } } : {}),
       auth_mode: params.authMode,
       api_key: params.authMode === "apikey" ? params.apiKey ?? null : null,
       provider: params.provider ?? "claude",
       resume_cli_session_id: params.resumeCliSessionId ?? null,
+      ...(params.resumeOnThisPc ? { resume_on_this_pc: true } : {}),
       permission_mode: params.permissionMode ?? "acceptEdits",
     },
   });
@@ -1231,11 +1736,12 @@ export async function agentSend(
   sessionId: string,
   text: string,
   images: { path: string; mime: string | null }[] = [],
+  snapshots?: { mime: string; data: string }[],
 ): Promise<void> {
   if (!isTauri()) throw new Error("agentSend は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
   await invoke("agent_send", {
-    req: { session_id: sessionId, text, images },
+    req: { session_id: sessionId, text, images, ...(snapshots?.length ? { snapshots } : {}) },
   });
 }
 
@@ -1243,6 +1749,13 @@ export async function agentStop(sessionId: string): Promise<void> {
   if (!isTauri()) return;
   const invoke = await loadInvoke();
   await invoke("agent_stop", { req: { session_id: sessionId } });
+}
+
+/** 通常停止で終了を確認できず、利用者が明示した場合だけ呼ぶ。 */
+export async function forceAgentStop(sessionId: string): Promise<void> {
+  if (!isTauri()) throw new Error("AGENT_STOP_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  await invoke("agent_stop", { req: { session_id: sessionId, force: true } });
 }
 
 export async function agentPermissionResponse(
@@ -1259,7 +1772,14 @@ export async function agentPermissionResponse(
   });
 }
 
+export async function answerConversationTool(call: import("./office/conversation-tools").ConversationCall, ok: boolean, message: string) {
+  const invoke = await loadInvoke();
+  return invoke<void>("conversation_tool_answer", { sessionId: call.session_id, requestId: call.request_id, ok, message });
+}
+
 export type AgentEvent =
+  | import("./office/conversation-tools").ConversationCall
+  | { kind: "mcp_app"; session_id: string; tool_use_id: string; id: string; server: string; tool: string }
   // Rust 側（NormalizedEvent::Ready）は session_id を付けて送っている。
   // 「CLI が生きている合図」として使うので型にも出す。
   | { kind: "ready"; session_id?: string }
@@ -1272,7 +1792,10 @@ export type AgentEvent =
       kind: "cli_session_id";
       session_id: string;
       cli_session_id: string;
+      on_this_pc?: boolean;
     }
+  // 前の会話を引き継げない。前の番号はもう使わない（新しい会話で始めたときは、この後に新しい番号が届く）
+  | { kind: "resume_lost"; session_id: string }
   | { kind: "assistant_text"; session_id: string; text: string }
   | {
       kind: "tool_use";
@@ -1293,7 +1816,8 @@ export type AgentEvent =
       session_id: string;
       request_id: string;
       tool_name: string;
-      input: Record<string, unknown>;
+      /** null＝中身が届いていない */
+      input: Record<string, unknown> | null;
     }
   | {
       kind: "result";
@@ -1302,6 +1826,17 @@ export type AgentEvent =
       cost_usd: number | null;
       usage: unknown;
     }
+  /** 仕事は続けたまま伝えること。code は lib/agent-marks.ts で言葉にする */
+  | { kind: "notice"; session_id: string; code: string }
+  | {
+      kind: "rate_limit";
+      source?: "codex";
+      observed_at?: number;
+      session_id: string;
+      window: "five_hour" | "seven_day";
+      utilization: number;
+      resets_at: number;
+    }
   | {
       kind: "usage_delta";
       session_id: string;
@@ -1309,6 +1844,8 @@ export type AgentEvent =
       output_tokens?: number;
       cache_read_tokens?: number;
       cache_creation_tokens?: number;
+      cache_ttl_minutes?: number;
+      iteration_input_tokens?: number;
     }
   | { kind: "error"; session_id: string; message: string };
 
@@ -1439,8 +1976,6 @@ export async function fetchGithubAvatar(
   return invoke<string | null>("fetch_github_avatar", { user });
 }
 
-// ---------- Voice input (Whisper) ----------
-
 export async function getOpenAiApiKey(): Promise<string | null> {
   if (!isTauri()) {
     return devKeyGet("unicrew.devOpenAiKey");
@@ -1456,6 +1991,28 @@ export async function setOpenAiApiKey(key: string): Promise<void> {
   }
   const invoke = await loadInvoke();
   await invoke("set_openai_api_key", { key });
+}
+
+export async function transcribeAudio(
+  blob: Blob,
+): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("音声入力は Tauri アプリ起動時のみ利用できます");
+  }
+  const arrayBuffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  const audioBase64 = btoa(binary);
+  const invoke = await loadInvoke();
+  return invoke<string>("transcribe_audio", {
+    audioBase64,
+    mime: blob.type || "audio/webm",
+  });
 }
 
 export async function toggleClaudeMcp(
@@ -1533,28 +2090,6 @@ export async function addClaudeMarketplace(
   if (!isTauri()) throw new Error("marketplace 追加は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
   return invoke<string>("add_claude_marketplace", { id, repo });
-}
-
-export async function transcribeAudio(
-  blob: Blob,
-): Promise<string> {
-  if (!isTauri()) {
-    throw new Error("音声入力は Tauri アプリ起動時のみ利用できます");
-  }
-  const arrayBuffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  const audioBase64 = btoa(binary);
-  const invoke = await loadInvoke();
-  return invoke<string>("transcribe_audio", {
-    audioBase64,
-    mime: blob.type || "audio/webm",
-  });
 }
 
 export async function listenAgentStderr(

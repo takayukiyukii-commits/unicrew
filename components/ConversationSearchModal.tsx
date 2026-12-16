@@ -75,6 +75,7 @@ export function ConversationSearchModal({ open, threads, onClose, onPick }: Prop
               setActive(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive((i) => Math.min(hits.length - 1, i + 1));

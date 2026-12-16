@@ -21,6 +21,8 @@ export interface TerminalEvent {
   source?: "terminal" | "runner";
   /** 持ち主を見分ける印：ターミナルはペインごとの名前（別のページの同じ番号と混ぜない）、RUNner はゴールの番号（8桁） */
   key?: string;
+  /** RUNner の仕事のうち、会話の AI が開いた依頼（「この仕事に入る」は出さない） */
+  chat?: boolean;
   /** 最後に送った指示（分かるときだけ） */
   instruction?: string | null;
   /** いま使っている道具の名前と中身（画面の「● Read(…)」の行から読む） */
@@ -98,6 +100,7 @@ export interface TerminalActivity {
   pane: number;
   source: "terminal" | "runner";
   key: string | null;
+  chat?: boolean;
   /** 始まった時刻（RUNner の仕事で、社員が扉から入ってくるきっかけ） */
   startedAt: number;
   status: "working" | "waiting" | "done";
@@ -113,7 +116,7 @@ let toolSeq = 0;
 
 /** 知らせを1つ受けて、そのペインの「いま」を次に進める。stop のあとは呼び出し側が数秒後に消す。 */
 export function nextTerminalActivity(prev: TerminalActivity | undefined, ev: TerminalEvent): TerminalActivity {
-  const base: TerminalActivity = prev ?? { pane: ev.pane, source: ev.source ?? "terminal", key: ev.key ?? null, startedAt: ev.at, status: "working", instruction: null, tool: null, finished: null, at: ev.at };
+  const base: TerminalActivity = prev ? (prev.chat === ev.chat ? prev : { ...prev, chat: ev.chat }) : { pane: ev.pane, source: ev.source ?? "terminal", key: ev.key ?? null, ...(ev.chat ? { chat: true } : {}), startedAt: ev.at, status: "working", instruction: null, tool: null, finished: null, at: ev.at };
   switch (ev.kind) {
     case "start":
       // 止まっていた・終わっていた所から動き出したら、始まりの時刻を新しくする（同じ作業の途中の知らせでは変えない）

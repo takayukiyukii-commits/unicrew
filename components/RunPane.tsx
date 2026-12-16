@@ -10,10 +10,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { RUN_LOG_NAME, RUN_SITE_URL, RUN_TAIL_BYTES } from "@/lib/office/run-link";
-import { requestResumePane, resumeCommand, RUN_ENTER_MAX_BYTES, sessionFromRunLog } from "@/lib/office/run-resume";
-import { clockOf, controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, runTakesNote, type RunView } from "@/lib/office/run-view";
-import { enterMark, markEntered } from "@/lib/office/run-done";
-import { writeDoneHowto } from "@/lib/office/run-done-io";
+import { enterRunFolder } from "@/lib/office/run-enter";
+import { RUN_ENTER_MAX_BYTES } from "@/lib/office/run-resume";
+import { clockOf, controlBody, controlPath, controlTempName, newControlId, noteOutcome, RUN_NOTE_MAX, runLogView, runTakesNote, type RunView } from "@/lib/office/run-view";
 import { openExternal, openPreviewWindow } from "@/lib/preview-window";
 import { previewLabel, runPreviews, type RunPreview } from "@/lib/office/run-preview";
 import { fileTail, fsRename, pathExists, writeTextFile } from "@/lib/tauri";
@@ -185,42 +184,16 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   }, [busy, note, put]);
 
   const enter = useCallback(async () => {
-    const tailGot = await fileTail(log, RUN_TAIL_BYTES);
-    const tail = tailGot?.text ?? "";
-    // 入る直前に、記録でいちばん新しい依頼が終わっているかを確かめる（動いている会話に入らない）
-    let wide: string | null = null;
-    let open = latestRunOpen(tail);
-    if (open === null) {
-      wide = (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "";
-      open = latestRunOpen(wide);
-    }
-    if (open) {
-      showToast(t("runPane.enterBusy"), "error");
-      return;
-    }
-    const found = sessionFromRunLog(tail) ?? sessionFromRunLog(wide ?? (await fileTail(log, RUN_ENTER_MAX_BYTES))?.text ?? "");
-    if (!found) {
-      showToast(t("runPane.enterNoSession"), "error");
-      return;
-    }
-    // 終わったら RUNner に終了を書き込むための指示を作業フォルダに置き、会話に渡す（置けなければ指示なしで開く）
-    const howto = await writeDoneHowto(folder, goalKey);
-    const command = resumeCommand(found, howto);
-    if (!command) {
-      showToast(t("runPane.enterNoSession"), "error");
-      return;
-    }
-    if (!requestResumePane({ cwd: folder, command, label: goalKey })) {
-      showToast(t("runPane.enterNotReady"), "error");
-      return;
-    }
-    // 入ったときの記録の大きさを覚える（この後ろに依頼が始まったら、メモは送らない）
-    if (howto && tailGot) markEntered(goalKey, enterMark(tailGot.text, tailGot.size), folder);
-  }, [folder, goalKey, log, t]);
+    const result = await enterRunFolder(folder, goalKey);
+    if (result === "ok") return;
+    const why = { busy: "runPane.enterBusy", noSession: "runPane.enterNoSession", notReady: "runPane.enterNotReady", noFolder: "runPane.enterNoFolder" } as const;
+    showToast(t(why[result]), "error");
+  }, [folder, goalKey, t]);
 
   const running = !!view?.running;
   // 押して話す（右Alt・2026-12-05）の送り先：動いている仕事へ［追加の指示］として送る（送らない指定なら欄に入れるだけ）。動いていなければ受けない
   const pttRef = useRef({ running, busy, put });
+  const noteBoxRef = useRef<HTMLTextAreaElement>(null);
   pttRef.current = { running, busy, put };
   useEffect(
     () =>
@@ -244,7 +217,12 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         // 送り先の名前に仕事の題を出す（ほかの仕事のペインと区別できるように・利用者のふりの回 F6）
         const name = (viewRef.current?.title || "").trim();
         return name ? tRef.current("ptt.target.runNamed", { title: name.length > 24 ? `${name.slice(0, 24)}…` : name }) : null;
-      }, () => pttRef.current.busy),
+      }, () => pttRef.current.busy, () => {
+        const box = noteBoxRef.current;
+        if (!pttRef.current.running || !runTakesNote(viewRef.current) || !box) return false;
+        box.focus();
+        return document.activeElement === box;
+      }),
     [goalKey],
   );
   // 「止めています」は、いま動いている依頼に［止める］を置いたときだけ（前の依頼の分を持ち越さない）
@@ -255,7 +233,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
   const shownTitle = view?.title || title || goalKey;
 
   return (
-    <div className="h-full flex flex-col bg-white text-[13px] text-slate-800">
+    <div data-quit-draft={note.trim() ? "" : undefined} className="h-full flex flex-col bg-white text-[13px] text-slate-800">
       <div className="px-3 py-2 border-b border-slate-200 flex items-center gap-2 min-w-0">
         <span className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold bg-indigo-50 text-indigo-700">RUNner</span>
         <span className="truncate font-semibold" title={shownTitle}>{shownTitle}</span>
@@ -327,6 +305,7 @@ export default function RunPane({ goalKey, folder, title }: { goalKey: string; f
         ) : running ? (
           <div className="flex items-end gap-2">
             <textarea
+              ref={noteBoxRef}
               value={note}
               onChange={(e) => setNote(e.target.value.slice(0, RUN_NOTE_MAX))}
               onKeyDown={(e) => {

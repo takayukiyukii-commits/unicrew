@@ -93,6 +93,7 @@ export async function runCodexRc(
   // クロージャ内での代入は TS の制御フロー解析に見えず null に絞り込まれるため、
   // 解除関数は配列に溜めて finally で全部呼ぶ。
   const cleanups: Array<() => void> = [];
+  let over = false;
   try {
     const done = new Promise<void>((resolve) => {
       void (async () => {
@@ -113,7 +114,8 @@ export async function runCodexRc(
           }),
         );
         try {
-          await ptyOpen({
+          const opened = await ptyOpen({
+            closed: () => over,
             id,
             program: "codex",
             args,
@@ -121,6 +123,8 @@ export async function runCodexRc(
             cols: 120,
             rows: 40,
           });
+          // 待つのをやめた後に起動が終わった分は、その回だけを止める。
+          if (over && opened !== null) await ptyKill(id, opened);
         } catch (e) {
           raw += `\n[起動失敗] ${String(e)}`;
           resolve();
@@ -132,6 +136,7 @@ export async function runCodexRc(
       new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
     ]);
   } finally {
+    over = true;
     for (const fn of cleanups) fn();
     await ptyKill(id);
   }

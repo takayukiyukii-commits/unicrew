@@ -5,7 +5,7 @@
 
 ## 仕組み（このリポジトリ側の準備＝コミット済み）
 
-- クラウドVM = Ubuntu 24.04 / Node 20・21・22 プリインストール / fresh clone
+- クラウドVM = Ubuntu 24.04 / Node 22 プリインストール（22.13 以上が要る。README の動作条件と同じ） / fresh clone
 - `.claude/settings.json` の **SessionStart フック**が `scripts/session-setup.sh` を実行
   - node_modules 無し（＝クラウド）→ `npm ci --ignore-scripts` + `npx next typegen`
   - node_modules あり（＝ローカル）→ 素通り。**起動中の UNICREW / dev サーバを壊さないため、既存の node_modules には触らない**
@@ -51,4 +51,4 @@ claude --cloud "docs/xxx-plan.md の計画を実行して。終わったら tsc 
 - PR には検査結果（tsc / lint / test）を貼る。**動作を証明せずに完了にしない**
 - クラウドの成果は必ず **ブランチ + PR** で受ける（main は公開リポの既定ブランチ・リリースタグの土台）
 - **UNICREW は public リポジトリ**。社内の固有名詞・未公開情報・キーをコミットしない
-- `.env*` はコミットしない・クラウドに運ばない（keyfinder/envload の原則どおり、値は運ばない）
+- `.env*` はコミットしない・クラウドに運ばない（値をどこにも書き写さない）

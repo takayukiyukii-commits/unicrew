@@ -1,10 +1,11 @@
+import { agentAddress } from "./agents";
 /**
  * 出荷前の監査（2026-11-21）で見つかった不具合が戻らないことを確かめる。
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { boardOf, canTakeInstruction, emptyRun, reconcileRun, step } from "./engine";
-import { findStaffByName, parseLeadDirectives } from "./protocol";
-import { planSend, sessionKeyOf } from "./runner";
+import { findStaffByAddress, parseLeadDirectives } from "./protocol";
+import { planSend } from "./runner";
 import { __resetStoreForTest, brokenStores, loadOffices, loadRun, repairRun, saveOffices, saveRun } from "./store";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
@@ -38,11 +39,11 @@ describe("指示の受け付け", () => {
     const w = world();
     w.send({ t: "boss", text: "指示1", at: 1 });
     w.send({ t: "boss", text: "指示2", at: 2 });
-    expect(w.sends().map((e) => e.text)).toEqual(["【社長から】\n指示1"]);
-    expect(w.run.pending).toEqual(["【社長から】\n指示2"]);
+    expect(w.sends().map((e) => e.text)).toEqual(["【利用者から】\n指示1"]);
+    expect(w.run.pending).toEqual(["【利用者から】\n指示2"]);
     w.say(w.lead.id, "回答1");
     expect(w.run.log.some((m) => m.kind === "lead" && m.text === "回答1")).toBe(true);
-    expect(w.sends().map((e) => e.text)).toEqual(["【社長から】\n指示1", "【社長から】\n指示2"]);
+    expect(w.sends().map((e) => e.text)).toEqual(["【利用者から】\n指示1", "【利用者から】\n指示2"]);
     expect(w.run.pending).toEqual([]);
     w.say(w.lead.id, "回答2");
     expect(w.run.log.filter((m) => m.kind === "lead").map((m) => m.text)).toEqual(["回答1", "回答2"]);
@@ -52,15 +53,15 @@ describe("指示の受け付け", () => {
     const w = world();
     const [a, b] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]資料A[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]資料A[[/依頼]]`);
     w.send({ t: "boss", text: "追加の指示", at: 3 });
     expect(w.run.awaiting).toEqual([a.id]);
     w.say(a.id, "A の報告");
     // 報告が取りまとめ役へ届く
     expect(w.sends().some((e) => e.staffId === w.lead.id && e.text.includes("A の報告"))).toBe(true);
-    expect(w.run.pending).toEqual(["【社長から】\n追加の指示"]);
+    expect(w.run.pending).toEqual(["【利用者から】\n追加の指示"]);
     w.say(w.lead.id, "まとめました。");
-    expect(w.sends()[w.sends().length - 1].text).toBe("【社長から】\n追加の指示");
+    expect(w.sends()[w.sends().length - 1].text).toBe("【利用者から】\n追加の指示");
     void b;
   });
 
@@ -75,7 +76,7 @@ describe("指示の受け付け", () => {
     w.send({ t: "approve", ok: true, comment: "", at: 6 });
     expect(w.run.approval).toBeNull();
     w.say(w.lead.id, "[[完了]]");
-    expect(w.sends()[w.sends().length - 1].text).toBe("【社長から】\n議事録を作って");
+    expect(w.sends()[w.sends().length - 1].text).toBe("【利用者から】\n議事録を作って");
   });
 
   it("止めたら、預かっていた指示も捨てる", () => {
@@ -93,7 +94,7 @@ describe("失敗の扱い", () => {
     const w = world();
     const [a] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]report.md を作成[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]report.md を作成[[/依頼]]`);
     w.say(a.id, "", "error_during_execution");
     expect(w.run.staff[a.id].status).toBe("idle");
     const toLead = w.sends().filter((e) => e.staffId === w.lead.id).pop()!;
@@ -104,7 +105,7 @@ describe("失敗の扱い", () => {
     const w = world();
     const [a] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]やって[[/依頼]]`, "error");
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]やって[[/依頼]]`, "error");
     expect(w.sends().filter((e) => e.staffId === a.id)).toEqual([]);
     expect(w.run.staff[w.lead.id].status).toBe("idle");
   });
@@ -113,7 +114,7 @@ describe("失敗の扱い", () => {
     const w = world();
     const [a, b] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]A[[/依頼]][[依頼:${b.name}]]B[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]A[[/依頼]][[依頼:${agentAddress(b)}]]B[[/依頼]]`);
     w.agent(a.id, { kind: "error", message: "Error: disconnected" });
     w.agent(a.id, { kind: "error", message: "Failed to read response" });
     expect(w.run.reports.filter((r) => r.staffId === a.id)).toHaveLength(1);
@@ -137,8 +138,21 @@ describe("失敗の扱い", () => {
     w.send({ t: "boss", text: "作って", at: 1 });
     w.send({ t: "start_failed", staffId: w.lead.id, message: "spawn failed: program not found", at: 2 });
     const last = w.run.log[w.run.log.length - 1].text;
-    expect(last).toContain("入っていない");
-    expect(last).toContain("社員の設定");
+    expect(last).toContain("インストール状況");
+    expect(last).toContain("Claude 1");
+  });
+
+  it("ログインや更新が要るときは、印ではなく次にすることを出す", () => {
+    for (const [mark, words] of [["ANTIGRAVITY_LOGIN_NEEDED", "ログインしていません"], ["ANTIGRAVITY_UPDATE_NEEDED", "更新してから"]]) {
+      for (const input of [{ t: "start_failed", message: `session: ${mark}` }, { t: "agent", ev: { kind: "error", message: mark } }] as const) {
+        const w = world();
+        w.send({ t: "boss", text: "作って", at: 1 });
+        w.send({ ...input, staffId: w.lead.id, at: 2 });
+        const last = w.run.log[w.run.log.length - 1].text;
+        expect(last).toContain(words);
+        expect(last).not.toContain("ANTIGRAVITY_");
+      }
+    }
   });
 });
 
@@ -147,7 +161,7 @@ describe("社員・会社を変えたとき", () => {
     const w = world();
     const [a, b] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]A[[/依頼]][[依頼:${b.name}]]B[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]A[[/依頼]][[依頼:${agentAddress(b)}]]B[[/依頼]]`);
     w.say(a.id, "A の報告");
     const o2: Office = { ...w.o, staff: w.o.staff.filter((s) => s.id !== b.id) };
     const r = step(w.run, o2, { t: "sync", at: 9 }, "ja");
@@ -159,7 +173,7 @@ describe("社員・会社を変えたとき", () => {
     const w = world();
     const [a] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]A[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]A[[/依頼]]`);
     const o2: Office = { ...w.o, staff: w.o.staff.filter((s) => s.id !== a.id) };
     const r = step(w.run, o2, { t: "sync", at: 9 }, "ja");
     expect(r.run.staff[w.lead.id].status).toBe("idle");
@@ -189,7 +203,7 @@ describe("社員・会社を変えたとき", () => {
     const w = world();
     const [a] = w.members;
     w.send({ t: "boss", text: "作って", at: 1000 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]A[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]A[[/依頼]]`);
     const before = w.run.usage.activeMs;
     const r = reconcileRun(w.run, w.o, { afterRestart: true });
     expect(r.staff[w.lead.id].status).toBe("idle");
@@ -211,10 +225,9 @@ describe("合図の読み取り（追加）", () => {
   it("同じ名前の社員が2人いたら、どちらにも決めない", () => {
     const o = office();
     const members = o.staff.filter((s) => !s.lead);
-    members[0].name = "田中";
-    members[1].name = "田中";
-    expect(findStaffByName(o, "田中")).toBeNull();
-    expect(findStaffByName(o, members[1].id)?.id).toBe(members[1].id);
+    expect(members[0].provider).toBe(members[1].provider);
+    expect(findStaffByAddress(o, "田中")).toBeNull();
+    expect(findStaffByAddress(o, agentAddress(members[1]))?.id).toBe(members[1].id);
   });
 });
 
@@ -224,7 +237,7 @@ describe("起動し直しの判断", () => {
     expect(planSend({ ...base, running: { key: "claude|D:/a", rules: "r1" } })).toEqual({ restart: false, resume: false, prefixRules: false });
   });
   it("作業フォルダが変わったら、起動し直して前の続きにはしない", () => {
-    const key = sessionKeyOf("claude", "D:/b");
+    const key = "claude|D:/b";
     expect(planSend({ ...base, key, running: { key: "claude|D:/a", rules: "r1" } })).toEqual({ restart: true, resume: false, prefixRules: false });
     // アプリを開き直したあと（動いているセッションの記録が無い）でも、保存してある印と違えば続きにしない
     expect(planSend({ ...base, started: false, key, running: null })).toMatchObject({ restart: true, resume: false });
@@ -237,6 +250,7 @@ describe("起動し直しの判断", () => {
   });
   it("起動のときに決まりを受け取らない AI には、起動のたびに伝言に付ける", () => {
     expect(planSend({ ...base, started: false, running: null, provider: "opencode", key: "opencode|D:/a", savedKey: "opencode|D:/a" })).toEqual({ restart: true, resume: true, prefixRules: true });
+    expect(planSend({ ...base, running: null, provider: "antigravity", key: "antigravity|D:/a" })).toMatchObject({ restart: true, prefixRules: true });
     expect(planSend({ ...base, started: false, running: null })).toEqual({ restart: true, resume: true, prefixRules: false });
   });
 });
@@ -303,7 +317,7 @@ describe("自分の直しの監査（第4・5回）で見つかった点", () =>
     expect(w.run.pending).toHaveLength(1);
     expect(w.run.log.filter((m) => m.kind === "system")).toHaveLength(2); // 預かった・止まった（失敗は1回だけ）
     w.send({ t: "boss", text: "もう一度", at: 9 });
-    expect(w.sends()[1].text).toBe("【社長から】\n指示B\n\n【社長から】\nもう一度");
+    expect(w.sends()[1].text).toBe("【利用者から】\n指示B\n\n【利用者から】\nもう一度");
     expect(w.run.pending).toEqual([]);
   });
 
@@ -314,7 +328,7 @@ describe("自分の直しの監査（第4・5回）で見つかった点", () =>
     w.say(w.lead.id, "[[質問]]納期は？[[/質問]]");
     expect(w.sends()).toHaveLength(1);
     w.send({ t: "boss", text: "金曜です", at: 5 });
-    expect(w.sends()[1].text).toBe("【社長から】\n金曜です\n\n【社長から】\n議事録B");
+    expect(w.sends()[1].text).toBe("【利用者から】\n金曜です\n\n【利用者から】\n議事録B");
     expect(w.run.log.filter((m) => m.kind === "question" && !m.answered)).toEqual([]);
   });
 
@@ -360,14 +374,16 @@ describe("自分の直しの監査（第4・5回）で見つかった点", () =>
   it("起動済みの印があっても、動いているセッションの記録が無ければ起動し直す。続きのたびに決まりを読み直さない AI には伝言に付ける", () => {
     const base = { started: true, savedKey: "codex|D:/a", key: "codex|D:/a", rules: "r1", provider: "codex", hasResume: true };
     expect(planSend({ ...base, running: null })).toEqual({ restart: true, resume: true, prefixRules: true });
-    expect(planSend({ ...base, provider: "grok", key: "grok|D:/a", savedKey: "grok|D:/a", started: false, running: null, hasResume: false })).toEqual({ restart: true, resume: false, prefixRules: true });
+    for (const provider of ["grok", "qwen"]) {
+      expect(planSend({ ...base, provider, key: `${provider}|D:/a`, savedKey: `${provider}|D:/a`, started: false, running: null, hasResume: false })).toEqual({ restart: true, resume: false, prefixRules: true });
+    }
   });
 
   it("「セッションが見つからない」を、AI が入っていないと案内しない", () => {
     const w = world();
     w.send({ t: "boss", text: "作って", at: 1 });
     w.send({ t: "start_failed", staffId: w.lead.id, message: "session not found", at: 2 });
-    expect(w.run.log[w.run.log.length - 1].text).not.toContain("入っていない");
+    expect(w.run.log[w.run.log.length - 1].text).not.toContain("インストール状況");
   });
 
   it("字下げした囲み・閉じていない囲みの中の合図も実行しない。宛名の無い依頼は捨てずに言い直してもらう", () => {
@@ -378,7 +394,7 @@ describe("自分の直しの監査（第4・5回）で見つかった点", () =>
     w.say(w.lead.id, "[[依頼:]]調査してください[[/依頼]]");
     const last = w.sends()[w.sends().length - 1];
     expect(last.staffId).toBe(w.lead.id);
-    expect(last.text).toContain("見つかりませんでした");
+    expect(last.text).toContain("宛先IDを確認できない");
   });
 });
 
@@ -415,7 +431,7 @@ describe("自分の直しの監査・2回目（第6回）で見つかった点",
     const w = world();
     const [a] = w.members;
     w.send({ t: "boss", text: "作って", at: 1 });
-    w.say(w.lead.id, `[[依頼:${a.name}]]A[[/依頼]]`);
+    w.say(w.lead.id, `[[依頼:${agentAddress(a)}]]A[[/依頼]]`);
     w.send({ t: "boss", text: "B", at: 3 });
     w.agent(w.lead.id, { kind: "error", message: "process exited" });
     const before = w.sends().length;

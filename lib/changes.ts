@@ -1,5 +1,5 @@
 import type { ParticipantSlot, Thread } from "./types";
-import { isolatedSlots } from "./worktree";
+import { isolatedSlots } from "./slot-worktree";
 
 /**
  * 変更の差分ビュー（v0.4.0）の判定と Thread 更新。

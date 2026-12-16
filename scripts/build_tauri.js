@@ -106,6 +106,14 @@ try {
     },
   );
   exitCode = result.status ?? 1;
+  // Claude の SDK のつなぎ役を同梱物に作る（計画 4.7）。作れなければ配布物を作らない。
+  if (exitCode === 0) {
+    const sdk = spawnSync("node", [path.join(__dirname, "build_claude_sdk.mjs")], { stdio: "inherit", shell: false });
+    if (sdk.status !== 0) {
+      console.error("[build_tauri] build_claude_sdk が失敗 → 配布ビルドを止める");
+      exitCode = sdk.status ?? 1;
+    }
+  }
   // 古い macOS（Safari 16.4 未満の WKWebView）で JS が読めず、画面は出るのにボタンが全部効かなかった
   // （2026-10-13）。Windows では再現しないため、配布物を作るたびに機械で止める。
   if (exitCode === 0) {

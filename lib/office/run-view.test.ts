@@ -144,13 +144,19 @@ describe("受け箱（.run-control）", () => {
 });
 
 describe("ペインを開く頼み", () => {
-  it("受け取り手がいなければ false。ゴールの番号の形が合わなければ頼まない", () => {
+  it("受け取り手がいなければ false で預かり、できたときに渡す。ゴールの番号の形が合わなければ頼まない", () => {
     expect(requestRunPane({ key: "1a2b3c4d", folder: "D:/run-work/1a2b3c4d", title: "t" })).toBe(false);
     const got: string[] = [];
-    const off = onRunPane((r) => got.push(r.key));
+    expect(requestRunPane({ key: "1a2b3c4d", folder: "D:/run-work/1a2b3c4d", title: "新しい題" })).toBe(false);
+    const off = onRunPane((r) => got.push(`${r.key}:${r.title}`));
+    // 同じ仕事は新しい方だけ。一度渡した物は、次の受け取り手には渡さない
+    expect(got).toEqual(["1a2b3c4d:新しい題"]);
+    const again: string[] = [];
+    onRunPane((r) => again.push(r.key))();
+    expect(again).toEqual([]);
     expect(requestRunPane({ key: "../x", folder: "D:/x", title: "t" })).toBe(false);
     expect(requestRunPane({ key: "1a2b3c4d", folder: "D:/run-work/1a2b3c4d", title: "t" })).toBe(true);
-    expect(got).toEqual(["1a2b3c4d"]);
+    expect(got).toEqual(["1a2b3c4d:新しい題", "1a2b3c4d:t"]);
     off();
   });
 });

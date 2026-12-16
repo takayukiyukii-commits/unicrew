@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, pendingDoneBases, DONE_WAIT_MS } from "./run-done";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TASK_UNSENT_MAX, takeDroppedTasks, acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, pendingDoneBases, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -133,12 +133,13 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(waiting.find((x) => x.key === "office1:1000")?.id).toBe("u1_task");
     // 送っていない物は、何日たっても残る
     expect(loadTaskQueue(10_000 + 400 * 24 * 60 * 60_000).some((x) => x.key === "office1:1000" && !x.sent)).toBe(true);
-    // 送っていない物は、件数の上限でも落ちない
-    for (let i = 0; i < 205; i++) queueTaskDone(`office2:${i}`, `u${i}_n`, `t${i}`, "d", 10_002);
-    expect(loadTaskQueue(10_002).filter((x) => !x.sent).length).toBe(206);
-    // 開き直した後に残るのは端末に覚えた分＝そこでも 206 件全部（手元の控えだけに残っていない）
+    // 上限までは、送っていない物を落とさない
+    for (let i = 1; i < TASK_UNSENT_MAX; i++) queueTaskDone(`office2:${i}`, `u${i}_n`, `t${i}`, "d", 10_002);
+    expect(loadTaskQueue(10_002).filter((x) => !x.sent).length).toBe(TASK_UNSENT_MAX);
+    expect(takeDroppedTasks()).toBe(0);
+    // 開き直した後に残るのは端末に覚えた分＝そこでも全部（手元の控えだけに残っていない）
     const stored = JSON.parse(localStorage.getItem("unicrew.run.taskdone.v2") ?? "[]") as { sent?: boolean }[];
-    expect(stored.filter((x) => !x.sent).length).toBe(206);
+    expect(stored.filter((x) => !x.sent).length).toBe(TASK_UNSENT_MAX);
     // 端末に覚えられなかった物は、知らせが立ち、容量が戻った次の書き込みで取り戻す
     const realSet = Storage.prototype.setItem;
     Storage.prototype.setItem = () => {
@@ -149,11 +150,84 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     Storage.prototype.setItem = realSet;
     queueTaskDone("office3:2", "u2_q", "t", "d", 10_002);
     expect(taskQueueUnsaved()).toBe(false);
+    // 上限を超えた分は古い物からやめ、やめた数を1回だけ知らせる。やめた仕事は足し直さない
+    expect(loadTaskQueue(10_002).filter((x) => !x.sent).length).toBe(TASK_UNSENT_MAX);
+    expect(loadTaskQueue(10_002).find((x) => x.key === "office1:1000")).toMatchObject({ sent: true, summary: "" });
+    expect(takeDroppedTasks()).toBe(2);
+    expect(takeDroppedTasks()).toBe(0);
+    expect(queueTaskDone("office1:1000", "u4_task", "LPの見出しを直して", "直しました", 10_003)).toBe(false);
     const stored2 = JSON.parse(localStorage.getItem("unicrew.run.taskdone.v2") ?? "[]") as { key: string }[];
     expect(stored2.some((x) => x.key === "office3:1")).toBe(true);
-    markTaskSent("office1:1000", 10_003);
-    expect(loadTaskQueue(10_004).find((x) => x.key === "office1:1000")?.sent).toBe(true);
+    markTaskSent("office3:1", 10_003);
+    // 送った後は、同じ仕事を見分ける印だけを残す（報告の文は残さない）
+    expect(loadTaskQueue(10_004).find((x) => x.key === "office3:1")).toMatchObject({ sent: true, summary: "" });
     // 送った後に同じ仕事の完了がもう一度来ても足さない（開き直し後の相談でも同じ）
-    expect(queueTaskDone("office1:1000", "u3_task", "LPの見出しを直して", "説明しました", 10_005)).toBe(false);
+    expect(queueTaskDone("office3:1", "u3_task", "t", "説明しました", 10_005)).toBe(false);
+    // 題・報告の長さには上限がある
+    queueTaskDone("office3:9", "u9_q", "長".repeat(5000), "文".repeat(9000), 10_006);
+    const long = loadTaskQueue(10_006).find((x) => x.key === "office3:9")!;
+    expect(long.title.length).toBeLessThanOrEqual(200);
+    expect(long.summary.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("終えた仕事を残すのは、RUNner につながっている PC だけ", () => {
+  afterEach(() => { vi.resetModules(); localStorage.clear(); });
+  const fresh = async () => { vi.resetModules(); return import("./run-done"); };
+  const add = (m: typeof import("./run-done"), key = "o:1", at = 20_000) => m.recordTaskDone(key, "u1_x", "見出しを直す", "直しました", at);
+
+  it("つながっていなければ何も残さない", async () => {
+    localStorage.clear();
+    const m = await fresh();
+    m.noteRunLinked(false, 20_000);
+    expect(add(m)).toBe(false);
+    expect(m.loadTaskQueue(20_001)).toHaveLength(0);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("確かめる前に終わった仕事は保存せずに預かり、つながっていれば1回だけ足す。いなければ捨てる", async () => {
+    localStorage.clear();
+    let m = await fresh();
+    add(m);
+    add(m);
+    expect(localStorage.length).toBe(0);
+    m.noteRunLinked(true, 20_010);
+    expect(m.loadTaskQueue(20_011).map((x) => x.key)).toEqual(["o:1"]);
+    localStorage.clear();
+    m = await fresh();
+    add(m);
+    m.noteRunLinked(false, 20_010);
+    m.noteRunLinked(true, 20_020);
+    expect(m.loadTaskQueue(20_021)).toHaveLength(0);
+  });
+
+  it("設定をオフにしたら、送り待ちも確かめる前の分も捨てる。あとでオンにしても送らない", async () => {
+    localStorage.clear();
+    let m = await fresh();
+    m.noteRunLinked(true, 20_000);
+    add(m, "o:1", 20_001);
+    m.dropWaitingTasks(20_002);
+    expect(m.loadTaskQueue(20_003).filter((x) => !x.sent)).toHaveLength(0);
+    expect(localStorage.getItem("unicrew.run.taskdone.v2")).not.toContain("直しました");
+    expect(add(m, "o:1", 20_004)).toBe(false);
+    expect(add(m, "o:2", 20_005)).toBe(true);
+    localStorage.clear();
+    m = await fresh();
+    add(m, "o:3", 20_006);
+    m.dropWaitingTasks(20_007);
+    m.noteRunLinked(true, 20_008);
+    expect(m.loadTaskQueue(20_009)).toHaveLength(0);
+  });
+
+  it("前に見た受け箱は、開き直しても・一時的に見えなくても、しばらく覚えている", async () => {
+    localStorage.clear();
+    (await fresh()).noteRunLinked(true, 20_000);
+    const m = await fresh();
+    m.noteRunLinked(false, 21_000);
+    expect(add(m, "o:2", 22_000)).toBe(true);
+    const later = 20_000 + m.LINK_KEEP_MS + 1;
+    const old = await fresh();
+    old.noteRunLinked(false, later);
+    expect(add(old, "o:3", later)).toBe(false);
   });
 });

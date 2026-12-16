@@ -7,8 +7,26 @@
  * 実体は Rust 側の src-tauri/src/attention.rs。
  */
 import { isTauri } from "./tauri";
+import { nativeRisks, type NativeQuitRisk } from "./quit-shortcut";
+
+/** 引数なしでは確認事項だけを取得する。画面で確認済みの内容が一致して初めて終了を要求する。 */
+export async function quitFromShortcut(confirmed?: NativeQuitRisk[]) {
+  return nativeRisks(await invoke("quit_from_shortcut", { confirmed: confirmed ?? null }));
+}
 
 let unread = 0;
+
+// 更新と解除の到着順が前後しないよう、実行中の1件と最新の予約だけを保つ。
+let latestTitle = 0;
+let titleQueue = Promise.resolve();
+export function setWorkTitle(status: import("./office/chat-announcements").WorkStatus | null, english: boolean) {
+  const version = ++latestTitle;
+  const apply = titleQueue.then(async () => {
+    if (version === latestTitle) await invoke("set_work_title", { status, english });
+  });
+  titleQueue = apply.catch((error) => console.warn("窓の題名を更新できませんでした", error));
+  return apply;
+}
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
   if (!isTauri()) return undefined;

@@ -47,6 +47,23 @@ describe("RUNner の記録を読む", () => {
   });
 });
 
+describe("会話から始めた仕事の印", () => {
+  const line = (o: Record<string, unknown>) => JSON.stringify({ run_id: "r1", ...o });
+  it("target が chat の依頼だけに付き、画面まで運ばれる。ほかの依頼には付かない", () => {
+    expect(parseRunLog(line({ type: "run.started", target: "chat" })).chat).toBe(true);
+    expect(parseRunLog(line({ type: "run.started" })).chat).not.toBe(true);
+    const now = 100_000_000;
+    const status = (chat: boolean) => {
+      const evs = new RunWatcher().feed([{ key: "abcdef12", modifiedMs: now,
+        tail: [line({ type: "run.started", ...(chat ? { target: "chat" } : {}) }), claudeTool("t1", "Read", { file_path: "a.md" })].join("\n") }], now);
+      return evs.map((e) => !!e.chat);
+    };
+    expect(status(true)).toContain(true);
+    expect(status(true)).not.toContain(false);
+    expect(status(false)).not.toContain(true);
+  });
+});
+
 describe("RUNner の知らせ", () => {
   const working = (id: string, name = "Read") => claudeTool(id, name, { file_path: "a.md" });
 

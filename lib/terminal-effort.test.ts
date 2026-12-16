@@ -20,7 +20,7 @@ describe("エフォート対応表", () => {
   });
 
   it("🚨 フラグを持たない CLI は対応表に載せない（無い機能を出さない）", () => {
-    for (const id of ["gemini", "qwen", "opencode", "goose", "cursor"]) {
+    for (const id of ["gemini", "qwen", "kimi", "opencode", "goose", "cursor"]) {
       expect(supportsEffort(id)).toBe(false);
       expect(effortLevelsFor(id)).toEqual([]);
     }
@@ -37,7 +37,6 @@ describe("エフォート対応表", () => {
     // codex は max/ultra がモデル依存なので、共通部分だけ
     expect(effortLevelsFor("codex")).toEqual(["low", "medium", "high", "xhigh"]);
     expect(effortLevelsFor("grok")).toEqual(["low", "medium", "high", "xhigh"]);
-    expect(effortLevelsFor("kimi")).toEqual(["think", "fast"]);
   });
 
   it("claude だけが「不正値で黙る」＝バッジを信用してはいけない CLI", () => {
@@ -69,9 +68,9 @@ describe("applyEffort", () => {
     ]);
   });
 
-  it("2 値型（kimi）は on/off のフラグになる", () => {
-    expect(applyEffort("kimi", "think")).toEqual(["--thinking"]);
-    expect(applyEffort("kimi", "fast")).toEqual(["--no-thinking"]);
+  it("前の版で kimi に選んだ深さは、付けずに開く（いまの Kimi は知らない引数で起動しない）", () => {
+    expect(applyEffort("kimi", "think")).toEqual([]);
+    expect(applyEffort("kimi", "fast")).toEqual([]);
   });
 
   it("既存の引数の後ろに足す（元の引数を壊さない）", () => {
@@ -181,9 +180,9 @@ describe("showsDefaultEffortBadge（おまかせの薄い表示）", () => {
 
   it("claude 以外の AI CLI は kind:\"shell\" で開かれるが、それでも出す", () => {
     // 🚨 実装の実体（TerminalPanes.handleSplitCli）: claude だけ kind:"claude"、
-    // codex / grok / kimi は kind:"shell" + cliId で開く。
-    // kind で弾く実装にすると、この 3 つだけバッジが消える。
-    for (const id of ["codex", "grok", "kimi"]) {
+    // codex / grok は kind:"shell" + cliId で開く。
+    // kind で弾く実装にすると、この 2 つだけバッジが消える。
+    for (const id of ["codex", "grok"]) {
       expect(showsDefaultEffortBadge({ kind: "shell", cliId: id })).toBe(true);
     }
   });

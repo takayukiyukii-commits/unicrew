@@ -1,0 +1,526 @@
+{
+  "chat.board.done": {
+    "en": "Done",
+    "ja": "完了"
+  },
+  "chat.board.working": {
+    "en": "Working",
+    "ja": "作業中"
+  },
+  "chat.boss.you": {
+    "en": "You",
+    "ja": "あなた"
+  },
+  "chat.crew.allProjects": {
+    "en": "All projects",
+    "ja": "すべてのプロジェクト"
+  },
+  "chat.crew.search": {
+    "en": "Search",
+    "ja": "検索"
+  },
+  "chat.ghReview.resolved": {
+    "en": "Resolved",
+    "ja": "解決済み"
+  },
+  "chat.ghReview.unresolved": {
+    "en": "Unresolved",
+    "ja": "未解決"
+  },
+  "chat.github.all": {
+    "en": "All",
+    "ja": "すべて"
+  },
+  "chat.github.copyLink": {
+    "en": "Copy link",
+    "ja": "リンクをコピー"
+  },
+  "chat.github.draft": {
+    "en": "Draft",
+    "ja": "下書き"
+  },
+  "chat.github.label": {
+    "en": "Label",
+    "ja": "ラベル"
+  },
+  "chat.github.passed": {
+    "en": "Passed",
+    "ja": "成功"
+  },
+  "chat.github.state": {
+    "en": "State",
+    "ja": "状態"
+  },
+  "chat.github.unknown": {
+    "en": "Unknown",
+    "ja": "不明"
+  },
+  "chat.live.working": {
+    "en": "Working",
+    "ja": "作業中"
+  },
+  "chat.model.retry": {
+    "en": "Check again",
+    "ja": "再確認"
+  },
+  "chat.model.select": {
+    "en": "Select",
+    "ja": "選択"
+  },
+  "chat.office.name": {
+    "en": "Chat",
+    "ja": "チャット"
+  },
+  "chat.pop.draft": {
+    "en": "Draft",
+    "ja": "下書き"
+  },
+  "chat.prompt.clipboardAction": {
+    "en": "Copy link",
+    "ja": "リンクをコピー"
+  },
+  "chat.pulls.author": {
+    "en": "Author",
+    "ja": "作成者"
+  },
+  "chat.review.formatSample": {
+    "en": "Preview",
+    "ja": "プレビュー"
+  },
+  "chat.review.load": {
+    "en": "Loading…",
+    "ja": "読み込んでいます…"
+  },
+  "chat.review.next": {
+    "en": "Next page",
+    "ja": "次のページ"
+  },
+  "chat.review.prev": {
+    "en": "Previous page",
+    "ja": "前のページ"
+  },
+  "chat.rewind.working": {
+    "en": "Working…",
+    "ja": "処理中…"
+  },
+  "chat.staff.model": {
+    "en": "Model",
+    "ja": "モデル"
+  },
+  "chat.status.done": {
+    "en": "Done",
+    "ja": "完了"
+  },
+  "chat.status.working": {
+    "en": "Working",
+    "ja": "作業中"
+  },
+  "chat.top.edit": {
+    "en": "Project settings",
+    "ja": "プロジェクトの設定"
+  },
+  "chat.top.tokens": {
+    "en": "Tokens",
+    "ja": "トークン"
+  },
+  "chat.work.view.all": {
+    "en": "All",
+    "ja": "すべて"
+  },
+  "common.activity.completedAria": {
+    "en": "completed",
+    "ja": "完了"
+  },
+  "common.activity.runningAria": {
+    "en": "running",
+    "ja": "実行中"
+  },
+  "common.app.beta": {
+    "en": "Beta",
+    "ja": "ベータ"
+  },
+  "common.common.back": {
+    "en": "Back",
+    "ja": "戻る"
+  },
+  "common.common.copied": {
+    "en": "Copied",
+    "ja": "コピーしました"
+  },
+  "common.common.copy": {
+    "en": "Copy",
+    "ja": "コピー"
+  },
+  "common.common.edit": {
+    "en": "Edit",
+    "ja": "編集"
+  },
+  "common.common.help": {
+    "en": "Help",
+    "ja": "ヘルプ"
+  },
+  "common.common.next": {
+    "en": "Next",
+    "ja": "次へ"
+  },
+  "common.common.required": {
+    "en": "Required",
+    "ja": "必須"
+  },
+  "common.common.search": {
+    "en": "Search",
+    "ja": "検索"
+  },
+  "common.common.settings": {
+    "en": "Settings",
+    "ja": "設定"
+  },
+  "common.doc.filter": {
+    "en": "Filter by name",
+    "ja": "名前で絞り込む"
+  },
+  "common.editor.saving": {
+    "en": "Saving",
+    "ja": "保存中"
+  },
+  "common.extra.id": {
+    "en": "Model ID",
+    "ja": "モデル ID"
+  },
+  "common.find.more": {
+    "en": "Show more",
+    "ja": "さらに表示"
+  },
+  "common.find.next": {
+    "en": "Next",
+    "ja": "次へ"
+  },
+  "common.find.prev": {
+    "en": "Previous",
+    "ja": "前へ"
+  },
+  "common.find.retry": {
+    "en": "Retry",
+    "ja": "再試行"
+  },
+  "common.image.arrow": {
+    "en": "Arrow",
+    "ja": "矢印"
+  },
+  "common.image.black": {
+    "en": "Black",
+    "ja": "黒"
+  },
+  "common.image.color": {
+    "en": "Stroke color",
+    "ja": "線の色"
+  },
+  "common.image.white": {
+    "en": "White",
+    "ja": "白"
+  },
+  "common.menu.edit": {
+    "en": "Edit",
+    "ja": "編集"
+  },
+  "common.menu.edit.copy": {
+    "en": "Copy",
+    "ja": "コピー"
+  },
+  "common.menu.edit.selectAll": {
+    "en": "Select all",
+    "ja": "すべて選択"
+  },
+  "common.menu.file": {
+    "en": "File",
+    "ja": "ファイル"
+  },
+  "common.menu.help": {
+    "en": "Help",
+    "ja": "ヘルプ"
+  },
+  "common.menu.view": {
+    "en": "View",
+    "ja": "表示"
+  },
+  "common.message.copy": {
+    "en": "Copy",
+    "ja": "コピー"
+  },
+  "common.message.copyTitle": {
+    "en": "Copy to clipboard",
+    "ja": "クリップボードにコピー"
+  },
+  "common.message.youDefault": {
+    "en": "You",
+    "ja": "あなた"
+  },
+  "common.models.favorite": {
+    "en": "Add {name} to favorites",
+    "ja": "{name} をお気に入りに追加"
+  },
+  "common.models.hidden": {
+    "en": "Hidden",
+    "ja": "非表示"
+  },
+  "common.names.group.settings": {
+    "en": "Settings",
+    "ja": "設定"
+  },
+  "common.openMode.preview": {
+    "en": "Preview",
+    "ja": "プレビュー"
+  },
+  "common.palette.category.action": {
+    "en": "Action",
+    "ja": "アクション"
+  },
+  "common.palette.category.help": {
+    "en": "Help",
+    "ja": "ヘルプ"
+  },
+  "common.palette.category.settings": {
+    "en": "Settings",
+    "ja": "設定"
+  },
+  "common.palette.category.team": {
+    "en": "Team",
+    "ja": "チーム"
+  },
+  "common.palette.category.thread": {
+    "en": "Thread",
+    "ja": "スレッド"
+  },
+  "common.palette.category.view": {
+    "en": "View",
+    "ja": "表示"
+  },
+  "common.palette.preset.dark": {
+    "en": "Dark",
+    "ja": "ダーク"
+  },
+  "common.palette.preset.default": {
+    "en": "Light",
+    "ja": "ライト"
+  },
+  "common.palette.settings.open": {
+    "en": "Open settings",
+    "ja": "設定を開く"
+  },
+  "common.past.you": {
+    "en": "You",
+    "ja": "あなた"
+  },
+  "common.pdf.fit": {
+    "en": "Fit width",
+    "ja": "幅に合わせる"
+  },
+  "common.pdf.next": {
+    "en": "Next page",
+    "ja": "次のページ"
+  },
+  "common.pdf.prev": {
+    "en": "Previous page",
+    "ja": "前のページ"
+  },
+  "common.previewPane.path": {
+    "en": "Copy path",
+    "ja": "パスをコピー"
+  },
+  "common.previewPane.title": {
+    "en": "Preview",
+    "ja": "プレビュー"
+  },
+  "common.previewTheme.dark": {
+    "en": "Dark",
+    "ja": "ダーク"
+  },
+  "common.previewTheme.light": {
+    "en": "Light",
+    "ja": "ライト"
+  },
+  "common.projectAction.empty": {
+    "en": "No output.",
+    "ja": "出力はありません。"
+  },
+  "common.projectAction.running": {
+    "en": "Running",
+    "ja": "実行中"
+  },
+  "common.projectAction.stopped": {
+    "en": "Stopped",
+    "ja": "停止"
+  },
+  "common.projectAction.stopping": {
+    "en": "Stopping",
+    "ja": "停止中"
+  },
+  "common.projectAction.succeeded": {
+    "en": "Completed",
+    "ja": "完了"
+  },
+  "common.record.saving": {
+    "en": "Saving",
+    "ja": "保存中"
+  },
+  "common.repo.preview": {
+    "en": "Next",
+    "ja": "次へ"
+  },
+  "common.routines.manual": {
+    "en": "Manual",
+    "ja": "手動"
+  },
+  "common.routines.state.stopped": {
+    "en": "Stopped",
+    "ja": "停止"
+  },
+  "common.routines.type.daily": {
+    "en": "Every day",
+    "ja": "毎日"
+  },
+  "common.settings.categoryAllConnected": {
+    "en": "Connected",
+    "ja": "接続済み"
+  },
+  "common.settings.installed": {
+    "en": "Installed",
+    "ja": "インストール済み"
+  },
+  "common.settings.notInstalled": {
+    "en": "Not installed",
+    "ja": "未インストール"
+  },
+  "common.settings.profile.displayName": {
+    "en": "Display name",
+    "ja": "表示名"
+  },
+  "common.settings.profile.namePlaceholder": {
+    "en": "You",
+    "ja": "あなた"
+  },
+  "common.settings.profile.you": {
+    "en": "You",
+    "ja": "あなた"
+  },
+  "common.settings.title": {
+    "en": "Settings",
+    "ja": "設定"
+  },
+  "common.settingsItem.agentSkills": {
+    "en": "Skills",
+    "ja": "スキル"
+  },
+  "common.settingsItem.browserSearchEngine": {
+    "en": "Search engine",
+    "ja": "検索エンジン"
+  },
+  "common.settingsItem.language": {
+    "en": "Language",
+    "ja": "言語"
+  },
+  "common.settingsItem.projectOptions": {
+    "en": "Project settings",
+    "ja": "プロジェクトの設定"
+  },
+  "common.settingsItem.reviewColors": {
+    "en": "Diff colors",
+    "ja": "差分の色"
+  },
+  "common.settingsItem.worktreeSubmodules": {
+    "en": "Submodules",
+    "ja": "サブモジュール"
+  },
+  "common.settingsNav.general": {
+    "en": "General",
+    "ja": "一般"
+  },
+  "common.settingsNav.project": {
+    "en": "Project",
+    "ja": "プロジェクト"
+  },
+  "common.sidebar.archived": {
+    "en": "archived",
+    "ja": "アーカイブ済み"
+  },
+  "common.sidebar.office": {
+    "en": "Chat",
+    "ja": "チャット"
+  },
+  "common.sidebar.settings": {
+    "en": "Settings",
+    "ja": "設定"
+  },
+  "common.sidebar.terminal": {
+    "en": "Terminal",
+    "ja": "ターミナル"
+  },
+  "common.sort.branch": {
+    "en": "Branch",
+    "ja": "ブランチ"
+  },
+  "common.sort.date": {
+    "en": "Date",
+    "ja": "日付"
+  },
+  "common.sort.hidden": {
+    "en": "Hidden",
+    "ja": "非表示"
+  },
+  "common.sort.less": {
+    "en": "Collapse",
+    "ja": "折りたたむ"
+  },
+  "common.sort.tomorrow": {
+    "en": "Tomorrow",
+    "ja": "明日"
+  },
+  "common.start.shared": {
+    "en": "All projects",
+    "ja": "すべてのプロジェクト"
+  },
+  "common.terminal.done": {
+    "en": "done",
+    "ja": "完了"
+  },
+  "common.terminal.findPlaceholder": {
+    "en": "Find in terminal",
+    "ja": "ターミナル内を検索"
+  },
+  "common.terminal.integrationCopy": {
+    "en": "Copy",
+    "ja": "コピー"
+  },
+  "common.terminal.running": {
+    "en": "running",
+    "ja": "実行中"
+  },
+  "common.terminal.title": {
+    "en": "Terminal",
+    "ja": "ターミナル"
+  },
+  "common.voice.language.translate": {
+    "en": "Translate to English",
+    "ja": "英語に翻訳"
+  },
+  "common.web.find": {
+    "en": "Find on page",
+    "ja": "ページ内を検索"
+  },
+  "common.web.title": {
+    "en": "Browser",
+    "ja": "ブラウザー"
+  },
+  "common.width.comfortable": {
+    "en": "Comfortable",
+    "ja": "標準"
+  },
+  "common.workflow.code": {
+    "en": "Command",
+    "ja": "コマンド"
+  },
+  "common.workflow.stopped": {
+    "en": "Stopped",
+    "ja": "停止"
+  }
+}

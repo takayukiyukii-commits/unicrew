@@ -60,3 +60,17 @@ __pycache__/
 # 社内の作業ルール（社内の絶対パスを含む）。このリポジトリは公開なのでコミットしない
 HONJIN.md
 GEMINI.md
+
+# 手元で他社のロゴを見比べるための置き場。公開リポジトリには入れない
+local-review/
+
+# 表示用の同梱ファイル。版を固定した依存からNextの起動時に用意する。
+/public/unicrew-readers/
+
+# 画面の版の印。next.config.ts が組み立てのたびに書き出す。
+/public/unicrew-screen.json
+
+# Claude をつなぐ SDK（ビルドで作る・Anthropic の条件の部品）
+src-tauri/resources/claude-sdk/bridge.mjs
+src-tauri/resources/claude-sdk/LICENSE-claude-agent-sdk.md
+src-tauri/resources/claude-sdk/bridge.json

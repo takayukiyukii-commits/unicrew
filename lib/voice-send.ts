@@ -65,5 +65,17 @@ export function cutVoiceSend(tail: string, chunk: string): VoiceSendCut {
   return { forward: "", backspaces: already, send: true };
 }
 
+/** 手でキーを押してから、その文字が端末へ届くまでの見込み */
+export const HAND_INPUT_MS = 1000;
+
+/**
+ * 手で押した、文字になるキーか。OS の音声入力は、キーの場所（code）が無い印（229・231）で文字を入れる。
+ * 日本語入力で打った文字も 229 だが、押したキーの場所が付く。
+ */
+export function isHandKey(e: Pick<KeyboardEvent, "key" | "code" | "keyCode">): boolean {
+  if (["Alt", "AltGraph", "Control", "Meta", "Shift"].includes(e.key)) return false;
+  return !!e.code || ![0, 229, 231].includes(e.keyCode);
+}
+
 /** tail に残す文字数（「送信してください。」が収まる長さ） */
 export const VOICE_TAIL_MAX = 16;

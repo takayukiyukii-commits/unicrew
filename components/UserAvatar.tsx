@@ -1,12 +1,8 @@
 "use client";
 
-/**
- * 「あなた」アバター。AppSettings の `userAvatarPath` / `userEmoji` / `userAccentColor` を
- * 読んで、メッセージ脇のサムネに使う。CharacterAvatar とロジックは似ているが、
- * Character オブジェクトが無くても動かしたいので独立。
- */
-
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import type { AppSettings } from "@/lib/types";
+import { contrastRatio } from "@/lib/appearance";
 import { avatarSrc } from "@/lib/tauri";
 import clsx from "clsx";
 import { useTranslation } from "@/lib/i18n";
@@ -23,52 +19,70 @@ interface Props {
   title?: string;
 }
 
-export function UserAvatar({
-  avatarPath,
-  emoji,
-  accentColor,
-  fallbackText,
-  size = 36,
-  className,
-  title,
-}: Props) {
-  const { t } = useTranslation();
-  const resolvedFallback = fallbackText ?? t("character.avatar.youInitial");
-  const resolvedTitle = title ?? t("character.avatar.you");
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
-
+// 読み込みは会話全体で一度だけ。別の画像に切り替えた後の古い応答も表示しない。
+function useProfileImage(path?: string | null) {
+  const [loaded, setLoaded] = useState<{ path: string; src: string }>();
   useEffect(() => {
-    let canceled = false;
-    if (avatarPath) {
-      avatarSrc(avatarPath)
-        .then((u) => {
-          if (!canceled) setImgUrl(u);
-        })
-        .catch(() => {
-          if (!canceled) setImgUrl(null);
-        });
-    } else {
-      setImgUrl(null);
+    let active = true;
+    setLoaded(undefined);
+    if (path) {
+      avatarSrc(path).then((src) => {
+        if (active && /^data:image\//i.test(src)) setLoaded({ path, src });
+      }).catch(() => {
+        if (active) console.warn("本人の画像を読み込めません。文字で表示します。");
+      });
     }
-    return () => {
-      canceled = true;
-    };
-  }, [avatarPath]);
+    return () => { active = false; };
+  }, [path]);
+  return loaded && loaded.path === path ? loaded.src : undefined;
+}
 
+const Profile = createContext<Props & { src?: string }>({});
+
+export function ChatProfile({ settings, children }: { settings: AppSettings; children: ReactNode }) {
+  const src = useProfileImage(settings.userAvatarPath);
+  return <Profile.Provider value={{
+    avatarPath: settings.userAvatarPath, src, emoji: settings.userEmoji, accentColor: settings.userAccentColor,
+    title: settings.userDisplayName?.trim() || undefined,
+  }}>{children}</Profile.Provider>;
+}
+
+export function UserMessage({ children, quotable }: { children: ReactNode; quotable?: boolean }) {
+  const profile = useContext(Profile);
+  return <div className="unicrew-user-line">
+    <div data-user-card="" data-quote-text={quotable ? "" : undefined}>{children}</div>
+    <div data-user-avatar="" className="select-none"><Badge {...profile} size={26} /></div>
+  </div>;
+}
+
+export function UserAvatar(props: Props) {
+  const profile = useContext(Profile);
+  const other = useProfileImage(props.avatarPath === profile.avatarPath ? null : props.avatarPath);
+  return <Badge {...props} src={other ?? (props.avatarPath === profile.avatarPath ? profile.src : undefined)} />;
+}
+
+function Badge({ src, emoji, accentColor, fallbackText, size = 36, className, title }: Props & { src?: string }) {
+  const { t } = useTranslation();
+  const resolvedFallback = fallbackText ?? t("settings.profile.youInitial");
+  const resolvedTitle = title ?? t("settings.profile.you");
+  const [failed, setFailed] = useState<string>();
+  const imgUrl = src === failed ? undefined : src;
   const showEmoji = !imgUrl && !!emoji;
   const bg = imgUrl ? "#fff" : accentColor || "#111827";
+  // 本人が選んだ背景色は保ち、明るい色の上だけ文字を黒にする。
+  const foreground = /^#[0-9a-f]{6}$/i.test(bg) && contrastRatio("#ffffff", bg) < 4.5 ? "#000" : "#fff";
 
   return (
     <div
       className={clsx(
-        "rounded-full shrink-0 flex items-center justify-center border border-[var(--color-border)] overflow-hidden shadow-sm",
+        "rounded-full shrink-0 flex items-center justify-center overflow-hidden",
         className,
       )}
       style={{
         width: size,
         height: size,
-        background: bg,
-        color: imgUrl ? undefined : "#fff",
+        backgroundColor: bg,
+        color: imgUrl ? undefined : foreground,
         fontSize: size * 0.5,
       }}
       title={resolvedTitle}
@@ -77,6 +91,7 @@ export function UserAvatar({
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={imgUrl}
+          onError={() => setFailed(imgUrl)}
           alt={resolvedTitle}
           className="w-full h-full object-cover"
         />

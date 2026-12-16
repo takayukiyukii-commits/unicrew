@@ -1,5 +1,8 @@
 "use client";
 
+import { DocumentLicenses } from "./DocumentLicenses";
+
+import { BetaBadge } from "@/components/BetaBadge";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   X,
@@ -14,16 +17,20 @@ import {
   Download,
   LogIn,
 } from "lucide-react";
-import type { AppSettings, AuthMode } from "@/lib/types";
+import { askUser } from "@/lib/ask-user";
+import { HIDDEN_PROVIDERS, type AppSettings, type AuthMode, type Provider } from "@/lib/types";
+import { PROVIDERS } from "@/lib/provider-registry";
 import { isUsagePingEnabled, setUsagePingEnabled } from "@/lib/telemetry";
 import {
   applyAppearance,
-  APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE,
+  normalizeTextScale,
+  TEXT_SCALES,
   type AppearanceSettings,
 } from "@/lib/appearance";
 import {
   acpCliStatus,
+  antigravityStatus,
   claudeStatus,
   cliVersions,
   codexStatus,
@@ -35,6 +42,7 @@ import {
   installCodex,
   installGemini,
   listenAcpInstallProgress,
+  listenAntigravityLoginProgress,
   listenCliUpdate,
   listenCodexInstallProgress,
   listenCodexLoginProgress,
@@ -43,12 +51,14 @@ import {
   listenLoginProgress,
   setApiKey,
   setOpenAiApiKey,
+  startAntigravityLogin,
   startClaudeLogin,
   startCodexLogin,
   updateCli,
   type AcpCliAutoInstallProvider,
   type AcpCliProvider,
   type AcpCliStatus,
+  type AntigravityStatus,
   type ClaudeStatus,
   type CliVersions,
   type CodexStatus,
@@ -56,31 +66,108 @@ import {
 } from "@/lib/tauri";
 import { InstallFailedFallback } from "@/components/InstallFailedFallback";
 import clsx from "clsx";
+import { sendMode, sendModifier } from "@/lib/office/composer-enter";
+import { agentTitle } from "@/lib/office/agents";
+import { AgentIcon } from "./office/AgentIcon";
+import { announcementLevel } from "@/lib/office/chat-announcements";
+import { MicrophoneTest } from "./MicrophoneTest";
+import { VoiceSettings } from "./VoiceSettings";
+import { tapAvailable } from "@/lib/voice/system";
 import { CharactersSection } from "./CharactersSection";
 import { UserAvatar } from "./UserAvatar";
 import {
   pickAndSaveAvatar,
   deleteAvatar,
   saveAvatarFromFile,
-  checkUnicrewUpdate,
-  downloadAndInstallUnicrewUpdate,
-  type UnicrewUpdateInfo,
 } from "@/lib/tauri";
 import { CategoryDot } from "@/lib/providerVisuals";
 import {
-  CATEGORY_LABELS,
-  CATEGORY_DESCRIPTIONS,
+  categoryLabel,
+  categoryDescription,
   type ProviderCategory,
 } from "@/lib/providerCategories";
-import { useTranslation, type Locale } from "@/lib/i18n";
+import { t as originalLabel, useTranslation, type Locale } from "@/lib/i18n";
+import { tokenBudgets, validBudget } from "@/lib/office/token-budget";
+import { turnModels, validTurnModel } from "@/lib/office/turn-model";
+import { modelTitle } from "@/lib/office/model-options";
+import { QuitSetting } from "./QuitShortcut";
+import { chatWidth } from "@/lib/office/chat-layout";
+import { PaletteSettings } from "./PaletteSettings";
+import { SurfaceSettingsPanel } from "./SurfaceSettingsPanel";
+import { ReadingSettings } from "./ReadingSettings";
+import { TimeFormatSetting } from "./TimeFormat";
+import { GitWritingSettings } from "./GitWritingSettings";
+import { ShortWriterSettings } from "./ShortWriterSettings";
+import { ModelListSettings } from "./ModelListSettings";
+import { NewChatSettings } from "./NewChatSettings";
+import { RecentWorkspaces } from "./RecentWorkspaces";
+import { ConversationToolSettings } from "./ConversationToolSettings";
+import { McpSettings } from "./McpSettings";
+import { SkillSettings } from "./SkillSettings";
+import { ProjectSettings } from "./ProjectSettings";
+import { ConversationSettings } from "./ConversationSettings";
+import { SideTabsSettings } from "./SideTabsSettings";
+import { androidAvailable, AndroidSettings } from "./AndroidPreview";
+import { BrowserSettings } from "./BrowserSettings";
+import { PreviewWidthSetting } from "./PreviewWidth";
+import { fileOpenMode } from "@/lib/document-open";
+import { PreferredEditorSetting } from "./PreferredEditorSetting";
+import { ReviewSettings } from "./ReviewSettings";
+import { DeviceUsage } from "./DeviceUsage";
+import { PriceSettings } from "./PriceSettings";
+import { CompactSettings } from "./CompactSettings";
+import { CodexSpeedSettings } from "./CodexSpeedSettings";
+import { CodexPlaceSettings } from "./CodexPlaceSettings";
+import { ClaudeConnectionSettings } from "./ClaudeConnectionSettings";
+import { ShortcutSettings } from "./ShortcutSettings";
+import { normalizeForSearch, providerDestination } from "@/lib/settings-search";
+import { ConversationAutomation, type AutomationControl } from "./ConversationAutomation";
+import type { UnicrewUpdate } from "@/lib/use-unicrew-update";
+import { DisplayNameSettings } from "./DisplayNameSettings";
+import { SettingsNav } from "@/components/SettingsNav";
+import { ProviderSummary } from "@/components/ProviderOverview";
+import { isTauri } from "@/lib/tauri";
+import { CustomScreenSettings } from "./CustomScreenSettings";
+import { cliStatus, listenCliStatus, setCliCommand, type CliStatus } from "@/lib/cli-command";
+import { activityPolicy, backgroundPower, pauseReason } from "@/lib/background-activity";
+import { BackgroundSettings, type ActivityView } from "./BackgroundSettings";
+import { useProviderLogin } from "./useProviderLogin";
+import { AntigravityCard } from "./AntigravityCard";
+import { ProviderLogout } from "./ProviderLogout";
+import { workingInTerminal } from "@/lib/sign-out";
+import { AcpSessions, type AddSession } from "./AcpSessions";
+import { appliesToInstalled, checkMinutes, CHECK_MINUTES, providerChecks, scheduleProviderCheck, statusReader, summarizeStatuses } from "@/lib/provider-refresh";
+import { applyResets, plannedResets, SETTINGS_SECTIONS, type SettingsSectionId } from "@/lib/settings-registry";
+import { CRASH_RESUME_KEY, KEEP_AWAKE_KEY, readOnByDefault, writeOnOff } from "@/lib/pane-work-state";
+import { WorktreeSettings } from "./WorktreeSettings";
+import { Diagnostics } from "./Diagnostics";
 import { UNICREW_VERSION } from "@/lib/whatsnew";
+import { showToast } from "@/lib/toast";
 
 interface Props {
+  shortcutProject?: string | null;
+  activity?: ActivityView;
+  automation?: AutomationControl | null;
+  showAutomation?: boolean;
+  showProviders?: boolean;
+  /** アプリの更新の欄を開く */
+  showUpdate?: boolean;
+  /** 更新の確認と入れ替えの状態。持ち主は app/page.tsx（2か所で確認すると、結果が食い違う） */
+  appUpdate: UnicrewUpdate;
   open: boolean;
   settings: AppSettings;
   onClose: () => void;
-  onSave: (s: AppSettings) => void;
+  /**
+   * 保存。base＝変わったかを比べる元（省略時は最新の settings）。保存できたら true。
+   * 末尾の［保存］は開いたときの値を base に渡す（別の所で変えた値を古い値で戻さない）
+   */
+  onSave: (s: AppSettings, base?: AppSettings) => boolean;
+  /** 「前のチャット」のキャラクターを作った・直した・消したとき */
   onCharactersChanged?: () => void;
+  /** AI に残っていた会話を、会話の一覧に足す */
+  onAddSession?: AddSession;
+  /** AI の守りの画面を開く */
+  onOpenAiGuard?: () => void;
   /**
    * 「無料で試す」など特定セットアップに誘導する deep-link。
    * 指定されたカテゴリの CategoryAccordion を自動展開する。
@@ -89,21 +176,23 @@ interface Props {
    */
   forceOpenCategory?: ProviderCategory | null;
   forceOpenAccordionKey?: number;
+  /** 定期の仕事の画面を開く（12 定期の仕事） */
+  onOpenRoutines?: () => void;
 }
 
 type InstallStage = "idle" | "running" | "done" | "failed";
 
 /** 完了イベントが来ないままボタンが押せなくなるのを防ぐ上限（Walkthrough と同じ値） */
 const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
-type LoginStage =
-  | "idle"
-  | "starting"
-  | "waiting_browser"
-  | "polling"
-  | "done"
-  | "failed";
 
 export function SettingsModal({
+  shortcutProject = null,
+  activity,
+  automation,
+  showAutomation = false,
+  showProviders = false,
+  showUpdate = false,
+  appUpdate,
   open,
   settings,
   onClose,
@@ -111,18 +200,111 @@ export function SettingsModal({
   onCharactersChanged,
   forceOpenCategory,
   forceOpenAccordionKey,
+  onOpenRoutines,
+  onOpenAiGuard,
+  onAddSession,
 }: Props) {
   const { locale, t: tr, setLocale: applyLocale } = useTranslation();
+  // ── 左の一覧（2026-12-13 段1）：押すとその項目へ移る。下へ読み進めると、見えている項目に印が付く
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [guardVersion, setGuardVersion] = useState(0);
+  const projectAgent = useRef<() => void>(null);
+  const projectPermission = useRef<() => void>(null);
+  const [nameQuery, setNameQuery] = useState("");
+  const [activeSec, setActiveSec] = useState<SettingsSectionId>("general");
+  const jumpTo = useCallback((sec: SettingsSectionId, item?: string, query = "") => {
+    setActiveSec(sec);
+    setNameQuery(item === "displayNames" ? query : "");
+    const ai = item === "providers" ? providerDestination(query) : undefined;
+    if (ai && bodyRef.current) {
+      const group = bodyRef.current.querySelector<HTMLDetailsElement>('[data-ai-group="' + ai.group + '"]');
+      // 認証方式で隠れている項目を探しても、本人に代わって設定を変えない。
+      if (!group) item = "authMode";
+      else {
+        group.open = true;
+        const row = group.querySelector<HTMLElement>('[data-ai-row="' + ai.id + '"]') ?? group.querySelector("summary");
+        row?.scrollIntoView({ block: "center" });
+        row?.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const lookup = (id: string) => bodyRef.current?.querySelector<HTMLElement>('[data-testid="setting-' + id + '"]');
+    let target = item ? lookup(item) : undefined;
+    if (item === "apiKey") {
+      const q = normalizeForSearch(query);
+      const claude = /anthropic|claude|くろーど/.test(q);
+      const voice = /openai|音声|voice/.test(q);
+      if (claude !== voice) target = voice ? lookup("voiceKey") : lookup("claudeKey") ?? lookup("authMode");
+    }
+    // 自分の画像を使っている間は、文字と背景色を変える欄が隠れる。画像は外さない。
+    if (!target && (item === "userEmoji" || item === "userAccent")) target = lookup("userAvatar");
+    if (target?.matches(":disabled")) target = target.closest<HTMLElement>("label,section") ?? target;
+    if (target) {
+      const details = target.closest("details");
+      if (details) details.open = true;
+      if (!target.hasAttribute("tabindex") && target.matches("label,section")) target.tabIndex = -1;
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+      return;
+    }
+    bodyRef.current?.querySelector(`#settings-sec-${sec}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, []);
+  useEffect(() => {
+    if (open && showProviders) jumpTo("ai", "providers");
+    else if (open && showAutomation) jumpTo("permissions", "automation");
+    else if (open && showUpdate) jumpTo("about", "selfUpdate");
+  }, [open, showProviders, showAutomation, showUpdate, jumpTo]);
+
+  // 幅が変わって一覧が上に移ると、検索から選んだ項目も画面の外へ動く。
+  // 自分でスクロールして離れた場合は、元の場所に引き戻さない。
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!open || !body) return;
+    let width = body.clientWidth;
+    let height = body.clientHeight;
+    let visible: HTMLElement | null = null;
+    const remember = () => {
+      if (width !== body.clientWidth || height !== body.clientHeight) return;
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement) || !body.contains(field)) { visible = null; return; }
+      const rect = field.getBoundingClientRect();
+      const area = body.getBoundingClientRect();
+      visible = rect.bottom > area.top && rect.top < area.bottom ? field : null;
+    };
+    const resize = () => {
+      width = body.clientWidth;
+      height = body.clientHeight;
+      if (visible && document.activeElement === visible && body.contains(visible)) {
+        const rect = visible.getBoundingClientRect();
+        const area = body.getBoundingClientRect();
+        if (rect.top < area.top || rect.bottom > area.bottom) visible.scrollIntoView({ block: "center" });
+      }
+      remember();
+    };
+    remember();
+    body.addEventListener("focusin", remember);
+    body.addEventListener("scroll", remember);
+    window.addEventListener("resize", resize);
+    return () => {
+      body.removeEventListener("focusin", remember);
+      body.removeEventListener("scroll", remember);
+      window.removeEventListener("resize", resize);
+    };
+  }, [open]);
+
+  const onBodyScroll = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const top = body.getBoundingClientRect().top + 24;
+    let current: SettingsSectionId = "general";
+    body.querySelectorAll<HTMLElement>("[data-settings-sec]").forEach((el) => {
+      if (el.getBoundingClientRect().top <= top) current = el.dataset.settingsSec as SettingsSectionId;
+    });
+    setActiveSec(current);
+  }, []);
   const [authMode, setAuthMode] = useState<AuthMode>(settings.authMode);
-  const [advancedMode, setAdvancedMode] = useState<boolean>(
-    settings.advancedMode ?? false,
-  );
-  const [beginnerMode, setBeginnerMode] = useState<boolean>(
-    settings.beginnerMode ?? true,
-  );
-  const [appearance, setAppearance] = useState<AppearanceSettings>(
-    settings.appearance ?? DEFAULT_APPEARANCE,
-  );
+  // 外観は手元に写さず、いま保存されている設定から読む（別の窓で変えた項目を、古い値で上書きしないため）
+  const appearance: AppearanceSettings = settings.appearance ?? DEFAULT_APPEARANCE;
   // 匿名の起動情報を送るか。localStorage はSSR時に読めないので、
   // 既定（オン）で描いてからマウント後に実際の値へ合わせる
   const [usagePing, setUsagePing] = useState<boolean>(true);
@@ -141,20 +323,19 @@ export function SettingsModal({
   const [updateLine, setUpdateLine] = useState("");
   const [installStage, setInstallStage] = useState<InstallStage>("idle");
   const [installLine, setInstallLine] = useState("");
-  const [loginStage, setLoginStage] = useState<LoginStage>("idle");
-  const [loginUrl, setLoginUrl] = useState<string | null>(null);
   const [cxInstallStage, setCxInstallStage] = useState<InstallStage>("idle");
   const [cxInstallLine, setCxInstallLine] = useState("");
-  const [cxLoginStage, setCxLoginStage] = useState<LoginStage>("idle");
-  const [cxLoginUrl, setCxLoginUrl] = useState<string | null>(null);
   const [gmStatus, setGmStatus] = useState<GeminiStatus | null>(null);
+  const [agStatus, setAgStatus] = useState<AntigravityStatus | null>(null);
+  const showAntigravity = !HIDDEN_PROVIDERS.has("antigravity");
   const [gmInstallStage, setGmInstallStage] = useState<InstallStage>("idle");
   const [gmInstallLine, setGmInstallLine] = useState("");
   // ACP / ローカル LLM 系（Goose / OpenCode / Ollama / codex-acp / kiro / qwen）の status + install 進捗。
-  // - 自動インストール対応の 4 種（opencode/ollama/codex-acp/qwen）は stage/line も使う
-  // - 手動インストール限定の 2 種（goose/kiro）は status のみ参照
+  // - 自動インストール対応の 5 種（opencode/ollama/codex-acp/qwen/grok）は stage/line も使う
+  // - 手動インストール限定の 4 種（goose/kiro/kimi/cursor）は status のみ参照
   type AcpCliState = {
     status: AcpCliStatus | null;
+    startedAt?: number;
     stage: InstallStage;
     line: string;
   };
@@ -180,33 +361,46 @@ export function SettingsModal({
     },
     [],
   );
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const cxPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const refreshStatus = useCallback(async () => {
+  /** 開くたび・閉じるたびに進める番号（古い「閉じる」の処理が、開き直した窓を閉じないように） */
+  const latestSettings = useRef(settings);
+  latestSettings.current = settings;
+  const openGenRef = useRef(0);
+  const latestQuery = useRef(0);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const [readStatus] = useState(statusReader);
+  const [checks] = useState(() => providerChecks(async (versionsToo) => {
+    const generation = openGenRef.current;
     setRefreshing(true);
     try {
-      // status / version を全部並列取得。version は npm view を叩くので少し遅いが、待ってから表示。
-      //
-      // 🚨 allSettled で取る。Promise.all だと 1 つでも reject した時点で
-      // どの set*Status にも到達せず、**インストールは成功したのに画面は
-      // 「未インストール」のまま**という食い違いが起きる（npm view は
-      // オフラインで普通に失敗する）。取れたものだけ反映する。
+      if (versionsToo) {
+        // 最新版の問い合わせだけ遅いときも手元の一覧は先に出す。
+        const request = ++latestQuery.current;
+        setVersions(null);
+        void cliVersions().then((value) => {
+          if (generation === openGenRef.current && request === latestQuery.current) setVersions(value);
+        }, () => {
+          if (generation === openGenRef.current && request === latestQuery.current) {
+            console.warn("最新版を確認できなかったため、手元の版だけ表示します");
+          }
+        });
+      }
+      // 定期確認では最新版を問い合わせない。失敗した項目を、前の「使えます」のままにしない。
       const results = await Promise.allSettled([
-        claudeStatus(),
-        codexStatus(),
-        geminiStatus(),
-        cliVersions(),
-        acpCliStatus("goose"),
-        acpCliStatus("opencode"),
-        acpCliStatus("ollama"),
-        acpCliStatus("codex-acp"),
-        acpCliStatus("kiro"),
-        acpCliStatus("qwen"),
-        acpCliStatus("kimi"),
-        acpCliStatus("grok"),
-        acpCliStatus("cursor"),
+        readStatus("claude", claudeStatus),
+        readStatus("codex", codexStatus),
+        readStatus("gemini", geminiStatus),
+        readStatus("goose", () => acpCliStatus("goose")),
+        readStatus("opencode", () => acpCliStatus("opencode")),
+        readStatus("ollama", () => acpCliStatus("ollama")),
+        readStatus("codex-acp", () => acpCliStatus("codex-acp")),
+        readStatus("kiro", () => acpCliStatus("kiro")),
+        readStatus("qwen", () => acpCliStatus("qwen")),
+        readStatus("kimi", () => acpCliStatus("kimi")),
+        readStatus("grok", () => acpCliStatus("grok")),
+        readStatus("cursor", () => acpCliStatus("cursor")),
+        showAntigravity ? readStatus("antigravity", antigravityStatus) : null,
       ]);
+      if (generation !== openGenRef.current) return;
       const val = <T,>(i: number): T | null =>
         results[i].status === "fulfilled"
           ? ((results[i] as PromiseFulfilledResult<T>).value as T)
@@ -214,31 +408,61 @@ export function SettingsModal({
       const c = val<Awaited<ReturnType<typeof claudeStatus>>>(0);
       const x = val<Awaited<ReturnType<typeof codexStatus>>>(1);
       const g = val<Awaited<ReturnType<typeof geminiStatus>>>(2);
-      const v = val<Awaited<ReturnType<typeof cliVersions>>>(3);
-      if (c) setStatus(c);
-      if (x) setCxStatus(x);
-      if (g) setGmStatus(g);
-      if (v) setVersions(v);
+      setStatus(c);
+      setCxStatus(x);
+      setGmStatus(g);
+      setAgStatus(val<AntigravityStatus | null>(12));
       const acpAt = (i: number) =>
         val<Awaited<ReturnType<typeof acpCliStatus>>>(i);
       setAcpStates((prev) => ({
-        goose: { ...prev.goose, status: acpAt(4) ?? prev.goose.status },
-        opencode: { ...prev.opencode, status: acpAt(5) ?? prev.opencode.status },
-        ollama: { ...prev.ollama, status: acpAt(6) ?? prev.ollama.status },
+        goose: { ...prev.goose, status: acpAt(3) },
+        opencode: { ...prev.opencode, status: acpAt(4) },
+        ollama: { ...prev.ollama, status: acpAt(5) },
         "codex-acp": {
           ...prev["codex-acp"],
-          status: acpAt(7) ?? prev["codex-acp"].status,
+          status: acpAt(6),
         },
-        kiro: { ...prev.kiro, status: acpAt(8) ?? prev.kiro.status },
-        qwen: { ...prev.qwen, status: acpAt(9) ?? prev.qwen.status },
-        kimi: { ...prev.kimi, status: acpAt(10) ?? prev.kimi.status },
-        grok: { ...prev.grok, status: acpAt(11) ?? prev.grok.status },
-        cursor: { ...prev.cursor, status: acpAt(12) ?? prev.cursor.status },
+        kiro: { ...prev.kiro, status: acpAt(7) },
+        qwen: { ...prev.qwen, status: acpAt(8) },
+        kimi: { ...prev.kimi, status: acpAt(9) },
+        grok: { ...prev.grok, status: acpAt(10) },
+        cursor: { ...prev.cursor, status: acpAt(11) },
       }));
+      setCheckedAt(new Date());
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }));
+  const refreshStatus = checks.refresh;
+  const { minutes, pauseBattery, pauseSaving } = activityPolicy(settings);
+  const presetMinutes = activityPolicy({ backgroundActivity: settings.backgroundActivity }).minutes;
+  const installing = [installStage, cxInstallStage, gmInstallStage, ...Object.values(acpStates).map((s) => s.stage)].includes("running");
+  const claudeLogin = useProviderLogin({
+    provider: "claude", open, listen: listenLoginProgress, launch: startClaudeLogin, status: claudeStatus, refresh: checks.afterLogin,
+  });
+  const codexLogin = useProviderLogin({
+    provider: "codex-acp", open, listen: listenCodexLoginProgress, launch: startCodexLogin, status: codexStatus, refresh: checks.afterLogin,
+  });
+  const { stage: loginStage, url: loginUrl, start: startLogin } = claudeLogin;
+  const { stage: cxLoginStage, url: cxLoginUrl, start: startCxLogin } = codexLogin;
+  // やり直すと、今のログインが外れる。何が起きるかを見せてから始める。
+  const loginAgain = async (provider: "claude" | "codex") => {
+    const codex = provider === "codex";
+    if (!await askUser(`${tr("settings.loginAgain.title", { name: agentTitle(provider) })}\n\n${tr(codex ? "settings.loginAgain.codex" : "settings.loginAgain.claude")}`,
+      { ok: tr("settings.loginAgain"), cancel: tr("common.cancel") })) return;
+    // 作業中かどうかは選んだ後に見る（会話の AI は Rust が決める）。
+    if (codex && workingInTerminal("codex-acp")) return showToast(tr("settings.loginAgain.busy"), "error");
+    await (codex ? startCxLogin : startLogin)(true);
+  };
+  const antigravityLogin = useProviderLogin({
+    provider: "antigravity", open, listen: listenAntigravityLoginProgress, launch: startAntigravityLogin, status: antigravityStatus, refresh: checks.afterLogin,
+  });
+  const signingIn = claudeLogin.pending || codexLogin.pending || antigravityLogin.pending;
+  useEffect(() => {
+    if (!open || !checkedAt || refreshing || installing || signingIn || updatingCli) return;
+    return scheduleProviderCheck(minutes, checkedAt.getTime(), checks.local, isTauri() ? async () =>
+      !pauseReason({ pauseBattery, pauseSaving }, await backgroundPower()) : undefined);
+  }, [open, checkedAt, refreshing, installing, signingIn, updatingCli, minutes, checks, pauseBattery, pauseSaving]);
 
   // 🚨 「インストール中…」で永久に固まらないための保険。
   // done イベントを取りこぼすと、このモーダルは常駐マウントなので閉じて開き直しても
@@ -275,6 +499,23 @@ export function SettingsModal({
     return () => timers.forEach(clearTimeout);
   }, [installStage, cxInstallStage, gmInstallStage, tr]);
 
+  // 導入の進み具合が届いても、開始からの制限時間は延ばさない。
+  useEffect(() => {
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    for (const provider of Object.keys(acpStates) as AcpCliProvider[]) {
+      const { stage, startedAt } = acpStates[provider];
+      if (stage !== "running" || startedAt === undefined) continue;
+      timers.push(setTimeout(() => {
+        setAcpStates((prev) => {
+          const current = prev[provider];
+          if (current.stage !== "running" || current.startedAt !== startedAt) return prev;
+          return { ...prev, [provider]: { ...current, stage: "failed", line: tr("settings.installTimeout") } };
+        });
+      }, Math.max(0, startedAt + INSTALL_TIMEOUT_MS - Date.now())));
+    }
+    return () => timers.forEach(clearTimeout);
+  }, [acpStates, tr]);
+
   // CLI 更新進捗 listen
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -305,23 +546,62 @@ export function SettingsModal({
 
   // モーダルを開くたびに「保存済みの settings」から編集用 state を再同期する。
   // 本コンポーネントはアプリ起動時に常駐マウントされるため、useState 初期値は
-  // 「localStorage 読込前のデフォルト settings」を掴んでいる。ここで beginnerMode /
-  // advancedMode / appearance を同期しないと、保存ボタンで古い値（beginnerMode:true 等）を
-  // 上書きしてしまい、ターミナル等の上級者UIがサイドバーから消える
-  // （ユーザー報告 2026-07-16 の真因）。
+  // 読み込み前の既定値を持つため、開くときに上級者向け設定と外観も同期する。
+  // 🚨 2026-12-13（Codex の見直し R4）：開いたときに1回だけ読み直す。
+  //    settings を依存に入れると、画面の中で別の項目を保存するたびに打ちかけの合言葉が消え、
+  //    AI の状態の確認も毎回走っていた。
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [footerFailed, setFooterFailed] = useState(false);
+  /** 閉じる途中（鍵を書いている間）。鍵の欄を止める */
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  /** 保存済みの鍵（変わったときだけ書く＝開いて閉じただけで鍵の保管庫に触らない）。null は「まだ読めていない」 */
+  const savedKeysRef = useRef<{ anthropic: string | null; openai: string | null }>({ anthropic: null, openai: null });
+  /** 開いてから打ち直した鍵（読み込みが遅くても、打った値を読み込んだ値で消さない・閉じるときに必ず書く） */
+  const dirtyKeysRef = useRef({ anthropic: false, openai: false });
+  /** 鍵の読み込みが終わるのを待つための約束 */
+  const keysLoadRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** 欄にいま入っている鍵（保存を待っている間に打ち直した値も読めるように） */
+  const keyInputRef = useRef({ anthropic: "", openai: "" });
+  keyInputRef.current = { anthropic: apiKey, openai: openaiKey };
+  /** 保存を1本ずつ順に通す（前の保存を待っている間の打ち直しを、次の保存で拾う） */
+  const flushChainRef = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
+    openGenRef.current += 1;
+    closingRef.current = false;
+    setClosing(false);
     if (open) {
-      setAuthMode(settings.authMode);
-      setAdvancedMode(settings.advancedMode ?? false);
-      setBeginnerMode(settings.beginnerMode ?? true);
-      setAppearance(settings.appearance ?? DEFAULT_APPEARANCE);
-      getApiKey().then((k) => setApiKeyLocal(k ?? ""));
-      getOpenAiApiKey()
-        .then((k) => setOpenaiKeyLocal(k ?? ""))
-        .catch(() => {});
+      const s = settingsRef.current;
+      setCheckedAt(null);
+      setFooterFailed(false);
+      setAuthMode(s.authMode);
+      const generation = openGenRef.current;
+      savedKeysRef.current = { anthropic: null, openai: null };
+      dirtyKeysRef.current = { anthropic: false, openai: false };
+      setApiKeyLocal("");
+      setShowKey(false);
+      setOpenaiKeyLocal("");
+      setShowOpenaiKey(false);
+      const load = (name: "anthropic" | "openai", read: () => Promise<string | null>, show: (key: string) => void) =>
+        read().then((key) => {
+          if (generation !== openGenRef.current) return true;
+          savedKeysRef.current[name] = key ?? "";
+          if (!dirtyKeysRef.current[name]) show(key ?? "");
+          return true;
+        }).catch(() => false);
+      keysLoadRef.current = Promise.all([
+        load("anthropic", getApiKey, setApiKeyLocal),
+        load("openai", getOpenAiApiKey, setOpenaiKeyLocal),
+      ]).then((loaded) => {
+        if (generation === openGenRef.current && loaded.includes(false)) showToast(tr("settings.keyReadFailed"), "error");
+      });
       refreshStatus();
     }
-  }, [open, settings, refreshStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  // 窓ごと消えたら、待っている古い「閉じる」の処理を無効にする
+  useEffect(() => () => { openGenRef.current += 1; }, []);
 
   // Subscribe to install progress
   useEffect(() => {
@@ -341,7 +621,7 @@ export function SettingsModal({
     };
   }, [refreshStatus]);
 
-  // Subscribe to Codex install/login progress
+  // Codex の導入が終わったら一覧も更新する。
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     listenCodexInstallProgress({
@@ -351,41 +631,8 @@ export function SettingsModal({
         setTimeout(refreshStatus, 500);
       },
     }).then((u) => unlisteners.push(u));
-    listenCodexLoginProgress({
-      onBrowserOpened: (url) => {
-        setCxLoginUrl(url);
-        setCxLoginStage("waiting_browser");
-        if (cxPollRef.current) clearInterval(cxPollRef.current);
-        cxPollRef.current = setInterval(async () => {
-          const s = await codexStatus();
-          setCxStatus(s);
-          if (s.logged_in) {
-            setCxLoginStage("done");
-            if (cxPollRef.current) {
-              clearInterval(cxPollRef.current);
-              cxPollRef.current = null;
-            }
-          }
-        }, 2000);
-      },
-      onDone: (success) => {
-        if (cxPollRef.current) {
-          clearInterval(cxPollRef.current);
-          cxPollRef.current = null;
-        }
-        if (success) {
-          setCxLoginStage("done");
-          refreshStatus();
-        } else if (cxLoginStage !== "done") {
-          setCxLoginStage("failed");
-        }
-      },
-    }).then((u) => unlisteners.push(u));
-    return () => {
-      unlisteners.forEach((u) => u());
-      if (cxPollRef.current) clearInterval(cxPollRef.current);
-    };
-  }, [refreshStatus, cxLoginStage]);
+    return () => { unlisteners.forEach((u) => u()); };
+  }, [refreshStatus]);
 
   // Gemini インストール進捗を listen（gemini はブラウザ login 経路を CLI が自前で処理するので、
   // UNICREW としてはインストール進捗だけ拾えれば十分）
@@ -423,66 +670,131 @@ export function SettingsModal({
     };
   }, [refreshStatus, updateAcpState]);
 
-  // Subscribe to login progress
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    listenLoginProgress({
-      onBrowserOpened: (url) => {
-        setLoginUrl(url);
-        setLoginStage("waiting_browser");
-        // Start polling claudeStatus to detect completion
-        if (pollRef.current) clearInterval(pollRef.current);
-        pollRef.current = setInterval(async () => {
-          const s = await claudeStatus();
-          setStatus(s);
-          if (s.logged_in) {
-            setLoginStage("done");
-            if (pollRef.current) {
-              clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-          }
-        }, 2000);
-      },
-      onDone: (success) => {
-        if (pollRef.current) {
-          clearInterval(pollRef.current);
-          pollRef.current = null;
-        }
-        if (success) {
-          setLoginStage("done");
-          refreshStatus();
-        } else if (loginStage !== "done") {
-          setLoginStage("failed");
-        }
-      },
-    }).then((u) => {
-      unlisten = u;
-    });
-    return () => {
-      if (unlisten) unlisten();
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-  }, [refreshStatus, loginStage]);
-
   if (!open) return null;
 
-  const save = async () => {
-    if (authMode === "apikey") {
-      await setApiKey(apiKey.trim());
+  /**
+   * 鍵をその場で保存する（入力欄から離れたとき・閉じるとき）。鍵は OS の保管庫に入る。
+   * 打ち直していない鍵は書かない（開いて閉じただけで保管庫に触らない）。打ち直した鍵は、読み込みが終わるのを待ってから書く
+   */
+  const flushOnce = async (): Promise<boolean> => {
+    const dirty = dirtyKeysRef.current;
+    if (!dirty.anthropic && !dirty.openai) return true;
+    const generation = openGenRef.current;
+    await keysLoadRef.current;
+    if (generation !== openGenRef.current) return false;
+    try {
+      for (const name of ["anthropic", "openai"] as const) {
+        if (!dirty[name]) continue;
+        const value = keyInputRef.current[name].trim();
+        const saved = savedKeysRef.current[name];
+        // 読めなかった鍵は、空の欄で上書きしない（消すときは削除のボタンから）
+        if (value !== saved && !(saved === null && !value)) {
+          await (name === "anthropic" ? setApiKey(value) : setOpenAiApiKey(value));
+          if (generation !== openGenRef.current) return false;
+          savedKeysRef.current[name] = value;
+          showToast(tr("settings.keySaved"));
+        }
+        // 保存中に打ち直された場合は次の保存で扱う。
+        if (keyInputRef.current[name].trim() === value) dirty[name] = false;
+      }
+      return true;
+    } catch {
+      showToast(tr("settings.keySaveFailed"), "error");
+      return false;
     }
-    await setOpenAiApiKey(openaiKey.trim());
-    onSave({
-      ...settings,
-      authMode,
-      // 初心者モード=クリーン表示 / 解除=ターミナル風のツール実行詳細を表示
-      // （showActivity の独立トグルは無く beginnerMode が唯一のスイッチ）
-      showActivity: !beginnerMode,
-      advancedMode,
-      beginnerMode,
-      appearance,
+  };
+  const flushKeys = (): Promise<boolean> => {
+    const run = flushChainRef.current.then(flushOnce);
+    flushChainRef.current = run.catch(() => false);
+    return run;
+  };
+  /** 押して話すの鍵を端末から消す。途中の保存と入れ違いにならないよう、同じ列に並ぶ */
+  const removeVoiceKey = async () => {
+    if (!await askUser(tr("settings.openaiKey.removeConfirm"))) return;
+    const generation = openGenRef.current;
+    const run = flushChainRef.current.then(async () => {
+      await keysLoadRef.current;
+      await setOpenAiApiKey("");
     });
-    onClose();
+    flushChainRef.current = run.catch(() => false);
+    try {
+      await run;
+      if (generation === openGenRef.current) {
+        savedKeysRef.current.openai = "";
+        dirtyKeysRef.current.openai = false;
+        setOpenaiKeyLocal("");
+      }
+      showToast(tr("settings.openaiKey.removed"));
+    } catch {
+      showToast(tr("settings.openaiKey.removeFailed"), "error");
+    }
+  };
+  /**
+   * この窓を離れる（閉じる・定期の仕事へ移る）。離れる間は鍵の欄を止め（打ち直しで追いかけっこにしない）、
+   * 打ち直した鍵が全部書けてから then を呼ぶ。待っている間に窓が閉じた・開き直したら、古い処理は何もしない
+   */
+  const leave = async (then: () => void) => {
+    if (closingRef.current) return;
+    const gen = openGenRef.current;
+    closingRef.current = true;
+    setClosing(true);
+    let ok = true;
+    try {
+      for (let i = 0; i < 5; i++) {
+        if (!(await flushKeys())) {
+          ok = false;
+          break;
+        }
+        if (!dirtyKeysRef.current.anthropic && !dirtyKeysRef.current.openai) break;
+      }
+    } finally {
+      if (gen === openGenRef.current) {
+        closingRef.current = false;
+        setClosing(false);
+      }
+    }
+    if (gen !== openGenRef.current) return;
+    if (!ok) {
+      setFooterFailed(true);
+      return;
+    }
+    then();
+  };
+  const close = () => leave(onClose);
+  /** その場で保存する項目。保存できなかったら知らせる（値は保存されている最新に戻る） */
+  const saveNow = (next: AppSettings) => {
+    if (!onSave(next)) showToast(tr("settings.saveFailed"), "error");
+  };
+  /** 外観を変えた：見た目に当てて、その場で保存する */
+  const changeAppearance = (next: AppearanceSettings) => {
+    saveNow({ ...settings, appearance: next });
+  };
+  const resets = plannedResets(settings, undefined, readOnByDefault).filter((d) => !d.notInSettingsScreen);
+  const resetSelected = async (items: typeof resets) => {
+    if (!items.length || !await askUser(tr("settings.resetConfirm", { items: items.map((d) => originalLabel(d.labelKey, locale)).join(" / ") }))) return;
+    // 答えを待つ間に変わった設定を、古い値で上書きしない。
+    const next = applyResets(latestSettings.current, items);
+    const changed: string[] = [];
+    const rollback = () => {
+      for (const key of changed) {
+        if (!writeOnOff(key, false)) console.warn("設定を戻せませんでした", key);
+      }
+      setGuardVersion((v) => v + 1);
+      showToast(tr("settings.saveFailed"), "error");
+    };
+    for (const item of items) {
+      if (item.store.kind !== "local" || readOnByDefault(item.store.key)) continue;
+      if (!writeOnOff(item.store.key, true)) return rollback();
+      changed.push(item.store.key);
+    }
+    if (items.some((d) => d.store.kind === "app") && !onSave(next)) return rollback();
+    if (changed.length) setGuardVersion((v) => v + 1);
+    if (items.some((d) => d.id === "authMode")) setAuthMode(next.authMode);
+    if (items.some((d) => d.id === "appearance")) applyAppearance(next.appearance ?? DEFAULT_APPEARANCE, next.colorThemes);
+  };
+  const changeAuthMode = (next: AuthMode) => {
+    setAuthMode(next);
+    saveNow({ ...settings, authMode: next });
   };
 
   // 🚨 invoke が reject したときに stage を戻す。捕まえないと「インストール中…」の
@@ -498,12 +810,6 @@ export function SettingsModal({
     }
   };
 
-  const startLogin = async () => {
-    setLoginStage("starting");
-    setLoginUrl(null);
-    await startClaudeLogin();
-  };
-
   const startCxInstall = async () => {
     setCxInstallStage("running");
     setCxInstallLine("");
@@ -513,12 +819,6 @@ export function SettingsModal({
       setCxInstallLine(e instanceof Error ? e.message : String(e));
       setCxInstallStage("failed");
     }
-  };
-
-  const startCxLogin = async () => {
-    setCxLoginStage("starting");
-    setCxLoginUrl(null);
-    await startCodexLogin();
   };
 
   const startGmInstall = async () => {
@@ -534,7 +834,7 @@ export function SettingsModal({
   };
 
   const startAcpInstall = async (provider: AcpCliAutoInstallProvider) => {
-    updateAcpState(provider, { stage: "running", line: "" });
+    updateAcpState(provider, { stage: "running", startedAt: Date.now(), line: "" });
     try {
       await installAcpCli(provider);
     } catch (e) {
@@ -546,12 +846,12 @@ export function SettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--color-border)]">
-          <h2 className="font-bold text-[15px]">{tr("settings.title")}</h2>
+    <div role="dialog" aria-modal="true" aria-label={tr("settings.title")} className="settings-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+      <div className="[--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden h-[90vh] flex flex-col">
+        <div className="flex items-center justify-between px-5 py-3 bg-[var(--color-surface)]">
+          <h2 className="min-w-0 font-bold text-[15px] [overflow-wrap:anywhere]">{tr("settings.title")}</h2>
           <button
-            onClick={onClose}
+            onClick={() => void close()}
             className="p-1 hover:bg-[var(--color-surface)] rounded transition"
             aria-label={tr("common.close")}
           >
@@ -559,80 +859,12 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-5 overflow-y-auto">
+        <div className="settings-columns flex flex-1 min-h-0">
+        <SettingsNav active={activeSec} onJump={jumpTo} hasProject={!!shortcutProject} />
+        <div ref={bodyRef} onScroll={onBodyScroll} className="settings-body p-5 space-y-5 overflow-y-auto flex-1 min-w-0 [overflow-wrap:anywhere]">
+          <div id="settings-sec-general" data-settings-sec="general" className="scroll-mt-2" />
           <section>
-            <h3 className="font-semibold text-sm mb-2">外観（背景・アクセント色）</h3>
-            <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
-              プリセットから選ぶか、背景色・アクセント色を自由に変えられます。
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {APPEARANCE_PRESETS.map((pr) => (
-                <button
-                  key={pr.id}
-                  type="button"
-                  onClick={() => {
-                    const next = { ...appearance, preset: pr.id };
-                    setAppearance(next);
-                    applyAppearance(next);
-                  }}
-                  className={clsx(
-                    "border rounded-xl p-2.5 text-left transition flex items-center gap-2",
-                    (appearance.preset ?? "default") === pr.id
-                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
-                      : "border-[var(--color-border)] hover:bg-[var(--color-surface)]",
-                  )}
-                >
-                  <span
-                    className="h-5 w-5 rounded-full border border-[var(--color-border)] shrink-0"
-                    style={{ background: pr.vars.bg }}
-                    aria-hidden
-                  />
-                  <span className="text-[12px] font-medium">{pr.label}</span>
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-2 gap-3 mt-3">
-              <label className="text-[12px] flex items-center justify-between gap-2 border border-[var(--color-border)] rounded-lg px-3 py-2">
-                <span>背景色</span>
-                <input
-                  type="color"
-                  value={appearance.bg || "#ffffff"}
-                  onChange={(e) => {
-                    const next = { ...appearance, bg: e.target.value };
-                    setAppearance(next);
-                    applyAppearance(next);
-                  }}
-                  className="h-6 w-10 cursor-pointer bg-transparent"
-                />
-              </label>
-              <label className="text-[12px] flex items-center justify-between gap-2 border border-[var(--color-border)] rounded-lg px-3 py-2">
-                <span>アクセント色</span>
-                <input
-                  type="color"
-                  value={appearance.accent || "#3b82f6"}
-                  onChange={(e) => {
-                    const next = { ...appearance, accent: e.target.value };
-                    setAppearance(next);
-                    applyAppearance(next);
-                  }}
-                  className="h-6 w-10 cursor-pointer bg-transparent"
-                />
-              </label>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setAppearance(DEFAULT_APPEARANCE);
-                applyAppearance(DEFAULT_APPEARANCE);
-              }}
-              className="mt-2 text-[11px] text-[var(--color-muted)] underline hover:text-[var(--color-text)]"
-            >
-              既定に戻す
-            </button>
-          </section>
-
-          <section>
-            <h3 className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>
+            <h3 data-testid="setting-language" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
               {tr("settings.languageHint")}
             </p>
@@ -645,7 +877,7 @@ export function SettingsModal({
                   className={clsx(
                     "border rounded-xl p-3 text-left transition",
                     locale === l
-                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+                      ? "border-[var(--color-accent)] bg-[var(--color-picked)]"
                       : "border-[var(--color-border)] hover:bg-[var(--color-surface)]",
                   )}
                 >
@@ -660,19 +892,373 @@ export function SettingsModal({
             </div>
           </section>
 
+          <TimeFormatSetting value={settings.timeFormat} change={(timeFormat) => saveNow({ ...settings, timeFormat })} />
+          <DisplayNameSettings initialQuery={nameQuery} />
+          <UserProfileSection
+            displayName={settings.userDisplayName ?? ""}
+            avatarPath={settings.userAvatarPath ?? null}
+            emoji={settings.userEmoji ?? ""}
+            accentColor={settings.userAccentColor ?? "#111827"}
+            onChange={(patch) => saveNow({ ...settings, ...patch })}
+          />
+
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+            <h4 className="font-semibold text-[13px]">{tr("settings.display.heading")}</h4>
+
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="setting-addonAutoCheck" checked={settings.autoCheckAddonUpdates ?? true}
+                onChange={(e) =>
+                  saveNow({
+                    ...settings,
+                    autoCheckAddonUpdates: e.target.checked,
+                  })
+                }
+                className="w-4 h-4 mt-0.5"
+              />
+              <span className="flex-1">
+                <span className="font-medium">
+                  {tr("settings.display.autoCheckTitle")}
+                </span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.display.autoCheckBody1")}<strong>{tr("settings.display.autoCheckBody1Strong")}</strong>{tr("settings.display.autoCheckBody2")}
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="setting-addonAutoApply" checked={settings.autoApplyAddonUpdates ?? false}
+                disabled={!(settings.autoCheckAddonUpdates ?? true)}
+                onChange={(e) =>
+                  saveNow({
+                    ...settings,
+                    autoApplyAddonUpdates: e.target.checked,
+                  })
+                }
+                className="w-4 h-4 mt-0.5"
+              />
+              <span className="flex-1">
+                <span className="font-medium">
+                  {tr("settings.display.autoApplyTitle")}
+                </span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.display.autoApplyBody1")}<strong>{tr("settings.display.autoApplyBody1Strong")}</strong>{tr("settings.display.autoApplyBody2")}
+                </span>
+              </span>
+            </label>
+            <details className="text-xs text-[var(--color-muted)]">
+              <summary className="cursor-pointer">{tr("settings.display.details")}</summary>
+              <p className="mt-1 leading-relaxed">{tr("settings.display.scope")}</p>
+            </details>
+          </section>
+
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+            <h4 className="font-semibold text-[13px]">{tr("settings.work.heading")}</h4>
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.autoPreview ?? true}
+                onChange={(e) => saveNow({ ...settings, autoPreview: e.target.checked })}
+                className="w-4 h-4 mt-0.5"
+                data-testid="setting-autoPreview"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settings.work.autoPreviewTitle")}</span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.work.autoPreviewBody")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.notifyOnDone ?? true}
+                onChange={(e) => saveNow({ ...settings, notifyOnDone: e.target.checked })}
+                className="w-4 h-4 mt-0.5"
+                data-testid="setting-notifyOnDone"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settings.work.notifyTitle")}</span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.work.notifyBody")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.trayResident ?? true}
+                onChange={(e) => saveNow({ ...settings, trayResident: e.target.checked })}
+                className="w-4 h-4 mt-0.5"
+                data-testid="setting-trayResident"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settings.work.trayTitle")}</span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.work.trayBody")}
+                </span>
+              </span>
+            </label>
+            <QuitSetting value={settings.confirmQuit} change={(confirmQuit) => saveNow({ ...settings, confirmQuit })} />
+          </section>
+
+          <div id="settings-sec-appearance" data-settings-sec="appearance" className="scroll-mt-2" />
           <section>
-            <h3 className="font-semibold text-sm mb-2">{tr("settings.auth.heading")}</h3>
+            <h3 data-testid="setting-appearance" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("appearance.heading")}</h3>
+            <PaletteSettings settings={settings} onSave={onSave} />
+            <div className="mt-3 space-y-2">
+              {([
+                ["mode", "system", undefined, "appearance.followSystem", "appearance.followSystemHint"],
+                ["contrast", "high", "normal", "appearance.highContrast", "appearance.highContrastHint"],
+                ["motion", "reduce", "normal", "appearance.reduceMotion", "appearance.reduceMotionHint"],
+              ] as const).map(([field, onValue, offValue, label, hint]) => (
+                <label key={field} className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={appearance[field] === onValue}
+                    onChange={(e) => {
+                      const next = { ...appearance, [field]: e.target.checked ? onValue : offValue };
+                      if (next[field] === undefined) delete (next as Record<string, unknown>)[field];
+                      changeAppearance(next);
+                    }}
+                  />
+                  <span>
+                    <span className="font-medium">{tr(label)}</span>
+                    <span className="block text-[11.5px] text-[var(--color-muted)]">{tr(hint)}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="mt-3">
+              <div className="text-[12.5px] font-medium">{tr("appearance.textScale")}</div>
+              <div className="text-[11.5px] text-[var(--color-muted)]">{tr("appearance.textScaleHint")}</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label={tr("appearance.textScale")}>
+                {TEXT_SCALES.map((sc) => {
+                  const on = normalizeTextScale(appearance.textScale) === sc;
+                  return (
+                    <button
+                      key={sc}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => {
+                        const next: AppearanceSettings = { ...appearance, textScale: sc };
+                        if (sc === 1) delete next.textScale;
+                        changeAppearance(next);
+                      }}
+                      className={clsx(
+                        "rounded-lg border px-2.5 py-1 text-[12px]",
+                        on ? "border-[var(--color-accent)] bg-[var(--color-picked)] font-semibold" : "border-[var(--color-border)] hover:bg-[var(--color-surface)]",
+                      )}
+                    >
+                      {Math.round(sc * 100)}%
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                changeAppearance(DEFAULT_APPEARANCE);
+              }}
+              className="mt-2 text-[11px] text-[var(--color-muted)] underline hover:text-[var(--color-text)]"
+            >
+              {tr("appearance.reset")}
+            </button>
+          </section>
+
+          <label className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium">
+            {tr("settingsItem.chatWidth")}
+            <select data-testid="setting-chatWidth" className="max-w-full rounded-lg bg-[var(--color-bg)] px-2 py-2"
+              value={chatWidth(settings.chatWidth)} onChange={(e) => {
+                const width = chatWidth(e.target.value);
+                saveNow({ ...settings, chatWidth: width === "comfortable" ? undefined : width });
+              }}>
+              <option value="comfortable">{tr("width.comfortable")}</option>
+              <option value="wide">{tr("width.wide")}</option>
+              <option value="full">{tr("width.full")}</option>
+            </select>
+          </label>
+
+          <label className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium">
+            {tr("settingsItem.effortDisplay")}
+            <select data-testid="setting-effortDisplay" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
+              value={settings.effortDisplay === "bars" ? "bars" : "label"}
+              onChange={(e) => saveNow({ ...settings, effortDisplay: e.target.value === "bars" ? "bars" : undefined })}>
+              <option value="label">{tr("effort.label")}</option>
+              <option value="bars">{tr("effort.bars")}</option>
+            </select>
+          </label>
+
+          <SurfaceSettingsPanel settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+          <ReadingSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+
+          <section className="space-y-2 break-words text-[13px]">
+            <label className="flex items-center gap-2">
+              <input data-testid="setting-mathRendering" type="checkbox" aria-describedby="math-help"
+                checked={settings.mathRendering === true} onChange={(event) => saveNow({ ...settings, mathRendering: event.target.checked || undefined })} />
+              {tr("settingsItem.mathRendering")}
+            </label>
+            <p className="text-xs leading-relaxed" id="math-help">{tr("format.mathHelp")}</p>
+            <label className="flex items-center gap-2">
+              <input data-testid="setting-renderDiagrams" type="checkbox" aria-describedby="diagram-help"
+                checked={settings.renderDiagrams !== false} onChange={(event) => saveNow({ ...settings, renderDiagrams: event.target.checked ? undefined : false })} />
+              {tr("settingsItem.renderDiagrams")}
+            </label>
+            <p className="text-xs leading-relaxed" id="diagram-help">{tr("format.diagramHelp")}</p>
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">{tr("settingsItem.readerLevel")}</span>
+              <select data-testid="setting-readerLevel" aria-describedby="reader-detail" value={announcementLevel(settings.readerLevel)}
+                className="max-w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
+                onChange={(event) => {
+                  const level = announcementLevel(event.target.value);
+                  saveNow({ ...settings, readerLevel: level === "status" ? undefined : level });
+                }}>
+                {(["status", "messages", "everything"] as const).map((level) => <option key={level} value={level}>{tr("reader." + level)}</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed" id="reader-detail">{tr("reader.help")}</p>
+            <label className="flex items-center gap-2">
+              <input data-testid="setting-readerTitle" type="checkbox" aria-describedby="reader-title-help"
+                checked={settings.readerTitle === true} onChange={(event) => saveNow({ ...settings, readerTitle: event.target.checked || undefined })} />
+              {tr("settingsItem.readerTitle")}
+            </label>
+            <p className="text-xs leading-relaxed" id="reader-title-help">{tr("reader.private")}</p>
+          </section>
+
+          <div id="settings-sec-conversation" data-settings-sec="conversation" className="scroll-mt-2" />
+          <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
+            <h4 className="font-semibold">{tr("settingsNav.conversation")}</h4>
+            <button type="button" className="block underline" onClick={() => jumpTo("permissions", "automation")}>
+              {tr("settingsItem.automation")}
+            </button>
+            <label className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+              {tr("settingsItem.sendKey")}
+              <select data-testid="setting-sendKey" className="min-w-0 max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
+                value={sendMode(settings.ctrlEnterToSend)}
+                onChange={(e) => saveNow({ ...settings, ctrlEnterToSend:
+                  e.target.value === "multiline" ? "multiline" : e.target.value === "ctrl" ? true : undefined })}>
+                <option value="enter">Enter</option>
+                <option value="multiline">{tr("send.multiline", { key: sendModifier() })}</option>
+                <option value="ctrl">{sendModifier()}</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-3">
+              {tr("settingsItem.showSkillsInSlashMenu")}
+              <input data-testid="setting-showSkillsInSlashMenu" type="checkbox" className="shrink-0"
+                checked={settings.showSkillsInSlashMenu !== false}
+                onChange={(e) => saveNow({ ...settings, showSkillsInSlashMenu: e.target.checked ? undefined : false })} />
+            </label>
+            <label className="flex items-center justify-between gap-2">
+              {tr("settingsItem.keepWorkspaceVisible")}
+              <input data-testid="setting-keepWorkspaceVisible" type="checkbox"
+                className="h-4 w-4 shrink-0 accent-indigo-600"
+                checked={settings.keepWorkspaceVisible === true}
+                onChange={(e) => saveNow({ ...settings, keepWorkspaceVisible: e.target.checked || undefined })} />
+            </label>
+            <ShortWriterSettings kind="titleWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              {tr("settingsItem.responseStreamingMode")}
+              <select data-testid="setting-responseStreamingMode" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
+                value={settings.responseStreamingMode === "turn" ? "turn" : "paragraph"}
+                onChange={(e) => saveNow({ ...settings, responseStreamingMode: e.target.value === "turn" ? "turn" : undefined })}>
+                <option value="paragraph">{tr("stream.paragraph")}</option>
+                <option value="turn">{tr("stream.turn")}</option>
+              </select>
+            </label>
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              {tr("settingsItem.assignmentView")}
+              <select data-testid="setting-assignmentView" className="max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
+                value={settings.assignmentView === "center" ? "center" : "panel"}
+                onChange={(e) => saveNow({ ...settings, assignmentView: e.target.value === "center" ? "center" : undefined })}>
+                <option value="panel">{tr("conversationView.panel")}</option>
+                <option value="center">{tr("conversationView.center")}</option>
+              </select>
+            </label>
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              {tr("settingsItem.sideView")}
+              <select data-testid="setting-sideView" aria-describedby="side-view-hint"
+                className="max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
+                value={settings.sideView === "alone" ? "alone" : "pair"}
+                onChange={(e) => saveNow({ ...settings, sideView: e.target.value === "alone" ? "alone" : undefined })}>
+                <option value="pair">{tr("conversationView.pair")}</option>
+                <option value="alone">{tr("conversationView.alone")}</option>
+              </select>
+            </label>
+            <p id="side-view-hint" className="text-xs text-[var(--color-muted)]">{tr("conversationView.hint")}</p>
+          </section>
+
+          {/* 「前のチャット」の画面だけに効く設定 */}
+          <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <h4 className="font-semibold">{tr("settings.oldChat.heading")}</h4>
+            <label className="flex cursor-pointer select-none items-start gap-2 text-[12.5px]">
+              {/* 値は手元に写さず、いま保存されている設定から読む。読み込む前の既定の値を写すと、別の項目の保存で本人の選択を消してしまう */}
+              <input
+                type="checkbox"
+                data-testid="setting-beginnerMode"
+                checked={settings.beginnerMode ?? true}
+                onChange={(e) => saveNow({ ...settings, beginnerMode: e.target.checked, showActivity: !e.target.checked })}
+                className="mt-0.5 h-4 w-4"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settings.display.beginnerTitle")}</span>
+                <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--color-muted)]">
+                  {tr("settings.display.beginnerBody1")}<strong>{tr("settings.display.beginnerBodyStrong")}</strong>{tr("settings.display.beginnerBody2")}
+                </span>
+              </span>
+            </label>
+            <div data-testid="setting-characters" tabIndex={-1}>
+              <CharactersSection onCharactersChanged={onCharactersChanged} />
+            </div>
+          </section>
+
+          <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" className="scroll-mt-2" />
+          <ShortcutSettings project={shortcutProject} />
+          <div id="settings-sec-ai" data-settings-sec="ai" className="scroll-mt-2" />
+          <NewChatSettings part="agent" target={automation?.project} projectRef={projectAgent} />
+          <ModelListSettings />
+          <ShortWriterSettings kind="shortWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+          <section className="space-y-2" data-testid="setting-providers" tabIndex={-1}>
+            <ProviderSummary list={checkedAt ? summarizeStatuses(status, cxStatus, gmStatus, acpStates, agStatus) : null}
+              checkedAt={checkedAt} busy={refreshing} refresh={refreshStatus}
+              onChoose={(name) => jumpTo("ai", "providers", name)} />
+            <label className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+              {tr("settingsItem.providerCheckMinutes")}
+              <select data-testid="setting-providerCheckMinutes" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
+                value={settings.providerCheckMinutes === undefined ? "profile" : minutes} onChange={(event) => {
+                  const value = event.target.value;
+                  saveNow({ ...settings, providerCheckMinutes: value === "profile" ? undefined : checkMinutes(Number(value)) });
+                }}>
+                <option value="profile">{tr("background.defaultMinutes", { n: presetMinutes })}</option>
+                {CHECK_MINUTES.map((n) => <option key={n} value={n}>
+                  {n === 1 ? tr("providerOverview.minute") : n ? tr("providerOverview.interval", { n }) : tr("providerOverview.off")}
+                </option>)}
+              </select>
+            </label>
+            <p className="text-[12px] text-[var(--color-muted)]">{tr("providerOverview.intervalHint")}</p>
+          </section>
+          <ClaudeConnectionSettings settings={settings} onChange={saveNow} />
+          <CompactSettings settings={settings} onChange={saveNow} />
+          <CodexSpeedSettings settings={settings} onChange={saveNow} />
+          <CodexPlaceSettings settings={settings} onChange={saveNow} />
+          <section>
+            <h3 className="font-semibold text-sm mb-2" data-testid="setting-authMode" tabIndex={-1}>{tr("settings.auth.heading")}</h3>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
               {tr("settings.auth.intro")}
             </p>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 min-[30rem]:grid-cols-2">
               <button
-                onClick={() => setAuthMode("subscription")}
+                onClick={() => changeAuthMode("subscription")}
                 className={clsx(
                   "border rounded-xl p-3 text-left transition",
                   authMode === "subscription"
-                    ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+                    ? "border-[var(--color-accent)] bg-[var(--color-picked)]"
                     : "border-[var(--color-border)] hover:bg-[var(--color-surface)]",
                 )}
               >
@@ -681,7 +1267,7 @@ export function SettingsModal({
                   <span className="font-semibold text-[13px]">
                     {tr("settings.auth.subscriptionTitle")}
                   </span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-accent)] text-white font-medium">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-accent)] text-[var(--color-surface)] font-medium">
                     {tr("settings.auth.recommendedBadge")}
                   </span>
                 </div>
@@ -691,11 +1277,11 @@ export function SettingsModal({
               </button>
 
               <button
-                onClick={() => setAuthMode("apikey")}
+                onClick={() => changeAuthMode("apikey")}
                 className={clsx(
                   "border rounded-xl p-3 text-left transition",
                   authMode === "apikey"
-                    ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+                    ? "border-[var(--color-accent)] bg-[var(--color-picked)]"
                     : "border-[var(--color-border)] hover:bg-[var(--color-surface)]",
                 )}
               >
@@ -722,10 +1308,10 @@ export function SettingsModal({
               category="claude_family"
               connectedCount={status?.installed && status?.logged_in ? 1 : 0}
               totalCount={1}
-              defaultOpen={!status?.installed || !status?.logged_in}
+              forceOpenSignal={forceOpenCategory === "claude_family" ? forceOpenAccordionKey ?? 0 : undefined}
             >
               <div className="flex items-center justify-between mb-2">
-                <h4 className="font-semibold text-[12.5px]">{tr("settings.claude.title")}</h4>
+                <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="claude" />{tr("settings.claude.title")}</h4>
                 <button
                   onClick={refreshStatus}
                   disabled={refreshing}
@@ -737,13 +1323,13 @@ export function SettingsModal({
 
               {!status ? (
                 <div className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
-                  <Loader2 size={14} className="animate-spin" />
-                  {tr("common.checking")}
+                  {refreshing && <Loader2 size={14} className="animate-spin" />}
+                  {tr(refreshing ? "common.checking" : "providerOverview.state.unknown")}
                 </div>
               ) : (
                 <>
                   <StatusRow
-                    label={tr("settings.statusLabelClaudeCode")}
+                    label={<><AgentIcon provider="claude" />{tr("settings.statusLabelClaudeCode")}</>}
                     ok={status.installed}
                     detail={status.version ?? tr("settings.notInstalled")}
                   />
@@ -758,7 +1344,7 @@ export function SettingsModal({
                           : tr("settings.claudeInstallRequired")
                     }
                   />
-                  {versions?.claude.update_available && (
+                  {versions && appliesToInstalled(versions.claude, status) && (
                     <CliUpdateBanner
                       info={versions.claude}
                       busy={updatingCli === "claude"}
@@ -775,7 +1361,7 @@ export function SettingsModal({
                       </p>
                       <button
                         onClick={startInstall}
-                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-[var(--color-surface)] rounded-md hover:opacity-90 font-medium"
                       >
                         <Download size={13} />
                         {tr("settings.claude.installCta")}
@@ -789,7 +1375,7 @@ export function SettingsModal({
                         <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" />
                         <span>{tr("settings.claude.installing")}</span>
                       </div>
-                      <div className="bg-white border border-[var(--color-border)] rounded p-2 font-mono text-[10.5px] text-[var(--color-muted)] truncate max-w-full">
+                      <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded p-2 font-mono text-[10.5px] text-[var(--color-muted)] truncate max-w-full">
                         {installLine || "..."}
                       </div>
                     </div>
@@ -807,21 +1393,21 @@ export function SettingsModal({
                   {installStage === "failed" && (
                     <InstallFailedFallback
                       product="claude"
-                      productLabel="Claude Code"
+                      productLabel="Claude"
                       lastLine={installLine}
                       helpUrl="https://github.com/takayukiyukii-commits/unicrew#claude-code-が入らない時"
                     />
                   )}
 
                   {/* ログイン進捗 */}
-                  {status.installed && !status.logged_in && loginStage === "idle" && (
+                  {status.installed && !status.logged_in && !claudeLogin.pending && (
                     <div className="pt-2 border-t border-[var(--color-border)]">
                       <p className="text-[11.5px] text-[var(--color-muted)] mb-2 leading-relaxed">
                         {tr("settings.claude.loginIntro")}
                       </p>
                       <button
-                        onClick={startLogin}
-                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
+                        onClick={() => void startLogin()}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-[var(--color-surface)] rounded-md hover:opacity-90 font-medium"
                       >
                         <LogIn size={13} />
                         {tr("settings.claude.loginCta")}
@@ -866,7 +1452,7 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  {loginStage === "failed" && (
+                  {loginStage === "failed" && (claudeLogin.again || !status.logged_in) && (
                     <div className="pt-2 border-t border-[var(--color-border)]">
                       <div className="flex items-center gap-2 text-[12px] text-red-600">
                         <AlertCircle size={14} />
@@ -875,12 +1461,15 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  {status.installed && status.logged_in && (
-                    <div className="pt-2 border-t border-[var(--color-border)]">
-                      <p className="text-[11.5px] text-emerald-600 leading-relaxed flex items-center gap-1.5">
+                  {status.installed && status.logged_in && !claudeLogin.pending && (
+                    <div className="pt-2 border-t border-[var(--color-border)] space-y-1">
+                      {!(loginStage === "failed" && claudeLogin.again) && <p className="text-[11.5px] text-[var(--color-text)] leading-relaxed flex items-center gap-1.5">
                         <CheckCircle2 size={13} />
                         {tr("settings.claude.ready")}
-                      </p>
+                      </p>}
+                      <button type="button" onClick={() => void loginAgain("claude")} className="text-[11.5px] text-[var(--color-accent)] underline">
+                        {tr("settings.loginAgain")}
+                      </button>
                     </div>
                   )}
                 </>
@@ -893,10 +1482,10 @@ export function SettingsModal({
             category="openai_family"
             connectedCount={cxStatus?.installed && cxStatus?.logged_in ? 1 : 0}
             totalCount={1}
-            defaultOpen={false}
+            forceOpenSignal={forceOpenCategory === "openai_family" ? forceOpenAccordionKey ?? 0 : undefined}
           >
             <div className="flex items-center justify-between mb-2">
-              <h4 className="font-semibold text-[12.5px]">{tr("settings.codex.title")}</h4>
+              <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="codex" />{tr("settings.codex.title")}</h4>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -909,10 +1498,11 @@ export function SettingsModal({
               {tr("settings.codex.intro")}
             </p>
 
+            {!cxStatus && <p className="text-xs">{tr(refreshing ? "common.checking" : "providerOverview.state.unknown")}</p>}
             {cxStatus && (
               <>
                 <StatusRow
-                  label={tr("settings.statusLabelCodexCli")}
+                  label={<><AgentIcon provider="codex" />{tr("settings.statusLabelCodexCli")}</>}
                   ok={cxStatus.installed}
                   detail={cxStatus.version ?? tr("settings.notInstalled")}
                 />
@@ -927,7 +1517,7 @@ export function SettingsModal({
                         : tr("settings.codexInstallRequired")
                   }
                 />
-                {versions?.codex.update_available && (
+                {versions && appliesToInstalled(versions.codex, cxStatus) && (
                   <CliUpdateBanner
                     info={versions.codex}
                     busy={updatingCli === "codex"}
@@ -944,7 +1534,7 @@ export function SettingsModal({
                     </p>
                     <button
                       onClick={startCxInstall}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-[var(--color-surface)] rounded-md hover:opacity-90 font-medium"
                     >
                       <Download size={13} />
                       {tr("settings.codex.installCta")}
@@ -957,7 +1547,7 @@ export function SettingsModal({
                       <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" />
                       <span>{tr("settings.codex.installing")}</span>
                     </div>
-                    <div className="bg-white border border-[var(--color-border)] rounded p-2 font-mono text-[10.5px] text-[var(--color-muted)] truncate max-w-full">
+                    <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded p-2 font-mono text-[10.5px] text-[var(--color-muted)] truncate max-w-full">
                       {cxInstallLine || "..."}
                     </div>
                   </div>
@@ -982,14 +1572,14 @@ export function SettingsModal({
                 {/* Login */}
                 {cxStatus.installed &&
                   !cxStatus.logged_in &&
-                  cxLoginStage === "idle" && (
+                  !codexLogin.pending && (
                     <div className="pt-2 border-t border-[var(--color-border)]">
                       <p className="text-[11.5px] text-[var(--color-muted)] mb-2 leading-relaxed">
                         {tr("settings.codex.loginIntro")}
                       </p>
                       <button
-                        onClick={startCxLogin}
-                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
+                        onClick={() => void startCxLogin()}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-[var(--color-surface)] rounded-md hover:opacity-90 font-medium"
                       >
                         <LogIn size={13} />
                         {tr("settings.codex.loginCta")}
@@ -1031,13 +1621,18 @@ export function SettingsModal({
                     </div>
                   </div>
                 )}
-                {cxLoginStage === "failed" && (
+                {cxLoginStage === "failed" && (codexLogin.again || !cxStatus.logged_in) && (
                   <div className="pt-2 border-t border-[var(--color-border)]">
                     <div className="flex items-center gap-2 text-[12px] text-red-600">
                       <AlertCircle size={14} />
                       {tr("settings.codex.loginFailed")}
                     </div>
                   </div>
+                )}
+                {cxStatus.installed && cxStatus.logged_in && !codexLogin.pending && (
+                  <button type="button" onClick={() => void loginAgain("codex")} className="text-[11.5px] text-[var(--color-accent)] underline">
+                    {tr("settings.loginAgain")}
+                  </button>
                 )}
               </>
             )}
@@ -1047,13 +1642,14 @@ export function SettingsModal({
           <CategoryAccordion
             category="google_family"
             connectedCount={
-              gmStatus?.installed && (gmStatus?.logged_in || gmStatus?.has_api_key_env) ? 1 : 0
+              (gmStatus?.installed && gmStatus.has_api_key_env ? 1 : 0) + (agStatus?.installed && agStatus.logged_in ? 1 : 0)
             }
-            totalCount={1}
-            defaultOpen={false}
+            totalCount={showAntigravity ? 2 : 1}
+            forceOpenSignal={forceOpenCategory === "google_family" ? forceOpenAccordionKey ?? 0 : undefined}
           >
+            {showAntigravity && <AntigravityCard status={agStatus} refreshing={refreshing} login={antigravityLogin} refresh={checks.afterLogin} />}
             <div className="flex items-center justify-between mb-2">
-              <h4 className="font-semibold text-[12.5px]">{tr("settings.gemini.title")}</h4>
+              <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="gemini" />{tr("settings.gemini.title")}</h4>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -1064,23 +1660,24 @@ export function SettingsModal({
             </div>
             <p className="text-[11.5px] text-[var(--color-muted)] leading-relaxed mb-2">
               {tr("settings.gemini.intro1")}<span className="font-mono">@google/gemini-cli</span>{tr("settings.gemini.intro2")}<span className="font-mono">GEMINI_API_KEY</span>{tr("settings.gemini.intro3")}
+              {showAntigravity && ` ${tr("settings.gemini.personalMoved")}`}
             </p>
 
             {gmStatus && (
               <>
                 <StatusRow
-                  label={tr("settings.statusLabelGeminiCli")}
+                  label={<><AgentIcon provider="gemini" />{tr("settings.statusLabelGeminiCli")}</>}
                   ok={gmStatus.installed}
                   detail={gmStatus.version ?? tr("settings.notInstalled")}
                 />
                 <StatusRow
                   label={tr("settings.statusLabelAuth")}
-                  ok={gmStatus.logged_in || gmStatus.has_api_key_env}
+                  ok={gmStatus.has_api_key_env}
                   detail={
-                    gmStatus.logged_in
-                      ? tr("settings.gemini.oauthLoggedIn")
-                      : gmStatus.has_api_key_env
-                        ? tr("settings.gemini.envKeyDetected")
+                    gmStatus.has_api_key_env
+                      ? tr("settings.gemini.envKeyDetected")
+                      : gmStatus.logged_in
+                        ? tr("settings.gemini.recordOnly")
                         : gmStatus.installed
                           ? tr("settings.gemini.notAuthenticated")
                           : tr("settings.geminiInstallRequired")
@@ -1095,7 +1692,7 @@ export function SettingsModal({
                     </p>
                     <button
                       onClick={startGmInstall}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] bg-[var(--color-accent)] text-[var(--color-surface)] rounded-md hover:opacity-90 font-medium"
                     >
                       <Download size={13} />
                       {tr("settings.gemini.installCta")}
@@ -1144,14 +1741,13 @@ export function SettingsModal({
             )}
             {!gmStatus && (
               <div className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
-                <Loader2 size={14} className="animate-spin" />
-                {tr("common.checking")}
+                {refreshing && <Loader2 size={14} className="animate-spin" />}
+                {tr(refreshing ? "common.checking" : "providerOverview.state.unknown")}
               </div>
             )}
           </CategoryAccordion>
 
-          {/* ローカル / OSS 系（Sprint 2 で OpenCode + Goose + Ollama を自動インストール対応）。
-              codex-acp / kiro は手動インストールのみ対応（npm パッケージや AWS Builder ID 前提のため）。 */}
+          {/* ローカル / OSS 系。自動で入れられるかは、下の表の kind に書く。 */}
           {(() => {
             type AcpRow = {
               provider: AcpCliProvider;
@@ -1210,7 +1806,7 @@ export function SettingsModal({
                 provider: "kimi",
                 label: "Kimi Code CLI",
                 description: tr("settings.acp.kimi.desc"),
-                installHelpUrl: "https://github.com/moonshotai/kimi-cli",
+                installHelpUrl: "https://github.com/MoonshotAI/kimi-code",
                 kind: "manual",
               },
               {
@@ -1236,10 +1832,9 @@ export function SettingsModal({
                 category="open_local"
                 connectedCount={connected}
                 totalCount={acpRows.length}
-                defaultOpen={false}
                 forceOpenSignal={
                   forceOpenCategory === "open_local"
-                    ? forceOpenAccordionKey
+                    ? forceOpenAccordionKey ?? 0
                     : undefined
                 }
               >
@@ -1257,12 +1852,14 @@ export function SettingsModal({
                     return (
                       <div
                         key={r.provider}
-                        className="border border-[var(--color-border)] rounded-xl p-3 bg-white"
+                        tabIndex={-1}
+                        data-ai-row={r.provider}
+                        className="border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface)]"
                       >
                         <div className="flex items-center gap-2 mb-1">
                           <CategoryDot category="open_local" size={8} />
                           <span className="font-semibold text-[12.5px]">
-                            {r.label}
+                            <AgentIcon provider={r.provider} />{agentTitle(r.provider, r.label)}
                           </span>
                           {installed ? (
                             <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600">
@@ -1272,11 +1869,11 @@ export function SettingsModal({
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--color-muted)]">
                               <AlertCircle size={12} />
-                              {tr("settings.acp.notInstalledShort")}
+                              {tr(s.status ? "settings.acp.notInstalledShort" : refreshing ? "common.checking" : "providerOverview.state.unknown")}
                             </span>
                           )}
                           {r.kind === "manual" && (
-                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-[var(--color-muted)]">
+                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] text-[var(--color-secondary-text)]">
                               {tr("settings.acp.manualOnly")}
                             </span>
                           )}
@@ -1303,7 +1900,7 @@ export function SettingsModal({
                                 )
                               }
                               disabled={running}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-wait"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-surface)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-wait"
                             >
                               {running ? (
                                 <Loader2 size={12} className="animate-spin" />
@@ -1339,6 +1936,12 @@ export function SettingsModal({
                               {s.line}
                             </pre>
                           )}
+                        {installed && PROVIDERS.find((p) => p.id === r.provider)?.canLogout && (
+                          <ProviderLogout provider={r.provider} refresh={checks.afterLogin} />
+                        )}
+                        {installed && onAddSession && PROVIDERS.find((p) => p.id === r.provider)?.savedSessions && (
+                          <AcpSessions key={shortcutProject} provider={r.provider as Provider} folder={shortcutProject} add={onAddSession} />
+                        )}
                       </div>
                     );
                   })}
@@ -1350,9 +1953,298 @@ export function SettingsModal({
             );
           })()}
 
+          <div id="settings-sec-permissions" data-settings-sec="permissions" className="scroll-mt-2" />
+          <section className="space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]">
+            <h4 className="font-semibold">{tr("settingsNav.permissions")}</h4>
+            {onOpenAiGuard && <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{tr("settings.aiGuard.body")}</span>
+              <button type="button" data-testid="setting-aiGuard" onClick={() => void leave(onOpenAiGuard)}
+                className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] hover:bg-[var(--color-surface)]">
+                {tr("settingsItem.aiGuard")}
+              </button>
+            </div>}
+            <ConversationAutomation key={automation?.id} target={automation} />
+            <NewChatSettings part="permission" target={automation?.project} projectRef={projectPermission} />
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-androidProposals" aria-describedby="android-allow-help"
+                checked={settings.androidProposals === true} disabled={!androidAvailable() && !settings.androidProposals}
+                onChange={(event) => saveNow({ ...settings, androidProposals: event.target.checked || undefined })} />
+              {tr("settingsItem.androidProposals")}
+            </label>
+            <p id="android-allow-help" className="text-xs leading-relaxed">{tr(androidAvailable() ? "android.scope" : "android.windows")}</p>
+            <button type="button" className="block text-xs underline" onClick={() => jumpTo("preview", "androidPreview")}>
+              {tr("settingsItem.androidPreview")}
+            </button>
+            {settings.conversationTools !== true && <button type="button" className="block text-xs underline"
+              onClick={() => jumpTo("tools", "conversationTools")}>{tr("settingsItem.conversationTools")}</button>}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-projectTools" aria-describedby="project-tools-help"
+                checked={settings.projectTools === true} disabled={settings.conversationTools !== true && !settings.projectTools}
+                onChange={(event) => saveNow({ ...settings, projectTools: event.target.checked || undefined })} />
+              {tr("settingsItem.projectTools")}
+            </label>
+            <p id="project-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "projectTools.help" : "settingsTools.needsTools")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-mcpTools" aria-describedby="mcp-tools-help"
+                checked={settings.mcpTools === true} disabled={settings.conversationTools !== true && !settings.mcpTools}
+                onChange={(event) => saveNow({ ...settings, mcpTools: event.target.checked || undefined })} />
+              {tr("settingsItem.mcpTools")}
+            </label>
+            <p id="mcp-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "mcpTools.help" : "settingsTools.needsTools")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-questionTools" aria-describedby="question-tools-help"
+                checked={settings.questionTools === true} disabled={settings.conversationTools !== true && !settings.questionTools}
+                onChange={(event) => saveNow({ ...settings, questionTools: event.target.checked || undefined })} />
+              {tr("settingsItem.questionTools")}
+            </label>
+            <p id="question-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "questionTools.help" : "settingsTools.needsTools")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-settingsTools" aria-describedby="settings-tools-help"
+                checked={settings.settingsTools === true} disabled={settings.conversationTools !== true && !settings.settingsTools}
+                onChange={(event) => saveNow({ ...settings, settingsTools: event.target.checked || undefined })} />
+              {tr("settingsItem.settingsTools")}
+            </label>
+            <p id="settings-tools-help" className="text-xs leading-relaxed">
+              {tr(settings.conversationTools === true ? "settingsTools.help" : "settingsTools.needsTools")}
+            </p>
+          </section>
+          <div id="settings-sec-usage" data-settings-sec="usage" className="scroll-mt-2" />
+          <section className="mb-3 space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
+                onChange={(e) => saveNow({ ...settings, usageSpent: e.target.checked || undefined })} />
+              {tr("settingsItem.usageSpent")}
+            </label>
+            <label className="flex flex-wrap items-center gap-2">
+              {tr("settingsItem.limitFallbackModel")}
+              <select data-testid="setting-limitFallbackModel" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
+                value={validTurnModel(settings.limitFallbackModel) ? settings.limitFallbackModel : ""}
+                onChange={(e) => saveNow({ ...settings, limitFallbackModel: validTurnModel(e.target.value) ? e.target.value : undefined })}>
+                <option value="">{tr("usageSettings.none")}</option>
+                {turnModels.map((m) => <option key={m} value={m}>{modelTitle(m)}</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.switchHelp")}</p>
+            <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.waitHelp")}</p>
+            <label className="flex flex-wrap items-center gap-2">
+              {tr("settingsItem.jobTokenBudget")}
+              <select data-testid="setting-jobTokenBudget" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
+                value={validBudget(settings.jobTokenBudget) ? settings.jobTokenBudget : ""}
+                onChange={(e) => {
+                  const value = Number(e.target.value);
+                  saveNow({ ...settings, jobTokenBudget: validBudget(value) ? value : undefined });
+                }}>
+                <option value="">{tr("usageSettings.unlimited")}</option>
+                {tokenBudgets.map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.budgetHelp")}</p>
+          </section>
+          <DeviceUsage />
+          <PriceSettings />
+
+          <div id="settings-sec-organization" data-settings-sec="organization" className="scroll-mt-2" />
+          <ConversationSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+          <SideTabsSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+          <div id="settings-sec-project" data-settings-sec="project" className="scroll-mt-2" />
+          <ProjectSettings settings={settings} target={automation?.project} onStart={(part) => {
+            if (part === "agent") {
+              projectAgent.current?.();
+              jumpTo("ai", "startAgent");
+            } else {
+              projectPermission.current?.();
+              jumpTo("permissions", "startPermission");
+            }
+          }} />
+          <label className="flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 text-[13px] [overflow-wrap:anywhere]">
+            <span>{tr("settingsItem.ghqCloneLayout")}<small className="block">{tr("repo.layout")}</small></span>
+            <input type="checkbox" data-testid="setting-ghqCloneLayout" className="h-4 w-4 accent-indigo-600"
+              checked={settings.ghqCloneLayout === true}
+              onChange={(e) => saveNow({ ...settings, ghqCloneLayout: e.target.checked || undefined })} />
+          </label>
+          <RecentWorkspaces />
+          <div id="settings-sec-changes" data-settings-sec="changes" className="scroll-mt-2" />
+          <ReviewSettings settings={settings} onChange={saveNow} />
+          <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <h4 className="font-semibold">{tr("settingsNav.changes")}</h4>
+            <p>{tr("worktree.shared")}</p>
+            <p id="default-branch-help">{tr("settingsHint.autoUpdateDefault")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-autoUpdateDefault" aria-describedby="default-branch-help"
+                checked={settings.autoUpdateDefault === true}
+                onChange={(event) => saveNow({ ...settings, autoUpdateDefault: event.target.checked || undefined })} />
+              {tr("settingsItem.autoUpdateDefault")}
+            </label>
+            <ShortWriterSettings kind="changeWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+            <GitWritingSettings settings={settings} change={(patch) => { saveNow({ ...settings, ...patch }); }} />
+            <p id="prWriting-help">{tr("settingsHint.prWriting")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-prWriting" aria-describedby="prWriting-help"
+                checked={settings.prWriting === true}
+                onChange={(event) => saveNow({ ...settings, prWriting: event.target.checked || undefined })} />
+              {tr("settingsItem.prWriting")}
+            </label>
+            <button type="button" className="text-start underline underline-offset-2"
+              data-web-pr-settings="" onClick={() => jumpTo("preview", "browserPulls")}>
+              {tr("web.pullSettings")}
+            </button>
+          </section>
+          <div id="settings-sec-worktrees" data-settings-sec="worktrees" className="scroll-mt-2" />
+          <WorktreeSettings settings={settings} onChange={(patch) => {
+            const current = settingsRef.current;
+            if (!onSave({ ...current, ...patch }, current)) showToast(tr("settings.saveFailed"), "error");
+          }} />
+          <div id="settings-sec-routines" data-settings-sec="routines" className="scroll-mt-2" />
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
+            <h4 className="font-semibold text-[13px]">{tr("settingsNav.routines")}</h4>
+            <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settings.routinesIntro")}</p>
+            <label className="flex items-center gap-2 text-[13px]">
+              <input type="checkbox" data-testid="setting-workflows" aria-describedby="workflow-help"
+                checked={settings.workflows === true}
+                onChange={(event) => saveNow({ ...settings, workflows: event.target.checked || undefined })} />
+              {tr("settingsItem.workflows")}
+            </label>
+            <p id="workflow-help" className="text-xs leading-relaxed">{tr("settingsHint.workflows")}</p>
+            <label className="flex flex-wrap items-center gap-2 text-xs">
+              {tr("settingsItem.emptyWorkflowLimit")}
+              <select className="rounded border p-1" data-testid="setting-emptyWorkflowLimit" value={settings.emptyWorkflowLimit ?? 10}
+                onChange={(event) => saveNow({ ...settings, emptyWorkflowLimit: event.target.value === "10" ? undefined : Number(event.target.value) })}>
+                {[0, 5, 10, 30].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            {onOpenRoutines && (
+              <button type="button" data-testid="setting-routines" onClick={() => void leave(onOpenRoutines)} className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]">
+                {tr("settings.routinesOpen")}
+              </button>
+            )}
+          </section>
+          <div id="settings-sec-tools" data-settings-sec="tools" className="scroll-mt-2" />
+          <section className="space-y-2 rounded-xl p-4">
+            <h4 className="text-[13px] font-semibold">{tr("settingsNav.tools")}</h4>
+            <ConversationToolSettings settings={settings} onSave={onSave} />
+            <McpSettings target={automation?.project} />
+            <SkillSettings key={JSON.stringify(automation?.project)} target={automation?.project} />
+          </section>
+          <div id="settings-sec-audio" data-settings-sec="audio" className="scroll-mt-2" />
+          <VoiceSettings settings={settings} project={shortcutProject} update={(patch) => {
+            const current = settingsRef.current;
+            const ok = onSave({ ...current, ...patch }, current);
+            if (!ok) showToast(tr("settings.saveFailed"), "error");
+            return ok;
+          }} />
+          <MicrophoneTest choices={settings.voiceMicrophones} />
+          <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <h4 data-testid="setting-pushToTalk" tabIndex={-1} className="font-semibold">{tr("settings.openaiKey.heading")}</h4>
+            <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{tr("settings.pushToTalk.body")}</p>
+            <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">
+              {tr(settings.voiceInput === "local" ? "settings.pushToTalk.local" : "settings.openaiKey.intro")}
+            </p>
+            {tapAvailable() && settings.voiceInput === undefined && (
+              <div>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" data-testid="setting-pttTap" checked={settings.pttTap !== false}
+                    onChange={(e) => saveNow({ ...settings, pttTap: e.target.checked ? undefined : false })} />
+                  <span>{tr("settingsItem.pttTap")}</span>
+                </label>
+                <p className="mt-1 text-[12px] leading-relaxed text-[var(--color-muted)]">{tr("settings.pttTap.help")}</p>
+              </div>
+            )}
+            <div className="relative">
+              <input
+                data-testid="setting-voiceKey"
+                aria-label={tr("settings.openaiKey.label")}
+                type={showOpenaiKey ? "text" : "password"}
+                value={openaiKey}
+                onChange={(e) => { dirtyKeysRef.current.openai = true; setOpenaiKeyLocal(e.target.value); }}
+                disabled={closing}
+                onBlur={() => void flushKeys()}
+                placeholder="sk-..."
+                className="w-full rounded-md border border-[var(--color-border)] px-3 py-2 pr-9 font-mono text-sm"
+              />
+              <button
+                type="button"
+                aria-label={tr("settings.openaiKey.show")}
+                aria-pressed={showOpenaiKey}
+                onClick={() => setShowOpenaiKey((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--color-muted)] hover:text-[var(--color-text)]"
+              >
+                {showOpenaiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+              <a
+                href="https://platform.openai.com/api-keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
+              >
+                {tr("settings.openaiKey.cta")}
+                <ExternalLink size={11} />
+              </a>
+              {/* 鍵を読めなかったときも消せるように、欄が空でも押せる */}
+              <button type="button" className="underline" disabled={closing} onClick={() => void removeVoiceKey()}>
+                {tr("settings.openaiKey.remove")}
+              </button>
+            </div>
+          </section>
+          <div id="settings-sec-preview" data-settings-sec="preview" className="scroll-mt-2" />
+          <BrowserSettings settings={settings} onChange={(patch) => {
+            const current = settingsRef.current;
+            const ok = onSave({ ...current, ...patch }, current);
+            if (!ok) showToast(tr("settings.saveFailed"), "error");
+            return ok;
+          }} />
+          <AndroidSettings enabled={settings.androidPreview === true}
+            onEnable={(enable) => saveNow({ ...settings, androidPreview: enable || undefined })}
+            permissions={() => jumpTo("permissions", "androidProposals")} />
+          <PreviewWidthSetting settings={settings} onChange={(patch) => {
+            const current = settingsRef.current;
+            if (!onSave({ ...current, ...patch }, current)) showToast(tr("settings.saveFailed"), "error");
+          }} />
+          <div className="space-y-1.5 text-xs">
+            <label className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+              {tr("settingsItem.fileOpenMode")}
+              <select data-testid="setting-fileOpenMode" className="min-w-0 max-w-full rounded-lg bg-[var(--color-surface)] p-1.5 text-[var(--color-text)]"
+                aria-describedby="file-open-help" value={fileOpenMode(settings.fileOpenMode) ?? ""}
+                onChange={(event) => saveNow({ ...settings, fileOpenMode: fileOpenMode(event.currentTarget.value) })}>
+                <option value="">{tr("openMode.default")}</option>
+                <option value="preview">{tr("openMode.preview")}</option>
+                <option value="editor">{tr("openMode.editor")}</option>
+                <option value="system">{tr("openMode.system")}</option>
+              </select>
+            </label>
+            <p id="file-open-help" className="leading-relaxed text-[var(--color-muted)]">
+              {settings.fileOpenMode === "system" ? tr("openMode.systemHelp") : tr("openMode.help")}
+            </p>
+          </div>
+          <PreferredEditorSetting value={settings.preferredEditor} project={shortcutProject}
+            onChange={(preferredEditor) => saveNow({ ...settings, preferredEditor })} />
+          <details className="space-y-2 text-xs leading-relaxed">
+            <summary data-testid="setting-fileLimits" className="cursor-pointer font-medium">{tr("settingsItem.fileLimits")}</summary>
+            <p>{tr("fileLimits.image")}</p>
+            <p>{tr("fileLimits.pdf")}</p>
+            <p>{tr("fileLimits.font")}</p>
+            <p>{tr("fileLimits.zip")}</p>
+            <p>{tr("fileLimits.sqlite")}</p>
+            <p>{tr("fileLimits.docx")}</p>
+            <p>{tr("fileLimits.xlsx")}</p>
+            <p>{tr("fileLimits.pptx")}</p>
+            <p>{tr("fileLimits.epub")}</p>
+            <p>{tr("fileLimits.packed")}</p>
+            <p>{tr("fileLimits.table")}</p>
+            <p>{tr("fileLimits.text")}</p>
+            <p>{tr("fileLimits.html")}</p>
+            <p>{tr("fileLimits.notebook")}</p>
+            <p>{tr("fileLimits.graph")}</p>
+          </details>
+          <div id="settings-sec-privacy" data-settings-sec="privacy" className="scroll-mt-2" />
+          <h3 data-testid="setting-apiKey" tabIndex={-1} className="font-semibold text-sm">{tr("settingsItem.apiKey")}</h3>
+          <button type="button" className="block text-[12.5px] underline" onClick={() => jumpTo("audio", "voiceKey")}>
+            {tr("settingsItem.voiceKey")}
+          </button>
           {authMode === "apikey" && (
             <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-              <h4 className="font-semibold text-[13px]">{tr("settings.apikey.heading")}</h4>
+              <h4 data-testid="setting-claudeKey" tabIndex={-1} className="font-semibold text-[13px]">{tr("settings.apikey.heading")}</h4>
               <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">
                 {tr("settings.apikey.intro")}
               </p>
@@ -1361,7 +2253,9 @@ export function SettingsModal({
                   <input
                     type={showKey ? "text" : "password"}
                     value={apiKey}
-                    onChange={(e) => setApiKeyLocal(e.target.value)}
+                    onChange={(e) => { dirtyKeysRef.current.anthropic = true; setApiKeyLocal(e.target.value); }}
+                    disabled={closing}
+                    onBlur={() => void flushKeys()}
                     placeholder="sk-ant-api03-..."
                     className="w-full border border-[var(--color-border)] rounded-md px-3 py-2 text-sm pr-9 font-mono"
                   />
@@ -1387,168 +2281,11 @@ export function SettingsModal({
           )}
 
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settings.openaiKey.heading")}</h4>
-            <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">
-              {tr("settings.openaiKey.intro")}
-            </p>
-            <div className="flex items-center gap-2">
-              <div className="flex-1 relative">
-                <input
-                  type={showOpenaiKey ? "text" : "password"}
-                  value={openaiKey}
-                  onChange={(e) => setOpenaiKeyLocal(e.target.value)}
-                  placeholder="sk-..."
-                  className="w-full border border-[var(--color-border)] rounded-md px-3 py-2 text-sm pr-9 font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowOpenaiKey((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--color-muted)] hover:text-[var(--color-text)]"
-                >
-                  {showOpenaiKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              </div>
-            </div>
-            <a
-              href="https://platform.openai.com/api-keys"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[12px] text-[var(--color-accent)] hover:underline"
-            >
-              {tr("settings.openaiKey.cta")}
-              <ExternalLink size={11} />
-            </a>
-          </section>
-
-          <UserProfileSection
-            displayName={settings.userDisplayName ?? ""}
-            avatarPath={settings.userAvatarPath ?? null}
-            emoji={settings.userEmoji ?? ""}
-            accentColor={settings.userAccentColor ?? "#111827"}
-            onChange={(patch) => onSave({ ...settings, ...patch })}
-          />
-
-          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settings.display.heading")}</h4>
+            <h4 className="font-semibold text-[13px]">{tr("settingsNav.privacy")}</h4>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={beginnerMode}
-                onChange={(e) => setBeginnerMode(e.target.checked)}
-                className="w-4 h-4 mt-0.5"
-              />
-              <span className="flex-1">
-                <span className="font-medium">
-                  {tr("settings.display.beginnerTitle")}
-                </span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.display.beginnerBody1")}<strong>{tr("settings.display.beginnerBodyStrong")}</strong>{tr("settings.display.beginnerBody2")}
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.autoCheckAddonUpdates ?? true}
-                onChange={(e) =>
-                  onSave({
-                    ...settings,
-                    autoCheckAddonUpdates: e.target.checked,
-                  })
-                }
-                className="w-4 h-4 mt-0.5"
-              />
-              <span className="flex-1">
-                <span className="font-medium">
-                  {tr("settings.display.autoCheckTitle")}
-                </span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.display.autoCheckBody1")}<strong>{tr("settings.display.autoCheckBody1Strong")}</strong>{tr("settings.display.autoCheckBody2")}
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.autoApplyAddonUpdates ?? false}
-                disabled={!(settings.autoCheckAddonUpdates ?? true)}
-                onChange={(e) =>
-                  onSave({
-                    ...settings,
-                    autoApplyAddonUpdates: e.target.checked,
-                  })
-                }
-                className="w-4 h-4 mt-0.5"
-              />
-              <span className="flex-1">
-                <span className="font-medium">
-                  {tr("settings.display.autoApplyTitle")}
-                </span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.display.autoApplyBody1")}<strong>{tr("settings.display.autoApplyBody1Strong")}</strong>{tr("settings.display.autoApplyBody2")}
-                </span>
-              </span>
-            </label>
-
-          </section>
-
-          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settings.work.heading")}</h4>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.autoPreview ?? true}
-                onChange={(e) => onSave({ ...settings, autoPreview: e.target.checked })}
-                className="w-4 h-4 mt-0.5"
-                data-testid="setting-autoPreview"
-              />
-              <span className="flex-1">
-                <span className="font-medium">{tr("settings.work.autoPreviewTitle")}</span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.work.autoPreviewBody")}
-                </span>
-              </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.notifyOnDone ?? true}
-                onChange={(e) => onSave({ ...settings, notifyOnDone: e.target.checked })}
-                className="w-4 h-4 mt-0.5"
-                data-testid="setting-notifyOnDone"
-              />
-              <span className="flex-1">
-                <span className="font-medium">{tr("settings.work.notifyTitle")}</span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.work.notifyBody")}
-                </span>
-              </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.trayResident ?? true}
-                onChange={(e) => onSave({ ...settings, trayResident: e.target.checked })}
-                className="w-4 h-4 mt-0.5"
-                data-testid="setting-trayResident"
-              />
-              <span className="flex-1">
-                <span className="font-medium">{tr("settings.work.trayTitle")}</span>
-                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  {tr("settings.work.trayBody")}
-                </span>
-              </span>
-            </label>
-          </section>
-
-          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">プライバシー</h4>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={usagePing}
+                data-testid="setting-telemetry" checked={usagePing}
                 onChange={(e) => {
                   setUsagePingEnabled(e.target.checked);
                   setUsagePing(e.target.checked);
@@ -1556,21 +2293,72 @@ export function SettingsModal({
                 className="w-4 h-4 mt-0.5"
               />
               <span className="flex-1">
-                <span className="font-medium">匿名の起動情報を送る</span>
+                <span className="font-medium">{tr("settingsItem.telemetry")}</span>
                 <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
-                  起動したときに<strong>ランダムなID・アプリのバージョン・OSの種類</strong>の3つだけを送ります。
-                  何台に使われているかを知るためだけのもので、会話の内容・キャラクター設定・APIキー・
-                  ファイルの場所は<strong>一切送りません</strong>。オフにすると本当に送信しません。
+                  {tr("settings.telemetry.body1")}<strong>{tr("settings.telemetry.bodyStrong")}</strong>{tr("settings.telemetry.body2")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.recordDoneWork === true}
+                onChange={(e) => saveNow({ ...settings, recordDoneWork: e.target.checked })}
+                className="w-4 h-4 mt-0.5"
+                data-testid="setting-recordDoneWork"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settingsItem.recordDoneWork")}</span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.recordDoneWork.body")}
                 </span>
               </span>
             </label>
           </section>
 
-          <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} />
-
-          <div className="border-t border-[var(--color-border)] pt-5">
-            <CharactersSection onCharactersChanged={onCharactersChanged} />
-          </div>
+          <div id="settings-sec-system" data-settings-sec="system" className="scroll-mt-2" />
+          <h3 className="px-3 text-sm font-semibold">{tr("settingsNav.system")}</h3>
+          <Diagnostics version={UNICREW_VERSION} />
+          <BackgroundSettings key={JSON.stringify([activity?.id, activity?.workspace])} settings={settings} view={activity} save={onSave} />
+          <SystemGuardsSection key={guardVersion} onChanged={() => setGuardVersion((v) => v + 1)} />
+          <details className="rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <summary data-testid="setting-restoreDefaults" className="cursor-pointer font-semibold">{tr("settingsItem.restoreDefaults")}</summary>
+            <p className="my-2 text-[12px] text-[var(--color-muted)]">{tr("settings.resetHint")}</p>
+            {SETTINGS_SECTIONS.map((sec) => {
+              const items = resets.filter((d) => d.section === sec.id);
+              if (!items.length) return null;
+              return <div key={sec.id} className="mb-3 border-t pt-2">
+                <div className="flex justify-between font-semibold">{tr(sec.labelKey)}
+                  <button type="button" className="text-[var(--color-accent)]" onClick={() => resetSelected(items)}>{tr("settings.resetGroup")}</button>
+                </div>
+                {items.map((d) => <div key={d.id} className="flex justify-between py-1">
+                  {tr(d.labelKey)}
+                  <button type="button" onClick={() => resetSelected([d])} className="underline">{tr("appearance.reset")}</button>
+                </div>)}
+              </div>;
+            })}
+            {resets.length ? <button type="button" className="rounded-md border px-3 py-1.5" onClick={() => resetSelected(resets)}>{tr("settings.resetAll")}</button> : tr("settings.noReset")}
+          </details>
+          <div id="settings-sec-experiments" data-settings-sec="experiments" className="scroll-mt-2" />
+          <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+            <h4 className="font-semibold">{tr("settingsNav.experiments")}</h4>
+            <button type="button" className="block text-[var(--color-text)] underline"
+              onClick={() => jumpTo("worktrees", "fastWorktreeCheckout")}>{tr("settingsItem.fastWorktreeCheckout")}</button>
+            <button type="button" className="block text-[var(--color-text)] underline"
+              onClick={() => jumpTo("routines", "workflows")}>{tr("settingsItem.workflows")}</button>
+            <button type="button" className="block text-[var(--color-text)] underline"
+              onClick={() => jumpTo("preview", "androidPreview")}>{tr("settingsItem.androidPreview")}</button>
+            <p id="reviewGuide-help">{tr("settingsHint.reviewGuide")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-reviewGuide" aria-describedby="reviewGuide-help"
+                checked={settings.reviewGuide === true}
+                onChange={(event) => saveNow({ ...settings, reviewGuide: event.target.checked || undefined })} />
+              {tr("settingsItem.reviewGuide")}
+            </label>
+          </section>
+          <div id="settings-sec-about" data-settings-sec="about" className="scroll-mt-2" />
+          <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} update={appUpdate} />
+          <CliCommandSection />
 
           <section className="border-t border-[var(--color-border)] pt-4 text-[12px] text-[var(--color-muted)] leading-relaxed">
             <div className="font-semibold text-[var(--color-text)] mb-1">
@@ -1579,14 +2367,6 @@ export function SettingsModal({
             <p className="leading-relaxed mb-2">
               {tr("settings.about.body1Pre")}<strong>{tr("settings.about.body1Strong")}</strong>{tr("settings.about.body1Post")}
             </p>
-            <div className="font-semibold text-[var(--color-text)] mb-1 mt-2">
-              {tr("settings.about.inDevHeading")}
-            </div>
-            <ul className="list-disc pl-4 space-y-0.5">
-              <li>{tr("settings.about.inDev1")}</li>
-              <li>{tr("settings.about.inDev2")}</li>
-              <li>{tr("settings.about.inDev3")}</li>
-            </ul>
 
             <div className="font-semibold text-[var(--color-text)] mb-1 mt-4">
               {tr("settings.about.legalHeading")}
@@ -1605,24 +2385,33 @@ export function SettingsModal({
             </div>
             <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
               <li>
-                <strong>agent-client-protocol</strong>{tr("settings.about.ossBody1")}<span className="font-mono">THIRD_PARTY_LICENSES/agent-client-protocol/NOTICE.md</span>{tr("settings.about.ossBody2")}
+                <strong>agent-client-protocol (Apache-2.0)</strong>{tr("settings.about.ossBody1")}<span className="font-mono">THIRD_PARTY_LICENSES/agent-client-protocol/NOTICE.md</span>{tr("settings.about.ossBody2")}
               </li>
+              <li>
+                <details>
+                  <summary className="cursor-pointer font-semibold">T3 Code (MIT) · Copyright (c) 2026 T3 Tools Inc.</summary>
+                  <pre className="mt-2 select-text whitespace-pre-wrap font-sans leading-relaxed">{process.env.NEXT_PUBLIC_T3_LICENSE}</pre>
+                </details>
+              </li>
+              <li><DocumentLicenses /></li>
             </ul>
           </section>
+          <CustomScreenSettings />
+        </div>
         </div>
 
         <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
+          {footerFailed && (
+            <p role="alert" className="mr-auto border-l-2 border-red-500 pl-2 text-[12px] font-medium text-[var(--color-text)]">
+              {tr("settings.saveFailed")}
+            </p>
+          )}
+          <span className="mr-auto text-[11.5px] text-[var(--color-secondary-text)]">{tr("settings.footer.autoSaved")}</span>
           <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm rounded-md hover:bg-white transition"
+            onClick={() => void close()}
+            className="px-4 py-2 text-sm rounded-md bg-[var(--color-text)] text-[var(--color-surface)] hover:underline transition"
           >
-            {tr("settings.footer.cancel")}
-          </button>
-          <button
-            onClick={save}
-            className="px-4 py-2 text-sm rounded-md bg-[var(--color-accent)] text-white hover:opacity-90 transition"
-          >
-            {tr("settings.footer.save")}
+            {tr("settings.footer.close")}
           </button>
         </div>
       </div>
@@ -1636,21 +2425,19 @@ export function SettingsModal({
  *
  * 設計指針（AGENTS.md「UI 複雑化を避ける5原則」原則1+3）:
  * - 視覚要素は4色のみ（カテゴリ色）
- * - デフォルト全閉、未接続/エラー時のみデフォルト開
+ * - 通常はすべて閉じておき、検索結果や導入案内で選んだ場所を開く
  * - バッジで「N/M 接続」を常時表示
  */
 function CategoryAccordion({
   category,
   connectedCount,
   totalCount,
-  defaultOpen = false,
   forceOpenSignal,
   children,
 }: {
   category: ProviderCategory;
   connectedCount: number;
   totalCount: number;
-  defaultOpen?: boolean;
   /**
    * 外部から「開いてほしい」シグナル（変化検出用キー）。
    * undefined → 何もしない。値が変わったタイミングで open=true を強制。
@@ -1658,47 +2445,36 @@ function CategoryAccordion({
   forceOpenSignal?: number;
   children: React.ReactNode;
 }) {
-  const { t: tr } = useTranslation();
+  const { t: tr, locale } = useTranslation();
   const allConnected = totalCount > 0 && connectedCount === totalCount;
   const partial = connectedCount > 0 && connectedCount < totalCount;
   const empty = totalCount === 0;
 
-  // defaultOpen は status 読み込み完了で flip するケースがある（claude_family 等）。
-  // 元の挙動を維持するため `<details open={defaultOpen}>` の reactive を残す。
-  // それを上書きする外部シグナル（forceOpenSignal）が変わったら "ロック" を立て、
-  // ユーザーが手動で閉じるまで open=true を維持する。
-  const [forceOpenLatched, setForceOpenLatched] = useState(false);
+  // 更新で本人が開いた欄を閉じない。開き直すたびに初期状態へ戻す。
+  const group = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    if (forceOpenSignal !== undefined) setForceOpenLatched(true);
+    if (forceOpenSignal !== undefined && group.current) group.current.open = true;
   }, [forceOpenSignal]);
-  const effectiveOpen = forceOpenLatched || defaultOpen;
 
   return (
-    <details
-      open={effectiveOpen}
-      onToggle={(e) => {
-        // ユーザーが閉じたら latch を解除し、defaultOpen 主導に戻す。
-        if (!(e.currentTarget as HTMLDetailsElement).open) {
-          setForceOpenLatched(false);
-        }
-      }}
+    <details ref={group} data-ai-group={category}
       className="group border border-[var(--color-border)] rounded-xl bg-[var(--color-surface)] overflow-hidden"
     >
-      <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 hover:bg-white/40 transition">
+      <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 hover:bg-[var(--color-picked)] transition">
         <CategoryDot category={category} size={10} />
         <span className="font-semibold text-[13px] text-[var(--color-text)]">
-          {CATEGORY_LABELS[category]}
+          {categoryLabel(category, locale)}
         </span>
         <span
           className={clsx(
             "ml-auto text-[11px] px-2 py-0.5 rounded-full font-medium",
             empty
-              ? "bg-gray-100 text-[var(--color-muted)]"
+              ? "bg-[var(--color-surface)] text-[var(--color-secondary-text)]"
               : allConnected
-                ? "bg-emerald-100 text-emerald-700"
+                ? "bg-emerald-100 text-emerald-900"
                 : partial
-                  ? "bg-amber-100 text-amber-700"
-                  : "bg-gray-100 text-[var(--color-muted)]",
+                  ? "bg-amber-100 text-amber-900"
+                  : "bg-[var(--color-surface)] text-[var(--color-secondary-text)]",
           )}
         >
           {empty
@@ -1711,9 +2487,9 @@ function CategoryAccordion({
           ▾
         </span>
       </summary>
-      <div className="px-4 pb-4 pt-1 space-y-2 border-t border-[var(--color-border)] bg-white">
+      <div className="px-4 pb-4 pt-1 space-y-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
         <p className="text-[10.5px] text-[var(--color-muted)] mb-1 italic leading-relaxed">
-          {CATEGORY_DESCRIPTIONS[category]}
+          {categoryDescription(category, locale)}
         </p>
         {children}
       </div>
@@ -1726,7 +2502,7 @@ function StatusRow({
   ok,
   detail,
 }: {
-  label: string;
+  label: React.ReactNode;
   ok: boolean;
   detail: string;
 }) {
@@ -1930,16 +2706,16 @@ function UserProfileSection({
             </span>
             <input
               type="text"
-              value={displayName}
+              data-testid="setting-userName" value={displayName}
               onChange={(e) => onChange({ userDisplayName: e.target.value })}
               placeholder={tr("settings.profile.namePlaceholder")}
-              className="w-full border border-[var(--color-border)] rounded-md px-2 py-1 text-[13px] bg-white outline-none focus:border-[var(--color-accent)]"
+              className="w-full border border-[var(--color-border)] rounded-md px-2 py-1 text-[13px] bg-[var(--color-surface)] outline-none focus:border-[var(--color-accent)]"
             />
           </label>
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={handlePickAvatar}
+              data-testid="setting-userAvatar" onClick={handlePickAvatar}
               disabled={busy}
               className="px-2.5 py-1 text-[11.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50"
             >
@@ -1968,16 +2744,16 @@ function UserProfileSection({
             </span>
             <input
               type="text"
-              value={emoji}
+              data-testid="setting-userEmoji" value={emoji}
               onChange={(e) =>
                 onChange({ userEmoji: e.target.value.slice(0, 4) })
               }
               maxLength={4}
               placeholder={tr("settings.profile.glyphPlaceholder")}
-              className="w-full border border-[var(--color-border)] rounded-md px-2 py-1 text-[13px] bg-white outline-none focus:border-[var(--color-accent)] text-center"
+              className="w-full border border-[var(--color-border)] rounded-md px-2 py-1 text-[13px] bg-[var(--color-surface)] outline-none focus:border-[var(--color-accent)] text-center"
             />
           </label>
-          <div>
+          <div data-testid="setting-userAccent" tabIndex={-1}>
             <span className="block text-[11px] text-[var(--color-muted)] mb-0.5">
               {tr("settings.profile.bgColor")}
             </span>
@@ -2017,13 +2793,120 @@ function UserProfileSection({
  * 公開鍵は tauri.conf.json の plugins.updater.pubkey に直書きされており、
  * バイナリにビルドインされる。鍵が一致しないアップデートは弾かれる。
  */
+/** 端末で使う `unicrew` コマンドを入れる・外す（追補635）。押したときだけ PATH を変える。 */
+function CliCommandSection() {
+  const { t: tr } = useTranslation();
+  const [status, setStatus] = useState<CliStatus | null>(null);
+  const [unread, setUnread] = useState(false);
+  const [used, setUsed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const first = useRef<HTMLButtonElement>(null);
+  const second = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  // 読み込みの結果は、最後に頼んだものだけ使う（遅れて届いた古い状態で、押した結果を戻さない）。
+  const latest = useRef(0);
+  const mounted = useRef(true);
+  const working = useRef(false);
+  const again = useRef(false);
+  const show = useCallback((s: CliStatus) => {
+    refocus.current = !!second.current && document.activeElement === second.current;
+    setStatus(s);
+  }, []);
+  // 2つ目の「外す」は片付くと消える。そこにキーボードの位置があったら、残るボタンへ移す。
+  useEffect(() => {
+    if (refocus.current && !second.current) first.current?.focus();
+    refocus.current = false;
+  }, [status]);
+  const load = useCallback(() => {
+    // 入れる・外すの途中に届いた知らせは、終わってから読み直す。
+    if (working.current) { again.current = true; return; }
+    const n = ++latest.current;
+    cliStatus().then((s) => { if (mounted.current && n === latest.current) show(s); })
+      .catch(() => { if (mounted.current && n === latest.current) setUnread(true); });
+  }, [show]);
+  useEffect(() => {
+    mounted.current = true;
+    let alive = true;
+    let stop: (() => void) | null = null;
+    // すぐに1回読んで出し、知らせの受け口ができたらもう一度読む（その間に写し直しが終わっても取りこぼさない）。
+    load();
+    void listenCliStatus(load).catch(() => () => {}).then((off) => {
+      if (!alive) { off(); return; }
+      stop = off;
+      load();
+    });
+    return () => { alive = false; mounted.current = false; stop?.(); };
+  }, [load]);
+  const change = async (on: boolean) => {
+    if (working.current) return;
+    working.current = true;
+    const n = ++latest.current;
+    setUsed(true);
+    setBusy(true);
+    setError("");
+    try {
+      const next = await setCliCommand(on);
+      if (mounted.current && n === latest.current) show(next);
+    } catch (e) {
+      const code = String(e).split(":")[0].trim();
+      const known = ["foreign", "semicolon", "read", "partial"].includes(code) ? code : "other";
+      if (mounted.current) setError(tr("cliCommand.failed." + known, { path: status?.launcher ?? "" }));
+      again.current = true;
+    } finally {
+      // 終わるとボタンが逆の操作に変わる。続けて押した分で戻してしまわないよう、少しの間は受けない。
+      await new Promise((done) => setTimeout(done, 500));
+      working.current = false;
+      if (mounted.current) setBusy(false);
+      if (again.current) { again.current = false; load(); }
+    }
+  };
+  // 途中で止まって残った物があるときは「外す」で片付ける。
+  const removable = status ? status.installed || status.leftover : false;
+  // 写しはあるのに PATH に無いとき（ほかのソフトが PATH を書き換えたなど）は、入れ直すのも片付けるのも選べる。
+  const copyOnly = !!status && !removable && !!status.target;
+  // Enter を押したままにすると押した扱いが続くので、最初の1回だけ受ける（「入れる」と「外す」が交互に動かないように）。
+  const once = (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); };
+  return (
+    <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2 text-[12.5px]">
+      <h4 data-testid="setting-cliCommand" tabIndex={-1} className="font-semibold text-[13px]">{tr("settingsItem.cliCommand")}</h4>
+      <p id="cliCommand-help" className="text-[var(--color-muted)]">{tr("cliCommand.help")}</p>
+      {/* 状態と注意（別の unicrew が先に動くなど）は、読み上げでもまとめて届くよう1つの入れ物に入れる。
+          設定を開いただけのときは知らせない（見ていない欄の「入っていません」だけが読まれるため）。 */}
+      <div role="status" aria-live={used ? "polite" : "off"} aria-atomic="true" className="space-y-2">
+        {!status ? <p>{tr(unread ? "cliCommand.unread" : "cliCommand.checking")}</p> : !status.supported ? <p>{tr("cliCommand.unsupported")}</p> : <>
+        <p data-cli-state={status.installed ? "on" : status.leftover ? "partial" : copyOnly ? "copy" : "off"}>{tr(status.installed ? "cliCommand.installed" : status.leftover ? "cliCommand.leftover" : copyOnly ? "cliCommand.copyOnly" : "cliCommand.notInstalled")}</p>
+        {status.installed && status.shadowedBy && <p>{tr("cliCommand.shadowed", { path: status.shadowedBy })}</p>}
+        {status.installed && status.stale && <p className="[overflow-wrap:anywhere]">{tr(status.targetFound ? "cliCommand.stale" : "cliCommand.moved", { path: status.target })}</p>}
+        </>}
+      </div>
+      {status?.supported && <>
+        {status.installed && <p className="text-[var(--color-muted)] [overflow-wrap:anywhere]">{tr("cliCommand.where", { path: status.launcher })}</p>}
+        {/* 押した後もキーボードの位置を失わないよう、disabled ではなく aria-disabled にする（二重押しは change が止める）。 */}
+        <button ref={first} type="button" aria-describedby="cliCommand-help" aria-disabled={busy} onKeyDown={once}
+          className="rounded-lg border border-[var(--color-border)] px-3 py-1 font-semibold aria-disabled:opacity-50"
+          onClick={() => void change(!removable)}>
+          {tr(removable ? "cliCommand.remove" : "cliCommand.install")}
+        </button>
+        {copyOnly && <button ref={second} type="button" aria-describedby="cliCommand-help" aria-disabled={busy} onKeyDown={once}
+          className="ml-2 rounded-lg border border-[var(--color-border)] px-3 py-1 font-semibold aria-disabled:opacity-50"
+          onClick={() => void change(false)}>
+          {tr("cliCommand.remove")}
+        </button>}
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
 function UnicrewSelfUpdateSection({
-  currentVersion,
+  currentVersion, update,
 }: {
   currentVersion: string;
+  update: UnicrewUpdate;
 }) {
   const { t: tr } = useTranslation();
-  const [info, setInfo] = useState<UnicrewUpdateInfo | null>(null);
+  const { info, checking, installing, onCheck, onInstall, errorMsg, progress, checkFailed } = update;
   // 表示用の実バージョン（tauri.conf.json の version）。ハードコードでなく実値を出す。
   const [realVersion, setRealVersion] = useState<string | null>(null);
   useEffect(() => {
@@ -2041,65 +2924,16 @@ function UnicrewSelfUpdateSection({
       alive = false;
     };
   }, []);
-  const [checking, setChecking] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [progress, setProgress] = useState<string>("");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const onCheck = async () => {
-    setChecking(true);
-    setErrorMsg(null);
-    try {
-      const r = await checkUnicrewUpdate();
-      setInfo(r);
-      if (r && !r.available) {
-        setProgress(tr("settings.selfUpdate.upToDate"));
-      }
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const onInstall = async () => {
-    if (!info || !info.available) return;
-    setInstalling(true);
-    setErrorMsg(null);
-    setProgress(tr("settings.selfUpdate.downloadStart"));
-    try {
-      // DownloadEvent の型は { event: "Started"|"Progress"|"Finished", data?: any }
-      await downloadAndInstallUnicrewUpdate(info.__token, (ev) => {
-        const e = ev as { event?: string; data?: { chunkLength?: number; contentLength?: number } };
-        if (e?.event === "Started") {
-          const size = e.data?.contentLength
-            ? Math.round(e.data.contentLength / 1024 / 1024) + "MB"
-            : tr("settings.selfUpdate.sizeUnknown");
-          setProgress(tr("settings.selfUpdate.downloadStartedSize", { size }));
-        } else if (e?.event === "Progress") {
-          setProgress(tr("settings.selfUpdate.downloading"));
-        } else if (e?.event === "Finished") {
-          setProgress(tr("settings.selfUpdate.downloadDone"));
-        }
-      });
-      // ここまで来たら relaunch されているので普通は到達しない
-      setProgress(tr("settings.selfUpdate.applied"));
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setInstalling(false);
-    }
-  };
-
   return (
     <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-      <h4 className="font-semibold text-[13px] flex items-center gap-1.5">
+      <h4 data-testid="setting-selfUpdate" tabIndex={-1} className="font-semibold text-[13px] flex items-center gap-1.5">
         {tr("settings.selfUpdate.heading")}
-        <span className="text-[10.5px] font-mono text-[var(--color-muted)]">
+        <span className="text-[10.5px] font-mono text-[var(--color-secondary-text)]">
           v{realVersion ?? currentVersion}
         </span>
+        <BetaBadge />
       </h4>
-      <p className="text-[11.5px] text-[var(--color-muted)] leading-relaxed">
+      <p className="text-[11.5px] text-[var(--color-secondary-text)] leading-relaxed">
         {tr("settings.selfUpdate.intro")}
       </p>
       <div className="flex items-center gap-2 flex-wrap">
@@ -2122,8 +2956,8 @@ function UnicrewSelfUpdateSection({
           <button
             type="button"
             onClick={onInstall}
-            disabled={installing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-md bg-amber-600 text-white font-semibold hover:opacity-90 disabled:opacity-50"
+            disabled={installing || checking}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-md bg-[var(--color-text)] text-[var(--color-surface)] font-semibold hover:underline disabled:opacity-50"
           >
             {installing ? (
               <>
@@ -2137,7 +2971,7 @@ function UnicrewSelfUpdateSection({
         )}
       </div>
       {info?.available && info.body && (
-        <details className="text-[11.5px] text-[var(--color-muted)] leading-relaxed">
+        <details className="text-[11.5px] text-[var(--color-secondary-text)] leading-relaxed">
           <summary className="cursor-pointer text-[var(--color-text)] font-medium">
             {tr("settings.selfUpdate.showChangelog", { version: info.version })}
           </summary>
@@ -2146,16 +2980,60 @@ function UnicrewSelfUpdateSection({
           </pre>
         </details>
       )}
+      {checkFailed && <p role="alert" className="text-xs border-l-2 border-red-500 pl-2 font-medium text-[var(--color-text)]">{checkFailed}</p>}
       {progress && (
-        <div className="text-[11.5px] text-[var(--color-muted)] font-mono">
+        <div className="text-[11.5px] text-[var(--color-secondary-text)] font-mono">
           {progress}
         </div>
       )}
       {errorMsg && (
-        <div className="text-[11.5px] text-red-600 leading-relaxed">
-          {tr("settings.selfUpdate.error")}{errorMsg}
+        <div className="text-[11.5px] border-l-2 border-red-500 pl-2 font-medium text-[var(--color-text)] leading-relaxed">
+          {tr("settings.selfUpdate.error")}<span role="alert">{errorMsg}</span>
         </div>
       )}
+    </section>
+  );
+}
+
+/**
+ * 18 動作と保存：AI の作業中はスリープさせない／落ちたあとに作業中だった画面を開き直す（2026-12-13 段1）。
+ * どちらも既定オン。押した瞬間に保存する（保存のボタンは要らない）。
+ */
+function SystemGuardsSection({ onChanged }: { onChanged: () => void }) {
+  const { t: tr } = useTranslation();
+  const [awake, setAwake] = useState(true);
+  const [resume, setResume] = useState(true);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setAwake(readOnByDefault(KEEP_AWAKE_KEY));
+    setResume(readOnByDefault(CRASH_RESUME_KEY));
+  }, []);
+  const toggle = (key: string, on: boolean, set: (v: boolean) => void) => {
+    if (writeOnOff(key, on)) {
+      set(on);
+      setFailed(false);
+      onChanged();
+    } else {
+      setFailed(true);
+    }
+  };
+  return (
+    <section className="space-y-3 p-3">
+      <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+        <input type="checkbox" className="mt-0.5" data-testid="setting-keepAwake" checked={awake} onChange={(e) => toggle(KEEP_AWAKE_KEY, e.target.checked, setAwake)} />
+        <span>
+          <span className="font-semibold">{tr("settingsItem.keepAwake")}</span>
+          <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.keepAwakeHint")}</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+        <input type="checkbox" className="mt-0.5" data-testid="setting-crashResume" checked={resume} onChange={(e) => toggle(CRASH_RESUME_KEY, e.target.checked, setResume)} />
+        <span>
+          <span className="font-semibold">{tr("settingsItem.crashResume")}</span>
+          <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.crashResumeHint")}</span>
+        </span>
+      </label>
+      {failed && <p role="alert" className="text-[11.5px] text-red-600">{tr("settings.saveFailed")}</p>}
     </section>
   );
 }

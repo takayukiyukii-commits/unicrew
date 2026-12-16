@@ -18,13 +18,13 @@ import { EFFORT_SUPPORT } from "../lib/terminal-effort";
  * **反対言語へのフォールバック**がある（ja が無ければ en を返す）。そのため
  * ja のキーをわざと壊す毒味をしても、en の文字列が返って検査は通ってしまった。
  * ＝「日本語が抜けている」を検出できない検査だった。
- * よって判定は t() ではなく **i18n.ts の辞書ブロックを直接読む**方式にしてある。
+ * よって判定は t() ではなく **各言語の JSON 辞書を直接読む**方式にしてある。
  * t() を使う判定に戻さないこと。
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
-const I18N_PATH = join(root, "lib", "i18n.ts");
+
 
 /** 走査対象（ターミナルのキーを書いている場所）。 */
 const SCAN_DIRS = [join(root, "components"), join(root, "app")];
@@ -53,22 +53,10 @@ function usedTerminalKeys(): string[] {
   return [...keys].sort();
 }
 
-/**
- * i18n.ts の該当辞書ブロックだけを切り出して、キー → 文字列 を読む。
- * t() を通さない（フォールバックで欠落が隠れるため）。
- */
+/** フォールバックで片方の欠落を隠さないよう、辞書を直接読む。 */
 function dictEntries(locale: "ja" | "en"): Map<string, string> {
-  const src = readFileSync(I18N_PATH, "utf8");
-  const start = src.indexOf(`const ${locale}: Dict = {`);
-  if (start < 0) throw new Error(`辞書ブロックが見つかりません: ${locale}`);
-  const end = src.indexOf("\n};", start);
-  if (end < 0) throw new Error(`辞書ブロックの終端が見つかりません: ${locale}`);
-  const block = src.slice(start, end);
-  const map = new Map<string, string>();
-  for (const m of block.matchAll(/^\s*"([^"]+)":\s*"((?:[^"\\]|\\.)*)",?\s*$/gm)) {
-    map.set(m[1], m[2]);
-  }
-  return map;
+  const file = join(root, "lib", "messages", locale, "common.json");
+  return new Map(Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string>));
 }
 
 const placeholders = (s: string) =>

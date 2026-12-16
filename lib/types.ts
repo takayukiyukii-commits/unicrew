@@ -1,5 +1,8 @@
+import type { SurfaceSettings } from "./surfaces";
+import type { ReadingSettings } from "./reading";
+
 /**
- * チャットで使う Claude のモデル。**版数を書かず、CLI の別名（opus / sonnet / haiku）で持つ。**
+ * 旧形式と上限時の代替モデルは CLI の別名で持つ。固定版と推論の強さは office/model-options.ts。
  *
  * 🚨 2026-10-07 実測：以前は `claude-opus-4-7` のように版数を固定していたため、
  *    CLI が新しいモデルを出しても古いモデルで動き続けていた。古いモデルは
@@ -11,10 +14,10 @@
 export type ModelId = "opus" | "sonnet" | "haiku";
 
 export const MODEL_LABELS: Record<ModelId, string> = {
-  // 版数は書かない（書くと必ず古くなる。CLI が常に最新版を選ぶ）
-  opus: "Opus — 常に最新版・いちばん賢い（使用量が多い）",
-  sonnet: "Sonnet — 常に最新版・バランス（おすすめ）",
-  haiku: "Haiku — 常に最新版・速い・節約",
+  // 前のチャットで選ぶ名前。版は書かない（実際の版は利用先が決める）。
+  opus: "Claude Opus",
+  sonnet: "Claude Sonnet",
+  haiku: "Claude Haiku",
 };
 
 /**
@@ -123,6 +126,8 @@ export interface Message {
   checkpoint?: Record<string, string>;
   /** 相互監査（v0.4.0）。監査役の応答にだけ付く（バッジ表示・「指摘を実装AIに渡す」の根拠）。 */
   audit?: AuditMeta;
+  /** 起動や送信に失敗したことを伝える発言。画面の言語が変わっても失敗と分かるように持つ。 */
+  failed?: true;
 }
 
 export interface MessageAttachment {
@@ -322,18 +327,19 @@ export type AuthMode = "subscription" | "apikey";
  * 業界標準 ACP プロトコル経由（L3、2026-05-10 Sprint 1 追加 / 2026-05-11 Sprint 2 拡張）:
  *   - goose      : Block 製 OSS、`goose acp` subprocess + agent-client-protocol crate
  *   - opencode   : sst 製 OSS（MIT）、`opencode acp` subprocess
- *   - codex-acp  : zed-industries 製 OSS（Apache-2.0）、`codex-acp` binary。OPENAI_API_KEY BYOK 経路
+ *   - codex-acp  : zed-industries 製 OSS（Apache-2.0）、`codex-acp` binary。Codex と同じログインを使う
  *   - kiro       : AWS Labs 製、`kiro-cli acp --trust-all-tools`。AWS credentials 必須（Bedrock 利用）
+ *   - antigravity: Google 公式 CLI、`agy acp`。個人の Google アカウント
+ *   - qwen       : Alibaba QwenLM 製 OSS（Apache-2.0）、`qwen --acp`。接続先は `qwen` の `/auth` で選ぶ
  *
  * 将来追加候補:
- *   - qwen / kimi（独自 stream-json 経路）
- *   - antigravity（agy CLI の仕様確認待ち）
  *   - copilot（GitHub `copilot` CLI）
  */
 export type Provider =
   | "claude"
   | "codex"
   | "gemini"
+  | "antigravity"
   | "goose"
   | "opencode"
   | "codex-acp"
@@ -347,6 +353,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   claude: "Claude",
   codex: "Codex",
   gemini: "Gemini",
+  antigravity: "Antigravity",
   goose: "Goose",
   opencode: "OpenCode",
   "codex-acp": "Codex-ACP",
@@ -357,10 +364,20 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   cursor: "Cursor",
 };
 
+/**
+ * 作ってあるが、まだ画面に出さない AI。実物で確かめたら、ここから外すと会話・設定・検索の全部に出る。
+ * antigravity：ログインと1往復を実物で確かめるまで。
+ */
+export const HIDDEN_PROVIDERS: ReadonlySet<Provider> = new Set<Provider>(["antigravity"]);
+
+/** 利用者が選べる AI。 */
+export const SELECTABLE_PROVIDERS = (Object.keys(PROVIDER_LABELS) as Provider[]).filter((p) => !HIDDEN_PROVIDERS.has(p));
+
 export const PROVIDER_COLORS: Record<Provider, string> = {
   claude: "#dd6b20",
   codex: "#10a37f",
   gemini: "#4285f4",
+  antigravity: "#4285f4",
   goose: "#7c3aed",
   opencode: "#7c3aed",
   "codex-acp": "#10a37f",
@@ -377,10 +394,38 @@ export const PROVIDER_COLORS: Record<Provider, string> = {
  * UI が破綻するため、カテゴリ色（4種）に集約する設計に移行した（2026-05-10）。
  */
 
-export interface AppSettings {
-  /** Explicit home choice. Missing in older releases, which open chat after updating. */
+export interface AppSettings extends ReadingSettings, SurfaceSettings {
+  /** 0.9.x が書いた「開いたときの画面」。値は残すが、いまは使わない（必ず会話画面で始める）。 */
   homeView?: "chat" | "office";
-  defaultCharacterId: string;
+  /** 「前のチャット」で新しく作る会話の、最初のキャラクター。 */
+  defaultCharacterId?: string;
+  /** 既定はOSの音声入力。録音と読み上げは本人が選んだ時だけ。 */
+  voiceInput?: "local";
+  /** 右Alt を短く押すと OS の音声入力を開く（Windows だけ）。未指定はオン。 */
+  pttTap?: boolean;
+  voiceShortcutMode?: import("./voice/shortcut").VoiceShortcutMode;
+  voiceMicrophones?: import("./voice/microphones").MicChoice[];
+  voiceModel?: import("./voice/local").VoiceModel;
+  voiceLanguage?: import("./voice/local").SpeechLanguage;
+  voiceDictionary?: import("./voice/local").Spelling[];
+  voiceFillers?: boolean;
+  /** 話しながら文字を出す（端末内の変換だけ）。未指定＝出す */
+  voiceLive?: boolean;
+  voiceSilence?: boolean;
+  voiceCue?: string;
+  voicePolish?: boolean;
+  readAloud?: boolean;
+  windowCapture?: boolean;
+  windowCaptureSound?: boolean;
+  readerLevel?: import("./office/chat-announcements").AnnouncementLevel;
+  readerTitle?: boolean;
+  colorThemes?: import("./color-themes").ColorTheme[];
+  /** 入力欄に表示する推論の強さ。省略時は文字。 */
+  effortDisplay?: import("./office/effort-display").EffortDisplay;
+  chatWidth?: import("./office/chat-layout").ChatWidth;
+  /** 数式は明示してオンにしたときだけ。図は閉じた Mermaid の記述を端末内で画像にする。 */
+  mathRendering?: boolean;
+  renderDiagrams?: boolean;
   authMode: AuthMode;
   /**
    * ツール実行（ファイル編集・コマンド・検索）の詳細を表示するか。
@@ -424,28 +469,148 @@ export interface AppSettings {
    */
   autoApplyAddonUpdates?: boolean;
   /**
-   * 外観カスタマイズ（背景・アクセント色／プリセット）。
-   * 未設定なら globals.css 既定＝既存ユーザーは無変化。
+   * 外観カスタマイズ（背景・アクセント色／プリセット／明暗・コントラスト・動き）。
+   * 未設定なら globals.css 既定＝既存ユーザーは無変化。型は lib/appearance.ts の1つだけを使う（R2）
    */
-  appearance?: { preset?: string; bg?: string; accent?: string };
+  appearance?: import("./appearance").AppearanceSettings;
   /**
    * AI の作業が終わったとき、作った Web ページ・文章・画像をプレビュー窓に自動で出す（既定 ON）。
    * 入力欄のフォーカスは奪わない。lib/turn-artifacts.ts / lib/preview-window.ts
    */
   autoPreview?: boolean;
+  /** true は常に Ctrl/Cmd+Enter。multiline は改行を含むときだけ。未指定と旧 false は Enter。 */
+  ctrlEnterToSend?: boolean | "multiline";
+  /** 担当を選んだときに中央で会話を開く。指定がなければ右欄で依頼を展開する。 */
+  assignmentView?: "center";
+  /** 横の相談を単独で開く。指定がなければ元の会話も並べる。 */
+  sideView?: "alone";
+  /** Git の取り込み先に取得元・所有者を含める。 */
+  ghqCloneLayout?: boolean;
+  /** 最初の送信後も入力欄の上に会話の作業場所を表示する。 */
+  keepWorkspaceVisible?: boolean;
+  /** / の候補にスキルも出す。$ による名前の入力は別に残す。 */
+  showSkillsInSlashMenu?: boolean;
+  /** 短い文を頼むAIは既定で使わない。用途ごとの false は明示して使わない指定。 */
+  shortWriter?: import("./short-text").ShortWriter;
+  titleWriter?: import("./short-text").ShortWriter | false;
+  changeWriter?: import("./short-text").ShortWriter | false;
+  threadTitleInstructions?: string;
+  /** 作成中の返信は段落ごとに見せる。turn は確定後だけ表示。 */
+  responseStreamingMode?: import("./office/response-streaming").ResponseStreamingMode;
+  /** 利用枠の棒を使用済みの割合で表示する。既定は残り。 */
+  usageSpent?: boolean;
+  /** Claude の上限時、新しく書く一通に使うモデル。指定しなければ変更しない。 */
+  limitFallbackModel?: ModelId;
+  /** 新しい仕事で AI 全員から通知された入出力の上限。未指定なら制限しない。 */
+  jobTokenBudget?: number;
+  /** 長い会話の引き継ぎ文の案内。未指定なら会話に戻ったときだけ。 */
+  handoffHint?: "immediate" | "beforeExpiry" | "off";
+  /** Claude Code が会話を縮める長さ。未指定は CLI の設定を使う。 */
+  autoCompactWindow?: import("./office/compact-window").CompactWindow;
+  /** Claude のつなぎ方。未指定は SDK。SDK で動かせないときは CLI で動く。 */
+  claudeConnection?: import("./office/claude-connection").ClaudeConnection;
+  /** MCP の道具が返す画面を会話の中に出す。未指定は出す（Windows の Claude・SDK だけ）。 */
+  mcpApps?: boolean;
+  /** Codex の速さ。未指定は Codex の設定のまま。速いは対応モデルだけに渡す。 */
+  codexSpeed?: import("./office/codex-speed").CodexSpeed;
+  /** 会話の画面の Codex を動かす WSL の名前。未指定はこの PC。 */
+  codexWsl?: string;
+  /** 設定を開いている間に AI の状態を確かめる間隔（分）。0 は手動、未指定は5分。 */
+  providerCheckMinutes?: import("./provider-refresh").CheckMinutes;
+  backgroundActivity?: import("./background-activity").Activity;
+  backgroundGit?: import("./background-activity").FetchGrant[];
+  /** 表示だけを切り替え、定期の仕事の日時や履歴の値は変えない。 */
+  timeFormat?: import("./time-format").TimeFormat;
   /** 作業が1つ終わるたびに OS の通知を出す（既定 ON）。lib/attention.ts */
   notifyOnDone?: boolean;
+  /** チャットで終えた仕事の題と要約を、つないである RUNner に書き込む（既定 OFF）。lib/office/run-done.ts */
+  recordDoneWork?: boolean;
+  /** 終了キーは長押しか2回押しが既定。閉じると常駐する設定は別に扱う。 */
+  confirmQuit?: import("./quit-shortcut").QuitMode;
   /** × で閉じても通知領域に常駐する（既定 ON）。終了は通知領域のアイコンの右クリックから */
   trayResident?: boolean;
+  /** PR の下書きの入口と端末内の案内は、それぞれ明示的に有効にしたときだけ表示する。 */
+  prWriting?: boolean;
+  gitWritingStyle?: import("./git-writing").WritingStyle;
+  gitWritingInstructions?: string;
+  /** チャット右欄の差分表示。自動で開くのは本人が選んだときだけ。 */
+  reviewLayout?: "split";
+  reviewIgnore?: boolean;
+  reviewExpand?: boolean;
+  reviewColors?: "blueOrange" | "purpleGreen" | "mono";
+  reviewAuto?: boolean;
+  /** プレビューを開いたときの表示幅。未指定なら窓に合わせる。 */
+  previewWidth?: "phone" | "tablet" | "desktop";
+  previewZoom?: import("./preview-display").Zoom;
+  previewTheme?: "light" | "dark";
+  /** 本人が開いたリンクだけに使う。アプリへのサインインや許可は対象外。 */
+  browserLinkTarget?: "app";
+  browserPulls?: boolean;
+  browserFloating?: boolean;
+  browserProfile?: import("./web-address").BrowserProfile;
+  browserSearchEngine?: import("./web-address").SearchEngine;
+  browserCustomSearchUrl?: string;
+  /** 操作の表示は本人がオンにした場合だけ。文字の入力は映さない。 */
+  browserShowClicks?: boolean;
+  browserShowKeys?: boolean;
+  /** 手元のAndroidの見本を使う。AIの案は別に有効にし、一件ずつ確かめる。 */
+  androidPreview?: boolean;
+  /** AI からこの会話への途中表示だけを許可。登録した情報は JSON の項目名と型に限る。 */
+  conversationTools?: boolean;
+  conversationJson?: string;
+  /** 整理の表示だけを変更。話題やタグ本体は個々の会話に別途記録する。 */
+  chatGrouping?: "topic" | "flat";
+  chatSort?: "created" | "title";
+  chatIdleDays?: number;
+  chatReminders?: import("./office/organize").Reminders;
+  chatHiddenTags?: string[];
+  chatRowDetails?: ("date" | "folder" | "branch" | "tags")[];
+  /** AI に外観と動作の設定を読ませ・変えさせる（追補630）。会話の道具がオンのときだけ効く。既定オフ。 */
+  settingsTools?: boolean;
+  questionTools?: boolean;
+  projectTools?: boolean;
+  /** AI に MCP の登録名の「オフ／CLI に従う」の変更案を作らせる（追補630）。保存は本人が確認してから。既定オフ。 */
+  mcpTools?: boolean;
+  /** 仕事の右欄の順番と隠す欄（追補644）。既定と同じなら保存しない。 */
+  sideTabs?: { order?: import("./office/side-tabs").SideTab[]; hidden?: import("./office/side-tabs").SideTab[] };
+  chatHideUsage?: boolean;
+  chatHidePulls?: boolean;
+  chatHideIssues?: boolean;
+  chatSettleMerged?: boolean;
+  chatKeepPulls?: boolean;
+  androidProposals?: boolean;
+  /** 手で開いた資料の行き先。既定は会話からはプレビュー、端末からは種類別。 */
+  fileOpenMode?: "preview" | "editor" | "system";
+  /** 未設定は内蔵。外のアプリは同梱の一覧の識別子だけを保存する。 */
+  preferredEditor?: keyof typeof import("./external-editors.json");
+  /** 明示した取得操作に限り、開いていない既定ブランチを早送りする。 */
+  autoUpdateDefault?: boolean;
+  reviewGuide?: boolean;
+  workflows?: boolean;
+  emptyWorkflowLimit?: number;
+  /** 新しい Git 作業場所だけに使う親フォルダとブランチの接頭辞。 */
+  worktreeParent?: string;
+  worktreePrefix?: string;
+  branchNamingMode?: import("./worktree-naming").BranchNamingMode;
+  branchNameInstructions?: string;
+  /** 別フォルダの作成時だけ取得先を確認。通常の会話では接続しない。 */
+  worktreeOrigin?: boolean;
+  /** 新しい別フォルダを作るときだけ、Git にファイルの並列展開を頼む。 */
+  fastWorktreeCheckout?: boolean;
+  worktreeSubmodules?: import("./worktree-modules").ModuleMode;
+  worktreeCleanup?: { removed?: boolean; merged?: boolean; idleDays?: number };
   // apiKey は OS Keychain（Tauri）に格納するためここに置かない
   // ブラウザdev時のみ localStorage 経由で別キー保管（lib/tauri.ts）
 }
+
+// ---------- ここから下は「前のチャット」（components/ClassicChat.tsx）だけが使う ----------
 
 export interface PendingPermission {
   sessionId: string;
   requestId: string;
   toolName: string;
-  input: Record<string, unknown>;
+  /** null＝中身が届いていない */
+  input: Record<string, unknown> | null;
 }
 
 /**

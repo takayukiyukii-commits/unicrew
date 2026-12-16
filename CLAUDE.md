@@ -12,20 +12,23 @@
 - IMEカーソルは実カーソル信頼（VS Code方式）。スクレイピング補正はclaude UI刷新で壊れる
 - リリース手順: 版数は package.json を正本に**7か所**（package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json / src-tauri/Cargo.lock / package-lock.json / lib/whatsnew.ts の fallback / next.config.ts は package.json を読む実装のまま）＋ `public/whatsnew/<version>.md` を用意（ロック2本は `cargo check` と `npm install --ignore-scripts --no-audit --no-fund` で同期する。`npm version` は使わない＝勝手にタグを切る）→ **`python scripts/verify_version_sync.py` が ERROR 0**（`--selftest` で毒味可・check.yml でも走る）→タグpush→CI 3OS success確認→Draft/Publish はメンテナが判断
 - 🚨 版数の告知は「更新したか」ではなく「機械が止めるか」で守る。2026-09-03 実測＝`lib/whatsnew.ts` が 0.3.2 のまま 0.3.7 まで5版出荷され、利用者に What's New が一度も出ていなかった（人が守る「版数3ファイル更新」は守られなかった）
+- 🚨 公開リポジトリの境目: `python scripts/verify_public_repo.py` が ERROR 0（社内の場所・個人の連絡先・鍵・他社のロゴ画像。`--untracked` でまだ足していないファイルも見る）。check.yml でも走る
 - 🚨 出荷前ゲート: タグを打つ前に、公開READMEの記述が実物と合っているかを機械照合する（署名の記述・対応OS・プロバイダ数）。**ERROR 0 を確認してからタグを打つ**。2026-08-28に「未署名」「9プロバイダ」の古い記述が、前日に更新したREADMEに残っていた（実際は Windows 署名済み・11プロバイダ）
 - 🚨 他社CLIの引数を触ったら `python scripts/verify_codex_route.py` を通す（6項目・全組み合わせを実際に起動する）。**自社コードを1文字も変えていなくても、相手がフラグを整理した瞬間に壊れる**。2026-09-01 実測＝`codex exec --ask-for-approval` が消えており、**Planモード×Codexは新規・再開の両方で exit code 2 の起動即死**だった（UIからは「応答が来ない」としか見えない）。`codex exec` と `codex exec resume` で使えるフラグが違う（`-C` `-s/--sandbox` は resume に無い／`-c` `-i/--image` は両方にある）
 - 🚨 AI へ渡す本文に **CLI 固有の道具名（`Read` 等）を書かない**。UNICREW は11プロバイダを載せていて `Read` を持つのは Claude Code だけ。※「だから他経路では必ず失敗する」は**誤り**（2026-09-01 実測で否定＝codex 0.150.1 は誤った道具名を無視して正答した）。書かない理由は「壊れるから」ではなく「モデルの気の利きに寄りかからないため」
 - 🚨 `npm run build:tauri` は前処理で実行中の unicrew.exe を強制終了する（stopDevServers）。アプリを使用中にビルドしないこと（実際に作業中のアプリを落とした事故あり）
-- 🚨 会話は `lib/storage.ts` がアプリ専用フォルダの `threads/<id>.json` へ保存・書き戻す。旧localStorageはこのフォルダへ移し、全部移せて控えも取れたあとで元を消す。同じIDで異なる内容は別の会話として残す。削除は利用者が確認した会話だけで、作業フォルダ・チェックポイント・ほかの会話は残す。AIオフィスの会社と「いま」は `lib/office/store.ts` がlocalStorageへ保存する。**開発版と配布版は同じidentifierで保存先を共有するため、保存・削除の検証には使い捨て環境を使う**
+- 🚨 前のチャットの会話は `lib/storage.ts` がアプリ専用フォルダの `threads/<id>.json` へ保存・書き戻す。旧localStorageはこのフォルダへ移し、全部移せて控えも取れたあとで元を消す。同じIDで異なる内容は別の会話として残す。削除は利用者が確認した会話だけで、作業フォルダ・チェックポイント・ほかの会話は残す。チャット（会話画面）の会話とプロジェクト・その「いま」は `lib/office/store.ts` がlocalStorageへ保存する（`unicrew.projects.*`）。**開発版と配布版は同じidentifierで保存先を共有するため、保存・削除の検証には使い捨て環境を使う**
+- 🚨 **v0.9.3 までの会話と設定を失わない**。前の版の保存（`threads/`・`unicrew.threads.v2`・`unicrew.offices.v1`・`unicrew.office.run.v1.<id>`）は、読む側を残し、空や新しい形で上書きしない。`unicrew.routines.v1` だけは例外で、正本は `unicrew.routines.v2`。v1 には保存のたびに「毎日・宛先なし」の予定だけを前の版向けに書く（無ければ空になるので、復旧元には使えない）
 
 ## 現行の画面と仕事の進行
 
-- 2026-12-05 社長指示で、`app/page.tsx` の既定をチャットに戻した。AIオフィスは左下の「AIオフィス表示」で開く（2026-12-05 社長判断で「初心者モード」から改名。「初心者モード」は返事をやさしい言葉にする設定と紛らわしかったため、画面からこの言葉を無くした）。ターミナル・追加機能も切り替えられる。初回起動・更新直後はチャット。`AppSettings.homeView` を明示的に選んだ後はチャット／AIオフィスの選択を記憶する。会話一覧からはチャットを開いて続けて書ける
+- 中心の画面は「チャット」（`components/office/OfficeView.tsx`）。プロジェクト（名前の付いた作業フォルダ。`lib/project-catalog.ts`）ごとに会話を持ち、メインの AI が足した AI に仕事を渡す。v0.9.3 までのチャットは「前のチャット」（`components/ChatPane.tsx`）で、左の一覧の「前のチャット」から開き、保存した会話の続きを書ける。ほかに「RUNner」（`components/RunnerView.tsx`）と「ターミナル」（`components/TerminalPanes.tsx`）。切り替えは `app/page.tsx`
+- 前のチャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドは、前のチャットの中だけで動かす。中心のチャットの部品へ混ぜない
+- 画面の言葉は「チャット」「前のチャット」「メインの会話」「AI を追加」。「会社」「社員」「AIオフィス」は画面に出さない（コードの型の名前 `Office`・`Staff` は残っている）。「Claude Code」の名前も画面に出さない（「Claude」と書く）
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
-- `lib/office/runner.ts` は社員1人につきCLIセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
-- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。RUNnerの仕事はサイドバーの「RUNner」（`components/RunnerView.tsx`・ターミナルの下。2026-12-05 社長指示でターミナルに映すのをやめた）に流し、そこからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ）。承認はUNIHUBで行う
-- 定期実行の指示は `boss-bus.ts` を通して選択中の会社の取りまとめ役へ届ける
-- 2026-12-05 社長指示で、チャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドを復元した。AIオフィスからは「いつもの画面（チャット）に戻る」で戻れる。RUNner連動・自動で進める3段・通知ボタンはAIオフィスの既存実装を使う
+- `lib/office/runner.ts` は会話の中の AI 1つにつきセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
+- `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。RUNnerの仕事はサイドバーの「RUNner」（`components/RunnerView.tsx`）に流し、そこからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ。横の相談は書かない）。承認はUNIHUBで行う
+- 定期実行の指示は `boss-bus.ts` を通して選択中のプロジェクトのメインの会話へ届ける
 
 ## AIの守り（AI専用の部屋と通信の記録・2026-12-05）
 
@@ -33,7 +36,7 @@
 - 🚨 部屋の守りが確かめられないときは AI を起動しない（PC 上へ逃がさない）。通信の決め方を部屋へ渡せなかったときも起動しない
 - 部屋の中の起動は `run.sh`（root）→ `run-inner.sh mount`（作業フォルダ1つだけ drvfs・/run と /tmp 類を仕事ごとに隠す）→ `run-inner.sh exec`（ネットとプロセスを分け、uid 47100・権限なしで AI を起動）。🚨 drvfs は `--pid` の空間の中でつなぐと失敗するので、mount 段を先に済ませる
 - 通信は部屋の関所 `room_proxy.py`（Unix ソケット）だけを通る。許可の照合は名前を引く前に行い、確かめた番号へそのままつなぐ（引き直すと内側へつながる）。PC の中（127.x・169.254.x・PC 自身の番号・部屋の出口）はいつも止める
-- 社内の番号（10.x・172.16/12・192.168/16・100.64/10・fc00::/7）は最初は止め、利用者が「社内の行き先」（`egress.rs` の lan・設定の `lan`）に足した名前（とその下の名前）・番号・範囲（IPv4 は /16 と同じ広さか、それより狭く・IPv6 は /48 まで。ポート付きは断る）だけ通す。部屋自身と出口の番号を調べられないときは社内を全部止める。PC の番号は部屋を使っている間30秒ごとに見直す（VPN などで増えたとき）（2026-12-05 社長判断）。PC 自身の番号は本体が `pc_addrs` で渡し、部屋自身と出口は関所が `ip -j` で調べて、足してあっても止める。決まりの試験＝`python src-tauri/room/tests/test_room_proxy.py`
+- 社内の番号（10.x・172.16/12・192.168/16・100.64/10・fc00::/7）は最初は止め、利用者が「社内の行き先」（`egress.rs` の lan・設定の `lan`）に足した名前（とその下の名前）・番号・範囲（IPv4 は /16 と同じ広さか、それより狭く・IPv6 は /48 まで。ポート付きは断る）だけ通す。部屋自身と出口の番号を調べられないときは社内を全部止める。PC の番号は部屋を使っている間30秒ごとに見直す（VPN などで増えたとき）。PC 自身の番号は本体が `pc_addrs` で渡し、部屋自身と出口は関所が `ip -j` で調べて、足してあっても止める。決まりの試験＝`python src-tauri/room/tests/test_room_proxy.py`
 - Rust から画面に出す文は `ui_lang::tr`／`trf!` で日本語・英語を選ぶ（画面が `set_ui_locale` で言語を渡す）。記録ファイルの理由（note）は比べるのに使うので訳さない
 - 🚨 WSL2 の部屋どうしはネットワークを共有している。部屋の中で全部の通信を塞ぐと利用者の別の Ubuntu まで止まるので、`firewall.sh` は uid 47100 だけを塞ぐ
 - 🚨 部屋の中の台本を変えたら `ROOM_VERSION`（vm.rs）と `provision.sh` の VERSION を一緒に上げる。上げないと古い部屋のまま動く
@@ -51,7 +54,7 @@
 
 ## クラウドエージェント（Claude Code on the web）
 - 環境準備は `.claude/settings.json` の SessionStart フック → `scripts/session-setup.sh`（fresh clone でだけフルインストール。node_modules があるときは触らない＝起動中プロセス保護）
-- 合格基準は check.yml と同一の3本：`npx tsc --noEmit -p tsconfig.json` / `npm run lint` / `npm test`
+- Node.js は 22.13 以上。合格基準は check.yml と同一の3本：`npx tsc --noEmit -p tsconfig.json` / `npm run lint` / `npm test`
 - 🚨 クラウドに出すのは **Next 側のロジックとテストまで**。Tauri の Rust ビルド・署名・公証・実機確認はクラウド不可（CI とローカル）
 - 運用ルール: `docs/cloud-agent.md`
 

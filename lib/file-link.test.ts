@@ -313,6 +313,7 @@ describe("findDrivePathMatches - 。、空白入りパスの貪欲展開", () =>
   it("pdf / 画像は外部アプリ判定（isExternalOpenPath）", () => {
     expect(isExternalOpenPath(pdfPath)).toBe(true);
     expect(isExternalOpenPath(`D:${BS}x.png`)).toBe(true);
+    for (const ext of ["mp4", "m4a", "aac", "flac", "ogg", "mov", "webm", "mkv", "avi"]) expect(isExternalOpenPath(`D:${BS}x.${ext}`)).toBe(true);
     expect(isExternalOpenPath(`D:${BS}x.md`)).toBe(false);
   });
 

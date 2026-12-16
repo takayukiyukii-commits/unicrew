@@ -9,7 +9,7 @@
  *
  * 【壊さないための約束】
  * - 既定は **指定しない**（level=null）。そのとき args は空＝今までと 1 バイトも同じ起動になる
- * - 対応していない CLI（gemini / qwen / 未確認のもの）は**メニューに出さない**。
+ * - 対応していない CLI（gemini / qwen / kimi / 未確認のもの）は**メニューに出さない**。
  *   無い機能を「medium」と表示しない
  * - 値の一覧は「全モデルで共通して存在するものだけ」を載せる（下の注記）
  */
@@ -19,9 +19,7 @@ export type EffortMode =
   /** 引数フラグ（claude: --effort / grok: --reasoning-effort） */
   | { kind: "flag"; flag: string }
   /** 設定キー（codex: -c model_reasoning_effort=<v>） */
-  | { kind: "config"; key: string }
-  /** on/off の 2 値だけ（kimi: --thinking / --no-thinking） */
-  | { kind: "toggle"; on: string; off: string };
+  | { kind: "config"; key: string };
 
 export interface EffortSupport {
   mode: EffortMode;
@@ -73,13 +71,7 @@ export const EFFORT_SUPPORT: Readonly<Record<string, EffortSupport>> = {
     silentOnInvalid: false,
     midSession: "restart",
   },
-  kimi: {
-    // 段階が無い。深く考える／すぐ答える の 2 値だけ。
-    mode: { kind: "toggle", on: "--thinking", off: "--no-thinking" },
-    levels: ["think", "fast"],
-    silentOnInvalid: false,
-    midSession: "restart",
-  },
+  // 🚨 kimi は載せない。前の kimi-cli にあった --thinking / --no-thinking は、いまの Kimi Code に無く、付けると起動しない。
 };
 
 /** その CLI がエフォート指定に対応しているか。 */
@@ -125,16 +117,11 @@ export function applyEffort(
     case "config":
       args.push("-c", `${sup.mode.key}=${level}`);
       return args;
-    case "toggle":
-      // levels[0] が「深く考える」側という約束（think / fast）
-      args.push(level === sup.levels[0] ? sup.mode.on : sup.mode.off);
-      return args;
   }
 }
 
 /**
  * バッジ等に出す短い表示名。
- * kimi のように段階でないものは、値そのままではなく意味で出す。
  */
 export function effortLabel(
   cliId: string | undefined,
@@ -189,7 +176,7 @@ export function showsDefaultEffortBadge(input: {
 }): boolean {
   if (input.effort) return false; // 指定済みなら本物のバッジが出る
   // 🚨 kind では判定しない。claude 以外の AI CLI は kind:"shell" + cliId で開く
-  //（TerminalPanes の handleSplitCli）。kind で弾くと codex / grok / kimi の
+  //（TerminalPanes の handleSplitCli）。kind で弾くと codex / grok の
   // ペインだけバッジが消える。素のシェルは cliId が無いので下の判定で落ちる。
   const id = input.cliId ?? (input.kind === "claude" ? "claude" : undefined);
   return supportsEffort(id);

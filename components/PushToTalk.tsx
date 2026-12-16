@@ -16,12 +16,19 @@
  * - Shift を押したら表示も「入れます（送りません）」に変える。送り先はペインの番号つきで出す
  * - 文字起こしの手段が無いと覚えていても、押したときに見直す（鍵を入れた直後でも使える）
  * - 録音の準備の途中で失敗しても、音量計とタイマーを必ず片付ける
+ *
+ * 短く押して離したとき（Windows）は、録音せずに、送り先へカーソルを置いて OS の音声入力を開く（話すそばから文字が入る）。
  */
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { isTauri, writeClipboardText } from "@/lib/tauri";
-import { clip, currentPttTarget, deliverPtt, notePttFocus, pttBlur, pttDown, pttInitial, pttOverdue, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState } from "@/lib/push-to-talk";
-import { findVoiceEngine, transcribeVoice, VoiceError, type VoiceEngine } from "@/lib/voice-transcribe";
+import { clip, currentPttTarget, deliverPtt, focusPtt, notePttFocus, pttBlur, pttCovered, pttDown, pttInitial, pttOverdue, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState, type PttTargetKind } from "@/lib/push-to-talk";
+import { findVoiceEngine, keepsVoiceLocal, transcribeVoice, VoiceError, type VoiceEngine } from "@/lib/voice-transcribe";
+import { startSystemDictation, tapEnabled } from "@/lib/voice/system";
+import { hintSeen, markHintSeen } from "@/lib/notices";
+import { loadSettings } from "@/lib/storage";
+import { microphoneId } from "@/lib/voice/microphones";
+import { disarmVoiceSend } from "@/lib/voice-send";
 
 type View =
   | { kind: "idle" }
@@ -31,6 +38,12 @@ type View =
   /** 押している間の案内（確かめている・送り先が無い・文字にする準備が無い）。離すと消える */
   | { kind: "hold"; tone: "info" | "warn"; text: string }
   | { kind: "note"; tone: "ok" | "info" | "warn" | "error"; text: string };
+
+/** 短押しだったときに使う、押した瞬間の様子 */
+type Tap = { target: { id: string; kind: PttTargetKind; label: string; mark: unknown } | null; active: Element | null };
+
+/** 札を出してマイクを開くまでの待ち。短押しと Alt のショートカット（右Alt+Tab など）では、どちらも起こさない */
+const HOLD_DELAY_MS = 250;
 
 type Rec = {
   gen: number;
@@ -68,6 +81,21 @@ function closeRec(r: Rec) {
   r.stream.getTracks().forEach((tr) => tr.stop());
 }
 
+/** 設定で選んだマイクで録音を始める。外れていて使えなければ、端末の標準マイクにする */
+async function openMic(): Promise<MediaStream> {
+  let id = "";
+  try { id = await microphoneId(loadSettings().voiceMicrophones); } catch { id = ""; }
+  if (id) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id } } });
+    } catch (e) {
+      // 許可されていないときは、標準のマイクでも同じなので聞き直さない
+      if (e instanceof DOMException && e.name === "NotAllowedError") throw e;
+    }
+  }
+  return navigator.mediaDevices.getUserMedia({ audio: true });
+}
+
 export function PushToTalk() {
   const { t } = useTranslation();
   const tRef = useRef(t);
@@ -82,6 +110,7 @@ export function PushToTalk() {
   const pressed = useRef<{ id: string; label: string; mark: unknown; insertOnly: boolean } | null>(null);
   /** 押したのに録音しなかった理由（離したときの案内に使う。離すまでに送り先を選んでも「鍵を入れて」とは言わない・監査 ptt-r2） */
   const whyNot = useRef<"noTarget" | "noEngine" | null>(null);
+  const tap = useRef<Tap>({ target: null, active: null });
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 届ける順番の列。押した順に1件ずつ届ける（文字にするのを待つ間に次を話しても、2件が混ざって1つの指示にならない・監査 ptt-r4） */
   const deliverChain = useRef<Promise<void>>(Promise.resolve());
@@ -175,7 +204,7 @@ export function PushToTalk() {
       let stream: MediaStream | null = null;
       let meter: Rec["meter"] = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream = await openMic();
         // 取りに行っている間に離された・取り消された・押し直された＝この取得は使わない（マイクを必ず閉じる）
         if (myGen !== gen.current || st.current.phase !== "holding" || rec.current) { stream.getTracks().forEach((tr) => tr.stop()); return; }
         const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m));
@@ -241,6 +270,8 @@ export function PushToTalk() {
       } catch (e) {
         const code = e instanceof VoiceError ? e.code : "failed";
         if (code === "no_engine") note("warn", tRef.current("ptt.noEngine"), 9000);
+        else if (code === "no_local") note("warn", tRef.current("ptt.noLocal"), 9000);
+        else if (code === "local") note("error", tRef.current((e as VoiceError).message), 6000);
         else if (code === "runner_off") { note("error", tRef.current("ptt.runnerOff"), 6000); engine.current = await findVoiceEngine().catch(() => ({ kind: "none" }) as VoiceEngine); }
         else note("error", tRef.current("ptt.failed", { reason: reasonText(e instanceof Error ? e.message : String(e), tRef.current) }), 6000);
         return;
@@ -264,11 +295,50 @@ export function PushToTalk() {
       note(sent ? "ok" : wantSend ? "warn" : "info", tRef.current(sent ? "ptt.sent" : "ptt.inserted", { text: clip(text) }), sent ? 2500 : wantSend ? 6000 : 4000);
     };
 
+    /** 声を外へ出さない設定の人への案内。触れるたびに出るとじゃまなので、最初の1回だけ */
+    const tapLocalOnce = () => {
+      const hint = "ptt-tap-local";
+      if (hintSeen(hint, window.localStorage)) return;
+      markHintSeen(hint, window.localStorage);
+      note("info", tRef.current("ptt.tapLocal"), 6000);
+    };
+
+    /** 短く押して離した＝送り先にカーソルを置いて、OS の音声入力を開く。1つでも合わなければ開かない */
+    const openDictation = async (from: Tap) => {
+      const settings = loadSettings();
+      if (!tapEnabled(settings)) return;
+      if (keepsVoiceLocal(settings)) { tapLocalOnce(); return; }
+      const before = document.activeElement;
+      if (pttCovered(before)) return;
+      const to = from.target;
+      if (!to) { note("warn", tRef.current("ptt.tapNoTarget"), 6000); return; }
+      if (snapPtt(to.id) !== to.mark) { note("warn", tRef.current("ptt.tapChanged"), 6000); return; }
+      const otherBox = () => note("warn", tRef.current("ptt.tapOtherBox"), 6000);
+      if (isEditable(before) && before !== from.active) { otherBox(); return; }
+      const placed = focusPtt(to.id);
+      if (placed === "waiting") { note("warn", tRef.current("ptt.waiting", { target: to.label }), 6000); return; }
+      if (!placed) { note("warn", tRef.current("ptt.tapNoFocus"), 6000); return; }
+      // 同じ画面の別の欄（検索など）で打っていた＝そこへ話すつもりかもしれない。カーソルを戻して、開かない
+      if (isEditable(before) && document.activeElement !== before) {
+        (before as HTMLElement).focus();
+        otherBox();
+        return;
+      }
+      try {
+        if (await startSystemDictation() === "started") {
+          // 「送信」と言って送れるのはターミナルだけ（会話と RUNner の欄は、入力欄に入るだけ）
+          note("info", tRef.current(to.kind === "terminal" ? "voice.started" : "voice.startedDraft"), 6000);
+        } else tapLocalOnce();
+      } catch (e) {
+        note("error", e instanceof Error ? e.message : String(e), 7000);
+      }
+    };
+
     const onDown = (e: KeyboardEvent) => {
       const active = document.activeElement;
       const target = currentPttTarget();
       const insideTarget = !!active && !!active.closest?.("[data-ptt-id]");
-      const modal = !!document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]');
+      const modal = pttCovered(active);
       // 送り先の外の入力欄（設定・検索など）に打っている途中なら、反応しない
       const eligible = !modal && (insideTarget || !isEditable(active));
       const prevNoSend = st.current.noSend;
@@ -281,29 +351,46 @@ export function PushToTalk() {
       if (step.do === "start") {
         gen.current++;
         whyNot.current = null;
+        // Windows の音声入力の「送信」の合図と重ねない
+        disarmVoiceSend();
+        const myGen = gen.current;
+        const pressedAt = Date.now();
+        const held = (then: () => void) => setTimeout(() => {
+          if (myGen === gen.current && st.current.phase === "holding") then();
+        }, Math.max(0, HOLD_DELAY_MS - (Date.now() - pressedAt)));
         // 送り先が無いときは、マイクを開かない。押している間から、選び方を出す（利用者のふりの回 F10）
-        if (!target) { pressed.current = null; whyNot.current = "noTarget"; show({ kind: "hold", tone: "warn", text: tRef.current("ptt.holdNoTarget") }); return; }
+        if (!target) {
+          tap.current = { target: null, active };
+          pressed.current = null;
+          whyNot.current = "noTarget";
+          held(() => show({ kind: "hold", tone: "warn", text: tRef.current("ptt.holdNoTarget") }));
+          return;
+        }
         const label = target.label ?? tRef.current(`ptt.target.${target.kind}`);
         // 相手の印（RUNner の仕事の回）は押した瞬間に取る（手段の見直しを待つ間に回が替わっても、押したときの回にしか送らない・監査 ptt-r6）
         const mark = snapPtt(target.id);
-        const myGen = gen.current;
-        // Alt のショートカット（右Alt+Tab など）でマイクを一瞬開かないよう、少しだけ待ってから録音を始める
+        tap.current = { target: { id: target.id, kind: target.kind, label, mark }, active };
         const begin = () => {
           // 「入れます（送りません）」と出した回は、あとで送り先が送れる状態になっても送らない（監査 ptt-r7）
           pressed.current = { id: target.id, label, mark, insertOnly: target.insertOnly };
           // 入れるだけになるのは、Shift を押した（いまの状態で見る＝確かめている間に押しても合う・F5）か、送り先が入れるだけのとき（ふつうのシェル等・F4）
-          show({ kind: "listening", ready: false, insert: st.current.noSend || target.insertOnly, label });
-          setTimeout(() => { if (myGen === gen.current && st.current.phase === "holding" && !rec.current) void startRec(myGen); }, 150);
+          held(() => {
+            show({ kind: "listening", ready: false, insert: st.current.noSend || target.insertOnly, label });
+            if (!rec.current) void startRec(myGen);
+          });
         };
         if (engine.current.kind !== "none") { begin(); return; }
         // 手段が無いと覚えていても、いま見直す（鍵を入れた直後・ランナーを起動した直後でも使える・F3）
         pressed.current = null;
         whyNot.current = "noEngine";
-        show({ kind: "hold", tone: "info", text: tRef.current("ptt.checking") });
+        held(() => { if (whyNot.current === "noEngine") show({ kind: "hold", tone: "info", text: tRef.current("ptt.checking") }); });
         void findVoiceEngine().catch(() => ({ kind: "none" }) as VoiceEngine).then((found) => {
           engine.current = found;
           if (myGen !== gen.current || st.current.phase !== "holding") return;
-          if (found.kind === "none") { show({ kind: "hold", tone: "warn", text: tRef.current("ptt.holdNoEngine") }); return; }
+          if (found.kind === "none") {
+            held(() => show({ kind: "hold", tone: "warn", text: tRef.current(found.local ? "ptt.holdNoLocal" : "ptt.holdNoEngine") }));
+            return;
+          }
           whyNot.current = null;
           begin();
         });
@@ -318,13 +405,19 @@ export function PushToTalk() {
       const [next, step] = pttUp(st.current, e, Date.now());
       st.current = next;
       if (step.do !== "none") e.preventDefault();
-      if (step.do === "cancel") { discard(); setView({ kind: "idle" }); flushLate(); return; }
+      if (step.do === "cancel") {
+        discard();
+        setView({ kind: "idle" });
+        // 前の回の知らせは、短押しの知らせとまとめて出す（note が1つにする）
+        void openDictation(tap.current).finally(flushLate);
+        return;
+      }
       if (step.do !== "finish") return;
       if (!pressed.current) {
         const why = whyNot.current;
         discard();
         whyNot.current = null;
-        if (why === "noEngine") note("warn", tRef.current("ptt.noEngine"), 9000);
+        if (why === "noEngine") note("warn", tRef.current(engine.current.kind === "none" && engine.current.local ? "ptt.noLocal" : "ptt.noEngine"), 9000);
         else note("warn", tRef.current("ptt.noTarget"), 6000);
         return;
       }
