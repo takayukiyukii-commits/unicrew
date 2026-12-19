@@ -2,16 +2,18 @@
 
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { useOfficeT } from "@/lib/office/i18n";
+import type { CaptureFeedback } from "@/lib/office/capture-feedback";
 import { cropBetween, type Crop, type Point } from "@/lib/office/window-shot";
 
 type Props = {
   image: HTMLCanvasElement;
+  feedback?: CaptureFeedback;
   busy: boolean;
   add: (crop: Crop) => void;
   cancel: () => void;
 };
 
-export function WindowCrop({ image, busy, add, cancel }: Props) {
+export function WindowCrop({ image, feedback, busy, add, cancel }: Props) {
   const { t } = useOfficeT();
   const { width, height } = image;
   const full = { x: 0, y: 0, width, height };
@@ -54,6 +56,7 @@ export function WindowCrop({ image, busy, add, cancel }: Props) {
   return <div className="space-y-3 overflow-y-auto p-1 text-[13px]" data-window-crop="">
     <p ref={help} tabIndex={-1} className="outline-none" role="status">{t("capture.review")}</p>
     <div className="relative mx-auto touch-none select-none overflow-hidden rounded-sm"
+      data-capture-flash={feedback?.flash} data-capture-motion={feedback?.animate}
       style={{ width: `min(100%, ${36 * width / height}dvh, ${width}px)` }}>
       <canvas ref={canvas} width={width} height={height} className="block h-auto w-full cursor-crosshair"
         role="img" aria-label={t("capture.image")}

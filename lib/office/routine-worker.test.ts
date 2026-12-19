@@ -4,7 +4,7 @@ import { deliveryGate } from "../routine-delivery";
 import { loadRoutines, markFired, saveRoutines, type Routine } from "../routines";
 import { targetOf } from "../routine-target";
 import { loadSettings, saveSettings } from "../storage";
-import { agentStart, agentSend, agentStop, checkWorktree, getApiKey, listenAgentEvents } from "../tauri";
+import { agentStart, agentSend, agentStop, checkWorktree, getApiKeyState, listenAgentEvents } from "../tauri";
 import { backgroundOffice, RoutineWorker } from "./routine-worker";
 import { arrangement, revise } from "./conversation-list";
 import { listenAttentionActions } from "../attention";
@@ -16,7 +16,7 @@ import type { OfficeRun } from "./types";
 
 vi.mock("../tauri", () => ({
   isTauri: () => true, checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}),
-  agentStart: vi.fn(), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), getApiKey: vi.fn(),
+  agentStart: vi.fn(), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), getApiKeyState: vi.fn(),
 }));
 vi.mock("../attention", () => ({ listenAttentionActions: vi.fn(async () => () => {}), reportWorkDone: vi.fn(async () => {}) }));
 
@@ -115,7 +115,7 @@ it("表示中の会話を変えず開始し、引き継いだ後に子が起動�
   await vi.advanceTimersByTimeAsync(1);
   expect(agentStart).toHaveBeenCalledTimes(2);
   expect(vi.mocked(agentStart).mock.calls[1][0].authMode).toBe("subscription");
-  expect(getApiKey).not.toHaveBeenCalled();
+  expect(getApiKeyState).not.toHaveBeenCalled();
   active.runner.dispose();
 });
 

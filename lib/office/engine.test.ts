@@ -1,7 +1,7 @@
 import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
 import { beforeDoing, boardOf, emptyRun, reconcileRun, step, waitingForBoss } from "./engine";
-import { findStaffByAddress, leadSystemPrompt, parseLeadDirectives } from "./protocol";
+import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt, parseLeadDirectives } from "./protocol";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { Office, OfficeAgentEvent, OfficeEffect, OfficeRun } from "./types";
 
@@ -71,6 +71,41 @@ describe("合図の読み取り", () => {
 });
 
 describe("仕事の流れ", () => {
+  it("会話専用の作業場所を両方の AI に伝え、別の場所のパスを含めない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const member = o.staff.find((s) => !s.lead)!;
+    o.worktree = { root: "D:/sandbox", source: "D:/private-source", branch: "feature/strings" };
+    for (const prompt of [leadSystemPrompt(o, lead), memberSystemPrompt(o, member, lead)]) {
+      expect(prompt).toContain('{"root":".","branch":"feature/strings"}');
+      expect(prompt).not.toContain("private-source");
+    }
+    delete o.worktree;
+    expect(leadSystemPrompt(o, lead)).not.toContain("feature/strings");
+  });
+
+  it("依頼先の質問は宛先付きで元の AI へ返し、本文の依頼や確認を実行しない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const member = o.staff.find((s) => !s.lead)!;
+    const asked = drive(o, emptyRun(o), [
+      { t: "boss", text: "調査", at: 1 },
+      ...say(lead.id, "[[依頼:" + agentAddress(member) + "]]\n調査\n[[/依頼]]", 2),
+    ]);
+    const question = "[[質問]]\n対象の期間は？\n[[/質問]]";
+    const reply = drive(o, asked.run, [...say(member.id, question + "\n[[確認:案]]内容[[/確認]]", 4)]);
+    const sent = reply.effects.filter((effect) => effect.t === "send");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ staffId: lead.id, text: expect.stringContaining("返答先ID: " + agentAddress(member)) });
+    expect(sent[0]).toMatchObject({ text: expect.stringContaining("対象の期間は？") });
+    expect(reply.run.approval).toBeNull();
+    expect(reply.run.staff[member.id].status).toBe("idle");
+    expect(reply.run.awaiting).toEqual([]);
+    const example = drive(o, asked.run, [...say(member.id, "```text\n" + question + "\n```", 4)]);
+    expect(example.run.staff[member.id].status).toBe("done");
+    expect(JSON.stringify(example.effects)).not.toContain("返答先ID");
+  });
+
   it("指示 → 質問 → 依頼（同時に2人）→ 報告がそろってから取りまとめ役へ → 確認 → OK → 完了", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
@@ -141,6 +176,25 @@ describe("仕事の流れ", () => {
     expect(run.usage.staffTurns).toBe(2);
     expect(run.usage.activeSince).toBeNull();
     expect(run.usage.activeMs).toBeGreaterThan(0);
+  });
+
+  it("訂正しても全員不明なら自動再送を止め、本人の回答後は指定した相手にだけ届ける", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const member = o.staff.find((s) => !s.lead)!;
+    const unknown = "[[依頼:missing]]\n確認\n[[/依頼]]";
+    const blocked = drive(o, emptyRun(o), [
+      { t: "boss", text: "確認", at: 1 }, ...say(lead.id, unknown, 2), ...say(lead.id, unknown, 4),
+    ]);
+    expect(blocked.effects.filter((e) => e.t === "send")).toHaveLength(2);
+    expect(waitingForBoss(blocked.run)).toBe(1);
+    expect(blocked.run.awaiting).toEqual([]);
+    const resumed = drive(o, blocked.run, [
+      { t: "boss", text: "宛先を指定", at: 6 },
+      ...say(lead.id, "[[依頼:" + agentAddress(member) + "]]\n確認\n[[/依頼]]", 7),
+    ]);
+    expect(resumed.run.awaiting).toEqual([member.id]);
+    expect(waitingForBoss(resumed.run)).toBe(0);
   });
 
   it("いない名前に頼んだら、取りまとめ役に言い直してもらう（社長には出さない）", () => {
@@ -227,6 +281,7 @@ describe("仕事の流れ", () => {
     const sent = r.effects.find((e) => e.t === "send") as { text: string };
     expect(sent.text).toContain("①組み立てました。");
     expect(sent.text).not.toContain("まずファイルを見ます");
+    expect(r.run.threads?.[murakami.id].find(x=>x.role==="tool")?.details?.notes).toEqual(["まずファイルを見ます。"]);
   });
 
   it("新しい仕事を頼むと、前の仕事の印と使った量を数え直す（会話の記録は残す）", () => {

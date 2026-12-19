@@ -13,7 +13,7 @@
 import { compare as compareVersions } from "./semver-mini";
 
 /** ビルド時に NEXT_PUBLIC_UNICREW_VERSION が無いときの fallback。package.json と同じ値にする（機械検査あり）。 */
-const UNICREW_VERSION_FALLBACK = "0.10.0";
+const UNICREW_VERSION_FALLBACK = "0.10.1";
 
 /**
  * 表示中バージョン。正本は package.json（next.config.ts が NEXT_PUBLIC_UNICREW_VERSION に埋める）。
@@ -65,12 +65,18 @@ export function resetWhatsNew(): void {
  *
  * 配布版（output: export）でも同じパスで配信される。
  */
-export async function fetchWhatsNew(version: string = UNICREW_VERSION): Promise<string | null> {
+export async function fetchWhatsNew(version: string = UNICREW_VERSION, locale = "ja"): Promise<string | null> {
   try {
-    const res = await fetch(`/whatsnew/${version}.md`, { cache: "no-cache" });
-    if (!res.ok) return null;
-    return await res.text();
+    const suffix = locale === "en" ? ".en" : "";
+    const res = await fetch(`/whatsnew/${version}${suffix}.md`, { cache: "no-cache" });
+    if (suffix && res.status === 404) return fetchWhatsNew(version, "ja");
+    if (!res.ok) {
+      console.warn("更新の案内を読み込めませんでした", res.status);
+      return null;
+    }
+    return (await res.text()).trim() || null;
   } catch {
+    console.warn("更新の案内を取得できませんでした");
     return null;
   }
 }

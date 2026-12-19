@@ -48,6 +48,11 @@ import { findPathMatches, findUrlMatches } from "@/lib/file-link";
 import { readLogicalLine, matchToBufferRange, classifyOscLink } from "@/lib/terminal-links";
 import { findCompositionOverride } from "@/lib/terminal-ime";
 import { cleanTerminalCopy } from "@/lib/terminal-copy";
+import { TerminalHistory, type HistoryListener } from "./TerminalHistory";
+import type { StaffTerminal } from "@/lib/staff-terminal";
+import type { DisplayBuffer } from "@/lib/terminal-history";
+import { shareable } from "@/lib/office/workspace-scope";
+import { watchServices } from "@/lib/preview-places";
 import {
   searchBuffer,
   pickHitIndex,
@@ -161,6 +166,7 @@ export function InteractiveTerminal({
   onSendToAi,
   initialCwd = null,
   verifyOwner,
+  historyOwner,
   initialInput,
   cliId,
   effort,
@@ -245,6 +251,7 @@ export function InteractiveTerminal({
   initialCwd?: string | null;
   /** 担当用に開く場所がなくなった場合、別の作業場所で開かない。 */
   verifyOwner?: () => boolean;
+  historyOwner?: StaffTerminal;
   /**
    * 開いた直後に 1 回だけ流す入力（タスクランナー用）。末尾に Enter を付けて送る。
    * 🚨 1 回きり。再起動ボタンでは流し直さない（破壊的なコマンドを勝手に
@@ -300,6 +307,9 @@ export function InteractiveTerminal({
   // 復元 cwd も同様にマウント時固定（開き直しのたびに前回値へ戻す）
   const initialCwdRef = useRef(initialCwd);
   const verifyOwnerRef = useRef(verifyOwner);
+  const historyEvents = useRef<HistoryListener | null>(null);
+  // 履歴の保存先は起動後に決まる。端末本体を破棄する直前の保存先を使う。
+  const flushHistory = useCallback(() => historyEvents.current?.flush(), []);
   verifyOwnerRef.current = verifyOwner;
   /** 開いた直後に流す入力（使ったら消す＝1 回きり）。 */
   const pendingInputRef = useRef(initialInput);
@@ -310,6 +320,7 @@ export function InteractiveTerminal({
     rows: number;
     cols: number;
     buffer?: {
+      normal?: DisplayBuffer;
       active?: {
         length: number;
         viewportY: number;
@@ -598,6 +609,7 @@ export function InteractiveTerminal({
       text = "";
     }
     if (!text) return;
+    if (!shareable(text, 200_000)) return showToast(tRef.current("terminal.quotePrivate"), "error");
     // 末尾側（新しい出力＝エラー本体があることが多い）を残す
     if (text.length > MAX_SEND_TO_AI_CHARS) {
       text = "…（省略）\n" + text.slice(text.length - MAX_SEND_TO_AI_CHARS);
@@ -1064,6 +1076,7 @@ export function InteractiveTerminal({
         }, CLAUDE_IDLE_GRACE_MS + 50);
       });
       termRef.current = term;
+      if (term.onWriteParsed) scrollDisposables.push(term.onWriteParsed(() => historyEvents.current?.changed()));
 
       // ── 右端ドラッグ・スクロールバー（設計書①）──────────────────────
       // buffer.active の length / viewportY を React state に写して、つまみを描画する。
@@ -1498,6 +1511,7 @@ export function InteractiveTerminal({
 
       term.onKey(cancelPendingTask);
       const outputDecoder = new TextDecoder();
+      const noteService = watchServices();
       unData = await onPtyData(id, (bytes) => {
         term?.write(bytes);
         // 🚨 起動直後に書き込むと、シェルが端末を初期化する前で入力が捨てられる
@@ -1530,6 +1544,7 @@ export function InteractiveTerminal({
         } catch {
           text = "";
         }
+        if (kind === "shell" && text) noteService(shellCwd.value ?? ptyCwd, text);
         if (onOutputRef.current && text) {
           try {
             onOutputRef.current(text);
@@ -2032,6 +2047,7 @@ export function InteractiveTerminal({
           /* noop */
         }
       }
+      if (term && termRef.current === term) flushHistory();
       termRef.current = null;
       tuiInjectRef.current = null;
       refitRef.current = null;
@@ -2048,7 +2064,7 @@ export function InteractiveTerminal({
     // nudgeTuiThumb は useCallback([]) の恒等安定な関数（入れても再実行されない）。
     // restartNonce: 「再起動」ボタンで増やすと cleanup（ptyKill＋dispose）→
     // 再初期化が走る。開き直しの手順を 2 か所に書かないための仕掛け。
-  }, [paneKey, kind, nudgeTuiThumb, restartNonce, openFind]);
+  }, [paneKey, kind, nudgeTuiThumb, restartNonce, openFind, flushHistory]);
 
   if (!isTauri()) {
     return (
@@ -2074,6 +2090,8 @@ export function InteractiveTerminal({
       className="unicrew-term flex h-full w-full flex-col"
       style={{ backgroundColor: theme.background }}
     >
+      {historyOwner && <TerminalHistory key={restartNonce} owner={historyOwner} events={historyEvents}
+        read={() => termRef.current?.buffer?.normal} current={() => verifyOwnerRef.current?.() === true} />}
       {/* いま出した指示のピン留め。流れていっても上に残る。 */}
       {echo.last && pinOpen && (
         <div
@@ -2274,7 +2292,7 @@ export function InteractiveTerminal({
               className="inline-flex items-center gap-1 rounded-md border border-[var(--color-accent)] bg-[var(--color-accent)] px-2 py-1 text-[11.5px] text-white shadow-md transition hover:opacity-90"
             >
               <Send size={12} />
-              {t("terminal.sendSelectionToAi")}
+              {verifyOwner ? t("terminal.quote") : t("terminal.sendSelectionToAi")}
             </button>
           )}
         </div>
@@ -2364,13 +2382,14 @@ export function InteractiveTerminal({
                 const head = lastCmd.command
                   ? "$ " + lastCmd.command + "\n"
                   : "";
+                if (!shareable(head + out, 200_000)) return showToast(t("terminal.quotePrivate"), "error");
                 onSendToAi(head + out.slice(-MAX_SEND_TO_AI_CHARS));
               }}
               className="ml-auto shrink-0 inline-flex items-center gap-1 rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)] transition hover:bg-[var(--color-surface)] hover:text-[var(--color-text)]"
-              title={t("terminal.sendLastOutputTitle")}
+              title={verifyOwner ? t("terminal.quote") : t("terminal.sendLastOutputTitle")}
             >
               <Send size={9} />
-              {t("terminal.sendLastOutput")}
+              {verifyOwner ? t("terminal.quote") : t("terminal.sendLastOutput")}
             </button>
           )}
         </div>

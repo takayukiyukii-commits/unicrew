@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { appendPrompt, linkLimit, parsePromptLink, promptIssue, promptLimit, promptLink, promptModel, promptPrefix, promptRepository } from "./prompt-link";
+import { appendPrompt, cutDraft, draftLimit, linkLimit, parsePromptLink, promptIssue, promptLimit, promptLink, promptModel, promptPrefix, promptRepository } from "./prompt-link";
 
 const context = { repo: "team/guide", provider: "claude", model: "claude-opus-5-5" } as const;
 const make = (values: unknown) => promptPrefix + encodeURIComponent(JSON.stringify(values));
@@ -63,4 +63,12 @@ it("下書きをそのまま残し指示文だけ追加する。上限超過は�
   expect(appendPrompt("a".repeat(3996), p)).toHaveLength(4000);
   expect(appendPrompt("a".repeat(3997), p)).toBeNull();
   expect(appendPrompt("/clear", p)).toBeNull();
+});
+
+it("普段は4,000字まで、引用が入っている間だけ、その後ろにも4,000字書ける", () => {
+  const long = "あ".repeat(promptLimit - 1) + "𠮷";
+  expect(cutDraft(long, promptLimit)).toBe("あ".repeat(promptLimit - 1));
+  expect([cutDraft("a𠮷", 3), cutDraft("ab𠮷", 4), cutDraft("abc", 2)]).toEqual(["a𠮷", "ab𠮷", "ab"]);
+  expect([0, 3999, promptLimit].map(draftLimit)).toEqual([promptLimit, promptLimit, promptLimit]);
+  expect(draftLimit(promptLimit + 1)).toBe(68_000);
 });

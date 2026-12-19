@@ -26,6 +26,13 @@ const REOPEN: &str = r#"mutation UnicrewReopen($input:UnresolveReviewThreadInput
 const REVIEW: &str = r#"mutation UnicrewSubmitReview($input:AddPullRequestReviewInput!) { result:addPullRequestReview(input:$input) { clientMutationId review:pullRequestReview { id state subject:pullRequest { id } commit { oid } } } }"#;
 
 async fn run(payload: &Value) -> Result<Value, String> {
+    limited(payload, 65536).await
+}
+
+pub(in crate::github_activity) async fn limited(
+    payload: &Value,
+    limit: u64,
+) -> Result<Value, String> {
     let mut cli = crate::build_silent_command("gh");
     cli.args(["api", "--hostname", "github.com", "graphql", "--input", "-"])
         .env("GH_HOST", "github.com")
@@ -46,11 +53,11 @@ async fn run(payload: &Value) -> Result<Value, String> {
         .stdout
         .take()
         .ok_or("GITHUB_QUERY")?
-        .take(65537)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| "GITHUB_QUERY")?;
-    if bytes.len() > 65536 || !child.wait().await.map_err(|_| "GITHUB_QUERY")?.success() {
+    if bytes.len() as u64 > limit || !child.wait().await.map_err(|_| "GITHUB_QUERY")?.success() {
         return Err("GITHUB_QUERY".into());
     }
     let json: Value = serde_json::from_slice(&bytes).map_err(|_| "GITHUB_QUERY")?;

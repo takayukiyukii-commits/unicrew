@@ -6,6 +6,7 @@ export type RoutineGate = ((id: string) => "ready" | "severalWindows" | "recordF
   routine?: import("./office/routine-history").RoutineStart;
   /** 手順の予約を受けた時点の担当と許可範囲。 */
   approvedTeam?: string;
+  reviewedTeam?: string;
 };
 
 /** 窓を閉じた場合もブラウザーが解放する。共有ロックは通常の会話操作を止めない。 */
@@ -18,6 +19,14 @@ export function trackConversation(id: string | null) {
   return release;
 }
 
+/** 別窓や裏の仕事が開いている会話は、終了を待ってから書き換えることもしない。 */
+export async function ifConversationClosed(id: string, restore: () => void) {
+  if (!navigator.locks) return;
+  await navigator.locks.request(OPEN + id, { mode: "exclusive", ifAvailable: true }, (lock) => {
+    if (lock) restore();
+  });
+}
+
 export function deliveryGate(marked: Routine[], opened?: readonly string[], item?: Routine, manual = false): RoutineGate {
   const gate: RoutineGate = (id) => {
     if (opened && opened.filter((current) => current === id).length !== 1) return "severalWindows";
@@ -25,6 +34,7 @@ export function deliveryGate(marked: Routine[], opened?: readonly string[], item
     return saveRoutines(marked, false) ? "ready" : "recordFailed";
   };
   if (item) gate.routine = { id: item.id, label: typeof item.label === "string" ? item.label : "", manual };
+  if (item?.reviewedTeam !== undefined) gate.reviewedTeam = item.reviewedTeam;
   // 画面で選択中の送り先は通常の受け渡しに任せる。窓の数を調べられないときは裏で動かさない。
   if (!manual && item?.background === true && item.target?.root && opened) {
     gate.background = (id, prepare) => {

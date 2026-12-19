@@ -5,8 +5,8 @@
 // MCP サーバーの追加・変更は「コマンドを起動できる」のと同じ重さなので、ここでは扱わない。
 import type { AppSettings } from "../types";
 import type { AppearanceSettings } from "../appearance";
-import { normalizeTextScale, TEXT_SCALES } from "../appearance";
-import { readThemes } from "../color-themes";
+import { normalizeTextScale, resolveVars, TEXT_SCALES } from "../appearance";
+import { paletteHex, readThemes } from "../color-themes";
 import { timeFormats } from "../time-format";
 import { t, type Locale } from "../i18n";
 
@@ -20,8 +20,25 @@ type Field = {
 const SEND = { enter: false, "ctrl-enter": true, multiline: "multiline" } as const;
 const sendOf = (v: AppSettings["ctrlEnterToSend"]) => v === "multiline" ? "multiline" : v === true ? "ctrl-enter" : "enter";
 
+/** ここで扱うのは選択式の表示設定のみ。値の指定がない場合は設定画面の既定に戻す。 */
+function option<K extends keyof AppSettings>(key: K, fallback: string, other: readonly Exclude<AppSettings[K], undefined>[]): Field {
+  return {
+    values: [fallback, ...other as readonly string[]],
+    read: (settings) => typeof settings[key] === "string" ? String(settings[key]) : fallback,
+    write: (value) => ({ patch: { [key]: value === fallback ? undefined : value } }),
+  };
+}
+
 /** 名前は AI に見せるので変えない。値はどれも設定画面で選べるものだけ。 */
 export const SETTINGS_FIELDS: Record<string, Field> = {
+  chatSort: option("chatSort", "latest", ["created", "title"]),
+  chatGrouping: option("chatGrouping", "project", ["flat"]),
+  assignmentView: option("assignmentView", "panel", ["center"]),
+  sideView: option("sideView", "pair", ["alone"]),
+  reviewLayout: option("reviewLayout", "unified", ["split"]),
+  reviewColors: option("reviewColors", "default", ["blueOrange", "purpleGreen", "mono"]),
+  previewWidth: option("previewWidth", "fit", ["phone", "tablet", "desktop"]),
+  previewTheme: option("previewTheme", "system", ["dark", "light"]),
   colorMode: {
     values: ["light", "dark", "system"],
     read: (s) => s.appearance?.mode === "system" ? "system" : (s.appearance?.preset === "dark" || s.appearance?.preset === "midnight") ? "dark" : "light",
@@ -84,8 +101,7 @@ export function readForAgent(settings: AppSettings): string {
 /** 窓内の照合用。AI に渡さない配色が読み取り後に変わった場合も書き込みを止める。 */
 export function settingsSnapshot(settings: AppSettings) {
   const { preset, bg, accent, themeId } = settings.appearance ?? {};
-  const paired = themeId ? readThemes(settings.colorThemes)?.find((theme) => theme.id === themeId) : undefined;
-  return JSON.stringify([readForAgent(settings), preset, bg, accent, themeId, paired?.variants]);
+  return JSON.stringify([readForAgent(settings), preset, bg, accent, themeId, settings.colorThemes]);
 }
 
 export type SettingsChange = {
@@ -93,6 +109,42 @@ export type SettingsChange = {
   patch: Partial<AppSettings>;
   appearance: Partial<AppearanceSettings> | null;
 };
+
+/** 保存名やテーマIDを明かさず、実際に表示する色だけを返す。 */
+export function themeReport(settings: AppSettings) {
+  const current = JSON.parse(readForAgent(settings)).settings;
+  const side = (dark: boolean) => {
+    const selected = current.colorMode === (dark ? "dark" : "light");
+    const colors = resolveVars(selected ? settings.appearance : { ...settings.appearance, mode: "system" }, dark, settings.colorThemes);
+    return { canvas: paletteHex(colors.bg) ? colors.bg : null, accent: paletteHex(colors.accent) ? colors.accent : null };
+  };
+  return { mode: current.colorMode, contrast: current.contrast, light: side(false), dark: side(true) };
+}
+
+export function planTheme(settings: AppSettings, args: Record<string, unknown>, id: string): SettingsChange | string {
+  const previous = readThemes(settings.colorThemes);
+  const { name, mode, lightCanvas, lightAccent, darkCanvas, darkAccent } = args;
+  if (!previous || Object.keys(args).some((k) => !["name", "mode", "lightCanvas", "lightAccent", "darkCanvas", "darkAccent"].includes(k)) ||
+      typeof name !== "string" || name.length > 48 || (mode !== undefined && mode !== "light" && mode !== "dark" && mode !== "system")) {
+    return "Check the name, appearance and light/dark color values.";
+  }
+  const variants = { light: { canvas: lightCanvas, accent: lightAccent }, dark: { canvas: darkCanvas, accent: darkAccent } };
+  const colorThemes = readThemes([...previous, { id, name, variants }]);
+  if (!colorThemes) return "Use a new name and four #RRGGBB colors. Check the palette limit.";
+  // 設定画面で選び直せるよう、既存の組を上書きしない。個別設定は残す。
+  const appearance: AppearanceSettings = { themeId: id };
+  if (mode === "system") appearance.mode = "system";
+  if (mode === "dark" || mode === "light") {
+    appearance.mode = undefined;
+    appearance.preset = mode === "light" ? "default" : "dark";
+  }
+  const before = themeReport(settings);
+  const palette = (value: typeof before) => [value.light.canvas, value.light.accent, value.dark.canvas, value.dark.accent].join(" / ");
+  const after = themeReport({ ...settings, colorThemes, appearance: { ...settings.appearance, ...appearance } });
+  const lines: SettingsChange["lines"] = [{ key: "palette", before: palette(before), after: palette(after) }];
+  if (before.mode !== after.mode) lines.push({ key: "colorMode", before: before.mode, after: after.mode });
+  return { patch: { colorThemes }, appearance, lines };
+}
 
 /** settings_change の中身を確かめる。1つでもおかしければ何も変えない。 */
 export function planChange(settings: AppSettings, args: unknown): SettingsChange | string {
@@ -132,6 +184,7 @@ export function applyChange(base: AppSettings, change: SettingsChange): AppSetti
 }
 
 const label = (locale: Locale, key: string, value: Choice) => {
+  if (key === "palette") return String(value);
   if (key === "textScale") return Math.round(Number(value) * 100) + "%";
   const id = `aiSettings.${key}.${String(value).replace(".", "_")}`;
   const text = t(id, undefined, locale);

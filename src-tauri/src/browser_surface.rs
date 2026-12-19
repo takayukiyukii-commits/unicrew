@@ -18,7 +18,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn destination(input: &str) -> Result<Url, &'static str> {
+pub(crate) fn destination(input: &str) -> Result<Url, &'static str> {
     if input.len() > 8192
         || input.trim() != input
         || input.contains('\\')
@@ -274,6 +274,8 @@ pub(crate) mod native {
     pub(crate) struct Surface {
         pub(crate) view: WebView,
         pub(crate) recording: crate::browser_record::Recording,
+        pub(crate) dialogs: Option<crate::browser_assist::Dialogs>,
+        origin: Option<String>,
         shortcuts: crate::browser_keys::Shortcuts,
         report_find: Box<dyn Fn()>,
         _context: WebContext,
@@ -290,27 +292,53 @@ pub(crate) mod native {
         static PAGES: RefCell<HashMap<String, Slot>> = RefCell::default();
     }
 
-    fn start(label: &str, id: &str) {
+    // 主画面の通常のブラウザーとは別に、依頼用タブだけを最大4枚保持する。
+    fn key(label: &str, id: &str) -> String {
+        if id.starts_with("ucp-") {
+            format!("{label}/{id}")
+        } else {
+            label.to_owned()
+        }
+    }
+
+    fn start(label: &str, id: &str) -> Result<(), &'static str> {
         let old = PAGES.with(|pages| {
-            pages.borrow_mut().insert(
-                label.to_owned(),
+            let key = key(label, id);
+            let mut pages = pages.borrow_mut();
+            if id.starts_with("ucp-")
+                && (label != "main"
+                    || pages.contains_key(&key)
+                    || pages.keys().filter(|k| k.starts_with("main/")).count() >= 4)
+            {
+                return Err(ERROR);
+            }
+            Ok(pages.insert(
+                key,
                 Slot {
                     id: id.to_owned(),
                     page: None,
                 },
-            )
-        });
+            ))
+        })?;
         drop(old);
+        Ok(())
     }
 
     pub(super) fn release(label: &str, id: Option<&str>) {
         let old = PAGES.with(|pages| {
             let mut pages = pages.borrow_mut();
-            if id.is_none() || pages.get(label).is_some_and(|p| Some(p.id.as_str()) == id) {
-                pages.remove(label)
-            } else {
-                None
-            }
+            let prefix = format!("{label}/");
+            let keys = pages
+                .iter()
+                .filter(|(k, slot)| {
+                    (k.as_str() == label || k.starts_with(&prefix))
+                        && id.is_none_or(|want| slot.id == want)
+                })
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            keys.iter()
+                .filter_map(|k| pages.remove(k))
+                .collect::<Vec<_>>()
         });
         drop(old);
     }
@@ -319,11 +347,15 @@ pub(crate) mod native {
         PAGES.with(|pages| {
             pages
                 .borrow()
-                .get(label)
+                .get(&key(label, id))
                 .filter(|slot| slot.id == id)
                 .and_then(|slot| slot.page.clone())
                 .ok_or(INACTIVE)
         })
+    }
+
+    fn allowed(url: &Url, origin: Option<&str>) -> bool {
+        origin.is_none_or(|site| url.origin().ascii_serialization() == site)
     }
 
     fn directory(
@@ -459,9 +491,13 @@ pub(crate) mod native {
         let denied = notify.clone();
         let popup = notify.clone();
         let download = notify.clone();
-        let view = builder(&mut context, temporary.is_some())
+        let origin = id
+            .starts_with("ucp-")
+            .then(|| url.origin().ascii_serialization());
+        let approved = origin.clone();
+        let frame = builder(&mut context, temporary.is_some())
             .with_navigation_handler(move |raw| {
-                if destination(&raw).is_ok() {
+                if destination(&raw).is_ok_and(|url| allowed(&url, approved.as_deref())) {
                     return true;
                 }
                 denied("blocked");
@@ -480,22 +516,40 @@ pub(crate) mod native {
                     wry::PageLoadEvent::Started => {
                         if let Ok(page) = present(&label, &page_id) {
                             page.recording.cancel(&page.view, None);
+                            if let Some(dialogs) = &page.dialogs {
+                                dialogs.cancel();
+                            }
                         }
                         "loading"
                     }
                     wry::PageLoadEvent::Finished => "ready",
                 });
-            })
-            .with_url(url.as_str())
-            .build_as_child(window)
-            .map_err(|_| UNSUPPORTED)?;
+            });
+        let frame = if origin.is_some() {
+            frame
+        } else {
+            frame.with_url(url.as_str())
+        };
+        let view = frame.build_as_child(window).map_err(|_| UNSUPPORTED)?;
+        let dialogs = if origin.is_some() {
+            Some(crate::browser_assist::Dialogs::attach(
+                &view, window, id, url,
+            )?)
+        } else {
+            None
+        };
         watch_history(&view, move || history("history"))?;
+        if origin.is_some() {
+            view.load_url(url.as_str()).map_err(|_| ERROR)?;
+        }
         let shortcuts =
             crate::browser_keys::Shortcuts::attach(&view, keys).unwrap_or_else(|error| {
                 eprintln!("ページのキー操作を準備できませんでした {error}");
                 Default::default()
             });
         Ok(Surface {
+            dialogs,
+            origin,
             view,
             shortcuts,
             report_find: Box::new(move || find_failed("findFailed")),
@@ -568,7 +622,10 @@ pub(crate) mod native {
             Action::Open { profile, url } => {
                 let site = destination(&url)?;
                 profile_key(&profile)?;
-                start(label, &id);
+                if id.starts_with("ucp-") && profile != "private" {
+                    return Err(ERROR);
+                }
+                start(label, &id)?;
                 let page = match create(window, &id, &profile, &site) {
                     Ok(page) => Rc::new(page),
                     Err(error) => {
@@ -578,7 +635,8 @@ pub(crate) mod native {
                 };
                 let placed = PAGES.with(|pages| {
                     let mut map = pages.borrow_mut();
-                    let Some(slot) = map.get_mut(label).filter(|slot| slot.id == id) else {
+                    let Some(slot) = map.get_mut(&key(label, &id)).filter(|slot| slot.id == id)
+                    else {
                         return false;
                     };
                     slot.page = Some(page.clone());
@@ -601,9 +659,13 @@ pub(crate) mod native {
                         let size = window.inner_size().map_err(|_| ERROR)?;
                         place(view, display, size.width, size.height)?;
                     }
-                    Action::Navigate { url } => view
-                        .load_url(destination(&url)?.as_str())
-                        .map_err(|_| ERROR)?,
+                    Action::Navigate { url } => {
+                        let target = destination(&url)?;
+                        if !allowed(&target, page.origin.as_deref()) {
+                            return Err(ERROR);
+                        }
+                        view.load_url(target.as_str()).map_err(|_| ERROR)?;
+                    }
                     // 移動先はこの枠自身の履歴に限る。文字列のコードを実行しない。
                     Action::Back => unsafe { view.webview().GoBack().map_err(|_| ERROR)? },
                     Action::Forward => unsafe { view.webview().GoForward().map_err(|_| ERROR)? },
@@ -623,7 +685,9 @@ pub(crate) mod native {
                     }
                     Action::Focus => view.focus().map_err(|_| ERROR)?,
                     Action::Hide => {
-                        page.recording.cancel(view, None);
+                        if page.dialogs.is_none() {
+                            page.recording.cancel(view, None);
+                        }
                         view.set_visible(false).map_err(|_| ERROR)?;
                     }
                     Action::State => {}
@@ -824,10 +888,37 @@ pub(crate) mod native {
         }
 
         #[test]
+        fn only_new_private_tabs_share_a_window_and_never_cross_origins() {
+            start("main", "ordinary").unwrap();
+            for i in 0..4 {
+                start("main", &format!("ucp-{i:04}")).unwrap();
+            }
+            assert!(start("main", "ucp-0000").is_err());
+            assert!(start("main", "ucp-0004").is_err());
+            assert!(start("browser", "ucp-0005").is_err());
+            release("main", Some("ucp-0001"));
+            start("main", "ucp-0004").unwrap();
+            PAGES.with(|pages| assert_eq!(pages.borrow().len(), 5));
+            release("main", None);
+            PAGES.with(|pages| assert!(pages.borrow().is_empty()));
+            let site = Some("https://example.test");
+            assert!(allowed(
+                &destination("https://example.test/path").unwrap(),
+                site
+            ));
+            for raw in [
+                "http://example.test",
+                "https://other.test",
+                "https://example.test:8000",
+            ] {
+                assert!(!allowed(&destination(raw).unwrap(), site));
+            }
+        }
+        #[test]
         fn a_late_close_cannot_hide_a_different_page() {
-            start("main", "surface-1");
-            start("browser", "surface-2");
-            start("main", "surface-3");
+            start("main", "surface-1").unwrap();
+            start("browser", "surface-2").unwrap();
+            start("main", "surface-3").unwrap();
             release("main", Some("surface-1"));
             PAGES.with(|pages| {
                 assert_eq!(pages.borrow().len(), 2);

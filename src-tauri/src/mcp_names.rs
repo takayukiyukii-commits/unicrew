@@ -1,4 +1,4 @@
-//! 接続を試さず、CLI の設定から MCP の登録名と登録範囲だけを得る。
+//! 接続を試さず、CLI の設定から MCP の登録名・範囲と、連携できる2種類の公式アドレスだけを判別する。
 // Claude Code の mcp list は接続先を起動し得るため設定画面では呼ばない。
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::{
@@ -18,7 +18,7 @@ struct Rules {
 #[derive(Deserialize)]
 struct Claude {
     #[serde(default, rename = "mcpServers")]
-    names: BTreeMap<String, IgnoredAny>,
+    names: BTreeMap<String, Config>,
     #[serde(default)]
     projects: BTreeMap<String, Rules>,
 }
@@ -30,6 +30,39 @@ struct Codex {
 #[derive(Deserialize)]
 struct Config {
     enabled: Option<bool>,
+    #[serde(rename = "type")]
+    transport: Option<String>,
+    command: Option<IgnoredAny>,
+    auth: Option<String>,
+    url: Option<Destination>,
+}
+
+// URL の原文は画面へ送らない。クエリ、別のホスト、登録先の追加ヘッダーも返さない。
+#[derive(Deserialize, Copy, Clone, PartialEq, Eq, Debug)]
+enum Destination {
+    #[serde(rename = "https://mcp.slack.com/mcp")]
+    Slack,
+    #[serde(rename = "https://docsmcp.googleapis.com/mcp/v1")]
+    Docs,
+    #[serde(other)]
+    Other,
+}
+impl Config {
+    fn service(&self, provider: &str) -> Option<&'static str> {
+        if self.command.is_some()
+            || self.enabled == Some(false)
+            || self.transport.as_deref().is_some_and(|t| t != "http")
+            || (provider == "claude" && self.transport.is_none())
+            || self.auth.as_deref().is_some_and(|auth| auth != "oauth")
+        {
+            return None;
+        }
+        match self.url? {
+            Destination::Slack => Some("slack"),
+            Destination::Docs => Some("docs"),
+            Destination::Other => None,
+        }
+    }
 }
 
 #[derive(Serialize, Default, Debug, PartialEq)]
@@ -38,6 +71,8 @@ pub(crate) struct Scope {
     user: bool,
     project: bool,
     disabled_in_cli: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service: Option<&'static str>,
 }
 #[derive(Serialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +101,28 @@ impl Names {
         row.user |= !project;
         row.project |= project;
         row.disabled_in_cli |= disabled;
+        if project || disabled {
+            row.service = None;
+        }
+    }
+    fn registered(&mut self, provider: &str, name: String, config: Config) {
+        self.add(provider, name.clone(), false, config.enabled == Some(false));
+        if let Some(entry) = self.entries.get_mut(&name) {
+            entry.service = config.service(provider);
+        }
+    }
+    pub(crate) fn service(&self, name: &str) -> Option<&'static str> {
+        if self.partial
+            || self
+                .entries
+                .keys()
+                .filter(|key| key.eq_ignore_ascii_case(name))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        self.entries.get(name)?.service
     }
     pub(crate) fn conflicts(&self, name: &str) -> bool {
         self.entries
@@ -119,17 +176,17 @@ fn matching(a: &str, root: &Path) -> bool {
     root.to_str().is_some_and(|s| key(a) == key(s))
 }
 
-fn read(provider: &str, home: &Path, workspace: Option<&Path>) -> Result<Names, String> {
+pub(crate) fn read(provider: &str, home: &Path, workspace: Option<&Path>) -> Result<Names, String> {
     let mut list = Names {
-        can_add: cfg!(debug_assertions),
+        can_add: cfg!(desktop),
         ..Default::default()
     };
     match provider {
         "claude" => {
             if let Some(bytes) = file_at(home, &[".claude.json"])? {
                 let data: Claude = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
-                for (name, _) in data.names {
-                    list.add(provider, name, false, false);
+                for (name, config) in data.names {
+                    list.registered(provider, name, config);
                 }
                 if let Some(root) = workspace {
                     for (key, scope) in data.projects {
@@ -162,7 +219,11 @@ fn read(provider: &str, home: &Path, workspace: Option<&Path>) -> Result<Names, 
                 let data: Codex = toml::from_str(std::str::from_utf8(&bytes).map_err(|_| FAILED)?)
                     .map_err(|_| FAILED)?;
                 for (name, row) in data.mcp_servers {
-                    list.add(provider, name, project, row.enabled == Some(false));
+                    if project {
+                        list.add(provider, name, true, row.enabled == Some(false));
+                    } else {
+                        list.registered(provider, name, row);
+                    }
                 }
             }
         }
@@ -190,6 +251,11 @@ pub(crate) async fn agent_mcp_names(
     provider: String,
     workspace: Option<String>,
 ) -> Result<Names, String> {
+    // 設定フォルダは担当を動かすタスクだけで選ばれる。別スレッドに移る前に確定する。
+    let home = match crate::cli_profile::folder(&provider) {
+        Some(path) => path,
+        None => base(&provider)?,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let dir = workspace.as_deref().map(Path::new);
         if dir.is_some_and(|p| {
@@ -199,7 +265,7 @@ pub(crate) async fn agent_mcp_names(
         }) {
             return Err(FAILED.into());
         }
-        read(&provider, &base(&provider)?, dir)
+        read(&provider, &home, dir)
     })
     .await
     .map_err(|_| FAILED.to_string())?

@@ -22,7 +22,6 @@ import {
   rmsOf,
   SILENCE_RMS,
   snapPtt,
-  refusedBeforeCharge,
   oneLine,
 } from "./push-to-talk";
 
@@ -178,11 +177,7 @@ describe("押して話す：ランナーの声の受け箱", () => {
     expect(parseVoiceResult('{"ok":tr')).toBeNull();
     expect(parseVoiceResult("{}")).toBeNull();
   });
-  it("自分の鍵に切り替えてよいのは、課金の前に断られたとき（403・429）だけ", () => {
-    expect(refusedBeforeCharge(403)).toBe(true);
-    expect(refusedBeforeCharge(429)).toBe(true);
-    expect(refusedBeforeCharge(0)).toBe(false);
-    expect(refusedBeforeCharge(500)).toBe(false);
+  it("RUNner の失敗を読み取る", () => {
     expect(parseVoiceResult('{"ok":false,"error":"network"}')).toEqual({ ok: false, error: "network", status: 0 });
   });
   it("ターミナルに入れる文は1行にする（改行でコマンドが動かない）", () => {

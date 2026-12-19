@@ -71,6 +71,9 @@ export const PROVIDER_CATEGORY: Record<Provider, ProviderCategory> = {
   // cursor は Cursor 公式 Agent CLI（stream-json）。マルチモデルの商用サービスで
   // 3大ファミリーに属さないので open_local 扱い。
   cursor: "open_local",
+  pi: "open_local",
+  muse: "open_local",
+  fx: "open_local",
 };
 
 export const CATEGORY_ORDER: ProviderCategory[] = [

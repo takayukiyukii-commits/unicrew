@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ProjectSearch } from "@/components/ProjectSearch";
+import { FileNamePicker } from "@/components/FileNamePicker";
+import { projectFileWithin, type AddFileToChat } from "@/lib/project-names";
+import { projectFileNames } from "@/lib/tauri";
 import { askUser } from "@/lib/ask-user";
 import { openThreadFind } from "@/lib/office/thread-find";
 import { Building2, Search, FileText, SquareTerminal, FolderTree as IconFolderTree, Settings as IconSettings, Puzzle as IconPuzzle, Smartphone, CalendarClock, Download, Network, Github, Bug, Sparkles, RotateCcw, HelpCircle, Link2, Activity, MessageSquare, Send, Shield } from "lucide-react";
@@ -13,7 +16,7 @@ import { handleComposerKey } from "@/lib/office/composer-shortcut";
 import { useBackgroundFetch } from "@/lib/use-background-fetch";
 import { useShortcuts } from "@/lib/use-shortcuts";
 import { Sidebar, type MainView } from "@/components/Sidebar";
-import { currentStaffTerminal, sameStaffTerminal, type SelectTerminal, type StaffTerminal } from "@/lib/staff-terminal";
+import { currentStaffTerminal, sameStaffTerminal, type QuoteTerminal, type SelectTerminal, type StaffTerminal } from "@/lib/staff-terminal";
 import { TerminalPanes, type WorkDoneDetail } from "@/components/TerminalPanes";
 import { ExplorerPanel, useExplorerOverlay } from "@/components/ExplorerPanel";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -45,6 +48,10 @@ import { deliverScheduledTask } from "@/lib/workflow-schedule";
 import { WorkflowTracker } from "@/components/WorkflowPanel";
 import { RoutinesModal } from "@/components/RoutinesModal";
 import { RemoteControlModal } from "@/components/RemoteControlModal";
+import { OutsidePanel } from "@/components/OutsidePanel";
+import { showOutside } from "@/lib/office/outside-connect";
+import { DevicesPanel, useDevicesOpen } from "@/components/DevicesPanel";
+import { showDevices } from "@/lib/office/owner-link";
 import type { CreateRoutineWorkspace } from "@/lib/routine-target";
 import OfficeView from "@/components/office/OfficeView";
 import { openPromptAction } from "@/components/office/PromptLinks";
@@ -52,7 +59,7 @@ import { sendBossInstruction, sendTerminalRequest, type BossDelivery, type Termi
 import { loadOffices } from "@/lib/office/store";
 import { onResumePane } from "@/lib/office/run-resume";
 import type { Command } from "@/lib/commands";
-import type { AppSettings } from "@/lib/types";
+import type { AppSettings, Provider } from "@/lib/types";
 import { PROVIDER_CATEGORY, type ProviderCategory } from "@/lib/providerCategories";
 import { loadLastWorkspace, loadSettings, saveLastWorkspace } from "@/lib/storage";
 import { STOP_SLOW_MS } from "@/lib/classic-sessions";
@@ -61,6 +68,7 @@ import { countUserMessages, markFeedbackShown } from "@/lib/feedback";
 import { sameTarget, type RoutineTarget } from "@/lib/routine-target";
 import { deliveryGate, withRoutineTurn, type RoutineGate } from "@/lib/routine-delivery";
 import { fireDueRoutines, loadRoutines } from "@/lib/routines";
+import { startRoutineClock } from "@/lib/routine-clock";
 import { isWalkthroughDone, resetWalkthrough } from "@/lib/walkthrough";
 import { markFirstRunSeen, resetWhatsNew, shouldShowWhatsNew, UNICREW_VERSION } from "@/lib/whatsnew";
 import { labelKeywords } from "@/lib/display-names/search";
@@ -74,7 +82,9 @@ import { openListedFile, openPreferredEditor } from "@/lib/document-open";
 import { openFileInEditorWindow } from "@/lib/editor-window";
 import { keepDroppedFiles } from "@/lib/file-drop";
 import { applyAppearance } from "@/lib/appearance";
-import { applyTrayResident, clearUnread, reportWorkDone } from "@/lib/attention";
+import { registerWorkJumps, openWorkNotice } from "@/lib/work-jump";
+import { openOverlay } from "@/lib/office/composer-shortcut";
+import { applyTrayResident, clearUnread, listenAttentionActions, reportWorkDone } from "@/lib/attention";
 import { summarizeInstruction } from "@/lib/claude-title";
 import { useAppVersion } from "@/lib/app-version";
 import { sendLaunchPing } from "@/lib/telemetry";
@@ -82,8 +92,9 @@ import { openOutside } from "@/lib/outside-links";
 import { showToast } from "@/lib/toast";
 import { listenOpenFolder, type OpenRequest } from "@/lib/cli-command";
 import NoticeHost from "@/components/NoticeHost";
+import { useDeviceNotices } from "@/components/useDeviceNotices";
 import { useStarPrompt } from "@/components/useStarPrompt";
-import { defaultWorkspacePath, getApiKey, isTauri, pickEditorFile, pickWorkspace } from "@/lib/tauri";
+import { defaultWorkspacePath, getApiKeyState, isTauri, pickEditorFile, pickWorkspace } from "@/lib/tauri";
 
 import { registerWindow } from "@/lib/worktree-window";
 
@@ -105,6 +116,9 @@ function Application() {
   const [dockTarget, setDockTarget] = useState<string | null>(null);
   const [member, setMember] = useState<StaffTerminal | null | false>(null);
   const selectTerminal = useRef<SelectTerminal | null>(null);
+  const showExistingPane = useRef<((key: string) => boolean) | null>(null);
+  const quoteTerminal = useRef<QuoteTerminal | null>(null);
+  const addFileToChat = useRef<AddFileToChat | null>(null);
   const [placement, setPlacement] = useState<"side" | "bottom">("side");
   const [roomBelow, setRoomBelow] = useState(false);
   const [roomForBoth, setRoomForBoth] = useState(false);
@@ -121,7 +135,7 @@ function Application() {
   const createChat = useRef<((folder?: string) => boolean) | null>(null);
   const chatJump = useRef<ChatJump | null>(null);
   // Ctrl+K で選んだ会話。一覧が閉じ、会話の画面に切り替わってから開く。
-  const chosenChat = useRef<string | null>(null);
+  const chosenChat = useRef<{ id: string; staffId?: string } | null>(null);
   const [chosenTick, setChosenTick] = useState(0);
   const addSession = useRef<AddSession | null>(null);
   // 端末の `unicrew <フォルダ>` で届いたフォルダ（追補635）。会話の画面に切り替えてから新しい会話の画面に渡す。
@@ -146,6 +160,8 @@ function Application() {
   useEffect(() => onResumePane(() => { setDockTarget(null); setMainView("terminal"); }), []);
   const [officeWorkspace, setOfficeWorkspace] = useState<string | null>(null);
   const [hasOffice, setHasOffice] = useState(false);
+  const [firstProvider, setFirstProvider] = useState<Provider>();
+  useEffect(() => { if (hasOffice) setFirstProvider(undefined); }, [hasOffice]);
   const [lastWorkspace, setLastWorkspace] = useState<string | null>(null);
   const handleOfficeWorkspaceChange = useCallback((path: string | null) => {
     setOfficeWorkspace(path);
@@ -197,7 +213,7 @@ function Application() {
   const hasTerminal = !!conversationId && clientReady && isTauri();
   const canDock = hasTerminal && roomForBoth;
   const canShowBelow = hasTerminal && roomBelow;
-  const dockKey = member ? JSON.stringify([conversationId, member.createdAt, member.staffId, member.target.workspace,
+  const dockKey = member ? JSON.stringify([conversationId, member.createdAt, member.staffId, member.main, member.target.workspace,
     member.target.root, member.target.branch, member.target.localBranch, member.target.folderVisit]) : conversationId;
   const docked = member !== false && (placement === "side" ? canDock : canShowBelow) && mainView === "office" && dockKey === dockTarget;
   const below = docked && placement === "bottom";
@@ -253,8 +269,9 @@ function Application() {
   };
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [rcOpen, setRcOpen] = useState(false);
+  const devicesOpen = useDevicesOpen();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [projectLookup, setProjectLookup] = useState<{ id: string; folder: string } | null>(null);
+  const [projectLookup, setProjectLookup] = useState<{ id: string; folder: string; names?: boolean } | null>(null);
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [languagePickerOpen, setLanguagePickerOpen] = useState(false);
@@ -316,7 +333,8 @@ function Application() {
 
   /** ターミナルの AI の作業が止まった（終わった・確認待ち）とき。 */
   const handleTerminalWorkDone = useCallback(
-    (label: string, workedMs: number, detail?: WorkDoneDetail) => {
+    (key: string, label: string, workedMs: number, detail?: WorkDoneDetail) => {
+      const target = { kind: "terminal" as const, id: key };
       const s = settingsRef.current;
       const sec = Math.round(workedMs / 1000);
       const dur =
@@ -326,7 +344,7 @@ function Application() {
       if (!detail) {
         // Claude Code 以外の AI（終わりを出力の止まり方で推測している）
         void reportWorkDone({
-          title: tr("attention.terminalDoneTitle", { label }),
+          target, title: tr("attention.terminalDoneTitle", { label }),
           body: tr("attention.terminalDoneBody", { sec }),
           notify: s.notifyOnDone ?? true,
         });
@@ -344,7 +362,7 @@ function Application() {
         : what
           ? tr("attention.terminalFinishedBody", { what, dur })
           : tr("attention.terminalFinishedBodyPlain", { dur });
-      void reportWorkDone({ title, body, notify: s.notifyOnDone ?? true });
+      void reportWorkDone({ target, title, body, notify: s.notifyOnDone ?? true });
     },
     [tr],
   );
@@ -432,7 +450,7 @@ function Application() {
         // Claude だけを見ない：1つでも準備が済んだ AI があれば、設定を開かない（2026-12-13 Codex の見直し R13）
         // API キーの方式でも、キーが無いだけで他の AI が使えるなら開かない
         const needsSetup = s.authMode === "apikey"
-          ? !(await getApiKey()) && !(await anyProviderSetUp(true))
+          ? !(await getApiKeyState()) && !(await anyProviderSetUp(true))
           : !(await anyProviderSetUp(true));
         if (alive && needsSetup && !startup.signal.aborted &&
             // 会話が無い人に必ず出る「プロジェクトを始める」の窓は、案内を止める理由にしない
@@ -461,7 +479,16 @@ function Application() {
     return result === "accepted";
   }, [setDeliveryError]);
 
-  const handleTerminalTextToAi = (text: string, meta: { cwd: string | null; label: string }) => {
+  const handleTerminalTextToAi = (text: string, meta: { cwd: string | null; label: string; owner?: StaffTerminal }) => {
+    if (meta.owner) {
+      if (!member || !sameStaffTerminal(member, meta.owner) || !quoteTerminal.current?.(meta.owner, text)) {
+        showToast(tr("terminal.cannotQuote"), "error");
+        return;
+      }
+      setMainView("office");
+      showToast(tr("terminal.quoted"));
+      return;
+    }
     const request = {
       id: ++requestSequence.current,
       text: tr("officeDelivery.terminalPrompt", { label: meta.label, cwd: meta.cwd || tr("palette.workspace.unset"), text }),
@@ -487,9 +514,8 @@ function Application() {
         if (!stopped) showToast(tr("routines.checkFailed"), "error");
       });
     };
-    const initial = setTimeout(tick, 5000);
-    const timer = setInterval(tick, 60_000);
-    return () => { stopped = true; clearTimeout(initial); clearInterval(timer); };
+    const stopClock = startRoutineClock(tick);
+    return () => { stopped = true; stopClock(); };
   }, [hydrated, deliverToOffice, tr]);
 
   const pickingFile = useRef(false);
@@ -523,14 +549,20 @@ function Application() {
     if (!shortcutReturn.current && document.activeElement instanceof HTMLElement) shortcutReturn.current = document.activeElement;
     setProjectLookup({ id: conversationId, folder: officeWorkspace });
   }, [conversationId, officeWorkspace, maySearch, setProjectLookup]);
+  const searchNames = useCallback(() => {
+    if (!maySearch || !officeWorkspace || !conversationId) return void chooseFile();
+    if (!shortcutReturn.current && document.activeElement instanceof HTMLElement) shortcutReturn.current = document.activeElement;
+    setProjectLookup({ id: conversationId, folder: officeWorkspace, names: true });
+  }, [maySearch, officeWorkspace, conversationId, chooseFile, setProjectLookup]);
   const activeLookup = projectLookup && maySearch && projectLookup.id === conversationId && projectLookup.folder === officeWorkspace
     ? projectLookup : null;
   // 開いた会話や作業場所を離れたら、後で同じ場所に戻っても検索結果は再表示しない。
   if (projectLookup && !activeLookup) setProjectLookup(null);
   const askAiGuard = useCallback(() => setAiGuardOpen(true), [setAiGuardOpen]);
-  const pageOverlay = !!activeLookup || settingsOpen || freeModeOpen || uniMcpOpen || routinesOpen || rcOpen ||
+  const pageOverlay = devicesOpen || !!activeLookup || settingsOpen || freeModeOpen || uniMcpOpen || routinesOpen || rcOpen ||
     walkthroughOpen || whatsNewOpen || languagePickerOpen || !!trustPrompt || !!deleteId || aiGuardOpen || feedbackOpen;
   const shortcutOverlay = pageOverlay || classicOverlay;
+  useDeviceNotices(settings, hydrated && !shortcutOverlay && !paletteOpen && !filesOverlay, (category) => openSetup("setup", category));
   useEffect(() => {
     if (!hydrated || shortcutOverlay || paletteOpen || !shortcutReturn.current) return;
     const previous = shortcutReturn.current;
@@ -541,7 +573,8 @@ function Application() {
   }, [hydrated, shortcutOverlay, paletteOpen]);
   // プロジェクトを切り替えた直後の最初のキーにも同じ一覧を使う。
   useLayoutEffect(() => {
-    if (!hydrated || shortcutOverlay) return;
+    // 前のチャットの保管庫を読み込んでいる間も、表示済みの会話のキーは受け取る。
+    if ((!hydrated && !chatShell) || shortcutOverlay) return;
     const onKey = (event: KeyboardEvent) => {
       const inTerminal = event.target instanceof Node && terminalRegion.current?.contains(event.target);
       const action = matchShortcut(bindings, event, inTerminal ? "terminal" : mainView, system);
@@ -572,7 +605,7 @@ function Application() {
         document.activeElement instanceof HTMLElement) shortcutReturn.current = document.activeElement;
       switch (action) {
         case "palette": setPaletteOpen((v) => !v); break;
-        case "file": void chooseFile(); break;
+        case "file": searchNames(); break;
         case "preferred": {
           const review = event.target instanceof Element && event.target.closest(".unicrew-review");
           const button = review && review.querySelector<HTMLButtonElement>("button[data-open-preferred]");
@@ -628,7 +661,7 @@ function Application() {
       document.removeEventListener("keydown", onDockKey, true);
       document.removeEventListener("keydown", onKey, capture);
     };
-  }, [bindings, system, chatShell, searchFiles, maySearch, settings.voiceInput, settings.windowCapture, hydrated, shortcutOverlay, paletteOpen, mainView, sidebarCollapsed, tr, chooseFile, docked, below, openTerminal]);
+  }, [bindings, system, chatShell, searchFiles, searchNames, maySearch, settings.voiceInput, settings.windowCapture, hydrated, shortcutOverlay, paletteOpen, mainView, sidebarCollapsed, tr, chooseFile, docked, below, openTerminal]);
 
   /** フォルダを選び、信頼の確認まで済ませる。選ばなければ null。 */
   const pickTrusted = async (defaultPath: string | null): Promise<string | null> => {
@@ -656,6 +689,24 @@ function Application() {
   // 利用者が選んだときだけ覚える（起動や画面の切り替えでは書かない）。
   const rememberWorkspace = (path: string) => { saveLastWorkspace(path); setLastWorkspace(path); };
   const explorerPath = explorerWorkspace ?? (mainView === "classic" ? classicWorkspace ?? workspace : workspace);
+  const addFromExplorer = chatShell && member && explorerPath && explorerPath === officeWorkspace
+    ? async (path: string) => {
+      const relative = projectFileWithin(explorerPath, path);
+      if (!relative) return showToast(tr("explorer.cannotAdd"), "error");
+      try {
+        // 再帰検索と同じ除外・リンクの確認を通った名前だけを、最初に選んだ相手へ入れる。
+        const query = relative.length > 256 ? relative.split("/").at(-1)! : relative;
+        const result = await projectFileNames(explorerPath, query, "draft", crypto.randomUUID());
+        if (!result.paths.includes(relative) || !addFileToChat.current?.(member, relative)) {
+          return showToast(tr("explorer.cannotAdd"), "error");
+        }
+        if (filesOverlay) setExplorerOpen(false);
+        showToast(tr("explorer.addedToChat"));
+      } catch (error) {
+        console.warn("選んだファイル名を確認できませんでした", error instanceof Error ? error.name : "search");
+        showToast(tr("explorer.cannotAdd"), "error");
+      }
+    } : undefined;
   const handlePickExplorerFolder = async () => {
     const path = await pickTrusted(explorerPath);
     if (!path) return;
@@ -706,16 +757,51 @@ function Application() {
   });
   useEffect(() => {
     if (!chosenChat.current || mainView !== "office" || paletteOpen) return;
-    const id = chosenChat.current;
+    const { id, staffId } = chosenChat.current;
     chosenChat.current = null;
-    if (!chatJump.current?.open(id)) showToast(tr("keys.unavailable"), "error");
+    if (!chatJump.current?.open(id, staffId)) showToast(tr(staffId ? "attention.noLongerHere" : "keys.unavailable"), "error");
   }, [chosenTick, mainView, paletteOpen, tr]);
+  useEffect(() => {
+    let closed = false;
+    let stop: (() => void) | undefined;
+    void listenAttentionActions((action) => { if (!closed) openWorkNotice(action); }).then((off) => {
+      if (closed) off(); else stop = off;
+    }).catch((e) => console.warn("[attention] 通知を開く操作の準備に失敗", e));
+    return () => { closed = true; stop?.(); };
+  }, []);
+  useLayoutEffect(() => registerWorkJumps({
+    visible(target) {
+      if (target.kind === "terminal") return !!document.querySelector<HTMLElement>(
+        `[data-pane-key="${CSS.escape(target.id)}"]:not([inert])`)?.getClientRects().length;
+      return target.kind === "chat" && mainView === "office" && conversationId === target.id &&
+        !!member && member.staffId === target.staffId;
+    },
+    open(target) {
+      if (shortcutOverlay || paletteOpen || filesOverlay || openOverlay(document)) return false;
+      if (target.kind === "terminal") {
+        if (!clientReady || !showExistingPane.current?.(target.id)) return false;
+        setDockTarget(null);
+        setMainView("terminal");
+        return true;
+      }
+      if (target.kind === "classic") {
+        if (!threads.some((thread) => thread.id === target.id)) return false;
+        askClassic({ kind: "open", threadId: target.id });
+        return true;
+      }
+      setDockTarget(null);
+      chosenChat.current = { id: target.id, staffId: target.staffId };
+      setChosenTick((n) => n + 1);
+      setMainView("office");
+      return true;
+    },
+  }));
   // 保存を読むのは、一覧を開いたときの1回だけ。
   const chatCommands = useMemo<Command[]>(() => !paletteOpen ? [] : (chatJump.current?.list() ?? []).map((chat) => ({
     id: "conversation." + chat.id, label: chat.name, category: tr("palette.category.thread"), icon: MessageSquare,
     description: [chat.place, chat.agent].filter(Boolean).join(" · "), keywords: chat.also, searchOnly: !chat.recent,
     run: () => {
-      chosenChat.current = chat.id;
+      chosenChat.current = { id: chat.id };
       setChosenTick((n) => n + 1);
       setMainView("office");
     },
@@ -768,7 +854,7 @@ function Application() {
       }),
     })) : []),
     { id: "file.preferred", shortcut: hint("preferred"), ...commandName("preferred.choose"), category: tr("palette.category.action"), icon: FileText, run: () => void chooseFile(true) },
-    { id: "file.open", shortcut: hint("file"), ...commandName("editor.open"), category: tr("palette.category.action"), icon: FileText, run: () => void chooseFile() },
+    { id: "file.open", shortcut: hint("file"), ...commandName(maySearch ? "find.name" : "editor.open"), category: tr("palette.category.action"), icon: FileText, run: searchNames },
     { id: "view.office", shortcut: hint("office"), ...commandName("sidebar.office"), category: tr("palette.category.view"), icon: Building2, run: () => setMainView("office") },
     { id: "view.terminal", shortcut: hint("terminal"), ...commandName("sidebar.terminal"), category: tr("palette.category.view"), icon: SquareTerminal, run: () => setMainView("terminal") },
     { id: "view.runner", shortcut: hint("runner"), ...commandName("sidebar.runner", ["runner", "ランナー"]), category: tr("palette.category.view"), icon: Activity, run: () => setMainView("runner") },
@@ -820,6 +906,22 @@ function Application() {
         icon: Smartphone,
         keywords: ["remote", "control", "phone", "official"],
         run: () => setRcOpen(true),
+      },
+      {
+        id: "outside.open",
+        label: tr("outside.title"),
+        category: tr("palette.category.action"),
+        icon: Smartphone,
+        keywords: ["MCP", "stdio", "connect", "external", "外部アプリ"],
+        run: showOutside,
+      },
+      {
+        id: "devices.open",
+        label: tr("devices.title"),
+        category: tr("palette.category.action"),
+        icon: Smartphone,
+        keywords: ["device", "PC", "phone", "connect", "UNIHUB", "サインイン", "スマホ", "引き継ぎ"],
+        run: () => { void showDevices(); },
       },
       {
         id: "walkthrough.replay",
@@ -883,18 +985,15 @@ function Application() {
         icon: HelpCircle,
         keywords: ["otel", "observability", "telemetry", "観測", "ログ"],
         run: async () => {
-          const s = await import("@/lib/observability").then((m) =>
-            m.observabilityStatus(),
-          );
-          alert(
-            tr("page.alert.otelStatus", {
-              state: s.active
-                ? tr("page.alert.otelActive")
-                : tr("page.alert.otelInactive"),
-              endpoint: s.endpoint ?? tr("page.alert.otelEndpointUnset"),
-              note: s.note,
-            }),
-          );
+          try {
+            const { observabilityStatus } = await import("@/lib/observability");
+            const state = await observabilityStatus();
+            alert(state.available ? tr("page.alert.otelStatus", {
+              state: tr(state.active ? "page.alert.otelActive" : "page.alert.otelInactive"),
+            }) : tr("page.alert.otelEndpointUnset"));
+          } catch {
+            alert(tr("measure.failed"));
+          }
         },
       },
       {
@@ -921,11 +1020,13 @@ function Application() {
   const menuDefs: MenuDef[] = [
     { id: "file", label: tr("menu.file"), items: [
       { label: tr("preferred.choose"), shortcut: hint("preferred"), onSelect: () => void chooseFile(true) },
-      { label: tr("editor.open"), shortcut: hint("file"), onSelect: () => void chooseFile() },
+      { label: tr(maySearch ? "find.name" : "editor.open"), shortcut: hint("file"), onSelect: searchNames },
       { label: tr("menu.file.openWorkspace"), onSelect: () => { setExplorerOpen(true); void handlePickExplorerFolder(); } },
       { label: tr("menu.file.uniMcp"), onSelect: () => setUniMcpOpen(true) },
       { label: tr("menu.file.routines"), shortcut: hint("routines"), onSelect: () => setRoutinesOpen(true) },
       { label: tr("menu.file.remoteControl"), onSelect: () => setRcOpen(true) },
+      { label: tr("devices.title"), onSelect: () => { void showDevices(); } },
+      { label: tr("outside.title"), onSelect: showOutside },
       { label: tr("menu.file.aiGuard"), onSelect: () => setAiGuardOpen(true) },
       { divider: true },
       { label: tr("officeDelivery.freeSetup"), onSelect: () => startFreeMode() },
@@ -1014,12 +1115,16 @@ function Application() {
         {filesOverlay && <div aria-hidden className="crew-files-backdrop" onClick={() => setExplorerOpen(false)} />}
         {explorerOpen && <ExplorerPanel overlay={filesOverlay} workspace={explorerPath} restricted={!!explorerPath && restrictedWorkspaces.has(explorerPath)}
           onPickWorkspace={() => void handlePickExplorerFolder()} onClose={() => setExplorerOpen(false)}
-          onSelectFile={(path) => void openListedFile(path)} />}
+          onAddToChat={addFromExplorer}
+          onSelectFile={(path) => openListedFile(path).catch(error => {
+            console.warn("ファイルを開けませんでした", error instanceof Error ? error.name : "editor");
+            showToast(tr("find.openFailed"), "error");
+          })} />}
         {/* 表示を切り替えても会話とターミナルを取り外さず、進行中の仕事を保つ。 */}
         <div ref={workArea} inert={filesOverlay} className={mainView === "office" || mainView === "terminal" ?
           "flex min-h-0 min-w-0 flex-1" + (below ? " flex-col" : "") : "hidden"}>
         <div data-key-region={chatShell ? undefined : "office"} className={mainView === "office" ? "relative flex-1 min-w-0 min-h-0" : "hidden"}>
-          <OfficeView chatAction={chatAction} chatJump={chatJump} navigation={chatShell ? {
+          <OfficeView firstProvider={hasOffice ? undefined : firstProvider} chatAction={chatAction} chatJump={chatJump} navigation={chatShell ? {
               hint,
               menu: <UpdateMarked><ChatMenu menus={menuDefs} /></UpdateMarked>, tools: sidebar, sidebar: chatSidebar, findKey: hint("threadFind"),
               projectFindKey: hint("projectFind"), onProjectFind: maySearch ? searchFiles : undefined,
@@ -1027,7 +1132,7 @@ function Application() {
               below, onTerminal: hasTerminal ? () => below ? setDockTarget(null) : openTerminal("bottom") : undefined,
               pickFolder: () => { setExplorerOpen(true); void handlePickExplorerFolder(); },
             } : undefined}
-            onAutomationChange={setAutomation} onOpenAutomation={() => setSettingsView("automation")} onTerminalMember={setMember} openMemberTerminal={hasTerminal ? () => openTerminal("bottom") : undefined} onTerminalTarget={setTerminalTarget} terminalBeside={docked && !below} onHideSideTerminal={() => setDockTarget(null)} onDockTerminal={canDock ? () => openTerminal("side") : undefined} createChat={createChat} addSession={addSession} regenerateTitle={regenerateTitle} restartAgent={restartAgent} onReloadTarget={setReloadTarget} onShortcutProjectChange={setShortcutProject} stopWorkflow={stopWorkflow} routineWorkspace={routineWorkspace} onConversationChange={setConversationId} active={mainView === "office"} settings={settings} onWorkspaceChange={handleOfficeWorkspaceChange}
+            onAutomationChange={setAutomation} onOpenAutomation={() => setSettingsView("automation")} quoteTerminal={quoteTerminal} addFileToChat={addFileToChat} onTerminalMember={setMember} openMemberTerminal={hasTerminal ? () => openTerminal("bottom") : undefined} onTerminalTarget={setTerminalTarget} terminalBeside={docked && !below} onHideSideTerminal={() => setDockTarget(null)} onDockTerminal={canDock ? () => openTerminal("side") : undefined} createChat={createChat} addSession={addSession} regenerateTitle={regenerateTitle} restartAgent={restartAgent} onReloadTarget={setReloadTarget} onShortcutProjectChange={setShortcutProject} stopWorkflow={stopWorkflow} routineWorkspace={routineWorkspace} onConversationChange={setConversationId} active={mainView === "office"} settings={settings} onWorkspaceChange={handleOfficeWorkspaceChange}
             shortcutsBlocked={shortcutOverlay || paletteOpen || filesOverlay}
             onPrepareAi={(id) => openSetup("setup", id && PROVIDER_CATEGORY[id])} onFreeAi={() => startFreeMode()} />
         </div>
@@ -1047,7 +1152,7 @@ function Application() {
               onClick={hideTerminal}>{tr("terminalDock.hide")}</button>}
           </div>}
           {/* 端末はデスクトップ接続と保存済みの分割数が分かってから一度だけ組み立てる。 */}
-          {clientReady && <TerminalPanes selectTerminal={selectTerminal} onPageSwitch={onPageSwitch} workspace={workspace} worktrees={[]} onSendToAi={handleTerminalTextToAi} onWorkDone={handleTerminalWorkDone} />}
+          {clientReady && <TerminalPanes selectTerminal={selectTerminal} showExistingPane={showExistingPane} onPageSwitch={onPageSwitch} workspace={workspace} worktrees={[]} onSendToAi={handleTerminalTextToAi} onWorkDone={handleTerminalWorkDone} />}
         </div>
         </div>
         {/* RUNner も置いたまま隠す。ほかの画面を見ている間も、仕事が始まった知らせを受け取る。 */}
@@ -1085,7 +1190,7 @@ function Application() {
       <SettingsModal activity={{ id: chatShell ? conversationId : null, workspace: officeWorkspace, status: backgroundStatus }}
         automation={automation} showAutomation={settingsView === "automation"} shortcutProject={shortcutProject} open={settingsOpen} showProviders={settingsView === "setup"} showUpdate={settingsView === "update"} appUpdate={appUpdate} settings={settings} onClose={() => setSettingsView("closed")}
         forceOpenCategory={setupCategory} forceOpenAccordionKey={setupTick} onCharactersChanged={() => setCharacterRevision((n) => n + 1)}
-        onAddSession={(session) => addSession.current?.(session) ?? "failed"}
+        onAddSession={(session) => addSession.current?.(session) ?? "failed" /* plainwords-ok 保存結果の値。画面では AcpSessions が保存できない理由と対処を示す。 */}
         onOpenAiGuard={() => { setSettingsView("closed"); setAiGuardOpen(true); }}
         onOpenRoutines={() => { setSettingsView("closed"); setRoutinesOpen(true); }} onSave={(next, base) => {
         // 変わった項目だけを、保存されている最新に重ねる（古い画面の全体で、別の所で変えた値を戻さない＝R1）。
@@ -1110,14 +1215,22 @@ function Application() {
       <RoutinesModal workflows={settings.workflows === true} stopWorkflow={(id, job) => stopWorkflow.current?.(id, job) ?? false}
         createWorkspace={(source, title) => routineWorkspace.current?.(source, title) ?? Promise.resolve(null)} conversationId={conversationId} open={routinesOpen} onRunNow={(text, target, scheduled) => deliverToOffice(text, { target, scheduled })} onClose={() => setRoutinesOpen(false)} />
       <RemoteControlModal open={rcOpen} onClose={() => setRcOpen(false)} workspace={workspace} />
-      {activeLookup && <ProjectSearch folder={activeLookup.folder} dismiss={() => setProjectLookup(null)} />}
+      <DevicesPanel />
+      <OutsidePanel />
+      {activeLookup && (activeLookup.names
+        ? <FileNamePicker folder={activeLookup.folder} dismiss={() => setProjectLookup(null)} browse={() => void chooseFile()} />
+        : <ProjectSearch folder={activeLookup.folder} dismiss={() => setProjectLookup(null)} />)}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
       <LanguagePickerModal open={languagePickerOpen} onClose={() => {
         setLanguagePickerOpen(false);
         if (!isWalkthroughDone()) { markFirstRunSeen(); setWalkthroughOpen(true); }
         else if (shouldShowWhatsNew()) setWhatsNewOpen(true);
       }} />
-      <Walkthrough open={walkthroughOpen} onClose={() => setWalkthroughOpen(false)} onOpenOffice={() => setMainView("office")} onOpenChat={() => setMainView("classic")} />
+      <Walkthrough onConnect={(category) => openSetup("setup", category)} onFree={() => startFreeMode()}
+        onStart={hasOffice ? undefined : (provider) => {
+          if (!loadOffices().length) setFirstProvider(provider);
+          setMainView("office");
+        }} open={walkthroughOpen} onClose={() => setWalkthroughOpen(false)} onOpenOffice={() => setMainView("office")} onOpenChat={() => setMainView("classic")} />
       <WhatsNewModal open={whatsNewOpen} onClose={() => setWhatsNewOpen(false)} />
       <NoticeHost />
       <TrustPromptModal open={!!trustPrompt} path={trustPrompt?.path ?? null}

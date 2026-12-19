@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useShortcuts } from "@/lib/use-shortcuts";
 import { shortcutFor } from "@/lib/shortcuts";
+import { VoiceDestinations } from "./VoiceDestinations";
+import { playCaptureCue } from "@/lib/office/capture-feedback";
 import { VoiceMicrophones } from "./VoiceMicrophones";
 import { Plus, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
@@ -176,7 +178,7 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
   const { t } = useTranslation();
   const local = settings.voiceInput === "local";
   const details = useRef<HTMLDetailsElement>(null);
-  const flag = (key: "voiceFillers" | "voiceSilence" | "voiceLive" | "voicePolish" | "readAloud" | "windowCapture" | "windowCaptureSound", help?: string) => {
+  const flag = (key: "voiceFillers" | "voiceSilence" | "voiceLive" | "voicePolish" | "readAloud" | "windowCapture" | "windowCaptureSound" | "windowCaptureFlash" | "windowCaptureMotion", help?: string) => {
     const usual = key === "voiceSilence" || key === "voiceLive";
     const enabled = usual ? settings[key] !== false : settings[key] === true;
     return <div>
@@ -194,7 +196,8 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
       <select data-testid="setting-voiceInput" className={control} value={settings.voiceInput ?? "os"}
         onChange={(e) => {
           const value = e.target.value === "local" ? "local" : undefined;
-          if (update({ voiceInput: value }) && value && details.current) details.current.open = true;
+          if (update({ voiceInput: value, ...(value&&settings.voiceServices?.input?
+            {voiceServices:settings.voiceServices.reader?{reader:settings.voiceServices.reader,voice:settings.voiceServices.voice}:undefined}:{}) }) && value && details.current) details.current.open = true;
         }}>
         <option value="os">{t("voice.os")}</option>
         <option value="local">{t("voice.local")}</option>
@@ -248,12 +251,29 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
     <VoiceMicrophones settings={settings} update={update} />
     <Dictionary settings={settings} update={update} />
     {flag("readAloud", "voice.readNote")}
+    <VoiceDestinations settings={settings} update={update} />
     {flag("windowCapture", "capture.hint")}
     <div className="space-y-1 pl-5">
       {settings.windowCapture === true && <p className={hint}>
         {captureKey ? t("capture.key", { key: captureKey }) : t("capture.unassigned")}
       </p>}
       {flag("windowCaptureSound")}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex flex-wrap items-center gap-2">
+          {t("settingsItem.windowCaptureTone")}
+          <select data-testid="setting-windowCaptureTone" className="rounded-lg border bg-[var(--color-surface)] px-2 py-1"
+            value={settings.windowCaptureTone??"tone"}
+            onChange={e=>update({windowCaptureTone:e.target.value==="shutter"?"shutter":e.target.value==="pop"?"pop":undefined})}>
+            <option value="tone">{t("capture.tone")}</option>
+            <option value="pop">{t("capture.pop")}</option>
+            <option value="shutter">{t("capture.shutter")}</option>
+          </select>
+        </label>
+        <button type="button" className="rounded-lg border px-2 py-1" data-try-capture-sound=""
+          onClick={()=>playCaptureCue(settings.windowCaptureTone)}>{t("capture.try")}</button>
+      </div>
+      {flag("windowCaptureFlash")}
+      {flag("windowCaptureMotion","capture.motionHint")}
     </div>
   </section>;
 }

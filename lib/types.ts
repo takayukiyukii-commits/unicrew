@@ -120,7 +120,7 @@ export interface Message {
   stats?: MessageStats;
   /**
    * チェックポイント（v0.4.0）。この発言を送る直前の作業ツリーを記録した commit（cwd → oid）。
-   * refs/unicrew/checkpoints/<thread8>/<seq> が指す。user メッセージだけ。
+   * refs/unicrew/checkpoints/<thread8>/scope-<作業場所等のハッシュ>/<seq> が指す。user メッセージだけ。
    * 「ここに戻す」はこの時点にファイルだけ戻す（会話は消さない・HEAD/index も動かさない）。
    */
   checkpoint?: Record<string, string>;
@@ -128,6 +128,44 @@ export interface Message {
   audit?: AuditMeta;
   /** 起動や送信に失敗したことを伝える発言。画面の言語が変わっても失敗と分かるように持つ。 */
   failed?: true;
+  /** 終わりまで書けていない返事（利用者が止めた・中止や上限で終わった・中身が無い）。会議の発言やサイドチャットの結論には使わない。 */
+  partial?: true;
+  /** AI の動きについてのお知らせ（返事ではない）。会議の発言やサイドチャットの結論には使わない。 */
+  notice?: true;
+  /** 外へ送るのを断った依頼。会話には残すが、AI を起動し直すときの自動の引き継ぎには入れない。 */
+  withheld?: true;
+  /**
+   * OpenCode に渡した依頼。この依頼と、それに対する OpenCode の返事は、OpenCode 以外の AI への自動の引き継ぎ・参照に入れない
+   * （利用者が「外へ送ってよい」と答えたかどうかによらない。答えた相手は OpenCode で、ほかの AI ではない）。発言を作る時に付け、外さない。
+   */
+  openCode?: true;
+  /**
+   * まだどの AI にも渡していない依頼。発言を作る時に付け、最初の1人に渡せた時に外す（lib/classic-prompts.ts の delivered）。
+   * 送る前に止めた・顔ぶれが変わって送らなかった・起動できなかった依頼には残る。残っている依頼は、どの AI への自動の引き継ぎ・参照にも入れない。
+   */
+  unsent?: true;
+  /** 返事をした担当のキャラクター。会議の続きで、枠を引き継いだ別の担当の発言として数えないために持つ。 */
+  participantCharacterId?: string;
+  /** 担当への個別の指示と同じ行を含む返事。返事を保存する時に調べて付ける。ほかの AI への自動の引き継ぎ・参照・会議の受け渡しに入れない。 */
+  privateQuote?: true;
+  /** この返事を書いた時の、枠の席の番号（lib/participants.ts の seatOf）。枠を外して入れ直した後の人の発言と見分ける。無ければ 0 として読む。 */
+  participantSeat?: number;
+  /**
+   * 依頼に、アプリが自動で引用を添えた時（ほかのペインの会話・「親に戻す」で控えた結論）の、その引用を受け取った AI（送った時の会話の全員）。
+   * 引用は、その時の相手に渡してよいかを調べて作ったもの。別の AI への自動の引き継ぎ・参照には、引用を除いた own だけを入れる（lib/classic-prompts.ts の carried）。
+   * この版が保存する依頼には必ず付く。引用を添えていない依頼は空で、own が無い（本文の全部が、利用者が自分で書いた文）。
+   * 無い依頼は、前の版が保存したもの（本文に区切りがあれば、引用を添えた依頼として読む）。
+   */
+  quotedFor?: Provider[];
+  /** 引用を添えた依頼の、利用者が自分で書いた文（引用を除いたもの）。引用を添えていない依頼には無い。 */
+  own?: string;
+  /**
+   * OpenCode とのやり取りが、この PC の中の AI とのものか（接続を開いた時に届く cli_session_id の on_this_pc）。
+   * true＝PC の中の AI に渡した依頼・PC の中の AI が書いた返事／false＝PC の外の AI とのものと確かめた／無い＝分からない。
+   * true のやり取り（と、分からない OpenCode の返事）がある会話では、OpenCode を新しく始める時に、
+   * 答えるのが PC の中の AI だと確かめられなければ依頼を渡さない（lib/classic-prompts.ts の keptOnThisPc）。
+   */
+  onThisPc?: boolean;
 }
 
 export interface MessageAttachment {
@@ -257,6 +295,15 @@ export interface Thread {
    */
   codexSessionId?: string;
   /**
+   * CLI の続きの番号（上の2つ）が、どの席の会話のものかの控え。id＝控えた時の番号、as＝その席の名前（lib/participants.ts の entryOf）。
+   * 続きから始めるのは、番号・席・会話・指示の印の全部がこの控えと同じときだけ（lib/participants.ts の resumeIdOf）。
+   * この控えを知らない版（0.10.0）が番号だけ書き換える・席の人を入れ替える、のどちらでも食い違うので、別の席の会話の続きからは始まらない。
+   * in＝控えた時の会話の番号（会話を写して別の会話にしても、写した先では使わない）。
+   * manual＝その CLI の会話を始めた時に渡した個別の指示の印（lib/participants.ts の manualMark。指示の文は保存しない）。
+   * 指示を書き換えたあとは、前の指示を持った CLI の会話の続きからは始めない。
+   */
+  resumeFor?: Partial<Record<"codex" | "claude", { id: string; as: string; in?: string; manual?: string }>>;
+  /**
    * パーミッションモード（Shift+Tab で切替）。
    * - "acceptEdits"（既定）: AI のファイル編集・コマンド実行を自動許可（従来挙動）
    * - "plan": 読み取り・分析のみ。Claude は --permission-mode plan、Codex は read-only sandbox
@@ -281,6 +328,32 @@ export interface Thread {
   archived?: boolean;
   /** 「親に戻す」で受け取ったサイドの結論。次の送信に「## サイドチャットの結論」として前置きして消える */
   pendingSideConclusions?: string[];
+  /**
+   * 「親に戻す」で結論を控えた時の顔ぶれ（lib/participants.ts の lineupOf）。
+   * 送る時に、この時にいなかった相手（替えた AI・足した人・空いた枠に入った人）がいたら、控えた結論は添えない（黙って別の AI へ渡さない）。
+   * 顔ぶれを持たない結論（この印ができる前の版で控えたもの）は、宛先を確かめられないので添えない。
+   */
+  pendingSideFor?: string;
+  /**
+   * 上の宛先を付けた時の、結論の並びの印（lib/side.ts）。宛先は、この並びに付けたもの。
+   * 印を知らない版（0.10.0）が結論を足すと合わなくなり、宛先を確かめられない結論として添えない。
+   */
+  pendingSideMark?: string;
+  /**
+   * 会話の封（lib/storage.ts）。保存する時にだけ付ける（画面の側では持たない）。この版が最後に保存した時の会話の形。
+   * 封を知らない版（0.10.0）が会話を動かすと合わなくなり、読み込む時に、上の resumeFor と pendingSideMark を外す。
+   */
+  sealed?: string;
+  /**
+   * 席の番号（枠の番号 → 番号）。参加者を外す・その枠の AI を替えるたびに増やす。
+   * 枠の番号（p1, p2…）は、外したあとに足した人が使い回す。枠と席の番号を合わせて、同じ相手かどうかを見分ける。
+   */
+  seats?: Record<string, number>;
+  /**
+   * 2人から1人に減って残った人の、減る前の顔ぶれの1件ぶん（lineupOf の形）。
+   * 1人の会話では枠の番号が single に変わる。残った人が同じ AI・同じキャラクターのままなら、同じ相手として比べるために持つ。
+   */
+  soloAs?: string;
 }
 
 export type PermissionMode = "acceptEdits" | "plan" | "deepThink" | "careful";
@@ -347,7 +420,10 @@ export type Provider =
   | "qwen"
   | "kimi"
   | "grok"
-  | "cursor";
+  | "cursor"
+  | "pi"
+  | "muse"
+  | "fx";
 
 export const PROVIDER_LABELS: Record<Provider, string> = {
   claude: "Claude",
@@ -362,13 +438,15 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   kimi: "Kimi",
   grok: "Grok",
   cursor: "Cursor",
+  pi: "Pi",
+  muse: "Muse Code",
+  fx: "fx",
 };
 
 /**
  * 作ってあるが、まだ画面に出さない AI。実物で確かめたら、ここから外すと会話・設定・検索の全部に出る。
- * antigravity：ログインと1往復を実物で確かめるまで。
  */
-export const HIDDEN_PROVIDERS: ReadonlySet<Provider> = new Set<Provider>(["antigravity"]);
+export const HIDDEN_PROVIDERS: ReadonlySet<Provider> = new Set<Provider>();
 
 /** 利用者が選べる AI。 */
 export const SELECTABLE_PROVIDERS = (Object.keys(PROVIDER_LABELS) as Provider[]).filter((p) => !HIDDEN_PROVIDERS.has(p));
@@ -386,6 +464,9 @@ export const PROVIDER_COLORS: Record<Provider, string> = {
   kimi: "#06b6d4",
   grok: "#0f1419",
   cursor: "#374151",
+  pi: "#374151",
+  muse: "#374151",
+  fx: "#374151",
 };
 
 /**
@@ -401,6 +482,8 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   defaultCharacterId?: string;
   /** 既定はOSの音声入力。録音と読み上げは本人が選んだ時だけ。 */
   voiceInput?: "local";
+  /** 外の会社に録音や文章を渡す場合は、その都度、宛先と内容も本人に確かめてもらう。 */
+  voiceServices?: import("./reviewed-api").VoiceService;
   /** 右Alt を短く押すと OS の音声入力を開く（Windows だけ）。未指定はオン。 */
   pttTap?: boolean;
   voiceShortcutMode?: import("./voice/shortcut").VoiceShortcutMode;
@@ -417,6 +500,9 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   readAloud?: boolean;
   windowCapture?: boolean;
   windowCaptureSound?: boolean;
+  windowCaptureTone?: "pop" | "shutter";
+  windowCaptureFlash?: boolean;
+  windowCaptureMotion?: boolean;
   readerLevel?: import("./office/chat-announcements").AnnouncementLevel;
   readerTitle?: boolean;
   colorThemes?: import("./color-themes").ColorTheme[];
@@ -480,6 +566,10 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   autoPreview?: boolean;
   /** true は常に Ctrl/Cmd+Enter。multiline は改行を含むときだけ。未指定と旧 false は Enter。 */
   ctrlEnterToSend?: boolean | "multiline";
+  /** 取りまとめ役に手で送る文を、受け付け中だけ同じ依頼に追加する。 */
+  followUpBehavior?: "steer";
+  /** 受け取った入力候補は、会話にも設定にも保存しない。 */
+  promptSuggestions?: boolean;
   /** 担当を選んだときに中央で会話を開く。指定がなければ右欄で依頼を展開する。 */
   assignmentView?: "center";
   /** 横の相談を単独で開く。指定がなければ元の会話も並べる。 */
@@ -505,6 +595,8 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   jobTokenBudget?: number;
   /** 長い会話の引き継ぎ文の案内。未指定なら会話に戻ったときだけ。 */
   handoffHint?: "immediate" | "beforeExpiry" | "off";
+  /** 明示的に選んだ場合だけ、同じ接続中の長い会話を短くする。 */
+  idleCompaction?: "onReturn" | "beforeCacheExpires";
   /** Claude Code が会話を縮める長さ。未指定は CLI の設定を使う。 */
   autoCompactWindow?: import("./office/compact-window").CompactWindow;
   /** Claude のつなぎ方。未指定は SDK。SDK で動かせないときは CLI で動く。 */
@@ -523,10 +615,21 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   timeFormat?: import("./time-format").TimeFormat;
   /** 作業が1つ終わるたびに OS の通知を出す（既定 ON）。lib/attention.ts */
   notifyOnDone?: boolean;
+  /** PC内の空き容量とメモリ不足を、画面を開いている間に確認。 */
+  resourceWarnings?: boolean;
+  /** 明示的に有効にしたときだけ、設定画面の外でnpmの最新版を問い合わせる。 */
+  cliUpdateNotices?: boolean;
   /** チャットで終えた仕事の題と要約を、つないである RUNner に書き込む（既定 OFF）。lib/office/run-done.ts */
   recordDoneWork?: boolean;
+  /** 会話ごとに書きかけの文をこの端末に残す。初期状態はオフ。 */
+  rememberDrafts?: boolean;
   /** 終了キーは長押しか2回押しが既定。閉じると常駐する設定は別に扱う。 */
   confirmQuit?: import("./quit-shortcut").QuitMode;
+  /** 一覧の整理は必要な人だけ確認。会話の削除とターミナル終了は既定で確認。 */
+  confirmThreadArchive?: boolean;
+  confirmThreadUnpin?: boolean;
+  confirmThreadDelete?: boolean;
+  confirmTerminalClose?: boolean;
   /** × で閉じても通知領域に常駐する（既定 ON）。終了は通知領域のアイコンの右クリックから */
   trayResident?: boolean;
   /** PR の下書きの入口と端末内の案内は、それぞれ明示的に有効にしたときだけ表示する。 */
@@ -569,6 +672,16 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   settingsTools?: boolean;
   questionTools?: boolean;
   projectTools?: boolean;
+  /** 主会話の手動依頼だけで、個別に確認した会話の抜粋・整理・作業場所などを扱う。 */
+  workspaceTools?: boolean;
+  browserTools?: boolean;
+  githubTools?: boolean;
+  /** 開発元への不具合報告をその場で確認して送信する。 */
+  feedbackTools?: boolean;
+  /** 別端末の候補の照会と移動を申し出る。接続・送信・解除は本人による確認が必要。 */
+  linkTools?: boolean;
+  /** 本人が指定した用途にだけ専用欄で入力する。 */
+  privateTools?: boolean;
   /** AI に MCP の登録名の「オフ／CLI に従う」の変更案を作らせる（追補630）。保存は本人が確認してから。既定オフ。 */
   mcpTools?: boolean;
   /** 仕事の右欄の順番と隠す欄（追補644）。既定と同じなら保存しない。 */

@@ -1,4 +1,4 @@
-import { findHiddenChars } from "../hidden-chars";
+import { shareable } from "./shareable";
 import { officeT } from "./i18n";
 import type { AppSettings } from "../types";
 import type { Locale } from "../i18n";
@@ -138,13 +138,27 @@ export function displayRows(rows: ReviewRow[], expand: boolean): DisplayRow[] {
   return visible;
 }
 
+// 画面に出ている同じ側の連続行だけを引用する。折り畳みやページの裏にある文は足さない。
+export function reviewRange(rows:DisplayRow[],side:"before"|"after",anchor:number,end:number,split:boolean) {
+  const low=Math.min(anchor,end),high=Math.max(anchor,end);
+  if(low<1||high-low>=30)return null;
+  const lines=rows.flatMap(row=>{
+    if("folded" in row||side==="before"&&!split&&row.same)return [];
+    const item=row[side];
+    return item&&item.number>=low&&item.number<=high?[item]:[];
+  });
+  return lines.length===high-low+1&&lines.every((line,i)=>line.number===low+i) ? lines:null;
+}
+
 // 行番号は読み込んだ時点のもの。選んだ行だけを引用し、依頼欄に入れる前に確認できるようにする。
-export function lineDraft(req: ReviewRequest, side: "before" | "after", line: ReviewLine, note: string, locale: Locale) {
+export function lineDraft(req: ReviewRequest, side: "before" | "after", line: ReviewLine, note: string, locale: Locale, lines: ReviewLine[]=[line]) {
+  if(!lines.length||lines.length>30||!lines.some(x=>x.number===line.number&&x.text===line.text)||
+     !lines.every((x,i)=>x.number===lines[0].number+i&&!/[\r\n]/.test(x.text)))return null;
   const label = req.comparison === "document" ? officeT("review.file", locale) :
     officeT(side === "before" ? "review.before" : "review.after", locale);
-  const reference = officeT("review.reference", locale, {
-    file: req.file, source: req.label, side: label, n: line.number,
+  const reference = officeT(lines.length===1?"review.reference":"review.range", locale, {
+    file: req.file, source: req.label, side: label, n: lines[0].number, last:lines.at(-1)!.number,
   });
-  const draft = [reference, "> " + line.text, note.trim()].join("\n").trim();
-  return draft.length <= 4000 && !findHiddenChars(draft).length ? draft : null;
+  const draft = [reference, ...lines.map(x=>"> "+x.text), note.trim()].join("\n").trim();
+  return shareable(draft,4000) ? draft : null;
 }

@@ -1,4 +1,5 @@
-//! 設定を開いた人が押したときだけ計測する。ファイル名やプロセスの情報は返さない。
+//! 診断は要求時に計測する。常時の注意表示ではCPU負荷を測らず、容量不足の有無だけを返す。
+pub(crate) mod pressure;
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -9,7 +10,10 @@ pub(crate) struct Resources {
     free_bytes: Option<u64>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod unix;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 fn busy_percent(before: (u64, u64), after: (u64, u64)) -> Option<u64> {
     let total = after.1.checked_sub(before.1)?;
     let idle = after.0.checked_sub(before.0)?;
@@ -45,7 +49,7 @@ mod win {
         Some((ticks(idle), ticks(kernel).checked_add(ticks(user))?))
     }
 
-    fn available(dir: &Path) -> Option<u64> {
+    pub(super) fn available(dir: &Path) -> Option<u64> {
         let existing = dir.ancestors().find(|p| p.is_dir())?;
         let path: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut bytes = 0;
@@ -65,32 +69,38 @@ mod win {
         let start = clocks();
         std::thread::sleep(std::time::Duration::from_millis(400));
         let cpu_percent = start.zip(clocks()).and_then(|(a, b)| busy_percent(a, b));
+        Resources {
+            cpu_percent,
+            memory_percent: memory(),
+            free_bytes: folder.and_then(available),
+        }
+    }
+
+    pub(super) fn memory() -> Option<u32> {
         let mut info = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
         // 構造体の大きさを指定してから実メモリの使用率だけを読む。
-        let memory_percent =
-            (unsafe { GlobalMemoryStatusEx(&mut info) } != 0).then_some(info.dwMemoryLoad);
-        Resources {
-            cpu_percent,
-            memory_percent,
-            free_bytes: folder.and_then(available),
-        }
+        (unsafe { GlobalMemoryStatusEx(&mut info) } != 0).then_some(info.dwMemoryLoad)
     }
 }
 
 #[tauri::command]
 pub(crate) async fn resource_snapshot(app: AppHandle) -> Result<Resources, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         use tauri::Manager;
+        #[cfg(unix)]
+        use unix::measure;
+        #[cfg(windows)]
+        use win::measure;
         let folder = app.path().app_data_dir().ok();
-        tokio::task::spawn_blocking(move || win::measure(folder.as_deref()))
+        tokio::task::spawn_blocking(move || measure(folder.as_deref()))
             .await
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = app;
         Ok(Resources::default())

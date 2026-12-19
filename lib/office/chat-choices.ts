@@ -22,7 +22,7 @@ export interface ChatChoice {
 /** OfficeView が page に渡す、会話の一覧と開く操作。開けなければ false。 */
 export interface ChatJump {
   list: () => ChatChoice[];
-  open: (id: string) => boolean;
+  open: (id: string, staffId?: string) => boolean;
 }
 
 export const RECENT_CHATS = 5;

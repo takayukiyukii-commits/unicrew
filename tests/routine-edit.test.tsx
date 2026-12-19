@@ -68,6 +68,21 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it("端末の時刻で一度だけの日時を設定し、過ぎた時刻を選ぶと追加できない", async () => {
+  await type(form(), "一回限り");
+  await type(prompt(), "報告を見せて");
+  await type(select("いつ"), "once");
+  const date = host.querySelector<HTMLInputElement>("input[type=date]")!;
+  await type(date, "2026-12-14");
+  expect(button("ルーティーンを追加").disabled).toBe(true);
+  await type(date, "2026-12-15");
+  await click(button("ルーティーンを追加"));
+  expect(loadRoutines()[0].schedule).toMatchObject({ type:"once", date:"2026-12-15", hour:9, minute:0 });
+  expect(host.textContent).toContain("2026-12-15");
+  await click(button("直す"));
+  expect(host.querySelector<HTMLInputElement>("input[type=date]")!.value).toBe("2026-12-15");
+});
+
 it("直すを押すと今の内容が入り、その1件だけが変わる。id・作った日・一時停止・裏で動かす・送り先は保つ", async () => {
   await click(button("直す"));
   expect(ask).not.toHaveBeenCalled();

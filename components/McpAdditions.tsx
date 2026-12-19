@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import { McpAccess } from "./McpAccess";
+import { addedService } from "@/lib/mcp-access";
 import { askUser } from "@/lib/ask-user";
 import { activeExtra, combinedExtra, extraCommonKey, extraName, extraPrefix, extraSection, extraValue, parseExtra,
   saveExtra, suggestExtra, type ExtraRules, type ExtraTransport } from "@/lib/agent-servers";
@@ -106,6 +108,7 @@ export function McpAdditions({ provider, scope, target, data, disabled }: {
       const override = rules[name];
       const inherited = !own && (!override || !("ref" in override) || override.ref !== row.id);
       const clash = external.has(name);
+      const access = ready && !clash ? addedService(provider, { name, kind: row.kind, value: row.value }) : null;
       return <div className="grid min-w-0 gap-1" key={name}>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
           <bdi className="min-w-0 font-medium">{name}</bdi>
@@ -123,6 +126,7 @@ export function McpAdditions({ provider, scope, target, data, disabled }: {
           </div>
         </div>
         <bdi dir="ltr" className="min-w-0 select-text">{row.value}</bdi>
+        {access && <McpAccess key={row.id} access={access}/>}
         {clash && <span role="alert">{t("mcpAdd.conflict")}</span>}
       </div>;
     })}

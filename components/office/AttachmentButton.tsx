@@ -3,11 +3,13 @@
 import { ChatButton } from "./ChatHint";
 import { AgentIcon } from "./AgentIcon";
 import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
+import { draftLimit } from "@/lib/office/prompt-link";
 import Image from "next/image";
 import { WindowCrop } from "./WindowCrop";
-import { captureWindow, cropFile, captureError, playCaptureCue, shrinkImage, type Crop } from "@/lib/office/window-shot";
+import { playCaptureCue, type CaptureFeedback } from "@/lib/office/capture-feedback";
+import { captureWindow, cropFile, captureError, shrinkImage, type Crop } from "@/lib/office/window-shot";
 import { Paperclip, ScanLine, X } from "lucide-react";
-import { addFiles, attachmentTarget, fileTypes, pastedTextFile, type Attachment, type AttachmentSend } from "@/lib/office/attachments";
+import { addFiles, attachmentLimit, attachmentTarget, checkFileCount, fileTypes, pastedTextFile, type Attachment, type AttachmentSend } from "@/lib/office/attachments";
 import { showToast } from "@/lib/toast";
 import { useAttachmentInput, type Incoming } from "./useAttachmentInput";
 import { commandInput } from "@/lib/office/composer-command";
@@ -26,7 +28,7 @@ interface Props {
   send?: AttachmentSend;
   model?: string;
   windowCapture?: boolean;
-  sound?: boolean;
+  feedback?: CaptureFeedback;
 }
 
 export function AttachmentButton(props: Props) {
@@ -38,7 +40,8 @@ export function AttachmentButton(props: Props) {
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const target = attachmentTarget(office, staff.id, "subscription");
   const key = target && send && (!run.limitWait || run.limitWait.claimedAt)
-    ? JSON.stringify([target, model, props.windowCapture, run.log.at(-1)?.id, run.staff[staff.id]?.cliSessionId]) : null;
+    ? JSON.stringify([target, model, props.windowCapture, props.feedback, run.log.at(-1)?.id, run.staff[staff.id]?.cliSessionId, run.busy,
+      run.log.filter(line => line.kind === "question" && !line.answered).map(line => line.id)]) : null;
   const dragging = useAttachmentInput(button, dialogId, (value) => {
     if (!review) {
       if (!key) return showToast(t(value.from === "long" ? "attach.longBlocked" : "attach.blocked"), "error");
@@ -61,7 +64,7 @@ export function AttachmentButton(props: Props) {
 }
 
 // 閉じたらファイルは破棄する。読み取りが後から終わっても、次の画面には持ち込まない。
-function Review({ office, staff, text: draft, setText: setDraft, send, model, windowCapture, sound, dialogId, changed, incoming, close }: Props & {
+function Review({ office, staff, run, text: draft, setText: setDraft, send, model, windowCapture, feedback, dialogId, changed, incoming, close }: Props & {
   dialogId: string; changed: boolean; incoming: Incoming | null; close: () => void;
 }) {
   const { t } = useOfficeT();
@@ -122,7 +125,7 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
     requestAnimationFrame(() => trigger.current?.focus());
   };
   const take = async () => {
-    if (!windowCapture || stopped || reading || pending.current || files.length >= 4) return;
+    if (!windowCapture || stopped || reading || pending.current || files.length >= attachmentLimit) return;
     const controller = new AbortController();
     pending.current = controller;
     setChoosing(true);
@@ -132,7 +135,7 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
       if (controller.signal.aborted) { image.width = 0; return; }
       original.current = image;
       setShot(image);
-      if (sound) playCaptureCue();
+      if (feedback?.sound) playCaptureCue(feedback.sound);
     } catch (e) {
       if (!controller.signal.aborted) {
         pending.current = null;
@@ -167,7 +170,7 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
     setError(null);
     setNote("");
     try {
-      if (files.length + added.length > 4) throw new Error("size");
+      checkFileCount(files, added);
       const fitted: File[] = [];
       for (const file of added) fitted.push(await shrinkImage(file));
       setFiles(await addFiles(files, fitted));
@@ -207,15 +210,18 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
       className="fixed inset-0 m-auto max-h-[92dvh] w-[min(540px,94vw)] max-w-none flex-col overflow-y-auto open:flex rounded-2xl bg-[var(--color-surface)] p-4 text-left text-sm leading-relaxed text-[var(--color-text)] shadow-xl backdrop:bg-black/25">
       <h2 id={title} className="break-words text-base font-semibold">{t(taking ? "attach.capture" : "attach.title")}</h2>
       {!stopped && <p className="my-1 break-words font-medium"><AgentIcon provider={staff.provider} />{t("attach.who", { ai })}</p>}
+      {!stopped && staff.lead && run.busy && <p data-attach-queue="" className="my-1 text-xs">{t("attach.waitHint")}</p>}
+      {!stopped && staff.lead && !run.busy && run.log.some(m=>m.kind==="question"&&!m.answered) &&
+        <p className="my-1 text-xs">{t("attach.answerHint")}</p>}
       {note && !taking && !stopped && <p role="status" data-attach-note="" className="my-1 rounded-lg bg-[var(--color-selection)] px-3 py-2">{note}</p>}
       {choosing && <div className="space-y-3 pt-2">
         <p role="status">{t("capture.wait")}</p>
         <button type="button" className="rounded-lg border px-3 py-2" onClick={stopCapture}>{t("setup.cancel")}</button>
       </div>}
-      {shot && <WindowCrop image={shot} busy={reading} add={addShot} cancel={stopCapture} />}
+      {shot && <WindowCrop image={shot} feedback={feedback} busy={reading} add={addShot} cancel={stopCapture} />}
       {!taking && !stopped && <div className="min-h-0 overflow-y-auto px-1 pb-1">
         <label className="mt-3 block font-semibold">{t("attach.prompt")}
-          <textarea aria-label={t("attach.prompt")} value={text} rows={3} maxLength={4000} onChange={(e) => setText(e.currentTarget.value)} disabled={stopped}
+          <textarea aria-label={t("attach.prompt")} value={text} rows={3} maxLength={draftLimit(text.length)} onChange={(e) => setText(e.currentTarget.value)} disabled={stopped}
             className="mt-1 block w-full resize-y rounded-lg border border-[var(--color-border)] bg-transparent p-2 font-normal" />
         </label>
         {!!hidden && <p role="alert" className="font-semibold">
@@ -231,15 +237,15 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
             void select(added);
           }} />
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button type="button" disabled={reading || stopped || files.length >= 4} onClick={() => picker.current?.click()}
+          <button type="button" disabled={reading || stopped || files.length >= attachmentLimit} onClick={() => picker.current?.click()}
             className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 font-medium hover:bg-[var(--color-selection)] disabled:opacity-50">
             {t("attach.select")}
           </button>
-          {windowCapture && <button type="button" data-capture="" ref={trigger} disabled={reading || files.length >= 4}
+          {windowCapture && <button type="button" data-capture="" ref={trigger} disabled={reading || files.length >= attachmentLimit}
             className="inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-1.5 font-medium hover:bg-[var(--color-selection)] disabled:opacity-50"
             onClick={take}><ScanLine size={16} className="shrink-0" aria-hidden /><span className="break-words">{t("attach.capture")}</span>
           </button>}
-          <span role="status" className="text-xs">{reading ? t("attach.reading") : files.length + " / 4"}</span>
+          <span role="status" className="text-xs">{reading ? t("attach.reading") : files.length + " / " + attachmentLimit}</span>
         </div>
         <p className="mt-2 text-xs">{t("attach.max")}</p>
         {files.map((file, index) => (
@@ -271,8 +277,8 @@ function Review({ office, staff, text: draft, setText: setDraft, send, model, wi
       </p>}
       {!taking && <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button type="button" className="rounded-lg border px-3 py-2" onClick={dismiss}>{t("setup.cancel")}</button>
-        <button type="button" disabled={!ready} onClick={submit}
-          className="rounded-lg bg-[var(--color-text)] px-4 py-2 font-semibold text-[var(--color-surface)] disabled:opacity-40">{t("attach.send")}</button>
+        <button type="button" data-attach-submit="" disabled={!ready} onClick={submit}
+          className="rounded-lg bg-[var(--color-text)] px-4 py-2 font-semibold text-[var(--color-surface)] disabled:opacity-40">{t(staff.lead && run.busy ? "attach.waitSend" : "attach.send")}</button>
       </div>}
     </dialog>
   );

@@ -40,6 +40,9 @@ export const PROVIDER_COMPANY: Record<Provider, string> = {
   kimi: "moonshot",
   grok: "xai",
   cursor: "cursor",
+  pi: "pi",
+  muse: "meta",
+  fx: "fx",
 };
 
 export function providerCompany(p: Provider): string {

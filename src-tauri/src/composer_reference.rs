@@ -1,4 +1,5 @@
 //! 入力欄の候補。選んだ場所の直下だけを調べる。通常のファイルは開かず、スキルは見出しの指定だけを読む。
+pub(super) mod templates;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,8 @@ struct Entry {
     kind: &'static str,
     #[serde(rename = "userInvocable", skip_serializing_if = "Option::is_none")]
     user_invocable: Option<bool>,
+    #[serde(skip)]
+    skill_folder: Option<PathBuf>,
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -20,7 +23,7 @@ pub(super) struct Names {
     truncated: bool,
 }
 
-fn normal(name: &str) -> bool {
+pub(super) fn normal(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && !name.ends_with('.')
@@ -154,6 +157,7 @@ fn append(names: &mut Names, dir: &Path, skill: Option<&'static str>) -> Result<
             name,
             kind,
             user_invocable,
+            skill_folder: skill.map(|_| entry.path()),
         });
     }
     Ok(())

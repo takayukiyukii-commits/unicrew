@@ -4,8 +4,15 @@ import { totalTokens } from "./token-budget";
 import { emptyRun, step } from "./engine";
 import { repairRun } from "./store";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
-import { appendUsage, readHistory, readLimits, recentUsage } from "./usage";
+import { appendUsage, readHistory, readLimits, recentUsage, usageDetail } from "./usage";
 import type { OfficeAgentEvent } from "./types";
+
+it("接続先から選んだ Claude だけを集計し、不明なモデルに以前の単価を使わない", () => {
+  for (const model of ["live:opus", "live:sonnet", "live:haiku", "live:default", "live:fable"] as const) {
+    const detail = usageDetail({ provider: "claude", model: "haiku", modelChoice: { model } }, {}, 1, 1);
+    expect(detail.model).toBe(["live:default", "live:fable"].includes(model) ? undefined : model.slice(5));
+  }
+});
 
 it("途中の数字と最終集計を重複させず、期間と費用を再読込できる", () => {
   const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/work", now: 1 });
@@ -26,6 +33,25 @@ it("途中の数字と最終集計を重複させず、期間と費用を再読�
   expect(recentUsage(back.history, 2000, 1)).toEqual({ input: 11, output: 7, usd: 0.03 });
   expect(recentUsage(back.history, 86401000, 1)).toEqual({ input: 0, output: 0, usd: null });
   expect(recentUsage(back.history, 86401000, 7).input).toBe(11);
+});
+
+it("同じ AI の別の接続と既定の利用枠を独立して保存し、切り替え前の返事は採用しない", () => {
+  const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/work", now: 1 });
+  const lead = office.staff.find(s => s.lead)!;
+  const a = "a".repeat(64), b = "b".repeat(64);
+  lead.provider = "codex";
+  lead.cliProfile = a;
+  const run = step(emptyRun(office), office, { t: "boss", text: "開始", at: 1 }).run;
+  const other = { source: "codex", window: "five_hour", at: 100, utilization: 0.2, resetsAt: 1000000 } as const;
+  run.limits = [other, { ...other, cliProfile: b }];
+  const ev = { kind: "rate_limit", source: "codex", observed_at: 300, window: "five_hour", utilization: 1, resets_at: 1000 } as const;
+  const receive = () => step(run, office, { t: "agent", staffId: lead.id, ev, at: 400 }).run;
+  const saved = repairRun(JSON.parse(JSON.stringify(receive())), office)!;
+  const mine = { ...other, at: 300, cliProfile: a, utilization: 1 };
+  expect(saved.limits).toEqual([...run.limits, mine]);
+  expect(readLimits([mine, { ...mine, at: 200, utilization: 0 }, { ...other, cliProfile: "別の接続" }])).toEqual([mine]);
+  lead.cliProfile = b;
+  expect(receive().limits).toEqual(run.limits);
 });
 
 it("異常な枠や費用を0として扱わない。古い明細は追加時に除く", () => {

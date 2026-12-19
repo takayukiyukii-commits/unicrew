@@ -219,6 +219,26 @@ impl Queue {
         out
     }
 
+    /// アプリの入れ替えや削除確認では、終了を待つだけでなく未解決の失敗も調べる。
+    fn confirm_saved(&self, timeout: Duration) -> Result<(), String> {
+        self.confirm_saved_for(timeout, None)
+    }
+
+    fn confirm_saved_for(&self, timeout: Duration, only: Option<&str>) -> Result<(), String> {
+        if !self.flush_blocking(timeout) {
+            return Err("THREAD_SAVE_PENDING".into());
+        }
+        let slots = self.slots.lock().map_err(|_| "THREAD_SAVE_UNKNOWN")?;
+        if !slots.is_empty() {
+            return Err("THREAD_SAVE_PENDING".into());
+        }
+        let errors = self.errors.lock().map_err(|_| "THREAD_SAVE_UNKNOWN")?;
+        if only.map_or(!errors.is_empty(), |id| errors.contains_key(id)) {
+            return Err("THREAD_SAVE_FAILED".into());
+        }
+        Ok(())
+    }
+
     /// 積まれている操作が全部終わるまで待つ（アプリ終了時）。待ち切れなければ false
     pub fn flush_blocking(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
@@ -249,14 +269,16 @@ const EXIT_ERRORS_FILE: &str = "threads-save-errors.json";
 /// それでも失敗・未完了の会話があれば、次の起動で知らせるために記録する
 pub fn flush_on_exit(app: &AppHandle, timeout: Duration) {
     let q = queue();
-    let _ = q.flush_blocking(timeout);
+    if q.confirm_saved(timeout).is_err() {
+        eprintln!("[unicrew/threads] 終了前に全会話の保存を確認できませんでした");
+    }
     let unresolved = q.unresolved();
     if unresolved.is_empty() {
         return;
     }
     eprintln!("[unicrew/threads] 終了時に保存できなかった会話: {}", unresolved.len());
-    if let Ok(dir) = app.path().app_data_dir() {
-        let _ = write_exit_errors(&dir, &unresolved);
+    if app.path().app_data_dir().ok().and_then(|dir| write_exit_errors(&dir, &unresolved).ok()).is_none() {
+        eprintln!("[unicrew/threads] 次回の起動に保存失敗の記録を残せませんでした");
     }
 }
 
@@ -331,12 +353,12 @@ pub fn thread_delete(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 /// 書き残しを書き切る（自動更新のインストール直前に画面から呼ぶ。Windows の updater は
-/// RunEvent::Exit を通らずに終了するため）。書けなかった会話は次回の起動へ引き継ぐ
+/// RunEvent::Exit を通らずに終了するため）。保存を確認できないときは更新を始めない。
 #[tauri::command]
-pub async fn threads_flush(app: AppHandle) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || flush_on_exit(&app, Duration::from_secs(5)))
+pub async fn threads_flush(id: Option<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || queue().confirm_saved_for(Duration::from_secs(5), id.as_deref()))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "THREAD_SAVE_UNKNOWN".to_string())?
 }
 
 /// 移行用：書き終わるまで待って結果を返す（移行が全部書けたかを確かめてから localStorage を消すため）
@@ -469,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn cannot_replace_app_while_thread_is_pending_or_failed() {
+        let q = Queue::default();
+        q.slots.lock().unwrap().insert("pending".into(), Slot::default());
+        assert_eq!(q.confirm_saved(Duration::ZERO).unwrap_err(), "THREAD_SAVE_PENDING");
+        q.slots.lock().unwrap().clear();
+        q.errors.lock().unwrap().insert("failure".into(), "試験用".into());
+        assert_eq!(q.confirm_saved(Duration::ZERO).unwrap_err(), "THREAD_SAVE_FAILED");
+        assert!(q.confirm_saved_for(Duration::ZERO, Some("other")).is_ok());
+        assert!(q.confirm_saved_for(Duration::ZERO, Some("failure")).is_err());
+        q.errors.lock().unwrap().clear();
+        assert!(q.confirm_saved(Duration::ZERO).is_ok());
+    }
+
+    #[test]
     fn write_errors_are_reported_not_swallowed() {
         let d = tmpdir("err");
         let q = Arc::new(Queue::default());
@@ -480,9 +516,11 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec!["a:write".to_string()]);
         // 失敗したままの会話は、終了時に次回へ引き継ぐ対象になる
         assert_eq!(q.unresolved().len(), 1);
+        assert_eq!(q.confirm_saved(Duration::ZERO).unwrap_err(), "THREAD_SAVE_FAILED");
         // 後で同じ会話が成功したら、引き継がない
         q.enqueue(d.clone(), "a".into(), Op::Write(r#"{"id":"a"}"#.into()), on_err).unwrap();
         assert!(q.flush_blocking(Duration::from_secs(10)));
+        assert!(q.confirm_saved(Duration::ZERO).is_ok());
         assert!(q.unresolved().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }

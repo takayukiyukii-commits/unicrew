@@ -8,13 +8,13 @@ import { isRunKey, loadOffices, PROJECTS_KEY, RUN_SAVED, savedResults } from "@/
 
 type Entry = ReturnType<typeof savedResults>[number];
 
-export function RoutineHistory({ conversationId }: { conversationId: string | null }) {
+export function RoutineHistory({ conversationId, routineId }: { conversationId: string | null; routineId?: string }) {
   const { t } = useTranslation();
   const clock = useClock();
   const [offices, setOffices] = useState(loadOffices);
   const [selected, setSelected] = useState(() => conversationId ?? offices[0]?.id ?? "");
   const [rows, setRows] = useState<Entry[]>([]);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(routineId ?? "");
   const [failed, setFailed] = useState(false);
   const current = offices.find((o) => o.id === selected);
 
@@ -23,7 +23,7 @@ export function RoutineHistory({ conversationId }: { conversationId: string | nu
       try {
         const next = current ? savedResults(current.id) : [];
         setRows(next);
-        setFilter((id) => next.some((row) => row.id === id) ? id : "");
+        setFilter((id) => id === routineId || next.some((row) => row.id === id) ? id : "");
         setFailed(false);
       } catch (err) {
         console.warn("定期の仕事の履歴を読み込めませんでした", err);
@@ -45,13 +45,13 @@ export function RoutineHistory({ conversationId }: { conversationId: string | nu
       window.removeEventListener("storage", storage);
       window.removeEventListener(RUN_SAVED, saved);
     };
-  }, [selected, current]);
+  }, [selected, current, routineId]);
 
   const labels = new Map<string, string>();
   for (const row of rows) if (!labels.has(row.id)) labels.set(row.id, row.label);
   const entries = rows.filter((r) => !filter || r.id === filter);
   const format = (time: number) => clock.date(time);
-  return <section className="min-h-0 space-y-3 overflow-y-auto px-5 py-4 text-xs">
+  return <section data-routine-history="" className="min-h-0 space-y-3 overflow-y-auto px-5 py-4 text-xs">
     <label className="block">{t("routines.historyConversation")}
       <select value={current?.id ?? ""} className="mt-1 block w-full rounded-md border p-2" onChange={(e) => {
         setRows([]); setFilter(""); setSelected(e.target.value);
@@ -60,9 +60,10 @@ export function RoutineHistory({ conversationId }: { conversationId: string | nu
         {offices.map((o) => <option key={o.id} value={o.id}>{o.name} · #{o.id.slice(-6)} · {o.workspace}</option>)}
       </select>
     </label>
-    {labels.size > 1 && <label className="block">{t("routines.historyFilter")}
+    {(labels.size > 1 || filter) && <label className="block">{t("routines.historyFilter")}
       <select value={filter} className="ms-2 max-w-full rounded-md border p-1" onChange={(e) => setFilter(e.target.value)}>
         <option value="">{t("routines.all")}</option>
+        {filter && !labels.has(filter) && <option value={filter}>#{filter.slice(-6)}</option>}
         {[...labels].map(([id, name]) => <option key={id} value={id}>{name} · #{id.slice(-6)}</option>)}
       </select>
     </label>}

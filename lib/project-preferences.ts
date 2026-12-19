@@ -132,6 +132,20 @@ export function saveProjectChanges(target: ProjectTarget, offices: Office[], pre
   return "saved";
 }
 
+// 会話専用の上書きは、同じプロジェクトにある別の会話や複製先に持ち込まない。
+export type ToolOffice = Pick<Office, "workspace"|"worktree"> & Partial<Pick<Office,"id"|"createdAt">>;
+export type ToolScope = "shared" | "project" | "chat";
+export function chatPreferenceHead(id:string) {
+  return preferencesPrefix + "chat." + JSON.stringify(id) + ".";
+}
+export function chatPreferenceKey(target: ProjectTarget | ToolOffice | null | undefined,
+                                  kind:"skills"|"mcp-claude"|"mcp-codex") {
+  if (!target?.id || !Number.isSafeInteger(target.createdAt)) return null;
+  const root = "root" in target ? target.root : projectRoot(target);
+  const project = preferenceKey(root);
+  return project && chatPreferenceHead(target.id) + JSON.stringify([target.createdAt,project,kind]);
+}
+
 type Section = "worktree" | "writer" | "repositories" | "skills" | "mcp-claude" | "mcp-codex" | "mcp-added-claude" | "mcp-added-codex";
 
 export function sectionPreferenceKey(folder: string | null | undefined, section: Section) {

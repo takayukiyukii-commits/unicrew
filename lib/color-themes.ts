@@ -3,7 +3,8 @@
 import { findHiddenChars } from "./hidden-chars";
 
 export type ThemeSide = "light" | "dark";
-export interface ThemeColors { canvas: string; accent: string }
+const extraColors = ["surface","border","text","muted","accentSoft"] as const;
+export type ThemeColors = { canvas: string; accent: string } & Partial<Record<typeof extraColors[number], string>>;
 export type ThemeVariants = Record<ThemeSide, ThemeColors>;
 export interface NamedColors { name: string; variants: ThemeVariants }
 export interface ColorTheme extends NamedColors { id: string }
@@ -31,7 +32,9 @@ export function paletteHex(value: unknown): value is string {
 }
 
 function validSide(value: unknown): value is ThemeColors {
-  return record(value, ["canvas", "accent"]) && paletteHex(value.canvas) && paletteHex(value.accent);
+  if (!value || typeof value !== "object") return false;
+  const keys = ["canvas", "accent", ...extraColors.filter(key => Object.hasOwn(value, key))];
+  return record(value, keys) && keys.every(key => paletteHex(value[key]));
 }
 
 function namedColors(raw: Record<string, unknown>): NamedColors | null {
@@ -70,20 +73,25 @@ export function nextColorName(name: string, themes: ColorTheme[]): string {
 }
 
 /** 取り込むのは配色だけ。ファイル側の識別子で手元の配色を上書きしない。 */
+function formatVersion({ variants }: NamedColors) {
+  return Object.values(variants).some(side => Object.keys(side).length > 2) ? 2 : 1;
+}
+
 export function parseColorFile(text: string): NamedColors | null {
   if (text.length > THEME_FILE_LIMIT || new TextEncoder().encode(text).length > THEME_FILE_LIMIT) return null;
   try {
     const data: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
     if (!record(data, ["format", "version", "name", "variants"]) ||
-        data.format !== "unicrew-theme" || data.version !== 1) return null;
-    return namedColors(data);
+        data.format !== "unicrew-theme") return null;
+    const item = namedColors(data);
+    return item && data.version === formatVersion(item) ? item : null;
   } catch { return null; }
 }
 
 export function colorFile(item: ColorTheme) {
   const checked = readThemes([item])?.[0];
   if (!checked) throw new Error("PALETTE_INVALID");
-  return { format: "unicrew-theme", version: 1, name: checked.name, variants: checked.variants };
+  return { format: "unicrew-theme", version: formatVersion(checked), name: checked.name, variants: checked.variants };
 }
 
 export async function exportColors(item: ColorTheme, english: boolean): Promise<boolean> {

@@ -97,6 +97,7 @@ impl Peer {
         app.reply(
             &init["id"],
             json!({"protocolVersion":init["params"]["protocolVersion"],"agentCapabilities":capabilities,
+                "agentInfo":{"name":provider,"version":"1.19.6"},
                 "authMethods":methods.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()}),
         )
         .await;
@@ -286,6 +287,32 @@ async fn two_replies(provider: &'static str) {
     assert_eq!(end["usage"], json!({"input_tokens":3,"output_tokens":5}));
     assert_eq!(end["cost_usd"], 0.125);
     app.done().await;
+}
+
+#[tokio::test]
+async fn cursor_confirms_its_own_login_before_loading_any_session() {
+    timeout(Duration::from_secs(6), async {
+        for missing in [true,false] {
+            let open = SessionOpen { resume:Some("remote".into()), ..Default::default() };
+            let mut app=Peer::hello("cursor",open,json!({"loadSession":true}),&["key","cursor_login"]).await;
+            let auth=app.receive().await;
+            assert_eq!(auth["method"],"authenticate");
+            assert_eq!(auth["params"],json!({"methodId":"cursor_login"}));
+            if missing {
+                app.send(json!({"jsonrpc":"2.0","id":auth["id"],"error":{"code":-32000,"message":"private"}})).await;
+                app.refused("LOGIN_NEEDED").await;
+            } else {
+                app.reply(&auth["id"],json!({})).await;
+                let load=app.receive().await;
+                app.same_folder(&load,"session/load");
+                app.reply(&load["id"],json!({})).await;
+                app.opened_with("remote").await;
+                let id=app.prompt("続き").await;
+                app.complete(&id,"end_turn").await;
+                app.done().await;
+            }
+        }
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -563,13 +590,254 @@ fn a_single_decision_cannot_select_a_permanent_grant_by_default() {
     }
 }
 
+/// 計画では、読む・探すだけを通し、書き換え・コマンド・外部の道具・計画の終了は画面に聞かずに断る。
+#[tokio::test]
+async fn a_plan_only_reads() {
+    timeout(Duration::from_secs(12), async {
+        for provider in ["opencode", "goose", "kimi", "kiro", "grok", "codex-acp", "qwen", "antigravity"] {
+            let open = SessionOpen { ask: true, read_only: true, ..Default::default() };
+            let mut app = Peer::hello(provider, open, json!({}), &[]).await;
+            let start = app.receive().await;
+            app.reply(&start["id"], json!({"sessionId":"remote"})).await;
+            let turn = app.prompt("note.txt の要点を整理してください").await;
+            for (kind, title, expected) in [
+                ("read", "note.txt", "y"), ("search", "要点", "y"), ("edit", "note.txt", "n"), ("delete", "note.txt", "n"),
+                ("move", "note.txt", "n"), ("execute", "echo x > note.txt", "n"), ("other", "save", "n"),
+                ("switch_mode", "Exit plan", "n"), ("read", "mcp__memo__update", "n"),
+            ] {
+                let mut ask = permit("remote");
+                ask["params"]["toolCall"] = json!({"toolCallId":"1","title":title,"kind":kind,"rawInput":{"path":"note.txt"}});
+                if title.starts_with("mcp__") { ask["params"]["toolCall"]["_meta"] = json!({"toolName":title}); }
+                app.send(ask).await;
+                let reply = app.receive().await;
+                assert_eq!(reply["result"]["outcome"], json!({"outcome":"selected","optionId":expected}), "{provider} {kind}");
+            }
+            app.complete(&turn, "end_turn").await;
+            while let Ok(event) = app.output.try_recv() {
+                assert_ne!(serde_json::to_value(event).unwrap()["kind"], "permission_request", "{provider}");
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 const AWAY_NOTICE: &str = "AWAY";
 
+/// 試験用の、外へ送る許しの置き場。kept は残っている印。era は、この PC の AI で動く（forget）たびに進む世代。
+#[derive(Clone, Default)]
+struct Permit {
+    kept: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    era: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Permit {
+    fn leaving(&self) -> super::conversation::Leaving {
+        use std::sync::atomic::Ordering::SeqCst;
+        let [seen, at, keep, clear] = [(); 4].map(|()| self.clone());
+        super::conversation::Leaving {
+            agreed: Box::new(move || seen.kept.load(SeqCst)),
+            era: Box::new(move || at.era.load(SeqCst)),
+            agree: Box::new(move |asked| if keep.era.load(SeqCst) == asked { keep.kept.store(true, SeqCst) }),
+            forget: Box::new(move || {
+                clear.era.fetch_add(1, SeqCst);
+                clear.kept.store(false, SeqCst);
+            }),
+        }
+    }
+}
+
+/// 外の AI へは、許されるまで一文字も送らない。断られたら次の依頼でまた聞き、許した依頼の返事が終わった後は聞かない。
+#[tokio::test]
+async fn nothing_leaves_this_pc_before_the_user_agrees() {
+    use std::sync::atomic::Ordering;
+    timeout(Duration::from_secs(10), async {
+        let permit = Permit::default();
+        let agreed = permit.kept.clone();
+        let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), ..Default::default() };
+        let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+        let start = app.receive().await;
+        app.reply(&start["id"], using(CLOUD)).await;
+        app.on_this_pc = false;
+        app.opened_with("remote-2").await;
+        app.prompts.send("送らない依頼".into()).unwrap();
+        for (answer, sent) in [("deny", false), ("allow_once", true)] {
+            if sent { app.prompts.send("送る依頼".into()).unwrap(); }
+            let asked = app.event().await;
+            assert_eq!((&asked["kind"], &asked["tool_name"]), (&json!("permission_request"), &json!(AWAY_NOTICE)));
+            assert!(!agreed.load(Ordering::SeqCst));
+            assert!(app.broker.complete(asked["request_id"].as_str().unwrap(), answer).await);
+            if !sent { assert_eq!(app.event().await["subtype"], "interrupted"); }
+        }
+        assert_eq!(app.event().await["kind"], "notice");
+        let request = app.receive().await;
+        assert!(request["params"]["prompt"].to_string().contains("送る依頼"), "断った依頼は送らない");
+        assert!(!agreed.load(Ordering::SeqCst), "返事が終わるまでは、この依頼だけの許し");
+        app.complete(&request["id"], "end_turn").await;
+        assert!(agreed.load(Ordering::SeqCst));
+        app.prompts.send("次の依頼".into()).unwrap();
+        let next = app.receive().await;
+        assert_eq!(next["method"], "session/prompt");
+        app.complete(&next["id"], "end_turn").await;
+        // ほかの会話がこの PC の AI で動いたら、つないだままの会話でもまた聞く。
+        agreed.store(false, Ordering::SeqCst);
+        app.prompts.send("もう一度聞く依頼".into()).unwrap();
+        let asked = app.event().await;
+        assert_eq!(asked["kind"], "permission_request");
+        assert!(app.broker.complete(asked["request_id"].as_str().unwrap(), "deny").await);
+        assert_eq!(app.event().await["subtype"], "interrupted");
+        app.done().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_ends_while_asking_to_leave_fails_and_takes_no_late_answer() {
+    use std::sync::atomic::Ordering;
+    timeout(Duration::from_secs(10), async {
+        let permit = Permit::default();
+        let agreed = permit.kept.clone();
+        let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), ..Default::default() };
+        let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+        let start = app.receive().await;
+        app.reply(&start["id"], using(CLOUD)).await;
+        app.on_this_pc = false;
+        app.opened_with("remote-2").await;
+        app.prompts.send("送っていない依頼".into()).unwrap();
+        let asked = app.event().await;
+        assert_eq!((&asked["kind"], &asked["tool_name"]), (&json!("permission_request"), &json!(AWAY_NOTICE)));
+        let id = asked["request_id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with(PermissionBroker::LEAVE_ASK), "{id}");
+        // 答えを待っている間に AI が終わった。返事の合間の終わりとは扱わず、失敗として返す（画面が答えを待ち続けない）。
+        drop(app.wire);
+        // AI が終わったと分かったら、その確認はそこで無効。残りの出力を待つ時間（LAST_WORDS）の中で届いた答えも受け取らない。
+        tokio::time::sleep(super::conversation::LAST_WORDS / 5).await;
+        assert!(!app.broker.deliver(&id, "allow_once").await, "終わったあとの答えで送り始めない");
+        assert!(app.task.await.unwrap().is_err(), "聞いている途中の終了を、ふつうの終わりにしない");
+        assert!(matches!(app.output.recv().await, Some(NormalizedEvent::TurnEnded)));
+        assert!(app.output.recv().await.is_none(), "依頼の結果は出さない");
+        // あとから許しても、届いたことにしない。許した印も付けない。
+        assert!(!app.broker.deliver(&id, "allow_once").await);
+        assert!(!app.broker.deliver(&id, "allow_once").await);
+        assert!(!agreed.load(Ordering::SeqCst));
+    })
+    .await
+    .unwrap();
+}
+
+/// 許した依頼の返事を受け取る前に AI が終わったら、許した印を残さない（次の依頼でまた聞く）。
+#[tokio::test]
+async fn an_agreement_does_not_stay_when_the_agent_never_takes_the_request() {
+    use std::sync::atomic::Ordering;
+    timeout(Duration::from_secs(10), async {
+        // late＝AI が終わった直後（終わりの処理より前）に答える。false＝答えたあと、依頼を受け取った AI が返事をせずに終わる。
+        for late in [false, true] {
+            let permit = Permit::default();
+            let agreed = permit.kept.clone();
+            let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), ..Default::default() };
+            let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+            let start = app.receive().await;
+            app.reply(&start["id"], using(CLOUD)).await;
+            app.on_this_pc = false;
+            app.opened_with("remote-2").await;
+            app.prompts.send("受け取られない依頼".into()).unwrap();
+            let asked = app.event().await;
+            let id = asked["request_id"].as_str().unwrap().to_owned();
+            if late {
+                drop(app.wire);
+                // 届いても届かなくても、終わったあとに許した印は残らない。
+                let _ = app.broker.deliver(&id, "allow_once").await;
+            } else {
+                assert!(app.broker.deliver(&id, "allow_once").await);
+                assert_eq!(app.event().await["kind"], "notice");
+                let request = app.receive().await;
+                assert_eq!(request["method"], "session/prompt");
+                drop(app.wire);
+            }
+            let _ = app.task.await.unwrap();
+            assert!(!agreed.load(Ordering::SeqCst), "late={late}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// 外へ送る許しを得た会話を開き、許した依頼を AI が受け取ったところまで進める。返すのは、その依頼の番号。
+async fn allowed(permit: &Permit) -> (Peer, Value) {
+    let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), ..Default::default() };
+    let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+    let start = app.receive().await;
+    app.reply(&start["id"], using(CLOUD)).await;
+    app.on_this_pc = false;
+    app.opened_with("remote-2").await;
+    app.prompts.send("許した依頼".into()).unwrap();
+    let asked = app.event().await;
+    assert_eq!(asked["kind"], "permission_request");
+    assert!(app.broker.complete(asked["request_id"].as_str().unwrap(), "allow_once").await);
+    assert_eq!(app.event().await["kind"], "notice");
+    let request = app.receive().await;
+    assert_eq!(request["method"], "session/prompt");
+    let id = request["id"].clone();
+    (app, id)
+}
+
+/// 許しをこの PC に残すのは、許した依頼の返事が終わりまで届いたときだけ。中止・断り・上限で終わった依頼の許しは残さず、次の依頼でまた聞く。
+#[tokio::test]
+async fn an_agreement_stays_only_after_the_whole_answer() {
+    use std::sync::atomic::Ordering::SeqCst;
+    timeout(Duration::from_secs(10), async {
+        for (reason, subtype, stays) in [("cancelled", "interrupted", false), ("refusal", "error_refusal", false),
+            ("max_tokens", "error_limit", false), ("end_turn", "success", true)] {
+            let permit = Permit::default();
+            let (mut app, request) = allowed(&permit).await;
+            assert_eq!(app.complete(&request, reason).await["subtype"], subtype);
+            assert_eq!(permit.kept.load(SeqCst), stays, "{reason}");
+            app.prompts.send("次の依頼".into()).unwrap();
+            if stays {
+                assert_eq!(app.receive().await["method"], "session/prompt", "{reason}");
+            } else {
+                assert_eq!(app.event().await["kind"], "permission_request", "{reason}");
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// 返事を待つ間にこの PC の AI で動いたら、その前に得た許しは残さない。失敗した会話は、ほかの会話が残した許しを消さない。
+#[tokio::test]
+async fn an_agreement_follows_the_latest_use_and_leaves_others_alone() {
+    use std::sync::atomic::Ordering::SeqCst;
+    timeout(Duration::from_secs(10), async {
+        // 返事の途中で、ほかの会話がこの PC の AI で動いた
+        let permit = Permit::default();
+        let (mut app, request) = allowed(&permit).await;
+        (permit.leaving().forget)();
+        assert_eq!(app.complete(&request, "end_turn").await["subtype"], "success");
+        assert!(!permit.kept.load(SeqCst), "古い確認の許しを、あとから残さない");
+
+        // 2つの会話が同時に聞いて、どちらも許された。片方が終わりまで返し、もう片方は途中で切れた
+        let permit = Permit::default();
+        let (broken, _) = allowed(&permit).await;
+        let (mut fine, request) = allowed(&permit).await;
+        assert_eq!(fine.complete(&request, "end_turn").await["subtype"], "success");
+        assert!(permit.kept.load(SeqCst));
+        drop(broken.wire);
+        let _ = broken.task.await.unwrap();
+        assert!(permit.kept.load(SeqCst), "切れた会話が、終わりまで返した会話の許しを消さない");
+    })
+    .await
+    .unwrap();
+}
+
 /// この PC の中だけで話した（かもしれない）会話「remote」の続きを頼む。checked は、記録で外の AI が答えていたか（None なら調べないはず）。
-async fn kept(model: Model, checked: Option<bool>) -> (Peer, Value) {
+/// verified は、送り先が PC の中だと確かめてあるか（UNICREW が書いた PC の中の設定のまま動く時だけ）。
+async fn kept(model: Model, checked: Option<bool>, verified: bool) -> (Peer, Value) {
     let open = SessionOpen {
         resume: Some("remote".into()),
         model,
+        verified_here: verified,
         may_leave: Some(Box::pin(async move { checked.expect("調べない") })),
         notice: Some(AWAY_NOTICE),
         ..Default::default()
@@ -601,21 +869,37 @@ async fn answers_in(mut app: Peer, session: &str, here: bool) {
 #[tokio::test]
 async fn a_conversation_kept_on_this_pc_is_not_handed_to_another_ai() {
     timeout(Duration::from_secs(10), async {
-        // モデルを相手に任せた続き。中の物で動くなら、調べず・知らせずにそのまま続く。
+        // モデルを相手に任せた続き。名前が中の物でも、送り先を確かめていないので記録を調べる（第21回 監査 HIGH）。
+        // 外の AI が答えていた会話だけ、そのまま続く。そうでなければ前の会話には送らない。
         for here in [HERE, "lmstudio/google/gemma"] {
-            let (mut app, load) = kept(Model::Any, None).await;
+            let (mut app, load) = kept(Model::Any, Some(true), false).await;
             app.reply(&load, using(here)).await;
             answers_in(app, "remote", true).await;
+            let (mut app, load) = kept(Model::Any, Some(false), false).await;
+            app.reply(&load, using(here)).await;
+            let start = app.receive().await;
+            app.same_folder(&start, "session/new");
+            app.reply(&start["id"], using(here)).await;
+            app.lost().await;
+            answers_in(app, "remote-2", true).await;
         }
+        // 設定で選んだ中の名前のモデル（接続先の URL は確かめられない）も、記録を調べる
+        let (mut app, load) = kept(Model::Local(HERE.into()), Some(false), false).await;
+        app.reply(&load, using(HERE)).await;
+        let start = app.receive().await;
+        app.same_folder(&start, "session/new");
+        app.reply(&start["id"], using(HERE)).await;
+        app.lost().await;
+        answers_in(app, "remote-2", true).await;
         // 外の物か、分からない。外の AI が答えていた会話だけ、知らせて続ける。
         for reply in [using(CLOUD), using("ollama/glm-5:cloud"), Value::Null] {
-            let (mut app, load) = kept(Model::Any, Some(true)).await;
+            let (mut app, load) = kept(Model::Any, Some(true), false).await;
             app.reply(&load, reply.clone()).await;
             answers_in(app, "remote", false).await;
 
             // 確かめられなければ、前の会話には送らない。新しい会話も中の物で始まれば、外とは言わない。
             for (fresh, here) in [(CLOUD, false), (HERE, true)] {
-                let (mut app, load) = kept(Model::Any, Some(false)).await;
+                let (mut app, load) = kept(Model::Any, Some(false), false).await;
                 app.reply(&load, reply.clone()).await;
                 let start = app.receive().await;
                 app.same_folder(&start, "session/new");
@@ -626,7 +910,7 @@ async fn a_conversation_kept_on_this_pc_is_not_handed_to_another_ai() {
         }
         // 外のモデルを選んでいるときは、会話が中の物のままでも、替えて続けない。
         for model in [Some(CLOUD.to_owned()), None] {
-            let (mut app, load) = kept(Model::Chosen(model), Some(false)).await;
+            let (mut app, load) = kept(Model::Chosen(model), Some(false), false).await;
             app.reply(&load, using(HERE)).await;
             let start = app.receive().await;
             app.same_folder(&start, "session/new");
@@ -634,8 +918,8 @@ async fn a_conversation_kept_on_this_pc_is_not_handed_to_another_ai() {
             app.lost().await;
             answers_in(app, "remote-2", false).await;
         }
-        // 中の物を選んでいるときは、会話が外の物だったように見えても、調べずに替えて続ける。
-        let (mut app, load) = kept(Model::Local(HERE.into()), None).await;
+        // UNICREW が書いた中の設定のまま（確かめてある）なら、会話が外の物だったように見えても、調べずに替えて続ける。
+        let (mut app, load) = kept(Model::Local(HERE.into()), None, true).await;
         app.reply(&load, using(CLOUD)).await;
         let ask = app.change("remote", HERE).await;
         app.reply(&ask, using(HERE)).await;
@@ -742,6 +1026,7 @@ fn keys_are_hidden_and_the_rest_is_kept() {
         ("id 1b4e28ba-2fa1-11d2-883f-0016d3cca427", "id ***"),
         ("sk-ant-model-name-2025", "***"),
         ("AIzaSyA1-bcdefg-hijklmn-opqrst", "***"),
+        ("AQ.example-only-no-digits-here", "***"),
         ("", ""),
     ] {
         assert_eq!(without_keys(text), shown, "{text}");
@@ -961,9 +1246,12 @@ async fn a_question_is_never_answered_with_its_first_choice() {
         let mut app = Peer::connect("kimi").await;
         let id = app.prompt("画面を作って").await;
         app.send(ask).await;
-        // 札を出さずに断り、取り消したことだけを知らせる。
-        assert_eq!(app.event().await, json!({"session_id":"conversation-1","kind":"notice","code":"ACP_QUESTION"}));
-        assert_eq!(app.receive().await["result"]["outcome"], json!({"outcome":"selected","optionId":"q0_skip"}));
+        let card = app.event().await;
+        assert_eq!(card["tool_name"],"AskUserQuestion");
+        assert_eq!(card["input"],json!({"acpQuestion":true,"questions":[{"id":"q0","question":"どの色にしますか",
+            "isOther":false,"options":[{"label":"赤"},{"label":"青"}]}]}));
+        assert!(app.broker.complete(card["request_id"].as_str().unwrap(),r#"answer:[{"selected":[1]}]"#).await);
+        assert_eq!(app.receive().await["result"]["outcome"], json!({"outcome":"selected","optionId":"q0_opt_1"}));
         app.complete(&id, "end_turn").await;
         app.done().await;
     })
@@ -981,12 +1269,13 @@ async fn a_plan_is_shown_and_can_be_approved() {
         {"optionId":"proceed_once","name":"Yes, and manually approve edits","kind":"allow_once"},
         {"optionId":"cancel","name":"No, keep planning (esc)","kind":"reject_once"}]);
     timeout(Duration::from_secs(5), async {
-        for (decision, option) in [("allow_once", "restore_previous"), ("deny", "cancel")] {
+        for (decision, option) in [("allow_once", "proceed_once"), ("allow", "proceed_once"), ("deny", "cancel")] {
             let mut app = Peer::connect("qwen").await;
             app.prompt("先に計画だけ見せて").await;
             app.send(ask.clone()).await;
             let card = app.event().await;
             assert_eq!((&card["kind"], &card["input"]), (&json!("permission_request"), &plan));
+            assert!(card["request_id"].as_str().unwrap().starts_with("acp-plan-perm-"));
             assert!(app.broker.complete(card["request_id"].as_str().unwrap(), decision).await);
             assert_eq!(app.receive().await["result"]["outcome"], json!({"outcome":"selected","optionId":option}));
         }
@@ -1324,6 +1613,94 @@ async fn a_restored_conversation_never_answers_with_the_previous_model() {
 }
 
 #[tokio::test]
+async fn opencode_waits_for_the_active_review_rules_before_every_prompt() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    timeout(Duration::from_secs(8), async {
+        for (active, provider) in [(false, "opencode"), (true, "opencode"), (true, "unsupported")] {
+            let flag=Arc::new(AtomicBool::new(active));
+            let check=flag.clone();
+            let open=SessionOpen {ask:true,approval_check:Some(Box::new(move || check.load(Ordering::SeqCst))),..Default::default()};
+            let mut app=Peer::hello(provider,open,json!({}),&[]).await;
+            app.prompts.send("試験".into()).ok();
+            if provider=="opencode" {
+                let req=app.receive().await;
+                assert_eq!(req["method"],"session/new");
+                app.reply(&req["id"],using("opencode/test")).await;
+                if active {
+                    let req=app.receive().await;
+                    assert_eq!(req["method"],"session/prompt");
+                    app.complete(&req["id"],"end_turn").await;
+                    flag.store(false,Ordering::SeqCst);
+                    app.prompts.send("続き".into()).unwrap();
+                }
+            }
+            app.refused("ACP_PERMISSION_UNAVAILABLE").await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn qwen_only_selects_the_same_connection_and_requires_the_exact_reply() {
+    timeout(Duration::from_secs(6), async {
+        for state in ["changed", "other", "unsupported", "missing", "ok"] {
+            let open = SessionOpen { model: Model::requested("uc-acp:qa-next(openai)"), ..Default::default() };
+            let mut app=Peer::hello(if state=="unsupported" {"kimi"} else {"qwen"},open,json!({"loadSession":true}),&[]).await;
+            app.prompts.send("確認".into()).unwrap();
+            let start=app.receive().await;
+            let mut reply=using(if state=="other" {"before(qwen-oauth)"} else {"before(openai)"});
+            if state!="missing" {
+                reply["configOptions"][1]["options"]=json!([{"value":"qa-next(openai)","name":"qa-next"}]);
+            }
+            app.reply(&start["id"],reply).await;
+            if matches!(state,"changed"|"ok") {
+                let change=app.change("remote-2","qa-next(openai)").await;
+                app.reply(&change,using(if state=="ok" {"qa-next(openai)"} else {"qa-next(anthropic)"})).await;
+            }
+            if state=="ok" {
+                app.opened_with("remote-2").await;
+                assert_eq!(app.receive().await["method"],"session/prompt");
+            } else {
+                app.refused("ACP_SELECTION_UNAVAILABLE").await;
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn selected_model_must_be_offered_and_confirmed_before_prompt() {
+    timeout(Duration::from_secs(8), async {
+        for state in ["absent", "rejected", "wrong", "ok"] {
+            let open = SessionOpen { model: Model::requested("uc-acp:demo-2"), ..Default::default() };
+            let mut app = Peer::hello("qwen", open, json!({"loadSession":true}), &[]).await;
+            app.prompts.send("確認".into()).unwrap();
+            let start = app.receive().await;
+            let mut reply = using("demo-1");
+            if state != "absent" {
+                reply["configOptions"][1]["options"] = json!([{"value":"demo-2","name":"Demo"}]);
+            }
+            app.reply(&start["id"], reply).await;
+            if state != "absent" {
+                let change = app.change("remote-2", "demo-2").await;
+                if state == "rejected" {
+                    app.fail(&change).await;
+                } else {
+                    app.reply(&change, using(if state == "wrong" { "demo-1" } else { "demo-2" })).await;
+                }
+            }
+            if state == "ok" {
+                app.opened_with("remote-2").await;
+                assert_eq!(app.receive().await["method"], "session/prompt");
+            } else {
+                app.refused("ACP_SELECTION_UNAVAILABLE").await;
+            }
+        }
+        let (mut app, id) = Peer::resume_with(Model::requested("uc-acp:demo-2")).await;
+        app.reply(&id, using("demo-1")).await;
+        app.refused("ACP_SELECTION_UNAVAILABLE").await;
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_new_conversation_on_this_pc_never_goes_outside() {
     timeout(Duration::from_secs(8), async {
         for switched in [true, false] {
@@ -1352,4 +1729,185 @@ async fn a_new_conversation_on_this_pc_never_goes_outside() {
     })
     .await
     .unwrap();
+}
+
+/// アプリが最初の依頼に文で添える前の話が、この PC の中の AI とのもの（stays_here）。
+/// 答えるのが PC の中の AI だと確かめられなければ、待っている依頼を受け取らずに終わる（会話の番号も知らせない）。
+#[tokio::test]
+async fn talk_kept_on_this_pc_is_not_handed_over_as_text_to_an_ai_outside() {
+    timeout(Duration::from_secs(12), async {
+        let outside: [fn() -> Model; 3] = [|| Model::Any, || Model::Chosen(None), || Model::Chosen(Some("a/b".into()))];
+        for model in outside {
+            // 返事にモデルが書かれていない時も、外とみなして終わる
+            for told in [using(CLOUD), json!({"sessionId":"remote-2"})] {
+                let open = SessionOpen { model: model(), stays_here: true, ..Default::default() };
+                let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+                app.prompts.send("前の話を添えた依頼".into()).unwrap();
+                let start = app.receive().await;
+                app.same_folder(&start, "session/new");
+                app.reply(&start["id"], told).await;
+                // refused は、このあと AI へ何も送っていないこと（依頼も）まで確かめる
+                app.refused("OPENCODE_STAYS_HERE").await;
+            }
+        }
+        // 答える AI の名前が PC の中の物でも、送り先を確かめていなければ渡さない（設定で、同じ名前のまま接続先を外に替えられる・第21回 監査 HIGH）
+        let unsure: [fn() -> Model; 3] = [|| Model::Local(HERE.into()), || Model::Any, || Model::Chosen(None)];
+        for model in unsure {
+            let open = SessionOpen { model: model(), stays_here: true, ..Default::default() };
+            let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+            app.prompts.send("前の話を添えた依頼".into()).unwrap();
+            let start = app.receive().await;
+            app.reply(&start["id"], using(HERE)).await;
+            app.refused("OPENCODE_STAYS_HERE").await;
+        }
+        // UNICREW が書いた PC の中の設定のまま動く時（確かめてある）だけ渡す
+        for model in [|| Model::Local(HERE.into())] as [fn() -> Model; 1] {
+            let open = SessionOpen { model: model(), stays_here: true, verified_here: true, ..Default::default() };
+            let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+            app.on_this_pc = true;
+            app.prompts.send("前の話を添えた依頼".into()).unwrap();
+            let start = app.receive().await;
+            app.reply(&start["id"], using(HERE)).await;
+            app.opened_with("remote-2").await;
+            assert_eq!(app.receive().await["method"], "session/prompt");
+        }
+        // 印が無ければ、外の AI でも始まる（前の話が PC の中の物でない会話）
+        let open = SessionOpen { model: Model::Chosen(None), ..Default::default() };
+        let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+        app.prompts.send("依頼".into()).unwrap();
+        let start = app.receive().await;
+        app.reply(&start["id"], using(CLOUD)).await;
+        app.opened_with("remote-2").await;
+        assert_eq!(app.receive().await["method"], "session/prompt");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn older_acp_models_and_resumed_permission_modes_are_checked() {
+    timeout(Duration::from_secs(8),async{
+        let open = SessionOpen { model: Model::requested("uc-acp:demo-2"),mode:Some("default"),..Default::default() };
+        let mut app = Peer::hello("gemini",open,json!({"loadSession":true}),&[]).await;
+        app.prompts.send("確認".into()).unwrap();
+        let new=app.receive().await;
+        app.reply(&new["id"],json!({"sessionId":"remote-2","models":{"currentModelId":"demo-1",
+            "availableModels":[{"modelId":"demo-2"}]},"modes":{"currentModeId":"auto"}})).await;
+        let change=app.receive().await;
+        assert_eq!(change["method"],"session/set_model");
+        assert_eq!(change["params"],json!({"sessionId":"remote-2","modelId":"demo-2"}));
+        app.reply(&change["id"],json!({})).await;
+        let mode=app.receive().await;
+        assert_eq!(mode["method"],"session/set_mode");
+        assert_eq!(mode["params"]["modeId"],"default");
+        app.reply(&mode["id"],json!({})).await;
+        app.opened_with("remote-2").await;
+        assert_eq!(app.receive().await["method"],"session/prompt");
+    }).await.unwrap();
+}
+
+#[test]
+fn startup_error_does_not_copy_diagnostics_or_request_text() {
+    let raw = agent_client_protocol::Error::internal_error().data(json!({"details":"private prompt"}));
+    assert_eq!(super::connection_error("kimi",&raw),"kimi ACP error (-32603)");
+    let denied = agent_client_protocol::Error::internal_error().data("ACP_PERMISSION_UNAVAILABLE");
+    assert_eq!(super::connection_error("kiro",&denied),"ACP_PERMISSION_UNAVAILABLE");
+    // PC の中の話を外へ渡さずに止めた印は、そのままの文字で画面へ（画面は、この文字で理由と続け方を出す）
+    let kept = agent_client_protocol::Error::internal_error().data(super::conversation::STAYS_HERE);
+    assert_eq!(super::connection_error("opencode",&kept),"OPENCODE_STAYS_HERE");
+}
+
+#[tokio::test]
+async fn only_a_confirmed_approval_mode_gets_the_prompt() {
+    timeout(Duration::from_secs(10), async {
+        for returned in ["ask","auto","other"] {
+            let open = SessionOpen { ask:true,..Default::default() };
+            let mut app=Peer::hello("kiro",open,json!({"loadSession":true}),&[]).await;
+            app.prompts.send("許可の確認後の依頼".into()).unwrap();
+            let new=app.receive().await;
+            let options=|mode:&str| json!({"sessionId":"remote-2","configOptions":[
+                {"id":"permissionMode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"auto"}]}]});
+            app.reply(&new["id"],options("auto")).await;
+            let change=app.receive().await;
+            assert_eq!(change["method"],"session/set_config_option");
+            assert_eq!(change["params"]["configId"],"permissionMode");
+            assert_eq!(change["params"]["value"],"ask");
+            app.reply(&change["id"],options(returned)).await;
+            if returned=="ask" {
+                app.opened_with("remote-2").await;
+                assert_eq!(app.receive().await["method"],"session/prompt");
+            } else {
+                app.refused("ACP_PERMISSION_UNAVAILABLE").await;
+            }
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unknown_or_changed_open_code_destination_gets_no_prompt() {
+    timeout(Duration::from_secs(7), async {
+        for current in [None,Some("other/a")] {
+            let open=SessionOpen { model: Model::SameProvider("company/b".into()),..Default::default() };
+            let mut app=Peer::hello("opencode",open,json!({}),&[]).await;
+            app.prompts.send("外には渡さない".into()).unwrap();
+            let new=app.receive().await;
+            app.reply(&new["id"],json!({"sessionId":"remote-2","configOptions":[{"type":"select","id":"model",
+                "currentValue":current,"options":[{"value":"company/b"}]}]})).await;
+            app.refused("ACP_SELECTION_UNAVAILABLE").await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn thought_level_and_permissions_must_survive_each_change_before_sending() {
+    timeout(Duration::from_secs(10), async {
+        for (provider, control) in [("antigravity","thought_level"),("codex-acp","reasoning_effort"),("goose","thinking_effort")] {
+        for loaded in [true, false] {
+            for situation in ["ok", "unsupported", "wrong_model", "wrong_level", "lost_mode", "reset"] {
+                let open = SessionOpen {
+                    resume: loaded.then(|| "confirmed".into()),
+                    model: Model::requested("uc-acp:base"),
+                    effort: Some("high".into()), ask: true, mode: Some("default"),
+                    ..Default::default()
+                };
+                let mut app = Peer::hello(provider, open, json!({"loadSession":true}), &[]).await;
+                app.prompts.send("確認".into()).unwrap();
+                let first = app.receive().await;
+                app.same_folder(&first, if loaded { "session/load" } else { "session/new" });
+                let mut reply = json!({"sessionId":"confirmed","configOptions":[
+                    {"type":"select","id":"model","currentValue":"base","options":[{"value":"base"}]},
+                    {"type":"select","id":control,"currentValue":"low","options":[{"value":"low"},{"value":"high"}]},
+                    {"type":"select","id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}
+                ]});
+                if situation == "unsupported" { reply["configOptions"][1]["options"]=json!([{"value":"low"}]); }
+                app.reply(&first["id"], reply.clone()).await;
+                if situation == "unsupported" {
+                    app.refused("ACP_SELECTION_UNAVAILABLE").await;
+                    continue;
+                }
+                let change = app.receive().await;
+                assert_eq!(change["method"], "session/set_config_option");
+                assert_eq!(change["params"], json!({"sessionId":"confirmed","configId":control,"value":"high"}));
+                reply["configOptions"][1]["currentValue"]=json!("high");
+                match situation {
+                    "wrong_level" => reply["configOptions"][1]["currentValue"]=json!("low"),
+                    "wrong_model" => reply["configOptions"][0]["currentValue"]=json!("other"),
+                    "lost_mode" => { reply["configOptions"].as_array_mut().unwrap().pop(); }
+                    _ => {}
+                }
+                app.reply(&change["id"], reply.clone()).await;
+                if situation == "lost_mode" { app.refused("ACP_PERMISSION_UNAVAILABLE").await; continue; }
+                if situation.starts_with("wrong") { app.refused("ACP_SELECTION_UNAVAILABLE").await; continue; }
+                let mode = app.receive().await;
+                assert_eq!(mode["params"], json!({"sessionId":"confirmed","configId":"mode","value":"default"}));
+                reply["configOptions"][2]["currentValue"]=json!("default");
+                if situation == "reset" { reply["configOptions"][1]["currentValue"]=json!("low"); }
+                app.reply(&mode["id"], reply).await;
+                if situation == "reset" { app.refused("ACP_SELECTION_UNAVAILABLE").await; continue; }
+                app.opened_with("confirmed").await;
+                assert_eq!(app.receive().await["method"], "session/prompt");
+            }
+        }
+        }
+    }).await.unwrap();
 }

@@ -18,13 +18,30 @@
 //! 返信本文と操作の開始を画面に渡す。操作中の細かな状態変更は表示しない。
 
 mod conversation;
+pub(crate) mod interactive;
+pub(crate) mod models;
+mod modes;
+mod question;
+pub(crate) mod thought;
 pub(crate) mod launch;
 pub(crate) mod manage;
 #[cfg(test)]
 mod tests;
 mod tools;
 mod usage;
-pub(crate) use conversation::{run_session, Model, SessionOpen, AUTH_METHOD_MISSING, LOGIN_NEEDED, NO_ANSWER};
+pub(crate) use conversation::{run_session, ApprovalCheck, Leaving, Model, SessionOpen, AUTH_METHOD_MISSING, LOGIN_NEEDED, NO_ANSWER};
+
+/// 会話を開く段階の失敗を画面へ渡す。CLI の診断にはパス・設定値・依頼本文が混ざるため複製しない。
+pub(super) fn connection_error(provider: &str, error: &agent_client_protocol::Error) -> String {
+    let code = error.data.as_ref().and_then(|v| v.as_str());
+    match code {
+        Some(LOGIN_NEEDED) => format!("{provider} ACP error: \"LOGIN_NEEDED\""),
+        Some("ACP_PERMISSION_UNAVAILABLE") if provider == "opencode" => "OPENCODE_REVIEW_UNAVAILABLE".into(),
+        Some(mark @ (NO_ANSWER | "ACP_SELECTION_UNAVAILABLE" | "ACP_PERMISSION_UNAVAILABLE" | "ACP_MODEL_MISMATCH" | "OPENCODE_STAYS_HERE")) => mark.into(),
+        _ if conversation::needs_login(error) => format!("{provider} ACP error: \"LOGIN_NEEDED\""),
+        _ => format!("{provider} ACP error ({})", i32::from(error.code)),
+    }
+}
 
 use crate::providers::types::NormalizedEvent;
 use std::collections::HashMap;
@@ -78,6 +95,9 @@ impl PermissionBroker {
         Self::default()
     }
 
+    /// 「PC の外へ送ってよいか」の確認の番号は、この頭で始まる。
+    pub const LEAVE_ASK: &'static str = "send-outside";
+
     /// この ACP セッション内で一意な request_id を発行する。
     /// `<provider>-perm-<counter>` 形式。フロントの key 衝突は session_id で防げる。
     pub fn next_request_id(&self, prefix: &str) -> String {
@@ -105,15 +125,20 @@ impl PermissionBroker {
             false
         }
     }
+
+    /// 決断を届け、待っていた側に届いたときだけ true を返す（該当 id が無い・待っていた側がもういないときは false）。
+    /// 届かなくても pending エントリは消す。
+    pub async fn deliver(&self, request_id: &str, decision: &str) -> bool {
+        let waiting = self.inner.lock().await.remove(request_id);
+        waiting.is_some_and(|tx| tx.send(decision.to_string()).is_ok())
+    }
 }
 
-/// 「今回だけ許す」が2つ以上ある求めは、許可ではなく、どれかを選ぶ質問（Kimi の質問と、案が複数ある計画の確認）。
-/// 札では選べないので、1番目を利用者の答えにしない。
-/// 「いつも許す」もある求めは許可として札に出す（Qwen の計画の確認は「今回だけ許す」が2つある。断ると計画から先へ進めない）。
+/// 選択専用の要求や解釈のできない複数の許可を、先頭の選択肢で代答しない。
 pub(super) fn is_question(request: &agent_client_protocol::schema::RequestPermissionRequest) -> bool {
-    use agent_client_protocol::schema::PermissionOptionKind::{AllowAlways, AllowOnce};
-    let count = |kind| request.options.iter().filter(|o| o.kind == kind).count();
-    count(AllowOnce) > 1 && count(AllowAlways) == 0
+    use agent_client_protocol::schema::PermissionOptionKind::AllowOnce;
+    request.tool_call.fields.title.as_deref() == Some("AskUserQuestion")
+        || request.options.iter().filter(|o| o.kind == AllowOnce).count() > 1
 }
 
 /// フロントから来る決断文字列を ACP の RequestPermissionOutcome に射影する。質問には、どの決断でも断りを返す。
@@ -129,6 +154,10 @@ pub fn select_outcome_for_decision(
         PermissionOptionKind, RequestPermissionOutcome, SelectedPermissionOutcome,
     };
 
+    let mut ids = std::collections::HashSet::new();
+    if !request.options.iter().all(|option| ids.insert(&option.option_id)) {
+        return RequestPermissionOutcome::Cancelled;
+    }
     let decision = if is_question(request) { "deny" } else { decision };
     let prefer_kinds: Vec<PermissionOptionKind> = match decision {
         "allow" => vec![

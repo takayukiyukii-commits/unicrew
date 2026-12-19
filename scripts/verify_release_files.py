@@ -1,0 +1,134 @@
+"""Windows 上で配布先から取得し直し、3 OS の配布物と更新一覧を照合する。"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from release_draft import ROOT, api, check_tag, require, target
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "更新一覧に重複した項目があります")
+        result[key] = value
+    return result
+
+
+def layout(version):
+    require(re.fullmatch(r"\d+\.\d+\.\d+", version), "版を確認できません")
+    app = "UNICREW_universal.app.tar.gz"
+    nsis = f"UNICREW_{version}_x64-setup.exe"
+    msi = f"UNICREW_{version}_x64_ja-JP.msi"
+    linux = f"UNICREW_{version}_amd64"
+    image = linux + ".AppImage"
+    platforms = {
+        "windows-x86_64": msi, "windows-x86_64-msi": msi, "windows-x86_64-nsis": nsis,
+        "linux-x86_64": image, "linux-x86_64-appimage": image, "linux-x86_64-deb": linux + ".deb",
+        "linux-x86_64-rpm": f"UNICREW-{version}-1.x86_64.rpm",
+        **{f"darwin-{arch}{suffix}": app for arch in ("x86_64", "aarch64") for suffix in ("", "-app")},
+    }
+    signed = set(platforms.values())
+    names = signed | {s + ".sig" for s in signed} | {"latest.json", f"UNICREW_{version}_universal.dmg"}
+    return platforms, names
+
+
+def entries(meta, version, published):
+    require(meta["tag_name"] == "v" + version and meta["draft"] is (not published)
+            and bool(meta["published_at"]) is published and meta["prerelease"] is False,
+            "配布先の版または公開状態が違います")
+    _, names = layout(version)
+    assets = meta["assets"]
+    require(len(assets) == len(names) and {a["name"] for a in assets} == names,
+            "配布物・署名・更新一覧の14点がそろっていません")
+    for a in assets:
+        require(type(a["id"]) is int and a["id"] > 0 and a["state"] == "uploaded"
+                and 0 < a["size"] < 2 ** 31 and re.fullmatch("sha256:[a-f0-9]{64}", a["digest"]),
+                "配布物の状態または確認用の値が不明です")
+    return {a["name"]: (a["id"], a["size"], a["digest"]) for a in assets}
+
+
+def compare_file(path, size, digest):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size == size,
+            "配布物の大きさが違います " + path.name)
+    with path.open("rb") as file:
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    require("sha256:" + actual == digest, "配布物の内容が一致しません " + path.name)
+
+
+def check_feed(feed, version, repo, signature):
+    required, _ = layout(version)
+    require(feed["version"] == version and set(feed["platforms"]) == set(required),
+            "更新一覧の版または対象が違います")
+    for platform, file in required.items():
+        entry = feed["platforms"][platform]
+        require(entry["url"] in (f"https://github.com/{repo}/releases/{part}/{file}"
+                                 for part in ("latest/download", "download/v" + version))
+                and entry["signature"] and entry["signature"] == signature(file),
+                "更新先または更新用署名が違います " + platform)
+
+
+def verify(directory, version, repo, assets, pubkey):
+    platforms, names = layout(version)
+    require(set(assets) == names == {p.name for p in directory.iterdir()}, "確認対象のファイルが違います")
+    for name, (_, size, digest) in assets.items():
+        compare_file(directory / name, size, digest)
+    check_feed(json.loads((directory / "latest.json").read_bytes(), object_pairs_hook=unique), version, repo,
+               lambda file: (directory / (file + ".sig")).read_text(encoding="ascii").strip())
+    signed = sorted(set(platforms.values()))
+    # 取得に必要な認証は、配布物の検査に渡さない。
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "--manifest-path",
+                    ROOT / "scripts/release-check/Cargo.toml", "--", pubkey,
+                    *(directory / f for f in signed)], check=True, env=env)
+    require(sys.platform == "win32", "発行元の確認には Windows が必要です")
+    for name in signed:
+        if name.endswith((".exe", ".msi")):
+            subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
+                            ROOT / "scripts/verify-windows-signature.ps1", "-FilePath", directory / name],
+                           check=True, env=env)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("release_id", type=int)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--published", action="store_true")
+    args = parser.parse_args()
+    require(args.release_id > 0, "配布先を指定してください")
+    repo = os.environ.get("GITHUB_REPOSITORY", "takayukiyukii-commits/unicrew")
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo), "リポジトリを確認できません")
+    prefix = "repos/" + repo
+    version = json.loads((ROOT / "package.json").read_bytes())["version"]
+    tag = "v" + version
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+    def current():
+        if args.published:
+            check_tag(api, prefix, tag, commit)
+            meta = api(prefix + "/releases/latest")
+        else:
+            target(api, prefix, tag, commit, "", args.release_id)
+            meta = api(prefix + "/releases/" + str(args.release_id))
+        require(meta["id"] == args.release_id, "指定した配布先と違います")
+        return entries(meta, version, args.published)
+
+    assets = current()
+    directory = args.directory.resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    for name, (asset_id, _, _) in assets.items():
+        with (directory / name).open("xb") as output:
+            subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
+                            f"{prefix}/releases/assets/{asset_id}"], stdout=output, check=True, timeout=600)
+    config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_bytes())
+    verify(directory, version, repo, assets, config["plugins"]["updater"]["pubkey"])
+    require(assets == current(), "確認中に配布物が変わりました")
+    print("OK", tag, commit, "14点、更新先11件、更新用署名6件、Windowsの発行元と時刻2件")
+
+
+if __name__ == "__main__":
+    main()

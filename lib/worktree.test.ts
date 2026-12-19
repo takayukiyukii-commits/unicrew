@@ -30,7 +30,7 @@ it("保存先と接頭辞を検索し、ほかの設定を保って一つずつ�
   const settings = { ...loadSettings(), worktreeParent: "D:/out", worktreePrefix: "docs", notifyOnDone: true };
   const rows = plannedResets(settings, "worktrees");
   expect(rows.map((r) => r.id)).toEqual(["worktreeParent", "worktreePrefix"]);
-  expect(searchSettings("worktree", (d) => [d.id]).map((s) => s.def.id).sort()).toEqual(["branchNameInstructions", "branchNamingMode", "fastWorktreeCheckout", "keepWorkspaceVisible", "projectWorktrees", "worktreeCleanup", "worktreeOrigin", "worktreeParent", "worktreePrefix", "worktreeSubmodules"]);
+  expect(searchSettings("worktree", (d) => [d.id]).map((s) => s.def.id).sort()).toEqual(["branchNameInstructions", "branchNamingMode", "fastWorktreeCheckout", "keepWorkspaceVisible", "projectWorktrees", "workspaceTools", "worktreeCleanup", "worktreeOrigin", "worktreeParent", "worktreePrefix", "worktreeSubmodules"]);
   const updated = applyResets(settings, [rows[1]]);
   expect(updated.worktreePrefix).toBeUndefined();
   expect(updated.worktreeParent).toBe("D:/out");

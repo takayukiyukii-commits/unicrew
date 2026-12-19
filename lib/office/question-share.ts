@@ -1,6 +1,7 @@
 // T3 Code 64fe9a63 apps/server/src/mcp/toolkits/thread/tools.ts の質問と許可の分離を参考にした。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import { agentName, agentSessionKey } from "./agents";
+import { canQuoteLine } from "./shareable";
 import { loadOffices, savedConversation } from "./store";
 import type { BossMessage, Office, OfficeRun, Staff } from "./types";
 import type { ConversationCall } from "./conversation-tools";
@@ -44,7 +45,7 @@ function valid(s: Share) {
     if (run?.officeId !== s.source || run.approval || run.permissions?.length) return false;
     const matches = run.log.filter((m) => m.id === s.question.id);
     const q = matches[0];
-    return matches.length === 1 && q.kind === "question" && !q.answered && q.text === s.question.text &&
+    return matches.length === 1 && q.kind === "question" && !q.answered && canQuoteLine(source[0],q,8000) && q.text === s.question.text &&
       q.staffId === s.question.staffId && q.at === s.question.at;
   } catch { return false; }
 }
@@ -52,7 +53,7 @@ export function shareQuestion(source: Office, question: BossMessage, target: Off
   const dest = destination(target);
   if (pending && !valid(pending)) stopShare();
   if (pending || !dest || question.kind !== "question" || question.answered || !question.text.trim() ||
-      question.text.length > 8000 || !identity(source)) return false;
+      !canQuoteLine(source,question,8000) || !identity(source)) return false;
   const share = { id: crypto.randomUUID(), source: source.id, sourceKey: identity(source), question: { ...question },
     target: target.id, targetKey: dest.key, label: dest.label };
   if (!valid(share)) return false;

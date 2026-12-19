@@ -64,10 +64,25 @@ pub(crate) async fn save_conversation_copy(
 
 // 色の書き出しには、端末の設定や手順を含めない。新しい JSON ファイルに限る。
 #[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PaletteSide {
     canvas: String,
     accent: String,
+    #[serde(default, deserialize_with = "color_value", skip_serializing_if = "Option::is_none")]
+    surface: Option<String>,
+    #[serde(default, deserialize_with = "color_value", skip_serializing_if = "Option::is_none")]
+    border: Option<String>,
+    #[serde(default, deserialize_with = "color_value", skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, deserialize_with = "color_value", skip_serializing_if = "Option::is_none")]
+    muted: Option<String>,
+    #[serde(default, deserialize_with = "color_value", skip_serializing_if = "Option::is_none")]
+    accent_soft: Option<String>,
+}
+
+// 項目がないときだけ自動。明示した null や文字列以外は受け取らない。
+fn color_value<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(de).map(Some)
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -88,15 +103,19 @@ pub(crate) struct Palette {
 
 fn palette_bytes(theme: &Palette) -> Result<Vec<u8>, String> {
     if theme.format != "unicrew-theme"
-        || theme.version != 1
         || theme.name.trim().is_empty()
         || theme.name.chars().count() > 48
         || theme.name.chars().any(char::is_control)
     {
         return Err(ERROR.into());
     }
+    let mut version = 1;
     for side in [&theme.variants.light, &theme.variants.dark] {
-        for color in [&side.canvas, &side.accent] {
+        let additional = [&side.surface, &side.border, &side.text, &side.muted, &side.accent_soft];
+        if additional.iter().any(|color| color.is_some()) {
+            version = 2;
+        }
+        for color in [&side.canvas, &side.accent].into_iter().chain(additional.into_iter().flatten()) {
             if color.len() != 7
                 || !color.starts_with('#')
                 || !color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
@@ -104,6 +123,9 @@ fn palette_bytes(theme: &Palette) -> Result<Vec<u8>, String> {
                 return Err(ERROR.into());
             }
         }
+    }
+    if theme.version != version {
+        return Err(ERROR.into());
     }
     let mut result = serde_json::to_vec_pretty(theme).map_err(|_| ERROR)?;
     result.push(b'\n');
@@ -330,6 +352,19 @@ mod tests {
         assert!(new_file(&folder.path().join("colors.txt"), Some("json"), &encoded).is_err());
         item.version = 2;
         assert!(palette_bytes(&item).is_err());
+        let mut expanded = value.clone();
+        expanded["version"] = serde_json::json!(2);
+        expanded["variants"]["light"]["accentSoft"] = serde_json::json!("#cceeff");
+        expanded["variants"]["dark"]["text"] = serde_json::json!("#ffffff");
+        let mut more: Palette = serde_json::from_value(expanded.clone()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&palette_bytes(&more).unwrap()).unwrap(), expanded);
+        more.version = 1;
+        assert!(palette_bytes(&more).is_err());
+        more.version = 2;
+        more.variants.light.border = Some("url(abc)".into());
+        assert!(palette_bytes(&more).is_err());
+        expanded["variants"]["light"]["text"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Palette>(expanded).is_err());
         item.version = 1;
         item.variants.dark.accent = "skyblue".to_owned();
         assert!(palette_bytes(&item).is_err());

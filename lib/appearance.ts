@@ -32,6 +32,8 @@ export interface AppearanceSettings {
   contrast?: "normal" | "high";
   /** 画面の動き（アニメーション）を減らす。 */
   motion?: "normal" | "reduce";
+  /** 表示だけ白黒にする。元の配色・添付や書き出す画像は変えない。 */
+  grayscale?: boolean;
   /** 文字の大きさ（画面全体の拡大。0.9〜1.3・既定 1）。無いときは今までどおり 1 */
   textScale?: number;
 }
@@ -209,7 +211,10 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
   set("--color-panel-accent", readable(v.accent));
   // body 直書きの背景/文字色も追従させる
   set("color-scheme", isDark(v.bg) ? "dark" : "light");
+  const preset = a?.mode === "system" ? (prefersDark ? "dark" : "default") : a?.preset;
+  root.dataset.themeSide = preset === "dark" || preset === "midnight" ? "dark" : "light";
   root.dataset.highContrast = String(a?.contrast === "high");
+  root.dataset.grayscale = String(a?.grayscale === true);
   root.dataset.motion = a?.motion === "reduce" ? "reduce" : "normal";
   applyTextScale(normalizeTextScale(a?.textScale));
 }
@@ -257,19 +262,19 @@ export function resolveVars(a: AppearanceSettings | undefined, prefersDark: bool
 }
 
 /** 好きな背景を選んでも、見出しや選択行の文字を読める濃さに保つ。 */
-export function themeVars({ canvas: bg, accent }: ThemeColors): Vars {
+export function themeVars({ canvas: bg, accent, ...custom }: ThemeColors): Vars {
   const dark = contrastRatio("#ffffff", bg) > contrastRatio("#000000", bg);
   const end = dark ? "#ffffff" : "#000000";
   const from = rgb(bg);
   const tint = (color: string, power: number) => "#" + rgb(color).map((x, i) =>
     Math.round(from[i] * (1 - power) + x * power).toString(16).padStart(2, "0")).join("");
   const readable = (color: string) => contrastRatio(end, color) >= 4.5 ? color : bg;
-  const surface = readable(tint(end, dark ? 0.055 : 0.03));
-  const accentSoft = readable(tint(accent, dark ? 0.27 : 0.16));
+  const surface = readable(custom.surface ?? tint(end, dark ? 0.055 : 0.03));
+  const accentSoft = readable(custom.accentSoft ?? tint(accent, dark ? 0.27 : 0.16));
   const on = [bg, surface, accentSoft];
-  const text = readableOnSurfaces(dark ? "#e9edf3" : "#1b2432", on, end, 4.5);
-  const muted = readableOnSurfaces(dark ? "#a1acbe" : "#697384", on, text, 4.5);
-  return { bg, surface, border: tint(end, 0.2), text, muted, accent, accentSoft };
+  const text = readableOnSurfaces(custom.text ?? (dark ? "#e9edf3" : "#1b2432"), on, end, 4.5);
+  const muted = readableOnSurfaces(custom.muted ?? (dark ? "#a1acbe" : "#697384"), on, text, 4.5);
+  return { bg, surface, border: custom.border ?? tint(end, 0.2), text, muted, accent, accentSoft };
 }
 
 function rgb(hex: string) {

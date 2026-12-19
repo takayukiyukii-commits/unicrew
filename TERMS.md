@@ -1,6 +1,6 @@
 # 利用規約
 
-最終更新日: 2026-12-15
+最終更新日 2026年12月18日
 
 UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に同意いただいたものとみなします。
 
@@ -18,6 +18,8 @@ UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に�
 
 ただし、本アプリから呼び出される各 AI プロバイダのサービス（Claude Pro / ChatGPT Plus / API 従量課金等）は、それぞれのプロバイダとの契約に基づき、ユーザー自身が費用を負担します。
 
+音声の文字起こしと読み上げ、短い文の作成、Google Cloud などの外部サービスには、利用者が別途選んだ接続先の料金が発生する場合があります。AI に処理を任せるときは、追加の依頼や、仕事を分担した AI の処理にも利用枠を使うことがあります。アプリ内の見積もりは請求額を保証するものではありません。
+
 完全無料で利用したい場合は、**Free モード**（OpenCode + Ollama によるローカル LLM 経路。どちらも別のソフトで、本アプリの画面から準備できます）を利用できます。
 
 ## 3. 免責事項
@@ -29,17 +31,23 @@ UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に�
 
 ## 4. AI プロバイダの利用規約
 
-本アプリは Anthropic / OpenAI / Google / Alibaba / Moonshot AI / xAI / Cursor（Anysphere） / Meta / Block / sst / Zed Industries / AWS / Ollama 等が提供する公式 CLI を、ユーザーの PC で起動するアプリです。
+本アプリは、ユーザーの PC にある各提供者の CLI や接続用のプログラムを起動します。音声や短い文の処理では利用者が選んだ API に直接接続する機能もあります。
 
 - 各 AI プロバイダの利用規約・ToS は、各プロバイダのものに従ってください。
-- Claude の会話では、Anthropic の Claude Agent SDK を通して、ユーザーが入れた Claude の CLI を起動します。この部品は Apache-2.0 ではなく Anthropic の条件で提供されます（[NOTICE](./NOTICE) を参照）。
-- 本アプリは、各プロバイダの認証トークンを直接取り扱いません。
+- Claude の会話では、通常は Anthropic の Claude Agent SDK を通して、ユーザーが入れた Claude の CLI を起動します。この部品は Anthropic の条件で提供されます（[NOTICE](./NOTICE) を参照）。CLI のみの接続も選べます。
+- AI 提供者のログインは各 CLI が管理します。本アプリは OAuth トークンを直接取り扱いません。
 
 ## 5. 商標について
 
 - 本アプリは Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc.（Cursor） / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Ollama / GitHub, Inc. とは**無関係の独立したクライアントアプリ**です。
-- Claude / ChatGPT / Codex / GPT / Whisper / Gemini / Antigravity / Qwen / Kimi / Grok / Cursor / Muse / Goose / OpenCode / Codex-ACP / Kiro / Ollama / GitHub 等の名称・モデル名は、各社の商標です。
+- Claude / ChatGPT / Codex / GPT / Whisper / Gemini / Antigravity / Qwen / Kimi / Grok / Cursor / Muse Code (Windows) / Muse Code (WSL) / Muse Code / Pi / fx / Goose / OpenCode / Codex-ACP / Kiro / Ollama / GitHub 等の名称・モデル名は、各社の商標です。
 - 本アプリは各社のロゴ画像を使用していません（独自ロゴのみ使用）。
+
+## 5.1 端末の接続と外部の道具
+
+別の端末に接続する機能には [UNIHUB の利用規約](https://hub.uni-core.jp/terms) が適用されます。接続するときは、端末の名前、画面の照合番号、許可の範囲を確認してください。操作を許可すると、別の端末から出した指示で、この PC での処理や外部サービスへの送信が行われます。接続を切っても、すでに開始した作業や、相手に渡した内容は残ることがあります。
+
+第三者を招待する場合は、相手に見せる権限のある内容だけを共有してください。外部のアプリや道具、追加したプログラムには、選んだ範囲の依頼やファイルの内容が届くことがあります。提供元の利用条件と、所属する組織の決まりを確認してお使いください。
 
 ## 6. 禁止事項
 

@@ -1,9 +1,12 @@
 import { fixedModel, isExtraModel, isModelChoice, isModelProvider, modelLabel,
   type ModelCatalog, type ModelChoice, type ModelProvider } from "./office/model-options";
+import { usageRetention } from "./office/usage-options";
+import { selectedModel } from "./office/usage-policy";
 import { appendUsage, readHistory, type UsageRow } from "./office/usage";
 import { compare } from "./semver-mini";
 import { findHiddenChars } from "./hidden-chars";
 import type { AppSettings } from "./types";
+import { invokeReviewed, type WriterRoute } from "./reviewed-api";
 
 export type ShortWriter = ModelChoice & { provider: ModelProvider };
 export type ShortTask = "title" | "branch" | "commit";
@@ -61,15 +64,16 @@ function count(x: unknown): x is number {
   return Number.isSafeInteger(x) && Number(x) >= 0;
 }
 
-// 依頼文、候補、会話名を残さず、CLIが返した内訳だけをこのPCの使用量に含める。
-export function noteShortUsage(writer: ShortWriter, data: Answer, at: number) {
+// 依頼文、候補、会話名を残さず、CLIや利用したAPIが返した内訳だけをこのPCの使用量に含める。
+export function noteShortUsage(writer: ShortWriter | { provider: ModelProvider; model: "direct-api" }, data: Answer, at: number) {
   const { input, output, read, write, usd } = data;
   if (!count(input) || !count(output)) return false;
   const cache = count(read) && count(write) && read + write <= input ? { read, write } : undefined;
   const model = (["haiku", "sonnet", "opus"] as const).find((m) => writer.model.startsWith("claude-" + m + "-"));
   const rows = readShortUsage();
   if (!rows) return false;
-  const updated = appendUsage(rows, at, input, output, usd, { provider: writer.provider, model, cache });
+  const selection=selectedModel(writer.provider,writer.model);
+  const updated = appendUsage(rows, at, input, output, usd, { provider: writer.provider, model, cache, selection }, usageRetention());
   try {
     localStorage.setItem(shortUsageKey, JSON.stringify(updated));
     return true;
@@ -96,6 +100,15 @@ export async function shortText(id: string, writer: ShortWriter, prompt: string,
   if (!result || typeof result.text !== "string") throw Error("SHORT_FAILED");
   const recorded = noteShortUsage(writer, result, Date.now());
   return { text: result.text, recorded };
+}
+
+// 1回ごとの選択。APIの利用分は、契約に付属するモデルの単価で推定しない。
+export async function shortApi(id: string, route: WriterRoute, text: string, current: () => boolean) {
+  if (!validPrompt(text) || (route !== "claudeText" && route !== "openaiText")) throw Error("API_INVALID");
+  const result = await invokeReviewed(id, route, text, undefined, current);
+  const data = { ...result, text: result.text! };
+  const recorded = noteShortUsage({ provider: route === "claudeText" ? "claude" : "codex", model: "direct-api" }, data, Date.now());
+  return { text: data.text, recorded };
 }
 
 export async function cancelShortText(id: string) {

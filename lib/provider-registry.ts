@@ -24,7 +24,10 @@ export type ProviderId =
   | "qwen"
   | "kimi"
   | "grok"
-  | "cursor";
+  | "cursor"
+  | "pi"
+  | "muse"
+  | "fx";
 
 /** 状態の取り方。core＝専用の状態取得（ログインまで分かる）／acp＝入っているかと版だけ分かる。 */
 export type StatusSource = "core" | "acp";
@@ -35,7 +38,7 @@ export interface ProviderInfo {
   name: string;
   category: ProviderCategory;
   source: StatusSource;
-  /** CLI 全体の下限（これより古いと UNICREW から動かせない）。確かめた値だけ。今は無し。 */
+  /** CLI 全体の下限（これより古いと UNICREW から動かせない）。確かめた値だけ。 */
   minVersion?: string;
   minReasonKey?: string;
   /**
@@ -54,10 +57,9 @@ export interface ProviderInfo {
   savedSessions?: boolean;
   /**
    * 「毎回聞く」でも、UNICREW へ許可を求めずに書き換えやコマンドを進める AI（2026-12-16 各 AI の公式のソースと説明で確認）。
-   * - true：利用者が何も設定していなければ求めない。Codex・Kiro・Cursor は確認を省く指定で起動している
-   *   （src-tauri/src/providers/ の codex.rs・kiro.rs・cursor.rs）。Goose・OpenCode は、AI 自身の既定が「聞かない」
-   * - "sometimes"：版・フォルダの信頼・OS しだいで求めないことがある。確かめられていない Antigravity もここに入れる
-   * 起動の指定を変えたら、ここも変える。Gemini は書き換えもコマンドも断られるので、付けない。
+   * - true：AI 自身の既定で求めないことがある。
+   * - "sometimes"：版・フォルダの信頼・OS しだいで求めないことがある。OpenCode の編集は都度確認に下げるが、独自の拡張機能の処理まで保証しない。
+   * 起動の指定を変えたら、ここも変える。接続先自身の許可設定がある場合に注意する。
    */
   actsUnasked?: true | "sometimes";
   /** はじめの準備で、未導入でも前に出すか（Claude だけ）。 */
@@ -73,17 +75,20 @@ export interface ProviderInfo {
  */
 export const ALL_PROVIDERS: readonly ProviderInfo[] = [
   { id: "claude", name: "Claude", category: "claude_family", source: "core", featureFloors: [{ version: "2.1.246", reasonKey: "providers.minReason.claudePermission" }], alwaysShow: true },
-  { id: "codex", name: "Codex", category: "openai_family", source: "core", actsUnasked: true },
+  { id: "codex", name: "Codex", category: "openai_family", source: "core", actsUnasked: "sometimes" },
   { id: "gemini", name: "Gemini", category: "google_family", source: "core" },
   { id: "antigravity", name: "Antigravity", category: "google_family", source: "core", loginCommand: "agy login", canLogout: true, actsUnasked: "sometimes" },
-  { id: "goose", name: "Goose", category: "open_local", source: "acp", savedSessions: true, actsUnasked: true },
-  { id: "opencode", name: "OpenCode", category: "open_local", source: "acp", loginCommand: "opencode auth login", savedSessions: true, actsUnasked: true },
+  { id: "goose", name: "Goose", category: "open_local", source: "acp", savedSessions: true, actsUnasked: "sometimes" },
+  { id: "opencode", name: "OpenCode", category: "open_local", source: "acp", loginCommand: "opencode auth login", savedSessions: true, actsUnasked: "sometimes" },
   { id: "codex-acp", name: "Codex ACP", category: "openai_family", source: "acp", loginCommand: "codex login", canLogout: true, savedSessions: true, actsUnasked: "sometimes" },
-  { id: "kiro", name: "Kiro", category: "open_local", source: "acp", loginCommand: "kiro-cli login", savedSessions: true, actsUnasked: true },
+  { id: "kiro", name: "Kiro", category: "open_local", source: "acp", loginCommand: "kiro-cli login", savedSessions: true, actsUnasked: "sometimes" },
   { id: "qwen", name: "Qwen Code", category: "open_local", source: "acp", loginCommand: "qwen", savedSessions: true },
-  { id: "kimi", name: "Kimi", category: "open_local", source: "acp", loginCommand: "kimi login", savedSessions: true, actsUnasked: "sometimes" },
+  { id: "kimi", name: "Kimi", category: "open_local", source: "acp", loginCommand: "kimi login", savedSessions: true, actsUnasked: "sometimes", featureFloors: [{ version: "2.0.0", reasonKey: "providers.minReason.kimiQuestions" }] },
   { id: "grok", name: "Grok", category: "open_local", source: "acp", loginCommand: "grok login", canLogout: true, savedSessions: true },
-  { id: "cursor", name: "Cursor", category: "open_local", source: "acp", loginCommand: "cursor-agent login", actsUnasked: true },
+  { id: "cursor", name: "Cursor", category: "open_local", source: "acp", loginCommand: "cursor-agent login", actsUnasked: "sometimes" },
+  { id: "fx", name: "fx", category: "open_local", source: "acp", loginCommand: "fx provider", savedSessions: true },
+  { id: "muse", name: "Muse Code", category: "open_local", source: "acp", loginCommand: "muse login", actsUnasked: "sometimes" },
+  { id: "pi", name: "Pi", category: "open_local", source: "acp", loginCommand: "pi", minVersion: "0.99.0", minReasonKey: "providers.minReason.pi" },
 ];
 
 /** 画面に出す AI。 */

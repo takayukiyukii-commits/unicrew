@@ -211,7 +211,7 @@ export function MessageItem({
         {message.attachments && message.attachments.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-2">
             {message.attachments.map((a) => (
-              <AttachmentPreview key={a.id} attachment={a} />
+              <AttachmentPreview key={JSON.stringify([a.id, a.kind, a.path])} attachment={a} />
             ))}
           </div>
         )}
@@ -263,7 +263,7 @@ function AttachmentPreview({ attachment }: { attachment: MessageAttachment }) {
     return () => {
       alive = false;
     };
-  }, [attachment.path]);
+  }, [attachment.kind, attachment.path]);
 
   if (attachment.kind !== "image") {
     return (

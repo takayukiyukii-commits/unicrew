@@ -2,7 +2,7 @@ import type { AppSettings } from "./types";
 import type { Office } from "./office/types";
 import { handoffPair, withHandoffLock, type WorktreePair } from "./office/handoff";
 import { PROJECTS_KEY, isOffice, saveOffices } from "./office/store";
-import { STORAGE_KEY_V2 } from "./routines";
+import { storedRoutineRecords } from "./routines";
 import { isRoutineTarget } from "./routine-target";
 import { withRoutineTurn } from "./routine-delivery";
 import { withOnlyWindow } from "./worktree-window";
@@ -32,7 +32,7 @@ function validFolder(target: CleanupTarget) {
   return id === undefined || (typeof id === "string" && /^[a-f0-9]{24}$/.test(id) && target.pair.branch.split("/")[1] === id);
 }
 
-function recordRelease(office: Office, removed: boolean, rules: CleanupRules | undefined, save: () => boolean) {
+function prepareRelease(office: Office, removed: boolean, rules: CleanupRules | undefined) {
   const changes: Released[] = [];
   if (cleanupEnabled(rules)) {
     if (office.worktree || office.parkedWorktree) {
@@ -52,6 +52,10 @@ function recordRelease(office: Office, removed: boolean, rules: CleanupRules | u
       }
     }
   }
+  return changes;
+}
+
+function writeReleases(changes: Released[], save: () => boolean) {
   const written: { entry: Released; previous: string | null }[] = [];
   try {
     for (const entry of changes) {
@@ -73,7 +77,7 @@ function recordRelease(office: Office, removed: boolean, rules: CleanupRules | u
 }
 
 export function rememberReleased(office: Office, removed: boolean, rules?: CleanupRules) {
-  return recordRelease(office, removed, rules, () => true);
+  return writeReleases(prepareRelease(office, removed, rules), () => true);
 }
 
 // プロジェクトごとの並び替えだけを許し、別の会話の未保存の編集も保護する。
@@ -88,7 +92,14 @@ export function sameConversations(saved: Office[], visible: Office[]) {
 }
 
 export function saveAfterRelease(office: Office, removed: boolean, rules: CleanupRules | undefined, next: Office[]) {
-  recordRelease(office, removed, rules, () => saveOffices(next));
+  writeReleases(prepareRelease(office, removed, rules), () => saveOffices(next));
+}
+
+/** 複数の控えと新しい一覧を一緒に保存する。一覧は最後の1回だけ書き替える。 */
+export function saveAfterSelection(removed: {office: Office; rules?: CleanupRules}[], next: Office[]) {
+  const changes = removed.flatMap(({office, rules}) => prepareRelease(office, true, rules));
+  if (new Set(changes.map(key)).size !== changes.length) throw new Error("CLEANUP_CHANGED");
+  writeReleases(changes, () => saveOffices(next));
 }
 
 export function listReleased(): Released[] {
@@ -128,7 +139,7 @@ export function matchCleanup(entry: Released, review: CleanupReview, rules: Clea
 export function otherFolders(entry: Released, opened?: readonly string[]) {
   current(entry);
   const projects: unknown = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "null");
-  const routines: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY_V2) ?? "[]");
+  const routines = storedRoutineRecords();
   if (!opened || !Array.isArray(projects) || !Array.isArray(routines)) throw new Error("CLEANUP_UNKNOWN");
   const paths = new Set<string>();
   const ids = new Set<string>();

@@ -19,6 +19,13 @@ export function detectEnv(): TauriEnv {
 
 export const isTauri = () => detectEnv() === "tauri";
 
+/** 専用の入力欄では実際の保管庫だけを使う。ブラウザーの保存先には移さない。 */
+export async function addPrivateEntry(target: "anthropic_api" | "openai_api", key: string) {
+  if (!isTauri()) return false;
+  const invoke = await loadInvoke();
+  return invoke<boolean>("add_private_entry", { target, key });
+}
+
 async function loadInvoke() {
   const mod = await import("@tauri-apps/api/core");
   return mod.invoke;
@@ -125,39 +132,36 @@ export function copyTextSync(text: string): boolean {
 
 // ---------- Keychain ----------
 
-// ブラウザ経路（npm run dev）専用の鍵の置き場。
-// Tauri 実行時は OS のキーチェーン（get_api_key / set_api_key）に入るので、
-// ここを通るのは開発時のブラウザだけ。ただし `next build && next start` のような
-// 本番ブラウザ実行でも通り得るため、本番では localStorage に平文で残さず
-// メモリ内だけに持つ（CodeQL js/clear-text-storage-of-sensitive-data）。
-// dev の使い勝手（リロードしても鍵が残る）は従来どおり。
-const devKeyMemory = new Map<string, string>();
-const devKeyPersist = process.env.NODE_ENV !== "production";
+// 保存済みの値・参照先を画面に持ち込まない。ブラウザーには保存先を作らない。
+export type KeySlot = "anthropic" | "openai" | "elevenlabs" | "openrouter" | "xai" | "gemini";
+export type KeyState = "vault" | "device" | null;
 
-function devKeyGet(name: string): string | null {
-  if (typeof window === "undefined") return null;
-  if (!devKeyPersist) return devKeyMemory.get(name) ?? null;
-  return localStorage.getItem(name);
-}
-
-function devKeySet(name: string, key: string): void {
-  if (typeof window === "undefined") return;
-  if (!devKeyPersist) {
-    if (key) devKeyMemory.set(name, key);
-    else devKeyMemory.delete(name);
-    return;
-  }
-  if (key) localStorage.setItem(name, key);
-  else localStorage.removeItem(name);
-}
-
-export async function getApiKey(): Promise<string | null> {
-  if (!isTauri()) {
-    return devKeyGet("unicrew.devApiKey");
-  }
+export async function keyState(slot: KeySlot): Promise<KeyState> {
+  if (!isTauri()) return null;
   const invoke = await loadInvoke();
-  return invoke<string | null>("get_api_key");
+  const status = await invoke<unknown>("api_key_status", { slot });
+  if (status === "vault" || status === "device") return status;
+  if (status === "empty") return null;
+  throw new Error("KEY_UNAVAILABLE");
 }
+
+export const getApiKeyState = () => keyState("anthropic");
+export const getOpenAiApiKeyState = () => keyState("openai");
+
+async function updateKey(slot: KeySlot, key: string, remove: boolean) {
+  if (!isTauri()) throw new Error("KEY_UNAVAILABLE");
+  if (!remove && !key.trim()) throw new Error("KEY_INVALID");
+  const invoke = await loadInvoke();
+  const result = await invoke<unknown>("api_key_store", { slot, key, remove });
+  if (result !== (remove ? "empty" : key.startsWith("op://") ? "vault" : "device")) {
+    throw new Error("KEY_UNAVAILABLE");
+  }
+}
+
+export const saveKey = (slot: KeySlot, key: string) => updateKey(slot, key, false);
+export const forgetKey = (slot: KeySlot) => updateKey(slot, "", true);
+export const setApiKey = (key: string) => saveKey("anthropic", key);
+export const setOpenAiApiKey = (key: string) => saveKey("openai", key);
 
 /** Claude のつなぎ方の様子（SDK を動かせるか・直前にどちらで動いたか）。値は画面の説明だけに使う。 */
 export async function claudeConnectionStatus(): Promise<unknown> {
@@ -165,14 +169,6 @@ export async function claudeConnectionStatus(): Promise<unknown> {
   return invoke("claude_connection_status");
 }
 
-export async function setApiKey(key: string): Promise<void> {
-  if (!isTauri()) {
-    devKeySet("unicrew.devApiKey", key);
-    return;
-  }
-  const invoke = await loadInvoke();
-  await invoke("set_api_key", { key });
-}
 
 // ---------- Workspace selection ----------
 
@@ -242,8 +238,9 @@ export async function workspaceMissing(folder: string) {
   } catch { return false; }
 }
 
-export async function agentMcpNames(provider: import("./agent-mcp").McpProvider, workspace?: string | null) {
+export async function agentMcpNames(provider: import("./agent-mcp").McpProvider, workspace?: string | null, profile?:string) {
   const invoke = await loadInvoke();
+  if (profile !== undefined) return invoke<import("./agent-mcp").McpNames>("profile_mcp_names", {provider,workspace:workspace ?? null,id:profile});
   return invoke<import("./agent-mcp").McpNames>("agent_mcp_names", { provider, workspace: workspace ?? null });
 }
 
@@ -252,6 +249,13 @@ export async function referenceNames(workspace: string, directory: string,
   if (!isTauri()) throw new Error("REFERENCE_FOLDER");
   const invoke = await loadInvoke();
   return invoke<import("./office/composer-reference").ReferenceList>("reference_names", { workspace, directory, kind });
+}
+
+export async function projectFileNames(workspace: string, query: string,
+  channel: import("./project-names").NameChannel, requestId: string) {
+  if (!isTauri()) throw new Error("SEARCH_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  return invoke<import("./project-names").NameResult>("project_file_names", { workspace, query, channel, requestId });
 }
 
 export async function projectSearch(workspace: string, options: import("./project-search").ProjectQuery, requestId: string) {
@@ -679,10 +683,10 @@ export async function githubActivity(source: GitHubSource, project: GitHubProjec
 }
 
 export async function githubReviewChange(source: GitHubSource, project: GitHubProject,
-  page: import("./office/github-review").ReviewPage, choice: import("./office/github-actions").GitHubChoice, english: boolean) {
+  page: import("./office/github-review").ReviewPage, choice: import("./office/github-actions").GitHubChoice, english: boolean, expires?:number) {
   const invoke = await loadInvoke();
   return invoke<boolean>("github_review_change", {
-    change: { ...source, project, target: page.target, revision: page.data.revision, choice }, english,
+    change: { ...source, project, target: page.target, revision: page.data.revision, choice, ...(expires!==undefined && {expires}) }, english,
   });
 }
 
@@ -706,17 +710,28 @@ export async function githubJobLog(source: GitHubSource, project: GitHubProject,
   return invoke<import("./office/github").ActionsLog>("github_job_log", { ...source, project, number, job });
 }
 
-export async function workspaceStatus(workspace: string) {
+export async function worktreePlaces(workspace: string) {
   const invoke = await loadInvoke();
   return invoke<{
-    paths: { file: string; staged: boolean; working: boolean }[];
+    branch: string | null; head: string | null; main: boolean; current: boolean;
+    detached: boolean; locked: boolean; prunable: boolean; bare: boolean;
+  }[]>("worktree_places", { workspace });
+}
+
+export interface ChangeCount { added:number; deleted:number; binary:boolean }
+
+export async function workspaceStatus(workspace: string, lines=false) {
+  const invoke = await loadInvoke();
+  return invoke<{
+    paths: { file: string; staged: boolean; working: boolean; conflict?: boolean;
+      staged_lines?:ChangeCount; working_lines?:ChangeCount }[];
     truncated: boolean;
     history: {
       branch: string;
       comparison: { base: string; ahead: number; behind: number } | null;
       commits: { id: string; title: string }[];
     } | null;
-  }>("workspace_status", { workspace });
+  }>(lines ? "workspace_change_list" : "workspace_status", { workspace });
 }
 
 export async function readReview(req: import("./office/line-review").ReviewRequest): Promise<FileDiff> {
@@ -1156,11 +1171,8 @@ export async function listenGeminiInstallProgress(handlers: {
 // ---------- ACP / OSS CLI (Goose / OpenCode / Ollama) ----------
 
 /**
- * L3 ACP / ローカル LLM 系の status 検出対応プロバイダ。
- *
- * - goose / opencode / ollama: 自動インストール対応（installAcpCli 実行可）
- * - codex-acp / kiro: status 検出のみ対応。installAcpCli は reject される
- *   （npm 配布が現状無く、AWS Builder ID 等の前提があるため手動インストール限定）
+ * 外部 CLI の導入状況を共通の方法で調べる。Pi と Muse の会話はそれぞれの RPC を使う。
+ * 自動導入の対象は AcpCliAutoInstallProvider に限る。
  */
 export type AcpCliProvider =
   | "goose"
@@ -1171,7 +1183,10 @@ export type AcpCliProvider =
   | "qwen"
   | "kimi"
   | "grok"
-  | "cursor";
+  | "cursor"
+  | "pi"
+  | "muse"
+  | "fx";
 
 /**
  * installAcpCli が動く provider だけの subset。
@@ -1427,15 +1442,19 @@ export async function downloadAndInstallUnicrewUpdate(
     target.downloaded = true;
   }
   if (beforeInstall && !(await beforeInstall())) return false;
+  const { prepareThreadUpdate } = await import("./storage");
+  const { clearOwnMarker, localStorageKV } = await import("./crash-resume");
+  const saved = await prepareThreadUpdate();
+  if (!saved()) throw new Error("THREAD_SAVE_UNCONFIRMED");
   try {
     const invoke = await loadInvoke();
     await invoke("threads_flush");
-  } catch (e) {
-    console.error("[updater] threads_flush failed", e);
+  } catch {
+    throw new Error("THREAD_SAVE_UNCONFIRMED");
   }
+  if (!saved()) throw new Error("THREAD_SAVE_UNCONFIRMED");
   // 終了処理を通らないので、「動いている」印もここで外す（次の起動で「途中で止まった」と誤って出さない）
   try {
-    const { clearOwnMarker, localStorageKV } = await import("./crash-resume");
     clearOwnMarker(localStorageKV());
   } catch {
     /* 外せなくても更新は続ける */
@@ -1612,10 +1631,64 @@ export type AuthMode = "subscription" | "apikey";
 import type { Provider } from "./types";
 export type { Provider };
 
+/** 空の会話を開いて接続先のモデル候補だけを受け取る。明示的に取得したときだけ呼ぶ。 */
+export async function agentNamedModels(provider: string, workspace: string, profile?:string): Promise<unknown> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  if (profile !== undefined) {
+    if (provider !== "antigravity") throw new Error("UNSUPPORTED");
+    return invoke("google_choices", {id:profile,workspace,model:null});
+  }
+  return invoke("agent_named_models", { provider, workspace });
+}
+
+/** 指定した接続先とモデルが一致するときだけ、強さの候補を受け取る。 */
+export async function namedModelLevels(provider: "pi" | "muse" | "antigravity" | "codex-acp" | "goose", workspace: string, model: string, profile?:string): Promise<unknown> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  if (profile !== undefined) {
+    if (provider !== "antigravity") throw new Error("UNSUPPORTED");
+    return invoke("google_choices", {id:profile,workspace,model});
+  }
+  if (provider === "codex-acp" || provider === "goose") return invoke("acp_model_levels", { provider, workspace, model });
+  const command = { pi: "pi_model_levels", muse: "muse_model_levels", antigravity: "antigravity_model_levels" }[provider];
+  return invoke(command, { workspace, model });
+}
+
+/** 利用者が候補更新を選んだ場合にだけ、CLI から現在の選択肢を取得する。 */
+export type CliProvider = "claude" | "codex" | "antigravity";
+export type GoogleConnection = {kind:"gemini"} | {kind:"platform";project:string;location:string};
+export type CliEntry = {id:string;name:string;provider:CliProvider;custom:boolean;billing?:GoogleConnection["kind"];startup?:import("./office/cli-startup").StartupOption[]};
+export type CliChange = {action:"list"} | ({action:"add";google?:GoogleConnection} & Omit<CliEntry,"id"|"billing">)
+  | ({action:"check"|"forget"|"login"} & Pick<CliEntry,"id"|"provider">);
+export async function accountUsage(provider:"codex"|"antigravity",id?:string):Promise<unknown> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  return (await loadInvoke())<unknown>("account_usage",{provider,id});
+}
+
+export async function cliProfiles(request:CliChange):Promise<CliEntry[]> {
+  if (!isTauri()) return [];
+  return (await loadInvoke())<CliEntry[]>("cli_profiles",{request});
+}
+
+export async function agentConnectedModels(provider: "claude" | "codex", place?: string, profile?:string): Promise<unknown> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  const invoke = await loadInvoke();
+  if (profile !== undefined) {
+    if (place !== undefined) throw Error("CLI_PROFILE_MODE");
+    return invoke("profile_models",{provider,id:profile,online:true});
+  }
+  return invoke("agent_connected_models", { provider, ...(place ? { place } : {}) });
+}
+
 /** この PC にある CLI の情報だけを読む。契約ごとの利用可否や残量は取得しない。 */
-export async function agentModelCatalog(provider: "claude" | "codex", requested?: string, place?: string): Promise<unknown> {
+export async function agentModelCatalog(provider: "claude" | "codex", requested?: string, place?: string, profile?:string): Promise<unknown> {
   if (!isTauri()) return null;
   const invoke = await loadInvoke();
+  if (profile !== undefined) {
+    if (place !== undefined) throw Error("CLI_PROFILE_MODE");
+    return invoke("profile_models",{provider,id:profile,online:false,requested});
+  }
   return invoke("agent_model_catalog", { provider, ...(requested ? { requested } : {}), ...(place ? { place } : {}) });
 }
 
@@ -1636,6 +1709,7 @@ export async function codexWslStatus(distro: string): Promise<CodexWslStatus> {
 
 export interface AgentStartParams {
   sessionId: string;
+  profileId?: string;
   workspace: string | null;
   systemPrompt: string;
   model: string;
@@ -1647,16 +1721,18 @@ export interface AgentStartParams {
   claudeConnection?: import("./office/claude-connection").ClaudeConnection;
   /** MCP の道具が返す画面を会話に出す（追補636）。 */
   mcpApps?: boolean;
+  promptSuggestions?: true;
   disabledSkills?: string[];
   disabledMcp?: string[];
   conversationTools?: boolean;
   /** 会話の道具に設定を読む・変える道具を足す（追補630）。conversationTools と一緒に使う。 */
   settingsTools?: boolean;
+  workspaceTools?: boolean;
+  toolGroups?: import("./office/tool-access").ToolGroup[];
   extraMcp?: import("./agent-servers").ExtraServer[];
   confirmInJapanese?: boolean;
   claudeDetails?: import("./office/claude-details").ClaudeDetails;
   authMode: AuthMode;
-  apiKey?: string | null;
   provider?: Provider;
   /**
    * 既存 CLI セッションを再開するための CLI 側 session_id。
@@ -1668,10 +1744,15 @@ export interface AgentStartParams {
   /** その番号が、この PC の中の AI だけで話した会話の物か（cli_session_id の on_this_pc）。 */
   resumeOnThisPc?: boolean;
   /**
+   * 最初の依頼に文で添える前の話に、この PC の中の AI（OpenCode）と交わしたやり取りがあるか。
+   * true の時、OpenCode は、送り先が PC の中だと確かめられなければ（UNICREW が書いた PC の中の設定のまま動く時だけ確かめられる）、依頼を受け取らずに OPENCODE_STAYS_HERE で終わる。
+   */
+  historyOnThisPc?: boolean;
+  /**
    * Shift+Tab で切替されるパーミッションモード。
    * "acceptEdits"（既定）= 自動編集 / "plan" = 読み取り・分析のみ。
    */
-  permissionMode?: "acceptEdits" | "plan";
+  permissionMode?: "acceptEdits" | "plan" | "ask";
 }
 
 export async function agentStart(params: AgentStartParams): Promise<void> {
@@ -1680,6 +1761,7 @@ export async function agentStart(params: AgentStartParams): Promise<void> {
   await invoke("agent_start", {
     req: {
       session_id: params.sessionId,
+      ...(params.profileId === undefined ? {} : { profile_id:params.profileId }),
       workspace: params.workspace,
       system_prompt: params.systemPrompt,
       model: params.model,
@@ -1687,6 +1769,8 @@ export async function agentStart(params: AgentStartParams): Promise<void> {
       ...(params.disabledSkills?.length || params.disabledMcp?.length || params.extraMcp?.length || params.conversationTools ? { tool_switches: {
         ...(params.conversationTools ? { conversation_tools: true } : {}),
         ...(params.conversationTools && params.settingsTools ? { settings_tools: true } : {}),
+        ...(params.conversationTools && params.workspaceTools ? { workspace_tools: true } : {}),
+        ...(params.conversationTools && params.toolGroups?.length ? { tool_groups: params.toolGroups } : {}),
         ...(params.disabledSkills?.length ? { disabled_skills: params.disabledSkills } : {}),
         ...(params.disabledMcp?.length ? { disabled_mcp: params.disabledMcp } : {}),
         ...(params.extraMcp?.length ? { extra_mcp: params.extraMcp, confirm_in_japanese: params.confirmInJapanese === true } : {}),
@@ -1696,15 +1780,16 @@ export async function agentStart(params: AgentStartParams): Promise<void> {
       ...(params.wslDistro ? { wsl_distro: params.wslDistro } : {}),
       ...(params.claudeConnection === undefined ? {} : { claude_connection: params.claudeConnection }),
       ...(params.mcpApps ? { mcp_apps: true } : {}),
+      ...(params.promptSuggestions ? { prompt_suggestions: true } : {}),
       ...(params.claudeDetails ? { claude_details: {
         ...(params.claudeDetails.contextWindow !== undefined ? { context_window: params.claudeDetails.contextWindow } : {}),
         ...(params.claudeDetails.thinking !== undefined ? { thinking: params.claudeDetails.thinking } : {}),
       } } : {}),
       auth_mode: params.authMode,
-      api_key: params.authMode === "apikey" ? params.apiKey ?? null : null,
       provider: params.provider ?? "claude",
       resume_cli_session_id: params.resumeCliSessionId ?? null,
       ...(params.resumeOnThisPc ? { resume_on_this_pc: true } : {}),
+      ...(params.historyOnThisPc ? { history_on_this_pc: true } : {}),
       permission_mode: params.permissionMode ?? "acceptEdits",
     },
   });
@@ -1745,6 +1830,19 @@ export async function agentSend(
   });
 }
 
+/** 対象の依頼を指定して追送する。受領確認に失敗したとき、新しい依頼に変えて再送しない。 */
+export async function steerAgent(sessionId: string, turn: string, text: string): Promise<void> {
+  if (!isTauri()) throw new Error("STEER_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  await invoke("agent_send", { req: { session_id: sessionId, text, steer_turn: turn } });
+}
+
+export async function compactAgent(sessionId: string): Promise<void> {
+  if (!isTauri()) throw new Error("COMPACT_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  await invoke("agent_send",{req:{session_id:sessionId,text:"",compact_context:true}});
+}
+
 export async function agentStop(sessionId: string): Promise<void> {
   if (!isTauri()) return;
   const invoke = await loadInvoke();
@@ -1761,7 +1859,7 @@ export async function forceAgentStop(sessionId: string): Promise<void> {
 export async function agentPermissionResponse(
   sessionId: string,
   requestId: string,
-  decision: "allow" | "deny" | "allow_once",
+  decision: "allow" | "deny" | "allow_once" | `answer:${string}` | `deny_with_note:${string}`,
 ): Promise<void> {
   if (!isTauri()) return;
   const invoke = await loadInvoke();
@@ -1783,6 +1881,10 @@ export type AgentEvent =
   // Rust 側（NormalizedEvent::Ready）は session_id を付けて送っている。
   // 「CLI が生きている合図」として使うので型にも出す。
   | { kind: "ready"; session_id?: string }
+  | { kind: "context_compacted"; session_id: string }
+  | { kind: "steer_ready"; session_id: string; turn: string }
+  | { kind: "prompt_suggestion"; session_id: string; turn: string|null; text: string|null; usage: unknown }
+  | { kind: "provider_tasks"; session_id: string; tasks: import("./office/provider-tasks").ProviderTask[] }
   | {
       /**
        * CLI（Claude / Codex）が割り当てた本物のセッションID。
@@ -1976,44 +2078,7 @@ export async function fetchGithubAvatar(
   return invoke<string | null>("fetch_github_avatar", { user });
 }
 
-export async function getOpenAiApiKey(): Promise<string | null> {
-  if (!isTauri()) {
-    return devKeyGet("unicrew.devOpenAiKey");
-  }
-  const invoke = await loadInvoke();
-  return invoke<string | null>("get_openai_api_key");
-}
 
-export async function setOpenAiApiKey(key: string): Promise<void> {
-  if (!isTauri()) {
-    devKeySet("unicrew.devOpenAiKey", key);
-    return;
-  }
-  const invoke = await loadInvoke();
-  await invoke("set_openai_api_key", { key });
-}
-
-export async function transcribeAudio(
-  blob: Blob,
-): Promise<string> {
-  if (!isTauri()) {
-    throw new Error("音声入力は Tauri アプリ起動時のみ利用できます");
-  }
-  const arrayBuffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  const audioBase64 = btoa(binary);
-  const invoke = await loadInvoke();
-  return invoke<string>("transcribe_audio", {
-    audioBase64,
-    mime: blob.type || "audio/webm",
-  });
-}
 
 export async function toggleClaudeMcp(
   name: string,

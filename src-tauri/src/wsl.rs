@@ -352,6 +352,25 @@ pub fn reason(message: String) -> String {
 /// 止まっている WSL は、起きるまで数十秒かかることがある（実測26〜50秒）。
 pub const WAKE: Duration = Duration::from_secs(120);
 
+/// コマンドの引数として渡せない作業場所・添付のパスを、同じ WSL 環境で変換する。
+pub(crate) async fn linux_path(distro: &str, path: &str) -> Result<String, String> {
+    let invalid = || crate::ui_lang::tr("WSL の中の場所を確認できませんでした。", "Could not resolve this path in WSL.");
+    if !std::path::Path::new(path).is_absolute() || path.contains(['\r','\n','\0']) {
+        return Err(invalid());
+    }
+    let mut cmd = tokio::process::Command::from(wsl());
+    cmd.args(["-d", distro, "-e", "wslpath", "-u", &path.replace('\\', "/")])
+        .stdin(Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(WAKE, cmd.output()).await
+        .map_err(|_| silence())?.map_err(|_| invalid())?;
+    let text = String::from_utf8(output.stdout).map_err(|_| invalid())?;
+    let value = text.trim_end_matches(['\r', '\n']);
+    if !output.status.success() || !value.starts_with('/') || value.contains(['\r','\n','\0']) {
+        return Err(invalid());
+    }
+    Ok(value.to_string())
+}
+
 /// 版・一覧・ログインの確かめ。
 async fn ask_codex(distro: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();

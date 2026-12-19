@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 pub(super) mod default_branch;
+pub(super) mod places;
 
 const LOCAL: &[(&str, &str)] = &[
     ("GIT_NO_LAZY_FETCH", "1"),

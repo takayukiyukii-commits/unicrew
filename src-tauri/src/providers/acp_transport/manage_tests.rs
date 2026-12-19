@@ -26,6 +26,12 @@ impl<T: Send + 'static> Peer<T> {
         work: impl FnOnce(tokio::io::WriteHalf<DuplexStream>, tokio::io::ReadHalf<DuplexStream>) -> Outcome<T>,
         capabilities: Value,
     ) -> Self {
+        Self::greet_as(work,capabilities, "none").await
+    }
+    async fn greet_as(
+        work: impl FnOnce(tokio::io::WriteHalf<DuplexStream>, tokio::io::ReadHalf<DuplexStream>) -> Outcome<T>,
+        capabilities: Value, method:&str,
+    ) -> Self {
         let (local, peer) = tokio::io::duplex(1 << 20);
         let (output, input) = tokio::io::split(local);
         let mut app = Self { wire: BufReader::new(peer), task: tokio::spawn(work(input, output)) };
@@ -36,7 +42,8 @@ impl<T: Send + 'static> Peer<T> {
         assert_ne!(mine["terminal"], true);
         assert_ne!(mine["fs"]["readTextFile"], true);
         assert_ne!(mine["fs"]["writeTextFile"], true);
-        app.reply(&init["id"], json!({"protocolVersion":init["params"]["protocolVersion"],"agentCapabilities":capabilities})).await;
+        app.reply(&init["id"], json!({"protocolVersion":init["params"]["protocolVersion"],"agentCapabilities":capabilities,
+            "authMethods":[{"id":method,"name":method}]})).await;
         app
     }
     async fn receive(&mut self) -> Value {
@@ -72,16 +79,37 @@ impl<T: Send + 'static> Peer<T> {
 
 async fn listing(cursor: Option<&str>, capabilities: Value) -> Peer<AcpSessionPage> {
     let cursor = cursor.map(str::to_owned);
-    Peer::greet(|input, output| Box::pin(list(input, output, here(), cursor)), capabilities).await
+    Peer::greet(|input, output| Box::pin(list(input, output, here(), cursor, false)), capabilities).await
 }
 
 async fn reading() -> (Peer<AcpSessionText>, Value) {
-    let mut app = Peer::greet(|input, output| Box::pin(read(input, output, here(), "one".into())), able()).await;
+    let mut app = Peer::greet(|input, output| Box::pin(read(input, output, here(), "one".into(), false)), able()).await;
+    let check = app.receive().await;
+    assert_eq!(check["method"], "session/list");
+    app.reply(&check["id"], json!({"sessions":[{"sessionId":"other","cwd":here()}],"nextCursor":"next"})).await;
+    let check = app.receive().await;
+    assert_eq!(check["params"]["cursor"], "next");
+    app.reply(&check["id"], json!({"sessions":[{"sessionId":"one","cwd":here()}]})).await;
     let load = app.receive().await;
     assert_eq!(load["method"], "session/load");
     assert_eq!(load["params"]["sessionId"], "one");
     assert_eq!(load["params"]["cwd"], here().to_string_lossy().as_ref());
     (app, load["id"].clone())
+}
+
+#[tokio::test]
+async fn history_from_another_workspace_cannot_be_loaded() {
+    let mut app = Peer::greet(|input, output| Box::pin(read(input, output, here(), "one".into(), false)), able()).await;
+    let check = app.receive().await;
+    assert_eq!(check["method"], "session/list");
+    app.reply(&check["id"], json!({"sessions":[{"sessionId":"one","cwd":here().join("other")}]})).await;
+    assert_eq!(app.end().await, Err(ManageError::Failed));
+}
+
+#[test]
+fn linux_folders_keep_case_even_from_windows() {
+    assert_ne!(place(Path::new("/mnt/c/Here")), place(Path::new("/mnt/c/here")));
+    assert_eq!(place(Path::new("/mnt/c/Here/")), place(Path::new("/mnt/c/Here")));
 }
 
 async fn asked(app: &mut Peer<AcpSessionPage>) -> Value {
@@ -240,7 +268,8 @@ fn the_screen_and_the_conversation_start_the_same_cli() {
         let cmd = launch::command(provider, None).unwrap();
         cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
     };
-    // Kiro の「全部許可」は会話だけ。
+    // Kiro の起動時に全操作の許可を与えない。
+    assert!(!include_str!("../kiro.rs").contains("--trust-all-tools"));
     assert_eq!(["goose", "opencode", "codex-acp", "kiro", "kimi", "grok", "qwen"].map(args),
         ["acp", "acp", "", "acp", "acp", "--no-auto-update agent stdio", "--acp --exclude-tools agent --exclude-tools ask_user_question --exclude-tools monitor --exclude-tools cron_create --exclude-tools loop_wakeup --approval-mode default"]);
     let grok = launch::command("grok", Some("here")).unwrap();
@@ -319,6 +348,142 @@ async fn installed_clis() {
                 Ok(text) => println!("  read: lines={} truncated={} {:.1}s", text.lines.len(), text.truncated, started.elapsed().as_secs_f32()),
                 Err(mark) => println!("  read: {mark} {:.1}s", started.elapsed().as_secs_f32()),
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn qwen_models_from_the_active_account_only() {
+    let mut app=Peer::greet(|input,output|Box::pin(model_ids(input,output,here(),None,"qwen")),able()).await;
+    let ask=app.receive().await;
+    assert_eq!(ask["method"],"session/new");
+    app.reply(&ask["id"],json!({"sessionId":"one","configOptions":[{"type":"select","id":"model",
+        "currentValue":"qa-demo(openai)","options":[{"value":"qa-next(openai)"},{"value":"qa-next(qwen-oauth)"},
+        {"value":"qa-next"},{"value":"sk-test(openai)"},{"value":"qa-next(unknown)"},{"value":"qa(openai)(openai)"}]}]})).await;
+    assert_eq!(app.end().await.unwrap(),["qa-demo(openai)","qa-next(openai)"]);
+}
+
+#[tokio::test]
+async fn only_cursor_uses_the_advertised_cursor_login_for_models() {
+    for (provider,method,decline) in [
+        ("cursor","cursor_login",true), ("cursor","cursor_login",false),
+        ("cursor","unknown",false), ("kiro","cursor_login",false),
+    ] {
+        let mut app=Peer::greet_as(move |input,output|Box::pin(model_ids(input,output,here(),None,provider)),able(),method).await;
+        if provider=="cursor" && method=="cursor_login" {
+            let auth=app.receive().await;
+            assert_eq!(auth["method"],"authenticate");
+            assert_eq!(auth["params"],json!({"methodId":"cursor_login"}));
+            if decline {
+                app.refuse(&auth["id"],-32000).await;
+                assert!(matches!(app.end().await,Err(ManageError::LoginNeeded)));
+                continue;
+            }
+            app.reply(&auth["id"],json!({})).await;
+        }
+        let ask=app.receive().await;
+        assert_eq!(ask["method"],"session/new");
+        app.reply(&ask["id"],json!({"sessionId":"one","models":{"currentModelId":"qa",
+            "availableModels":[{"modelId":"qa"},{"modelId":"qb"}]}})).await;
+        assert_eq!(app.end().await.unwrap(),["qa","qb"]);
+    }
+}
+
+#[tokio::test]
+async fn cursor_waiting_for_login_does_not_open_a_session() {
+    let mut app=Peer::greet_as(|input,output|Box::pin(model_ids(input,output,here(),None,"cursor")),able(),"cursor_login").await;
+    assert_eq!(app.receive().await["method"],"authenticate");
+    assert!(matches!(app.end().await,Err(ManageError::LoginNeeded)));
+}
+
+#[tokio::test]
+async fn asking_for_models_opens_only_an_empty_session() {
+    let mut app=Peer::greet(|input,output|Box::pin(model_ids(input,output,here(),None,"goose")),able()).await;
+    let ask=app.receive().await;
+    assert_eq!(ask["method"],"session/new");
+    assert_eq!(ask["params"]["cwd"],json!(here()));
+    assert!(ask["params"]["mcpServers"].as_array().is_none_or(Vec::is_empty));
+    app.say("user_message_chunk", "見せない内容").await;
+    app.reply(&ask["id"],json!({"sessionId":"one","configOptions":[{"type":"select","id":"model",
+        "currentValue":"a","options":[{"value":"b","name":"secret title"},{"value":"a"}]}]})).await;
+    assert_eq!(app.end().await.unwrap(),["a","b"]);
+}
+
+#[tokio::test]
+#[ignore = "導入済み CLI で空の試験用会話を開く。AI に依頼は送らない"]
+async fn installed_candidate_counts() {
+    let folder=tempfile::tempdir().unwrap();
+    let allowed=["opencode","grok","kimi","codex-acp","kiro","goose","qwen","gemini","cursor","antigravity"];
+    let chosen=std::env::var("UNICREW_PROBE_PROVIDERS").expect("UNICREW_PROBE_PROVIDERS");
+    for provider in chosen.split(',') {
+        assert!(allowed.contains(&provider));
+        let started=std::time::Instant::now();
+        let result=agent_named_models(provider.into(),folder.path().to_str().unwrap().into()).await;
+        let elapsed=started.elapsed().as_millis();
+        match result {
+            Ok(ids)=>{
+                assert!(ids.iter().all(|id|super::super::models::valid_choice(id,provider=="qwen")));
+                println!("{provider} candidates={} {elapsed}ms",ids.len());
+            }
+            Err(mark)=>println!("{provider} status={mark} {elapsed}ms"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn agy_checks_personal_login_and_choices_without_a_prompt() {
+    for method in ["gemini-api-key","oauth-personal"] {
+        for mismatch in [false,true] {
+            let mut app=Peer::greet_as(|input,output|Box::pin(agy_choices(input,output,here(),Some("b".into()),crate::providers::antigravity::AUTH_METHOD)),able(),method).await;
+            if method!="oauth-personal" {
+                assert!(matches!(app.end().await,Err(ManageError::Unsupported)));
+                continue;
+            }
+            let auth=app.receive().await;
+            assert_eq!(auth["method"],"authenticate");
+            assert_eq!(auth["params"]["methodId"],"oauth-personal");
+            app.reply(&auth["id"],json!({})).await;
+            let new=app.receive().await;
+            assert_eq!(new["method"],"session/new");
+            app.reply(&new["id"],json!({"sessionId":"empty","configOptions":[
+                {"id":"model","type":"select","currentValue":"a","options":[{"value":"a"},{"value":"b"}]},
+                {"id":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"}]}
+            ]})).await;
+            let change=app.receive().await;
+            assert_eq!(change["method"],"session/set_config_option");
+            assert_eq!(change["params"],json!({"configId":"model","value":"b","sessionId":"empty"}));
+            app.reply(&change["id"],json!({"configOptions":[
+                {"id":"model","type":"select","currentValue":if mismatch {"a"} else {"b"}},
+                {"id":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"},{"value":"max"}]}
+            ]})).await;
+            if mismatch {assert!(matches!(app.end().await,Err(ManageError::Failed)))}
+            else {assert_eq!(app.end().await.unwrap(),["high","max"])}
+        }
+    }
+}
+
+#[tokio::test]
+async fn level_list_follows_model_selection_without_switching_the_connection() {
+    for (provider,field) in [("codex-acp","reasoning_effort"),("goose","thinking_effort")] {
+        for changed in [false,true] {
+            let mut app=Peer::greet(move |input,output|Box::pin(levels_for(input,output,here(),Some("next".into()),provider,None)),able()).await;
+            let first=app.receive().await;
+            assert_eq!(first["method"],"session/new");
+            let mut reply=json!({"sessionId":"qa","configOptions":[
+                {"type":"select","id":"provider","currentValue":"here"},
+                {"type":"select","id":"model","currentValue":"first","options":[{"value":"first"},{"value":"next"}]},
+                {"type":"select","id":field,"currentValue":"low","options":[{"value":"low"}]}
+            ]});
+            app.reply(&first["id"],reply.clone()).await;
+            let next=app.receive().await;
+            assert_eq!(next["method"],"session/set_config_option");
+            assert_eq!(next["params"],json!({"sessionId":"qa","configId":"model","value":"next"}));
+            reply["configOptions"][1]["currentValue"]=json!("next");
+            reply["configOptions"][2]["options"]=json!([{"value":"medium"},{"value":"high"},{"value":"unknown"}]);
+            if changed {reply["configOptions"][0]["currentValue"]=json!("elsewhere")}
+            app.reply(&next["id"],reply).await;
+            if changed {assert!(matches!(app.end().await,Err(ManageError::Failed)))}
+            else {assert_eq!(app.end().await.unwrap(),["medium","high"])}
         }
     }
 }

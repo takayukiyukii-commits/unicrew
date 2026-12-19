@@ -12,6 +12,7 @@ import { readThemes } from "./color-themes";
 import type { AppearanceSettings } from "./appearance";
 import { loadSettings } from "./storage";
 import { mirrorTerminalFontSize } from "./terminal-prefs";
+import { clearDeviceDrafts } from "./draft-storage";
 import type { AppSettings } from "./types";
 
 const SETTINGS_KEY = "unicrew.settings.v2";
@@ -33,11 +34,13 @@ function readLatest(): AppSettings {
 }
 
 function write(next: AppSettings): SaveResult {
+  const turnOff=next.rememberDrafts!==true&&readLatest().rememberDrafts===true;
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   } catch {
     return { ok: false, settings: readLatest() };
   }
+  const cleared=!turnOff || clearDeviceDrafts();
   mirrorTerminalFontSize(next.terminalSize);
   listeners.forEach((fn) => {
     try {
@@ -46,7 +49,7 @@ function write(next: AppSettings): SaveResult {
       /* 1つの画面の失敗で他の画面に知らせが届かなくならないように */
     }
   });
-  return { ok: true, settings: next };
+  return { ok: cleared, settings: next };
 }
 
 function overlay<T extends object>(base: T, patch: Partial<T>): T {
@@ -64,14 +67,14 @@ const liveKeys = [
   "ctrlEnterToSend", "assignmentView", "sideView", "keepWorkspaceVisible", "responseStreamingMode", "previewWidth", "previewZoom", "previewTheme", "fileOpenMode", "preferredEditor",
   "browserLinkTarget", "browserPulls", "browserFloating", "browserProfile", "browserSearchEngine", "browserCustomSearchUrl",
   "browserShowClicks", "browserShowKeys", "androidPreview", "androidProposals",
-  "confirmQuit",
-  "recordDoneWork",
+  "confirmQuit", "confirmThreadArchive", "confirmThreadUnpin", "confirmThreadDelete", "confirmTerminalClose",
+  "recordDoneWork", "rememberDrafts", "cliUpdateNotices", "resourceWarnings",
   "timeFormat",
   "chatGrouping", "chatSort", "chatIdleDays", "chatReminders", "chatHiddenTags", "chatRowDetails", "chatHideUsage", "chatHidePulls", "chatHideIssues",
   "chatSettleMerged", "chatKeepPulls", "sideTabs",
   "reviewLayout", "reviewIgnore", "reviewExpand", "reviewColors", "reviewAuto", "worktreeParent",
   "worktreePrefix", "worktreeCleanup", "worktreeOrigin", "worktreeSubmodules", "providerCheckMinutes", "prWriting", "reviewGuide", "autoUpdateDefault", "workflows",
-  "emptyWorkflowLimit", "usageSpent", "limitFallbackModel", "jobTokenBudget", "handoffHint",
+  "emptyWorkflowLimit", "usageSpent", "limitFallbackModel", "jobTokenBudget", "handoffHint", "idleCompaction",
   "chatWidth",
   "shortWriter", "titleWriter", "threadTitleInstructions", "changeWriter",
   "branchNamingMode", "branchNameInstructions",
@@ -79,12 +82,12 @@ const liveKeys = [
   "backgroundActivity", "backgroundGit",
   "ghqCloneLayout",
   "fastWorktreeCheckout",
-  "showSkillsInSlashMenu",
+  "showSkillsInSlashMenu", "followUpBehavior", "promptSuggestions",
   "conversationTools", "conversationJson",
   "colorThemes", "appearanceContrast", "glassOpacity", "panelAnimationDurationMs",
   "effortDisplay", "codexWsl",
   "interfaceFont", "interfaceSize", "chatFont", "chatSize", "codeFont", "codeSize", "terminalFont", "terminalSize", "wordWrap", "fontSmoothing",
-  "mathRendering", "renderDiagrams", "readerLevel", "readerTitle", "windowCapture", "windowCaptureSound", "readAloud", "voiceInput", "pttTap", "voiceShortcutMode", "voiceMicrophones",
+  "mathRendering", "renderDiagrams", "readerLevel", "readerTitle", "windowCapture", "windowCaptureSound", "windowCaptureTone", "windowCaptureFlash", "windowCaptureMotion", "readAloud", "voiceInput", "voiceServices", "pttTap", "voiceShortcutMode", "voiceMicrophones",
 ] as const satisfies readonly (keyof AppSettings)[];
 
 export function syncLiveSettings(current: AppSettings, latest: AppSettings): AppSettings {

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { changeTopic, topicIdentity, uniqueTopic } from "@/lib/office/topic-group";
 import { tagKey, validTopic, type Arrangement, type ConversationRow, type Revision } from "@/lib/office/conversation-list";
 import { nameSearchKey } from "@/lib/display-names/store";
 import { useTranslation } from "@/lib/i18n";
@@ -15,16 +16,16 @@ export const control = "rounded-lg px-2.5 py-2 text-start hover:underline disabl
 export const field = "mt-1 block w-full rounded-lg bg-[var(--color-panel,var(--color-bg))] px-2.5 py-2 text-[var(--color-text)]";
 
 /** 話題の名前と、入れる会話をまとめて直す。変えるのは話題だけで、未読・タグ・置き場所には触らない。 */
-export function TopicDialog({ name, rows, labelOf, save, onNew, close }: {
-  name: string; rows: ConversationRow[]; labelOf: (office: Office) => string | null | undefined;
+export function TopicDialog({ name, identity, rows, labelOf, save, onNew, close }: {
+  name: string; identity?:string; rows: ConversationRow[]; labelOf: (office: Office) => string | null | undefined;
   save: (changes: { before: Revision; value: Arrangement }[]) => boolean;
-  onNew?: (folder?: string, topic?: string) => unknown; close: () => void;
+  onNew?: (folder?: string, topic?: string, fresh?:boolean, source?:string) => unknown; close: () => void;
 }) {
   const { t: tr } = useTranslation();
   const { t } = useOfficeT();
   const dialog = useRef<HTMLDialogElement>(null);
-  const original = tagKey(name);
-  const topicKey = (row: ConversationRow) => tagKey(row.revision.value.topic ?? "");
+  const original = identity ?? tagKey(name);
+  const topicKey = (row: ConversationRow) => topicIdentity(row.revision.value);
   // 開いた時点の状態と照合して保存するので、開いている間の変化で差し替えない。
   const [opened] = useState(() => [...rows].sort((a, b) => Number(topicKey(b) === original) - Number(topicKey(a) === original)));
   const members = opened.filter((row) => topicKey(row) === original);
@@ -38,10 +39,14 @@ export function TopicDialog({ name, rows, labelOf, save, onNew, close }: {
     return () => el?.close();
   }, []);
   const topic = title.trim();
-  const merging = tagKey(topic) !== original && opened.some((row) => topicKey(row) === tagKey(topic) && topicKey(row));
-  const changes = opened.flatMap(({ revision: before }) => {
-    const next = chosen.has(before.key) ? topic : tagKey(before.value.topic ?? "") === original ? undefined : before.value.topic;
-    return next === before.value.topic ? [] : [{ before, value: { ...before.value, topic: next } }];
+  const own = members[0]?.revision.value.group;
+  const pcs = [...new Set(members.flatMap(r=>r.revision.value.group?.pcs??[]))];
+  const merging = tagKey(topic) !== tagKey(name) && opened.some(row=>tagKey(row.revision.value.topic??"")===tagKey(topic));
+  const destination = merging ? uniqueTopic(opened.map(o=>o.revision.value),topic) : own && {id:own.id};
+  const changes = opened.flatMap(({revision:before})=>{
+    if (!chosen.has(before.key)) return topicIdentity(before.value)===original ? [{before,value:changeTopic(before.value)}] : [];
+    const target = destination && destination.id===before.value.group?.id ? before.value.group : destination??undefined;
+    return topic===before.value.topic && before.value.group?.id===target?.id ? [] : [{before,value:changeTopic(before.value,topic,target)}];
   });
   const dirty = topic !== name || chosen.size !== members.length || members.some((row) => !chosen.has(row.revision.key));
   const blocked = !onNew ? "keys.busy" : dirty ? "topic.saveFirst" : undefined;
@@ -58,12 +63,18 @@ export function TopicDialog({ name, rows, labelOf, save, onNew, close }: {
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       if (!validTopic(topic)) return setProblem("sort.problem");
+      if (destination===null) return setProblem("topic.ambiguous");
       if (chosen.size) apply(changes);
     }}>
       <div className="flex items-center gap-2">
         <strong className="min-w-0 flex-1 text-sm"><bdi>{name}</bdi></strong>
         <ChatButton label={tr("common.close")} onClick={close}><X size={16} aria-hidden /></ChatButton>
       </div>
+      {own && <div className="text-xs break-words" data-group-info="">
+        {tr("topic.number",{id:own.id.slice(0,8)})}
+        {!!pcs.length && <div>{tr("topic.pc",{names:pcs.join(", ")})}</div>}
+        <p>{tr("topic.local")}</p>
+      </div>}
       {problem && <p role="alert">{tr(problem)}</p>}
       <label className="block">{tr("sort.name")}
         <input type="text" autoComplete="off" className={field} data-topic-name="" value={title}
@@ -108,12 +119,15 @@ export function TopicDialog({ name, rows, labelOf, save, onNew, close }: {
         {/* 直しかけの内容を黙って捨てないよう、保存してから使ってもらう。 */}
         <button type="button" data-topic-new="" className={control} disabled={!!blocked} aria-describedby={blocked && "topic-new-blocked"}
           onClick={() => {
-            if (onNew?.(members.find((row) => row.folder)?.folder ?? undefined, name) === false) setProblem("keys.busy");
+            const folder=members.find((row) => row.folder)?.folder ?? undefined;
+            const chosenGroup=own||uniqueTopic(opened.map(o=>o.revision.value),name)===null;
+            const ready=chosenGroup?onNew?.(folder,name,undefined,members[0]?.office.id):onNew?.(folder,name);
+            if (ready === false) setProblem("keys.busy");
             else close();
           }}>{tr("topic.new")}</button>
         {blocked && <p id="topic-new-blocked" className="px-2.5 text-xs text-[var(--color-secondary-text)]">{tr(blocked)}</p>}
         <button type="button" data-topic-remove="" className={control + " block"}
-          onClick={() => apply(members.map(({ revision: before }) => ({ before, value: { ...before.value, topic: undefined } })))}>{tr("topic.remove")}</button>
+          onClick={() => apply(members.map(({ revision: before }) => ({ before, value: changeTopic(before.value) })))}>{tr("topic.remove")}</button>
         <p className="px-2.5 text-xs text-[var(--color-secondary-text)]">{tr("topic.removeHint")}</p>
       </div>
     </form>

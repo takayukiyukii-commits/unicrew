@@ -67,3 +67,16 @@ it("保存、別窓への反映、一般を戻した時に予約・権限や他�
   expect(rows).toHaveLength(1);
   expect(applyResets(after, rows)).toEqual(before);
 });
+it("発言時刻は当日だけ時刻、別の日は月日、年が変われば年も示す", () => {
+  const today = new Date(2026, 11, 17, 0, 1).getTime();
+  const before = new Date(2026, 11, 16, 23, 59);
+  const previous = new Date(2025, 11, 17, 0, 1);
+  for (const locale of ["ja", "en"] as const) {
+    const clock = makeClock(locale, "24-hour");
+    expect(clock.message(today, today)).toBe("00:01");
+    expect(clock.message(before, today)).toBe(clock.date(before, "check"));
+    expect(clock.message(before, today)).toContain("23:59");
+    expect(clock.message(previous, today)).toBe(clock.date(previous, "short"));
+    expect(clock.message("invalid", today)).toBe("—");
+  }
+});

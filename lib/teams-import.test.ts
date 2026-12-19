@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { importTeamFromJson, loadUserTeams, saveUserTeams } from "./teams";
+import { conversationTeamJson, importTeamFromJson, loadUserTeams, saveUserTeams } from "./teams";
+import type { ModelId, ParticipantSlot } from "./types";
 
 // localStorage の最小モック（vitest の jsdom 環境が無い場合の保険）
 function ensureLocalStorage() {
@@ -19,6 +20,21 @@ const validTeam = JSON.stringify({
   schema: "unicrew.team.v1",
   name: "My Team",
   participants: [{ provider: "claude", characterId: "tmpl-claude-normal" }],
+});
+
+describe("会話の構成の共有（第22回 監査）", () => {
+  it("会話の名前を入れず、構成だけを書き出す", () => {
+    const conversation = { title: "## サイドチャットの結論 台紙900円。", conferenceMode: true, conferenceMaxRounds: 3, model: "default" as ModelId };
+    const slots = [{ provider: "claude", characterId: "tmpl-claude-normal" }, { provider: "codex", characterId: "tmpl-claude-normal", role: "moderator" }] as ParticipantSlot[];
+    const json = conversationTeamJson(conversation, slots, "（無題チーム）");
+    expect(json).not.toContain("900");
+    expect(json).not.toContain("サイドチャットの結論");
+    const parsed = JSON.parse(json);
+    expect(parsed.name).toBe("（無題チーム）");
+    expect(parsed.participants.map((p: { provider: string }) => p.provider)).toEqual(["claude"]);
+    expect(parsed.moderator.provider).toBe("codex");
+    expect(parsed.defaultConference).toBe(true);
+  });
 });
 
 describe("importTeamFromJson（監査R1: 入力検証）", () => {

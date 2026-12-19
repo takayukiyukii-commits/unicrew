@@ -2,7 +2,8 @@
 //!
 //! ## 実測（2026-08-27・cursor-agent 2026.08.25-3e8eec8 / WSL Ubuntu）
 //!
-//! - ACP 非対応（`agent stdio` 等のサブコマンド無し）→ stream-json 経路で実装
+//! - 毎回確認とモデル取得には `cursor-agent acp` を使う。公式 CLI が提示した場合だけ
+//!   `cursor_login` で認証を確かめる。以下はそれ以外の stream-json 経路の記録。
 //! - `cursor-agent -p --output-format stream-json --trust` は NDJSON を吐く:
 //!   ```text
 //!   {"type":"system","subtype":"init","apiKeySource":"login","cwd":..,"session_id":..,"model":..}
@@ -62,7 +63,7 @@ fn is_safe_token(s: &str) -> bool {
 /// - 非 Windows: `cursor-agent` を直接
 /// - Windows: WSL フォールバック。`bash -lc 'exec ... "$@"' cursor-agent <args...>` 形式で
 ///   引数は "$@" 経由で渡す（シェル文字列に外部入力を埋め込まない）
-fn build_cursor_command(
+pub(super) fn build_cursor_command(
     #[cfg(target_os = "windows")] distro: &str,
     extra_args: &[String],
 ) -> tokio::process::Command {
@@ -284,7 +285,10 @@ impl CliProvider for CursorProvider {
         opts: SpawnOpts,
         event_sender: UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
-        // gemini / codex と同様、ここでは Ready だけ送って実行は send_user_message で行う。
+        if opts.permission_mode == PermissionMode::Ask {
+            return super::acp_transport::interactive::start("cursor", opts, event_sender).await;
+        }
+        // 対話せずに動く場合は、依頼ごとに起動する。
         let _ = event_sender.send(NormalizedEvent::Ready {
             session_id: opts.session_id.clone(),
         });
@@ -723,11 +727,13 @@ mod cursor_e2e {
                 claude_connection: Default::default(),
                 apps: None,
                 claude_details: None,
+                prompt_suggestions: false,
                 tool_switches: Default::default(),
                 auth_mode: AuthMode::Subscription,
                 api_key: None,
                 resume_cli_session_id: None,
                 resume_on_this_pc: false,
+                history_on_this_pc: false,
                 permission_mode: PermissionMode::Plan,
             };
             let mut handle = provider

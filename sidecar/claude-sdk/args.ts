@@ -6,8 +6,9 @@ export type Translated = {
   resume?: string;
   appendFile?: string;
   append?: string;
-  permissionMode?: "acceptEdits" | "plan";
+  permissionMode?: "default" | "acceptEdits" | "plan";
   allowedTools?: string[];
+  promptSuggestions?: true;
   /** --permission-prompt-tool stdio が付いていた＝許可を画面に回す */
   ask: boolean;
   extraArgs: Record<string, string | null>;
@@ -47,11 +48,15 @@ export function translate(argv: readonly string[]): Translated {
       case "--append-system-prompt": out.append = need(); break;
       case "--permission-mode": {
         const mode = need();
-        if (mode !== "acceptEdits" && mode !== "plan") throw new Error("ARGS_UNKNOWN");
+        if (mode !== "default" && mode !== "acceptEdits" && mode !== "plan") throw new Error("ARGS_UNKNOWN");
         out.permissionMode = mode;
         break;
       }
       case "--allowedTools": out.allowedTools = need().split(",").filter(Boolean); break;
+      case "--prompt-suggestions":
+        if (need() !== "true" || out.promptSuggestions) throw new Error("ARGS_UNKNOWN");
+        out.promptSuggestions = true;
+        break;
       case "--permission-prompt-tool":
         if (need() !== "stdio") throw new Error("ARGS_UNKNOWN");
         out.ask = true;

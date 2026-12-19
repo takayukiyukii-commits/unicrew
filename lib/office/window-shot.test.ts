@@ -13,10 +13,12 @@ it("撮影と音は既定で無効。検索・変更・一括初期化で個人�
   const before = loadSettings();
   expect(before.windowCapture).toBeFalsy();
   expect(before.windowCaptureSound).toBeFalsy();
+  expect(before.windowCaptureMotion).toBeFalsy();
+  expect(before.windowCaptureFlash).toBeFalsy();
   for (const q of ["スクショ", "窓", "Ctrl+Shift+E", "window capture", "Screenshot", "crop"]) {
     expect(searchSettings(q, (item) => [item.id]).map((r) => r.def.id)).toContain("windowCapture");
   }
-  const saved = { ...before, windowCapture: true, windowCaptureSound: true, voiceDictionary: [{ from: "a", to: "A" }] };
+  const saved = { ...before, windowCapture: true, windowCaptureSound: true, windowCaptureTone:"pop" as const, windowCaptureFlash:true, windowCaptureMotion:true, voiceDictionary: [{ from: "a", to: "A" }] };
   expect(saveChanges(before, saved).ok).toBe(true);
   expect(loadSettings()).toEqual(saved);
   expect(applyResets(saved, plannedResets(saved, "audio"))).toEqual({ ...before, voiceDictionary: saved.voiceDictionary });

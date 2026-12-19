@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
 struct PtyEntry {
+    cli: Option<&'static str>,
     folder: Option<String>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -29,6 +30,10 @@ struct PtyEntry {
 static PTY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static REGISTRY: OnceLock<Mutex<HashMap<String, PtyEntry>>> = OnceLock::new();
+
+pub(super) fn using_cli(provider: &str) -> Result<bool, String> {
+    Ok(registry().lock().map_err(|_| "CLI_BUSY")?.values().any(|entry| entry.cli == Some(provider)))
+}
 
 pub(super) fn has_open_terminal() -> Result<bool, String> {
     Ok(!registry().lock().map_err(|_| "CHECKPOINT_TERMINAL")?.is_empty()
@@ -98,7 +103,7 @@ fn closing_an_old_terminal_leaves_the_reopened_one() {
     let child = pair.slave.spawn_command(cmd).unwrap();
     let id = format!("test-{}", std::process::id());
     registry().lock().unwrap().insert(id.clone(), PtyEntry {
-        folder: None, writer: pair.master.take_writer().unwrap(), master: pair.master, child, generation: 8,
+        cli: None, folder: None, writer: pair.master.take_writer().unwrap(), master: pair.master, child, generation: 8,
     });
     let open = || registry().lock().unwrap().contains_key(&id);
     pty_kill(id.clone(), Some(7)).unwrap();
@@ -122,6 +127,7 @@ pub fn pty_open(
     cols: u16,
     rows: u16,
 ) -> Result<u64, String> {
+    let _starting = crate::cli_maintenance::start(&program)?;
     let folder = folder.filter(|s| !s.is_empty()).or_else(|| cwd.clone());
     verify_pty_directory(cwd.as_deref())?;
     verify_pty_directory(folder.as_deref())?;
@@ -290,6 +296,7 @@ pub fn pty_open(
     registry().lock().map_err(|_| "registry lock".to_string())?.insert(
         id.clone(),
         PtyEntry {
+            cli: crate::cli_maintenance::product(&program),
             folder,
             writer,
             master: pair.master,

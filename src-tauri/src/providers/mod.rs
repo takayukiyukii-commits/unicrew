@@ -1,23 +1,26 @@
 //! Provider 抽象レイヤ。
 //!
-//! UNICREW は SDK を使わず、公式 CLI を subprocess として spawn する。
+//! 各 CLI を子プロセスとして動かす。Claude は既存の Agent SDK 経由と CLI 直接起動を切り替える。
 //! ここでは provider ごとの差異（CLI 名、フラグ、stream-json フォーマット）を
 //! 共通 trait で吸収する。
 //!
 //! 現在の provider:
 //!  - claude  → `claude` CLI（Anthropic公式、Pro/Max OAuth または ANTHROPIC_API_KEY）
 //!  - codex   → `codex` CLI（OpenAI公式、ChatGPT Plus/Pro OAuth または OPENAI_API_KEY）
-//!  - gemini  → `gemini` CLI（Google、stream-json で返信と使用量を分ける）
+//!  - gemini  → `gemini`（毎回確認は ACP、ほかは stream-json）
+//!  - cursor  → `cursor-agent`（毎回確認は ACP、Windows は WSL）
+//!  - grok    → `grok agent stdio`（ACP）
 //!  - goose     → `goose acp` subprocess（業界標準 ACP プロトコル経由、Apache-2.0、Sprint 1 で追加）
 //!  - opencode  → `opencode acp` subprocess（同上、MIT、Sprint 2 で追加）
-//!  - codex-acp → `codex-acp` binary（zed-industries 製、Apache-2.0、OPENAI_API_KEY BYOK 経路、Sprint 2）
-//!  - kiro      → `kiro-cli acp --trust-all-tools`（AWS Bedrock backed、Sprint 2）
+//!  - codex-acp → `codex-acp`（zed-industries 製、Apache-2.0、Codex と同じログイン）
+//!  - kiro      → `kiro-cli acp`（問い合わせは標準入出力から渡す）
 //!  - qwen      → `qwen --acp`（許可を聞く度合いで起動。QwenLM/Alibaba、Apache-2.0。接続先は `qwen` の `/auth` で選ぶ）
 //!  - kimi      → `kimi acp`（Moonshot AI、公式スクリプトで配布、OAuth login で認証、Sprint 3）
-//!  - antigravity → `agy acp`（Google、個人の Google アカウント。画面に出すかは lib/types.ts の HIDDEN_PROVIDERS）
+//!  - antigravity → `agy acp`（Google の個人アカウントまたは本人が登録・確認した API の接続）
 //!
-//! 準備中（build_provider に載せていないので、画面からは選べない）:
-//!  - pi        → `pi --mode rpc`（実物での確認が済んだら載せる）
+//!  - fx        → `fx acp`（Windows は利用者の WSL）
+//!  - muse      → `muse serve`（標準入出力・MSP）
+//!  - pi        → `pi --mode rpc`（使う前に確認する拡張を明示）
 //!
 //! 将来追加候補:
 //!  - copilot   → `copilot` CLI（GitHub）
@@ -25,6 +28,9 @@
 pub mod acp_transport;
 pub mod antigravity;
 pub mod claude;
+mod questions;
+mod mcp_form;
+pub(crate) mod claude_models;
 pub(crate) mod claude_sdk;
 mod claude_context;
 pub mod codex;
@@ -45,6 +51,8 @@ pub mod kiro;
 pub mod opencode;
 mod prompt_usage;
 pub mod opencode_local;
+pub mod fx;
+pub mod muse;
 pub mod pi;
 pub mod qwen;
 pub mod stream_parser;
@@ -79,6 +87,16 @@ pub trait CliProvider: Send + Sync {
 /// セッションハンドル：spawn 済 subprocess を制御する。
 #[async_trait::async_trait]
 pub trait SessionHandle: Send + Sync {
+    /// 開始済みの指定した依頼だけに追送する。非対応なら新規の依頼として送らない。
+    fn steer(&mut self, _turn: &str, _text: &str) -> Result<tokio::sync::oneshot::Receiver<bool>, ProviderError> {
+        Err(ProviderError::Session("STEER_UNAVAILABLE".into()))
+    }
+
+    /// 本人が現在の会話で選んだときだけ使う。未対応のAIに文字列として送らない。
+    async fn compact_context(&mut self) -> Result<(), ProviderError> {
+        Err(ProviderError::Session("COMPACT_UNAVAILABLE".into()))
+    }
+
     /// ユーザーメッセージを送信。CLI の stdin に stream-json で書き込む。
     async fn send_user_message(&mut self, text: &str) -> Result<(), ProviderError>;
 
@@ -298,6 +316,9 @@ pub fn build_provider(id: &str) -> Option<Arc<dyn CliProvider>> {
         "gemini" => Some(Arc::new(gemini::GeminiProvider::new())),
         "goose" => Some(Arc::new(goose::GooseProvider::new())),
         "grok" => Some(Arc::new(grok::GrokProvider::new())),
+        "pi" => Some(Arc::new(pi::PiProvider::new())),
+        "muse" => Some(Arc::new(muse::MuseProvider)),
+        "fx" => Some(Arc::new(fx::FxProvider)),
         "opencode" => Some(Arc::new(opencode::OpenCodeProvider::new())),
         "codex-acp" => Some(Arc::new(codex_acp::CodexAcpProvider::new())),
         "cursor" => Some(Arc::new(cursor::CursorProvider::new())),

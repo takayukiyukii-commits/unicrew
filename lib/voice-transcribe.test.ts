@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Blob as NodeBlob } from "node:buffer";
 import type { AppSettings } from "./types";
 
 const h = vi.hoisted(() => ({
   settings: {} as Partial<AppSettings>,
-  transcribeAudio: vi.fn(), writeTextFile: vi.fn(), fsRename: vi.fn(), getOpenAiApiKey: vi.fn(),
+  invoke: vi.fn(), readTextFile: vi.fn(), writeTextFile: vi.fn(), fsRename: vi.fn(), getOpenAiApiKeyState: vi.fn(),
   voiceInventory: vi.fn(), transcribeLocal: vi.fn(),
 }));
 vi.mock("@/lib/tauri", async (original) => ({
   ...(await original<typeof import("@/lib/tauri")>()),
-  isTauri: () => true, pathExists: async () => true, readTextFile: async () => String(Date.now()),
-  fsRename: h.fsRename, writeTextFile: h.writeTextFile, getOpenAiApiKey: h.getOpenAiApiKey, transcribeAudio: h.transcribeAudio,
+  isTauri: () => true, pathExists: async () => true, readTextFile: h.readTextFile,
+  fsRename: h.fsRename, writeTextFile: h.writeTextFile, getOpenAiApiKeyState: h.getOpenAiApiKeyState,
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 vi.mock("@/lib/storage", () => ({ loadSettings: () => h.settings }));
 vi.mock("@/lib/voice/native", () => ({ voiceInventory: h.voiceInventory, transcribeLocal: h.transcribeLocal }));
 
@@ -19,13 +21,17 @@ import { findVoiceEngine, splitSpeech, transcribeVoice } from "./voice-transcrib
 const RATE = 16_000;
 const blob = { arrayBuffer: async () => new ArrayBuffer(8), type: "audio/webm" } as unknown as Blob;
 const ready = { whisper: true, ffmpeg: true, models: [{ model: "base", bytes: 1, present: true, canDownload: false }] };
-const outside = () => [h.transcribeAudio, h.writeTextFile, h.fsRename, h.getOpenAiApiKey].reduce((n, f) => n + f.mock.calls.length, 0);
+const outside = () => [h.invoke, h.writeTextFile, h.fsRename, h.getOpenAiApiKeyState].reduce((n, f) => n + f.mock.calls.length, 0);
 let sound: Float32Array;
 
 beforeEach(() => {
+  vi.stubGlobal("Blob", NodeBlob);
+  h.writeTextFile.mockResolvedValue(undefined);
+  h.readTextFile.mockImplementation(async (p: string) => p.endsWith(".alive") ? String(Date.now()) :
+    JSON.stringify({ ok: false, status: 403, error: "denied" }));
   h.settings = { voiceInput: "local", voiceLanguage: "ja" };
   h.voiceInventory.mockResolvedValue(ready);
-  h.getOpenAiApiKey.mockResolvedValue("dummy");
+  h.getOpenAiApiKeyState.mockResolvedValue("dummy");
   sound = new Float32Array(RATE * 2).fill(0.2);
   vi.stubGlobal("OfflineAudioContext", class {
     async decodeAudioData() { return { numberOfChannels: 1, getChannelData: () => sound }; }
@@ -44,7 +50,7 @@ describe("押して話す：この端末で文字にする人の声は外へ送�
   it("準備ができていなくても、ランナーや鍵に切り替えない", async () => {
     h.voiceInventory.mockResolvedValue({ ...ready, models: [] });
     expect(await findVoiceEngine()).toEqual({ kind: "none", local: true });
-    await expect(transcribeVoice({ kind: "own" }, blob, 2)).rejects.toMatchObject({ code: "no_local" });
+    await expect(transcribeVoice({ kind: "cloud", route: "openaiAudio" }, blob, 2)).rejects.toMatchObject({ code: "no_local" });
     expect(outside()).toBe(0);
   });
 
@@ -82,10 +88,79 @@ describe("長い録音の区切り", () => {
     expect(parts[0].length).toBeLessThanOrEqual(rate * 51);
   });
 });
-
-it("端末内を選んでいない人は、これまでどおり自分の鍵を使える", async () => {
-  h.settings = {};
-  h.transcribeAudio.mockResolvedValue("hello");
-  expect(await transcribeVoice({ kind: "own" }, blob, 2)).toBe("hello");
-  expect(h.transcribeLocal).not.toHaveBeenCalled();
+describe("外部で文字にする", () => {
+  it("鍵とランナーがあっても初期状態ではどこにも送らない", async () => {
+    h.settings = {};
+    expect(await findVoiceEngine()).toEqual({ kind: "none" });
+    expect(h.readTextFile).not.toHaveBeenCalled();
+    expect(outside()).toBe(0);
+  });
+  it("確認の省略、取り消し、確認中の宛先変更はすべて送信しない", async () => {
+    h.settings = { voiceServices: { input: "openaiAudio" } };
+    const engine = await findVoiceEngine();
+    expect(engine).toEqual({ kind: "cloud", route: "openaiAudio" });
+    await expect(transcribeVoice(engine, blob, 2)).rejects.toMatchObject({ code: "cancelled" });
+    await expect(transcribeVoice(engine, blob, 2, async () => false)).rejects.toMatchObject({ code: "cancelled" });
+    await expect(transcribeVoice(engine, blob, 2, async () => {
+      h.settings = { voiceServices: { input: "runner" } };
+      return true;
+    })).rejects.toMatchObject({ code: "cancelled" });
+    await expect(transcribeVoice({ kind: "local" }, blob, 2, async () => true)).rejects.toMatchObject({ code: "cancelled" });
+    expect(outside()).toBe(0);
+  });
+  it("聞き直したWAVだけを選んだ宛先へ1回送る", async () => {
+    h.settings = { voiceServices: { input: "routerScribe" } };
+    h.invoke.mockResolvedValueOnce({ text: " hello " });
+    let checked = "";
+    const text = await transcribeVoice(await findVoiceEngine(), blob, 2, async (request) => {
+      expect(request.route).toBe("routerScribe");
+      expect(request.blob.type).toBe("audio/wav");
+      const bytes = Buffer.from(await request.blob.arrayBuffer());
+      expect(bytes.readUInt32LE(24)).toBe(16000);
+      expect(bytes.length).toBe(44 + sound.length * 2);
+      checked = bytes.toString("base64");
+      return true;
+    });
+    expect(text).toBe("hello");
+    expect(h.invoke).toHaveBeenCalledWith("api_once", { id: expect.any(String), request: {
+      body: checked, route: "routerScribe", model: "elevenlabs/scribe-v2",
+    } });
+    expect(outside()).toBe(1);
+  });
+  it.each([true,false])("RUNner の期限切れ後、録音の消去の成否を区別し再送しない %s", async (failed) => {
+    vi.useFakeTimers();
+    try {
+      h.settings = { voiceServices: { input: "runner" } };
+      h.readTextFile.mockImplementation(async (file: string) => file.endsWith(".alive") ? String(Date.now()) : "");
+      h.writeTextFile.mockImplementation(async (_file: string, body: string) => {
+        if (body === "" && failed) throw new Error("消去不可");
+      });
+      const work = transcribeVoice(await findVoiceEngine(),blob,2,async()=>true);
+      const check = expect(work).rejects.toMatchObject(failed
+        ? {code:"cloud",message:"paid.cleanupFailed"} : {code:"runner_off"});
+      await vi.advanceTimersByTimeAsync(180_300);
+      await check;
+      expect(h.fsRename).toHaveBeenCalledOnce();
+      expect(h.writeTextFile).toHaveBeenCalledTimes(2);
+      expect(h.writeTextFile.mock.calls[1][1]).toBe("");
+      expect(h.getOpenAiApiKeyState).not.toHaveBeenCalled();
+      expect(h.invoke).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it("RUNner の上限に達しても個人の鍵を使わない", async () => {
+    h.settings = { voiceServices: { input: "runner" } };
+    const engine = await findVoiceEngine();
+    expect(engine.kind).toBe("runner");
+    await expect(transcribeVoice(engine, blob, 2, async () => true)).rejects.toMatchObject({ message: "paid.runnerFailed" });
+    expect(h.fsRename).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(h.getOpenAiApiKeyState).not.toHaveBeenCalled();
+  });
+  it("RUNner に渡す直前に設定が変わったら書きかけの録音を空にする", async () => {
+    h.settings = { voiceServices: { input: "runner" } };
+    h.writeTextFile.mockImplementationOnce(async () => { h.settings = {}; });
+    await expect(transcribeVoice(await findVoiceEngine(), blob, 2, async () => true)).rejects.toMatchObject({ code: "cancelled" });
+    expect(h.writeTextFile.mock.calls[1]).toEqual([h.writeTextFile.mock.calls[0][0], ""]);
+    expect(h.fsRename).not.toHaveBeenCalled();
+  });
 });

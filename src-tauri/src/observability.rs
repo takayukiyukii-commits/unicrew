@@ -1,130 +1,239 @@
-//! OpenTelemetry 観測性 Phase 1 — 足場のみ。
-//!
-//! ## なぜ Phase 1 では no-op か
-//! - エンドポイント（Honeycomb / Grafana Cloud / 自前 OTLP）の決定がメンテナ要判断
-//! - opentelemetry-otlp 系は転送依存（rustls / protobuf）が重く、決定前の取込はバイナリ肥大化要因
-//! - そのため「フックと API 形」を先に固定し、依存追加は決定後に `otel` feature で有効化
-//!
-//! ## API（呼び出し側はこれを使う）
-//! - `init()`: アプリ起動時に 1 度呼ぶ。env `OTEL_EXPORTER_OTLP_ENDPOINT` を見て active 判定。
-//! - `start_session_span(...)`: agent_start 直前。Drop で自動 close される `SessionSpan` を返す。
-//! - `is_active()`: 現在 OTel が有効化されているか。フロントの状態表示用。
-//!
-//! 実装は std のみで完結。後で `cfg(feature = "otel")` ブロックを足せばそのまま OTLP 送信に切替可。
+//! 利用者が開始した後の件数・時間だけをメモリで集計する。終了時に破棄する。
+//! OTLP/HTTP の宛先は同じ端末の標準ポートだけ。環境変数・認証・自動送信は使わない。
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{watch, Mutex};
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+const AVAILABLE: bool = cfg!(desktop);
+const PORT: u16 = 4318;
+fn endpoint(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/v1/metrics")
+}
+const INVALID: &str = "MEASUREMENTS_CHANGED";
+const UNCONFIRMED: &str = "MEASUREMENTS_UNCONFIRMED";
+type Outcome<T> = Result<T, &'static str>;
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-#[derive(Debug, serde::Serialize)]
-pub struct OtelStatus {
-    pub active: bool,
-    pub endpoint: Option<String>,
-    pub note: String,
+#[derive(Default, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Totals {
+    attempts: i64,
+    closed: i64,
+    failed: i64,
+    elapsed_ms: i64,
 }
 
-/// 起動時 1 回だけ呼ぶ。
-///
-/// `override_endpoint` に値があればそれを優先し、なければ env `OTEL_EXPORTER_OTLP_ENDPOINT`
-/// を見て active 判定する。Phase 2 で settings.json / config.toml から endpoint を渡せるように、
-/// API 形を先に確定させておく（あとで破壊変更しないため）。
-pub fn init(override_endpoint: Option<&str>) {
-    let endpoint: Option<String> = override_endpoint
-        .map(|s| s.to_owned())
-        .or_else(|| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok());
-    if let Some(ep) = endpoint.as_deref() {
-        if !ep.is_empty() {
-            ACTIVE.store(true, Ordering::SeqCst);
-            // Phase 1: 実送信は未実装。stderr に動作確認ログだけ吐く。
-            eprintln!("[unicrew/otel] init: endpoint={} (Phase1 = no-op shim)", ep);
-        }
+impl Totals {
+    fn otlp(&self, timestamp: u64) -> String {
+        // 起動中の累計のスナップショット。再確認時も合算されないようゲージを使う。
+        let metrics = [
+            ("unicrew.session.attempts", "{attempt}", self.attempts),
+            ("unicrew.session.closed", "{session}", self.closed),
+            ("unicrew.session.start_failures", "{failure}", self.failed),
+            ("unicrew.session.elapsed", "ms", self.elapsed_ms),
+        ].map(|(name,unit,value)| json!({"name":name,"unit":unit,
+            "gauge":{"dataPoints":[{"timeUnixNano":timestamp.to_string(),"asInt":value.to_string()}]}
+        }));
+        json!({"resourceMetrics":[{
+            "resource":{"attributes":[{"key":"service.name","value":{"stringValue":"unicrew"}}]},
+            "scopeMetrics":[{"scope":{"name":"unicrew"},"metrics":metrics}]
+        }]})
+        .to_string()
     }
 }
 
-pub fn is_active() -> bool {
-    ACTIVE.load(Ordering::SeqCst)
+#[derive(Serialize, Clone)]
+pub struct Review {
+    endpoint: String,
+    ticket: String,
+    body: String,
+    totals: Totals,
+}
+struct Pending {
+    review: Review,
+    created: Instant,
 }
 
-#[tauri::command]
-pub fn observability_status() -> Result<OtelStatus, String> {
-    let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-    Ok(OtelStatus {
-        active: is_active(),
-        endpoint: endpoint.clone(),
-        note: if is_active() {
-            "Phase 1: フックは動作中、OTLP 実送信は未実装。endpoint 決定後に依存追加で有効化。"
-                .to_string()
-        } else {
-            "OTel 未設定。env OTEL_EXPORTER_OTLP_ENDPOINT を設定して再起動してください。"
-                .to_string()
-        },
-    })
+// 同じ瞬間の件数と時間を読む。終了後に遅れて閉じたセッションは次の集計に含めない。
+type Period = Arc<watch::Sender<Totals>>;
+#[derive(Default)]
+struct Recorder {
+    period: Option<Period>,
+    pending: Option<Pending>,
 }
 
-/// セッション span の RAII ハンドル。Drop で span を閉じる。
-///
-/// Phase 1: 内部に Instant を持ち、duration を計算して stderr にログするだけ。
-/// Phase 2 で `tracing::Span` / `opentelemetry::Span` に差し替える。
+impl Recorder {
+    fn enable(&mut self, active: bool) {
+        self.pending = None;
+        if !active {
+            self.period = None;
+        } else if self.period.is_none() {
+            self.period = Some(Arc::new(watch::channel(Totals::default()).0));
+        }
+    }
+
+    fn start(&self) -> SessionSpan {
+        if let Some(p) = &self.period {
+            p.send_modify(|t| t.attempts = t.attempts.saturating_add(1));
+        }
+        SessionSpan {
+            period: self.period.clone(),
+            created: Instant::now(),
+        }
+    }
+
+    fn prepare(&mut self) -> Outcome<Review> {
+        self.pending = None;
+        let totals = *self.period.as_ref().ok_or(INVALID)?.borrow();
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| INVALID)?;
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes).map_err(|_| INVALID)?;
+        let review = Review {
+            endpoint: endpoint(PORT),
+            ticket: URL_SAFE_NO_PAD.encode(bytes),
+            body: totals.otlp(time.as_nanos().try_into().map_err(|_| INVALID)?),
+            totals,
+        };
+        self.pending = Some(Pending {
+            review: review.clone(),
+            created: Instant::now(),
+        });
+        Ok(review)
+    }
+
+    fn consume(&mut self, ticket: &str) -> Outcome<String> {
+        let pending = self.pending.take().ok_or(INVALID)?;
+        if self.period.is_none()
+            || pending.created.elapsed() >= Duration::from_secs(90)
+            || pending.review.ticket != ticket
+        {
+            return Err(INVALID);
+        }
+        Ok(pending.review.body)
+    }
+}
+
+static RECORDER: Mutex<Recorder> = Mutex::const_new(Recorder {
+    period: None,
+    pending: None,
+});
+
 pub struct SessionSpan {
-    pub session_id: String,
-    pub provider: &'static str,
-    started_at: Instant,
-    finished: bool,
+    period: Option<Period>,
+    created: Instant,
 }
 
 impl SessionSpan {
-    pub fn finish_ok(mut self) {
-        self.finish_inner(true);
-    }
-
-    pub fn finish_err(mut self, _msg: &str) {
-        self.finish_inner(false);
-    }
-
-    fn finish_inner(&mut self, ok: bool) {
-        if self.finished {
-            return;
+    pub fn finish_err(mut self) {
+        if let Some(p) = self.period.take() {
+            p.send_modify(|t| t.failed = t.failed.saturating_add(1));
         }
-        self.finished = true;
-        if !is_active() {
-            return;
-        }
-        let dur = self.started_at.elapsed();
-        eprintln!(
-            "[unicrew/otel] session.end provider={} session_id={} duration_ms={} ok={}",
-            self.provider,
-            self.session_id,
-            dur.as_millis(),
-            ok
-        );
     }
 }
 
 impl Drop for SessionSpan {
     fn drop(&mut self) {
-        if !self.finished {
-            self.finish_inner(true);
+        if let Some(p) = self.period.take() {
+            let ms = self.created.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            p.send_modify(|t| {
+                t.closed = t.closed.saturating_add(1);
+                t.elapsed_ms = t.elapsed_ms.saturating_add(ms);
+            });
         }
     }
 }
 
-/// agent_start 直前で呼ぶ。span を返すので呼び側で保持する。
-pub fn start_session_span(
-    session_id: impl Into<String>,
-    provider: &'static str,
-) -> SessionSpan {
-    let s = SessionSpan {
-        session_id: session_id.into(),
-        provider,
-        started_at: Instant::now(),
-        finished: false,
-    };
-    if is_active() {
-        eprintln!(
-            "[unicrew/otel] session.start provider={} session_id={}",
-            s.provider, s.session_id
-        );
-    }
-    s
+pub async fn start_session_span() -> SessionSpan {
+    RECORDER.lock().await.start()
 }
+
+async fn post(port: u16, body: String) -> Outcome<()> {
+    // 自動再試行しない。応答が消えた場合に受信済みかどうかは判別できない。
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| UNCONFIRMED)?;
+    let url = endpoint(port);
+    let mut reply = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| UNCONFIRMED)?;
+    let json_type = reply
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if reply.status() != reqwest::StatusCode::OK || !json_type {
+        return Err(UNCONFIRMED);
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| UNCONFIRMED)? {
+        if data.len() + chunk.len() > 8192 {
+            return Err(UNCONFIRMED);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    // 部分受理や別の常駐ソフトの応答を正常終了扱いしない。内容をログにも出さない。
+    let response: Value = serde_json::from_slice(&data).map_err(|_| UNCONFIRMED)?;
+    if !response.as_object().is_some_and(|v| v.is_empty()) {
+        return Err(UNCONFIRMED);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    available: bool,
+    active: bool,
+}
+
+#[tauri::command]
+pub async fn observability_status(window: tauri::WebviewWindow) -> Status {
+    let available = window.label() == "main" && AVAILABLE;
+    Status {
+        available,
+        active: available && RECORDER.lock().await.period.is_some(),
+    }
+}
+
+#[tauri::command]
+pub async fn observability_set(window: tauri::WebviewWindow, active: bool) -> Outcome<()> {
+    if window.label() != "main" || !AVAILABLE {
+        return Err(INVALID);
+    }
+    RECORDER.lock().await.enable(active);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn observability_prepare(window: tauri::WebviewWindow) -> Outcome<Review> {
+    if window.label() != "main" || !AVAILABLE {
+        return Err(INVALID);
+    }
+    RECORDER.lock().await.prepare()
+}
+
+#[tauri::command]
+pub async fn observability_send(window: tauri::WebviewWindow, ticket: String) -> Outcome<()> {
+    if window.label() != "main" || !AVAILABLE {
+        return Err(INVALID);
+    }
+    let body = RECORDER.lock().await.consume(&ticket)?;
+    post(PORT, body).await
+}
+
+#[cfg(test)]
+mod tests;

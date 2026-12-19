@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { emptyRun, step } from "./engine";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { repairRun } from "./store";
-import { canContinue, claimLimitWait, fullUntil, limitView, planLimitWait, readLimitWait, validFollowUp, waitStatus } from "./limit-wait";
+import { canContinue, claimLimitWait, fullUntil, limitView, noticeUntil, planLimitWait, readLimitWait, validFollowUp, waitStatus } from "./limit-wait";
 import type { Limit } from "./usage";
 import { turnChoice } from "./turn-model";
 import type { AppSettings } from "../types";
@@ -28,6 +28,32 @@ function fixture() {
 }
 
 describe("利用枠と仕事の続き", () => {
+  it("別の接続が満杯でも通常のモデルを使い、自分の更新予定だけで通知と再開を決める", () => {
+    const { office, run, lead } = fixture();
+    const a = "a".repeat(64), b = "b".repeat(64);
+    lead.model = "sonnet";
+    lead.cliProfile = a;
+    run.staff[lead.id].sessionKey = agentSessionKey(office, lead);
+    run.limits = [week, { ...week, cliProfile: b }];
+    const settings = { authMode: "subscription", limitFallbackModel: "haiku" } as AppSettings;
+    expect(turnChoice(office, run, settings, now)?.suggested).toBe("sonnet");
+    expect(noticeUntil(office, run, now)).toBe(0);
+    expect(planLimitWait(office, run, "subscription", now)).toBeUndefined();
+    run.limits.push({ ...five, cliProfile: a });
+    expect(turnChoice(office, run, settings, now)?.suggested).toBe("haiku");
+    expect(noticeUntil(office, run, now)).toBe(five.resetsAt);
+    const hold = planLimitWait(office, run, "subscription", now)!;
+    const wait = planLimitWait(office, run, "subscription", now, "続けて")!;
+    for (const current of [hold, wait]) {
+      expect(current).toMatchObject({ cliProfile: a, until: five.resetsAt });
+      expect(readLimitWait(JSON.parse(JSON.stringify(current)))).toEqual(current);
+      expect(readLimitWait({ ...current, cliProfile: "不正" })).toBeUndefined();
+    }
+    expect(waitStatus(wait, office, run, "subscription", five.resetsAt)).toBe("due");
+    lead.cliProfile = b;
+    expect(waitStatus(wait, office, run, "subscription", five.resetsAt)).toBe("changed");
+    expect(waitStatus(hold, office, run, "subscription", five.resetsAt)).toBe("changed");
+  });
   it("満杯の全期間を待ち、経過との比較は通知時点にそろえる", () => {
     expect(fullUntil([week, five], now)).toBe(week.resetsAt);
     expect(fullUntil([{ ...week, utilization: 0.9999 }, five], now)).toBe(five.resetsAt);

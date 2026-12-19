@@ -16,6 +16,7 @@ export function workflowTeam(office: Office, auth: string) {
     office.staff.map((s) => [s.deptId, s.manual, taskKind(s)])]);
   return JSON.stringify(["agents-v1", auth, autoLevelOf(office), office.staff.map((s) => [
     s.id, agentAddress(s), s.lead, s.provider, s.model,
+    ...(s.cliProfile === undefined ? [] : [{ profile:s.cliProfile }]),
     // 既存予約の比較は同じまま。モデル・強さ・文脈・Thinking を変更したときだけ確認し直す。
     ...(s.modelChoice === undefined ? [] : [s.modelChoice?.model, s.modelChoice?.effort ?? null]),
     ...(s.modelChoice?.contextWindow === undefined && s.modelChoice?.thinking === undefined && s.modelChoice?.ultrathink === undefined

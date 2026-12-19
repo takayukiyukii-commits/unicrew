@@ -11,7 +11,7 @@ import { loadRun, saveOffices, saveRun, __resetStoreForTest } from "./store";
 import { buildOffice, newStaff, OFFICE_TEMPLATES } from "./templates";
 import type { Office, OfficeRun } from "./types";
 
-vi.mock("../tauri", () => ({ isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => null), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(async () => {}), getApiKey: vi.fn(async () => null), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}), answerConversationTool: vi.fn(async () => {}) }));
+vi.mock("../tauri", () => ({ isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => null), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(async () => {}), getApiKeyState: vi.fn(async () => null), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}), answerConversationTool: vi.fn(async () => {}) }));
 vi.mock("../attention", () => ({ listenAttentionActions: vi.fn(async () => () => {}), reportWorkDone: vi.fn(async () => {}) }));
 
 const make = (provider: Provider): Office => {
@@ -80,9 +80,13 @@ it.each(providers.flatMap((p) => [[p, "足した", false], [p, "外した", fals
   const next = await ask("さっきの続き");
   expect(next.start.resumeCliSessionId).toBe("before");
   expect(next.body).toContain("さっきの続き");
-  expect(next.body).toContain("依頼できる AI と宛先ID");
-  if (change === "足した") expect(next.body).toContain(agentAddress(office.staff[2]));
-  else expect(next.body).not.toContain(gone);
+  // 対話式 Codex は再開時にも起動条件で渡す。利用者の本文には名簿を重ねない。
+  const dialog = provider === "codex" && next.start.permissionMode === "ask";
+  const rules = dialog ? next.start.systemPrompt : next.body;
+  expect(rules).toContain("依頼できる AI と宛先ID");
+  if (dialog) expect(next.body).not.toContain("依頼できる AI と宛先ID");
+  if (change === "足した") expect(rules).toContain(agentAddress(office.staff[2]));
+  else expect(rules).not.toContain(gone);
   expect(forgot()).toEqual([]);
   expect(run.staff[lead.id].sessionKey).toBe(agentSessionKey(office, lead));
 
@@ -354,6 +358,7 @@ it("直接頼んだ担当も、ほかの AI が増えただけなら続きから
   const member = office.staff[1];
   await ask("調べて", member.id);
   finish(member.id, "mine");
+  await sent(2);
   await vi.waitFor(() => expect(run.staff[office.staff[0].id].status).toBe("working"));
   finish(office.staff[0].id, "lead");
   office = added(office);

@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { permissionResult, translate } from "@/sidecar/claude-sdk/args";
 
 describe("Claude の引数を SDK の設定に直す", () => {
+  it("毎回聞くときは編集や検索の事前許可を与えない", () => {
+    expect(translate(["--permission-mode", "default", "--permission-prompt-tool", "stdio"]))
+      .toEqual({ ask: true, permissionMode: "default", extraArgs: {} });
+  });
   it("Rust が組む引数を、SDK が付けるものと残りに分ける", () => {
     const t = translate(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
       "--mcp-config", '{"mcpServers":{}}', "--resume", "sid-1", "--append-system-prompt-file", "C:/t/p.txt",

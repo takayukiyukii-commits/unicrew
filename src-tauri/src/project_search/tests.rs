@@ -236,3 +236,73 @@ async fn ignored_repository_is_counted_once_and_long_lines_do_not_hide_later_lin
     assert_eq!(result.matches.len(), 1);
     assert_eq!(result.matches[0].line_number, 2);
 }
+
+#[tokio::test]
+async fn file_names_include_deep_binary_and_large_files_but_not_their_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    for part in ["docs/sub", "target", ".local", "inner/.git"] {
+        fs::create_dir_all(path.join(part)).unwrap();
+    }
+    for file in [
+        "report-last.txt",
+        "docs/sub/Report",
+        "docs/sub/報告書 1.xlsx",
+        "target/report",
+        "inner/report",
+        ".local/report",
+        ".env.report",
+        "report.pem",
+    ] {
+        fs::write(path.join(file), [0, 255]).unwrap();
+    }
+    fs::write(path.join("note"), "report").unwrap();
+    fs::File::create(path.join("myreport.pdf"))
+        .unwrap()
+        .set_len(FILE_LIMIT + 1)
+        .unwrap();
+    let folder = path.to_string_lossy().into_owned();
+    let found = names(folder.clone(), "report".into(), Arc::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        found.paths,
+        ["docs/sub/Report", "report-last.txt", "myreport.pdf"]
+    );
+    let exact = names(folder.clone(), "sub\\報告".into(), Arc::default())
+        .await
+        .unwrap();
+    assert_eq!(exact.paths, ["docs/sub/報告書 1.xlsx"]);
+    assert!(!found.truncated);
+    assert!(names(folder.clone(), "a".repeat(257), Arc::default())
+        .await
+        .is_err());
+    let stopped = Arc::new(AtomicBool::new(true));
+    assert!(matches!(names(folder, "x".into(), stopped).await, Err(e) if e == CANCELLED));
+}
+
+#[tokio::test]
+async fn file_names_use_git_exclusions_and_keep_better_matches_after_the_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    crate::git_out(path, &["init", "-q"]).await.unwrap();
+    fs::write(path.join(".gitignore"), "ignored/\n").unwrap();
+    for d in ["ignored", "zzz"] {
+        fs::create_dir_all(path.join(d)).unwrap();
+        fs::write(path.join(d).join("needle"), "text").unwrap();
+    }
+    for n in 0..FILE_NAMES + 3 {
+        fs::write(path.join(format!("early-{n}-needle")), "").unwrap();
+    }
+    let found = names(
+        path.to_string_lossy().into_owned(),
+        "needle".into(),
+        Arc::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.paths.len(), FILE_NAMES);
+    assert_eq!(found.paths.first().unwrap(), "zzz/needle");
+    assert!(found.truncated);
+    assert!(!found.paths.iter().any(|p| p.starts_with("ignored/")));
+}

@@ -16,15 +16,16 @@ use crate::providers::claude_sdk::Connection;
 use crate::providers::{stream_parser, CliProvider, Running, SessionHandle};
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
-/// can_use_tool の request_id → (返信に載せる updatedInput, permission_suggestions)。
+/// 返信を同じ要求に限るために、元の操作名と入力・提案を保持する。
 /// stdout 読み取りタスクが書き、承認ボタンが押されたときにセッション側が読む。
-type PendingPermissions = Arc<Mutex<HashMap<String, (serde_json::Value, serde_json::Value)>>>;
+type PendingPermissions = Arc<Mutex<HashMap<String, stream_parser::PermissionAsk>>>;
 
 /// `--permission-prompt-tool stdio` を安全に渡せる claude CLI の下限。
 ///
@@ -54,6 +55,10 @@ fn parse_cli_semver(text: &str) -> Option<(u32, u32, u32)> {
 async fn claude_cli_version() -> Option<(u32, u32, u32)> {
     static CACHE: tokio::sync::OnceCell<Option<(u32, u32, u32)>> =
         tokio::sync::OnceCell::const_new();
+    if crate::cli_profile::selected("claude") {
+        let out = crate::model_catalog::probe("claude", &["--version"]).await.ok()?;
+        return parse_cli_semver(&String::from_utf8_lossy(&out));
+    }
     *CACHE
         .get_or_init(|| async {
             let out = crate::build_silent_command("claude")
@@ -64,6 +69,30 @@ async fn claude_cli_version() -> Option<(u32, u32, u32)> {
             parse_cli_semver(&String::from_utf8_lossy(&out.stdout))
         })
         .await
+}
+
+fn reply_to(mut ask: stream_parser::PermissionAsk, decision: &str) -> serde_json::Value {
+    if ask.mcp_form {
+        return super::mcp_form::claude_response(&ask.input, decision);
+    }
+    if ask.tool_name == "AskUserQuestion" {
+        if let Some(answers) = super::questions::answers(&ask.input, decision, false) {
+            ask.input["answers"] = answers;
+            return serde_json::json!({"behavior":"allow","updatedInput":ask.input});
+        }
+    } else if matches!(decision, "allow_once" | "allow") {
+        return build_permission_decision(decision, ask.input, ask.suggestions);
+    } else if let Some(note) = decision.strip_prefix("deny_with_note:") {
+        let note = note.trim();
+        if !note.is_empty() && note.encode_utf16().count() <= 2000
+            && !note.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+            return serde_json::json!({
+                "behavior": "deny",
+                "message": format!("ユーザーが操作を断りました。代わりの指示です。\n{note}"),
+            });
+        }
+    }
+    build_permission_decision("deny", serde_json::Value::Null, serde_json::Value::Null)
 }
 
 /// 承認ダイアログの決定を、CLI が受け取れる control_response の中身に変換する。
@@ -164,7 +193,12 @@ impl CliProvider for ClaudeProvider {
         event_sender: UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
         let mut cmd = crate::build_silent_command("claude");
-        opts.tool_switches.claude_servers(&mut cmd).map_err(ProviderError::Session)?;
+        if opts.permission_mode == PermissionMode::Plan {
+            // 公式の計画モードでもシェルを使える版がある。資料の読み取りだけに絞る。
+            cmd.args(["--tools=Read,Glob,Grep", "--strict-mcp-config", "--disable-slash-commands"]);
+        } else {
+            opts.tool_switches.claude_servers(&mut cmd).map_err(ProviderError::Session)?;
+        }
 
         // ヘッドレス stream-json モード。
         // --include-partial-messages で、書いている途中の文も受け取る。確定した文も同じ番号で届くので、
@@ -242,37 +276,33 @@ impl CliProvider for ClaudeProvider {
             }
             AuthMode::ApiKey => {
                 if let Some(k) = opts.api_key.as_ref() {
+                    cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
+                    cmd.env_remove("ANTHROPIC_BASE_URL");
                     cmd.env("ANTHROPIC_API_KEY", k);
                 }
             }
         }
 
         // パーミッション：Shift+Tab でフロントが切り替えた値をそのまま CLI に渡す。
-        // - AcceptEdits（既定）: 編集・実行を自動許可（UNICREW UI に承認フロー無いため）
-        // - Plan: 読み取り・分析のみ。Claude 側で edit/bash がブロックされる
+        // - Ask: 公式 CLI の既定の問い合わせを画面で受け取る
+        // - AcceptEdits: 編集を自動許可
+        // - Plan: 公式の計画モード。上で組み込みの道具も制限する。
         let permission_mode_arg = match opts.permission_mode {
+            PermissionMode::Ask => "default",
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::Plan => "plan",
         };
         cmd.arg("--permission-mode").arg(permission_mode_arg);
 
-        // ウェブ検索・ウェブ取得を自動許可する。
-        //
-        // acceptEdits が自動で許可するのは「ファイル編集」まで。WebSearch / WebFetch は
-        // その対象外なので CLI が承認を求めてくるが、Claude 経路には承認フローが無く
-        // （send_permission_response は no-op）誰も答えられない。結果、CLI は
-        //   "Claude requested permissions to use WebSearch, but you haven't granted it yet."
-        // を返して黙って諦め、ユーザーには「許可ダイアログが出ないので検索できない」
-        // としか見えなくなる（2026-09-01 に実機で再現・修正を実測）。
-        //
-        // WebSearch / WebFetch はどちらも読み取り専用なので Plan モードでも許可してよい。
-        // Bash / Edit / Write / Read / Grep は acceptEdits で通ることを実測済みなので触らない。
+        // 検索と取得の事前許可は自動編集の設定でのみ有効にする。
         //
         // 注1: --allowedTools は「自動承認する道具の一覧」であって、道具立てを絞る指定ではない
         //      （絞るのは --tools / --disallowedTools）。既存で使えていた道具は減らない。
         // 注2: `--allowedTools=A,B` と `=` 連結した 1 引数で渡すこと。CLI 側の定義が
         //      可変長引数 <tools...> なので `--allowedTools A` と分けると後続の引数まで飲み込む。
-        cmd.arg("--allowedTools=WebSearch,WebFetch");
+        if opts.permission_mode == PermissionMode::AcceptEdits {
+            cmd.arg("--allowedTools=WebSearch,WebFetch");
+        }
 
         // 承認フローを stdio に引き出す。
         //
@@ -288,12 +318,23 @@ impl CliProvider for ClaudeProvider {
         // 🚨 値 "stdio" を知らない古い CLI は起動即死（終了コード1）する。
         //    そのため実機で確認が取れている版だけに限定する。取れなければ付けない＝従来動作。
         let cli_version = claude_cli_version().await;
+        // このオプションを実機で確認した版から。古い版で会話自体が起動しなくなるのを避ける。
+        if opts.prompt_suggestions && matches!(cli_version, Some(v) if v >= (2, 1, 348))
+            && opts.permission_mode == PermissionMode::Ask && opts.auth_mode == AuthMode::Subscription
+        {
+            cmd.args(["--prompt-suggestions", "true"]);
+        }
         let stdio_permission_prompt =
             matches!(cli_version, Some(v) if v >= MIN_VERSION_FOR_STDIO_PERMISSION_PROMPT);
         if stdio_permission_prompt {
             cmd.arg("--permission-prompt-tool").arg("stdio");
+        } else if opts.permission_mode == PermissionMode::Ask {
+            return Err(ProviderError::Session(crate::ui_lang::tr(
+                "Claude の許可を確認できる版が必要です。CLI を更新してください。",
+                "Update the Claude CLI to a version that supports approval prompts.")));
         }
 
+        crate::cli_profile::conversation_options("claude", &mut cmd);
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -348,7 +389,7 @@ impl CliProvider for ClaudeProvider {
         let apps = opts.apps.clone().filter(|_| via_sdk);
         let stdout_handle = tokio::spawn(read_claude_output(
             stdout, session_id_for_stdout, event_sender_stdout, pending_for_stdout,
-            stdio_permission_prompt, cli_version, apps,
+            stdio_permission_prompt, cli_version, apps, opts.resume_cli_session_id.is_some(),
         ));
 
         // stderr は内部ログとして emit（デバッグ用）
@@ -392,9 +433,10 @@ async fn read_claude_output(
     stdio_permission_prompt: bool,
     cli_version: Option<(u32, u32, u32)>,
     apps: Option<std::sync::Arc<crate::mcp_apps::Bridge>>,
+    resume: bool,
 ) {
     let mut reader = stdout.lines();
-    let mut reply = stream_parser::ClaudeReply::default();
+    let mut reply = stream_parser::ClaudeReply::new(resume);
     // session start で Ready を送る
     let _ = sender.send(NormalizedEvent::Ready {
         session_id: session_id.clone(),
@@ -430,9 +472,7 @@ async fn read_claude_output(
                 if line.contains("control_request") {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                         if let Some(ask) = stream_parser::extract_permission_request(&v) {
-                            if let Ok(mut map) = pending.lock() {
-                                map.insert(ask.request_id, (ask.input, ask.suggestions));
-                            }
+                            pending.lock().await.insert(ask.request_id.clone(), ask);
                         }
                     }
                 }
@@ -490,6 +530,10 @@ impl Drop for ClaudeSessionHandle {
 
 #[async_trait::async_trait]
 impl SessionHandle for ClaudeSessionHandle {
+    async fn compact_context(&mut self) -> Result<(), ProviderError> {
+        self.send_user_message("/compact").await
+    }
+
     async fn send_user_message(&mut self, text: &str) -> Result<(), ProviderError> {
         self.send_user_message_with_images(text, &[]).await
     }
@@ -562,17 +606,10 @@ impl SessionHandle for ClaudeSessionHandle {
         // 返す形（2026-09-01 実測）:
         //   {"type":"control_response","response":{"subtype":"success","request_id":"...",
         //     "response":{"behavior":"allow","updatedInput":{...}}}}
-        let saved = self
-            .pending_permissions
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(request_id));
-
-        let (input, suggestions) = saved.unwrap_or((
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        ));
-        let body = build_permission_decision(decision, input, suggestions);
+        let saved = self.pending_permissions.lock().await.remove(request_id)
+            .ok_or_else(|| ProviderError::Session(crate::ui_lang::tr(
+                "この確認はすでに終了しました", "This request has ended.").into()))?;
+        let body = reply_to(saved, decision);
 
         let payload = serde_json::json!({
             "type": "control_response",
@@ -620,8 +657,39 @@ impl SessionHandle for ClaudeSessionHandle {
 
 
 #[cfg(test)]
+mod plan_test;
+#[cfg(test)]
+mod question_test;
+
+#[cfg(test)]
 mod claude_permission_tests {
     use super::*;
+
+    #[test]
+    fn questions_never_authorize_an_action_or_save_rules() {
+        let ask = |name: &str| stream_parser::extract_permission_request(&serde_json::json!({
+            "type":"control_request","request_id":"qid",
+            "request":{"subtype":"can_use_tool","tool_name":name,
+                "permission_suggestions":[{"type":"allow"}],
+                "input":{"questions":[{"question":"色","header":"例","options":[{"label":"赤"},{"label":"白"}]}]}}
+        })).unwrap();
+        let choice = r#"answer:[{"selected":[1]}]"#;
+        let answer = reply_to(ask("AskUserQuestion"),choice);
+        assert_eq!(answer["updatedInput"]["answers"]["色"],"白");
+        assert_eq!(answer["updatedInput"]["questions"][0]["header"],"例");
+        assert!(answer.get("updatedPermissions").is_none());
+        assert_eq!(reply_to(ask("AskUserQuestion"),"allow_once")["behavior"],"deny");
+        assert_eq!(reply_to(ask("Bash"),choice)["behavior"],"deny");
+        let note = reply_to(ask("Bash"),"deny_with_note:代わりに説明");
+        assert_eq!(note["behavior"],"deny");
+        assert!(note["message"].as_str().unwrap().ends_with("代わりに説明"));
+        assert_eq!(note.as_object().unwrap().len(),2);
+        for bad in ["deny_with_note:  ", "deny_with_note:x\0y", "deny_with_note:"] {
+            assert_eq!(reply_to(ask("Bash"),bad),reply_to(ask("Bash"),"deny"));
+        }
+        assert_eq!(reply_to(ask("AskUserQuestion"),"deny_with_note:返事"),
+            reply_to(ask("AskUserQuestion"),"deny"));
+    }
 
     /// SDK のつなぎ役も CLI も同じ読み取りを通る。結果が出ない終わり方でも、最後に必ず返事の終わりを伝える。
     #[tokio::test]
@@ -634,7 +702,7 @@ mod claude_permission_tests {
             ("", 1),
         ] {
             let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
-            read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None).await;
+            read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None, false).await;
             let mut seen = Vec::new();
             while let Some(event) = events.recv().await { seen.push(event); }
             assert_eq!(seen.iter().filter(|e| e.ends_turn()).count(), ends, "{lines}");
@@ -651,7 +719,7 @@ mod claude_permission_tests {
             r#"{"type":"result","subtype":"success","is_error":true,"result":"Please run /login"}"#,
         );
         let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
-        read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None).await;
+        read_claude_output(lines.as_bytes(), "s".into(), sender, Default::default(), true, None, None, false).await;
         let mut seen = Vec::new();
         while let Some(event) = events.recv().await { seen.push(event); }
         assert!(seen.iter().all(|e| !matches!(e, NormalizedEvent::AssistantText { .. })));

@@ -236,11 +236,6 @@ export function extOfMime(mime: string): string {
   return "webm";
 }
 
-/** RUNner が課金の前に断った（403＝Pro 未満など・429＝月の上限）か。このときだけ利用者自身の鍵に切り替えてよい（通信が切れた等は、文字にしたか分からない＝切り替えない） */
-export function refusedBeforeCharge(status: number): boolean {
-  return status === 403 || status === 429;
-}
-
 /** ターミナルに入れる文を1行にする（改行・制御文字は空白に）。改行が入ると、その場でコマンドや AI への送信が確定してしまう（監査 ptt-r2） */
 export function oneLine(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/ {2,}/g, " ").trim();

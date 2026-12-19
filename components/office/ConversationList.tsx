@@ -1,12 +1,19 @@
 "use client";
 
+import { askUser } from "@/lib/ask-user";
+import { changeTopic, uniqueTopic } from "@/lib/office/topic-group";
+import { movePrompt } from "@/lib/office/close-confirm";
+import { ThreadMenu, threadAnchor } from "../ThreadMenu";
 import { useClock } from "@/components/TimeFormat";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Ellipsis, FolderClosed, GitBranch, Pin, Undo2, X } from "lucide-react";
+import { ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, Clock3, Ellipsis, FolderClosed, GitBranch, ListChecks, Pencil, Pin, Trash2, Undo2, X } from "lucide-react";
+import { nearby, placeRows, readyForListChange, selectable, type ListAction } from "@/lib/office/list-actions";
+import { MAX_SELECTION } from "@/lib/office/list-delete";
+import { ListTitleDialog } from "./ListTitleDialog";
 import {
   activity, arrangement, foldedSections, isReminded, jumpId, keepReceipt, lastReceipt, listChange, listPrefix, listShortcut,
-  listTags, markRead, matchesLabels, moveFolds, orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, topicOf, validTopic, visibleDetails,
+  listTags, markRead, matchesLabels, tagKey, moveFolds, orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, topicOf, validTopic, visibleDetails,
   type Arrangement, type ConversationRow, type ListSettings, type Revision,
 } from "@/lib/office/conversation-list";
 import { isRunKey, RUN_SAVED } from "@/lib/office/store";
@@ -18,6 +25,8 @@ import { projectPreferences, projectRoot, subscribePreferences } from "@/lib/pro
 import { shortcutSystem } from "@/lib/shortcuts";
 import { agentName } from "@/lib/office/agents";
 import { pullHere } from "@/lib/office/chat-pull";
+import { hereLinks } from "@/lib/office/topic-links";
+import { topicName } from "@/lib/office/github-topic";
 import { leadOf } from "@/lib/office/engine";
 import type { Office, OfficeRun } from "@/lib/office/types";
 import { nameSearchKey } from "@/lib/display-names/store";
@@ -44,7 +53,7 @@ export function useChoiceLabel(reminders?: Reminders) {
 }
 
 function ChatOrganization({ row, settings, topics, blocked, save, close }: {
-  row: ConversationRow; settings: ListSettings; topics: string[]; blocked: boolean;
+  row: ConversationRow; settings: ListSettings; topics: Arrangement[]; blocked: boolean;
   save: (next: Arrangement) => boolean; close: () => void;
 }) {
   const { t: tr } = useTranslation();
@@ -60,8 +69,13 @@ function ChatOrganization({ row, settings, topics, blocked, save, close }: {
     el?.showModal();
     return () => el?.close();
   }, []);
-  const place = (v: Arrangement) => {
-    if (save(v)) close();
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  const place = async (v: Arrangement) => {
+    const prompt = movePrompt(settings,[value.position?.mode],v.position?.mode);
+    if (prompt && !await askUser(tr(`check.${prompt}`,{names: row.office.name}))) return;
+    if (!dialog.current?.open) return;
+    if (latestSave.current(v)) close();
     else setProblem("sort.changed");
   };
   return createPortal(<dialog ref={dialog} data-sort-dialog="" aria-label={tr("sort.for", { title: row.office.name })}
@@ -100,13 +114,15 @@ function ChatOrganization({ row, settings, topics, blocked, save, close }: {
       const label = topic.trim();
       const list = listTags(tags.split(/[,、，]/).map((s) => s.trim()).filter(Boolean), 8);
       if ((label && !validTopic(label)) || !list) return setProblem("sort.problem");
-      place({ ...value, topic: label || undefined, tags: list.length ? list : undefined });
+      const group=label===value.topic ? value.group : uniqueTopic(topics,label);
+      if (group===null) return setProblem("topic.ambiguous");
+      place({ ...changeTopic(value,label,group), tags: list.length ? list : undefined });
     }}>
       <label className="block">{tr("sort.name")}
         <input type="text" autoComplete="off" className={field} data-topic="" value={topic} list="chat-topics"
           onChange={(e) => setTopic(e.target.value)} />
       </label>
-      <datalist id="chat-topics">{topics.map((name) => <option key={name} value={name} />)}</datalist>
+      <datalist id="chat-topics">{Array.from(new Set(topics.flatMap(v=>v.topic?[v.topic]:[]))).map((name) => <option key={name} value={name} />)}</datalist>
       <label className="block">{tr("sort.labels")}
         <input className={field} type="text" autoComplete="off" data-tags="" value={tags}
           onChange={(e) => setTags(e.target.value)} />
@@ -130,17 +146,34 @@ interface Props {
   scope?: string;
   query: string; showCurrent: boolean; noResults: boolean; keys: boolean; readOnly?: boolean;
   choose: (id: string) => boolean | void;
-  onNew?: (folder?: string, topic?: string) => unknown;
+  onDelete?: (office: Office, next?: string) => void;
+  onDeleteMany?: (offices: Office[], next?: string) => Promise<boolean>;
+  onRename?: (office: Office, name: string) => Promise<boolean>;
+  draftIds?: ReadonlySet<string>;
+  onNew?: (folder?: string, topic?: string, fresh?:boolean, source?:string) => unknown;
 }
 
-export function ConversationList({ offices, run, settings, now, current, scope, query, showCurrent, noResults, keys, readOnly, choose, onNew }: Props) {
+export function ConversationList({ offices, run, settings, now, current, scope, query, showCurrent, noResults, keys, readOnly, choose, onNew, onDelete, onDeleteMany, onRename, draftIds }: Props) {
   const { t, locale } = useOfficeT();
   const clock = useClock();
   const { t: tr } = useTranslation();
   const [expanded, setExpanded] = useState<string[]>([]);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const [editing, setEditing] = useState<ConversationRow>();
+  const [renaming, setRenaming] = useState<ConversationRow>();
+  const [selection, setSelection] = useState<ConversationRow[]>();
+  const [removing, setRemoving] = useState(false);
+  const currentList = useRef({offices,current,run,readOnly,scope,query,selection});
+  currentList.current = {offices,current,run,readOnly,scope,query,selection};
+  const alive = useRef(false);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const choice = useChoiceLabel(settings.chatReminders);
+  useEffect(() => {
+    setSelection(undefined);
+    setMenu(undefined);
+  }, [scope, query, current, readOnly]);
   const [foldedTopics, setFoldedTopics] = useState(readFoldedTopics);
-  const [topicEdit, setTopicEdit] = useState<string>();
+  const [topicEdit, setTopicEdit] = useState<{name:string; identity:string}>();
   const receipt = useSyncExternalStore(watchList, lastReceipt, () => undefined);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -213,6 +246,46 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
     if (!entry || choose(id) === false || readOnly) return;
     if (!markRead(entry.office)) showToast(tr("sort.changed"), "error");
   };
+  const sameRow = (before: ConversationRow) => {
+    const after = matching.find((row) => row.office === before.office);
+    return !!after && numbers.has(before.office.id) && selectable(after) &&
+      before.activity.messageAt === after.activity.messageAt && before.revision.raw === after.revision.raw;
+  };
+  const stale = selection?.some((row) => !sameRow(row));
+  const toggleRow = (row: ConversationRow) => {
+    if (!selection || readOnly || removing || !selectable(row)) return;
+    const rest = selection.filter((v) => v.office.id !== row.office.id);
+    if (rest.length < selection.length) return setSelection(rest);
+    if (rest.length >= MAX_SELECTION) return showToast(tr("sort.maxSelection"), "error");
+    setSelection([...rest, row]);
+  };
+  const follow = (target: ConversationRow[], removed = false) =>
+    nearby(rows, ids, current, target.map((row) => row.office.id), removed);
+  const place = async (target: ConversationRow[], action: ListAction) => {
+    if (readOnly || removing) return;
+    const prompt = movePrompt(settings,target.map(row=>row.revision.value.position?.mode),action);
+    if (prompt) {
+      const names = target.map(row=>row.office.name).join("\n");
+      if (!await askUser(tr(`check.${prompt}`,{names}))) return;
+      const latest=currentList.current;
+      if (!alive.current || latest.offices!==offices || latest.current!==current || latest.run!==run || latest.readOnly ||
+          latest.selection!==selection || latest.scope!==scope || latest.query!==query) return;
+    }
+    const revised = target.every(sameRow) && placeRows(target, action, settings, current, run);
+    if (!revised) return showToast(tr("sort.changed"), "error");
+    const next = action !== "normal" && follow(target);
+    setSelection(undefined);
+    keep(revised);
+    if (next) open(next);
+  };
+  const removeMany = async () => {
+    if (!onDeleteMany || readOnly || removing || !selection?.length || stale) return;
+    if (!readyForListChange(selection, current, run)) return showToast(tr("sort.changed"), "error");
+    setRemoving(true);
+    try {
+      if (await onDeleteMany(selection.map((row) => row.office), follow(selection, true))) setSelection(undefined);
+    } finally { setRemoving(false); }
+  };
   const undo = () => {
     if (!receipt || readOnly) return;
     keepReceipt(undefined);
@@ -222,9 +295,13 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
     showToast(tr("sort.undone"));
   };
   useEffect(() => {
-    if (!keys || editing || topicEdit) return;
+    if (!keys || editing || topicEdit || renaming) return;
     const key = (event: KeyboardEvent) => {
       if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      if (selection) {
+        if (event.key === "Escape" && !removing) { event.preventDefault(); setSelection(undefined); }
+        return;
+      }
       const shortcut = listShortcut(event);
       if (!shortcut) return;
       if (shortcut === "undo") {
@@ -239,7 +316,22 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
   });
   const focus = editing && rows.find((r) => r.revision.key === editing.revision.key);
   return <nav className="crew-projects" aria-label={t("list.title")}>
-    {receipt && !readOnly && <button className="crew-return" type="button" onClick={undo}
+    {selection && !readOnly && <div className="crew-bulk" data-bulk="">
+      <div className="flex w-full items-center justify-between">
+        <span role="status">{tr("sort.selectedCount", { n: selection.length })}</span>
+        <button type="button" disabled={removing} className={control} onClick={() => setSelection(undefined)}>{tr("common.cancel")}</button>
+      </div>
+      {stale ? <p role="alert">{tr("sort.selectedChange")}</p> : <>
+        {(["archived", "tomorrow", "normal"] as const).map((action) =>
+          <button type="button" disabled={removing || !selection.length} data-bulk-place={action} key={action}
+            className={control} onClick={() => place(selection, action)}>{choice(action)}</button>)}
+        {onDeleteMany && <button type="button" disabled={removing || !selection.length} data-bulk-delete=""
+          className={control + " text-red-600"} onClick={() => void removeMany()}>
+          <Trash2 size={13} className="mr-1 inline" aria-hidden />{tr("sidebar.deleteThread")}
+        </button>}
+      </>}
+    </div>}
+    {receipt && !readOnly && !selection && <button className="crew-return" type="button" onClick={undo}
       aria-keyshortcuts="Control+Z Meta+Z"><Undo2 size={13} aria-hidden />{tr("sort.afterUndo")}</button>}
     {matching.map((row, i) => {
       const { office: o, folder, section, revision, activity: state } = row;
@@ -247,7 +339,9 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
       const label = agentName(o, head, t("staff.unset"));
       const branch = o.worktree?.branch ?? o.localBranch?.current;
       const active = o.id === current;
+      const restorable = section === "archived" || section === "later" || section === "stored";
       const linked = pullHere(o, revision.value.pull);
+      const moreLinks=hereLinks(o,revision.value).filter((v)=>v.kind!=="pull" || v.repo!==linked?.repo || v.number!==linked.number);
       const pullStatus = linked && t(linked.state === "closed" ? "github.prClosed" : `github.${linked.state}`);
       const at = state.latest;
       const { topic, tags, unread, position } = revision.value;
@@ -262,6 +356,9 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
       const number = numbers.get(o.id);
       if (!first && !number && !topicStart) return null;
       const members = topicStart ? matching.filter((r) => topicOf(r, settings) === inTopic) : [];
+      const duplicate=topicStart&&matching.some(r=>tagKey(r.revision.value.topic??"")===tagKey(topic)&&
+        topicOf(r,settings)!==inTopic&&r.revision.value.group?.id!==revision.value.group?.id);
+      const pcs = [...new Set(members.flatMap(r=>r.revision.value.group?.pcs??[]))];
       const hiddenUnread = members.some((r) => r.revision.value.unread && !numbers.has(r.office.id));
       const labels = [...(topic && !inTopic ? [topic] : []), ...(tags ?? []).map((tag) => "#" + tag)];
       const projectName = snapshot.entries.get(o)?.label;
@@ -284,25 +381,36 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
             : <button type="button" className="crew-return" data-topic-head={inTopic} title={topic}
               aria-expanded={!topicFolded(inTopic)} onClick={() => foldTopic(inTopic)}>
               {topicFolded(inTopic) ? <ChevronRight size={13} className="shrink-0" aria-hidden /> : <ChevronDown size={13} className="shrink-0" aria-hidden />}
-              <bdi className="truncate">{topic}</bdi><span className="shrink-0">· {members.length}</span>
+              <bdi className="truncate">{topic}</bdi>
+              {duplicate&&revision.value.group&&<span className="shrink-0">{revision.value.group.id.slice(0,8)}</span>}
+              <span className="shrink-0">· {members.length}</span>
+              {!!pcs.length && <span className="max-w-[42%] truncate" data-topic-pcs="" title={pcs.join(", ")}><bdi>{pcs.join(", ")}</bdi></span>}
               {hiddenUnread && <span role="img" aria-label={tr("sort.unread")} className="h-2 w-2 shrink-0 rounded-full bg-current" />}
             </button>}
           <ChatButton label={tr("topic.edit", { name: topic })} className="crew-arrange" disabled={readOnly}
-            onClick={() => setTopicEdit(topic)}><Ellipsis size={15} aria-hidden /></ChatButton>
+            onClick={() => setTopicEdit({name:topic,identity:inTopic})}><Ellipsis size={15} aria-hidden /></ChatButton>
         </div>}
-        {!!number && <div className="crew-list-item">
+        {!!number && <div className="crew-list-item" data-selecting={selection ? "" : undefined} onContextMenu={(event) => {
+          if (!readOnly && !selection) setMenu({ id: o.id, ...threadAnchor(event) });
+        }}>
+          {selection && <input type="checkbox" className="crew-bulk-check" aria-label={tr("sort.selectChat", { name: o.name })}
+            disabled={!selectable(row) || removing} checked={selection.some((r) => r.office.id === o.id)} onChange={() => toggleRow(row)} />}
           <button type="button" className="crew-project" aria-current={active ? "page" : undefined}
-            aria-keyshortcuts={number <= 9 ? `Control+${number} Meta+${number}` : undefined} title={hint} onClick={() => open(o.id)}>
-            {(details.includes("folder") || details.includes("date") || unread || position?.mode === "pinned") && <span>
-              {unread && <span role="img" aria-label={tr("sort.unread")} className="h-2 w-2 shrink-0 rounded-full bg-current" />}
-              {position?.mode === "pinned" && <Pin size={12} aria-label={t("board.pinned")} />}
-              {details.includes("folder") && <><FolderClosed size={13} aria-hidden />
-                <bdi className="min-w-0 flex-1 truncate">{projectName || folderLabel(folder) || t("company.workspaceNone")}</bdi></>}
-              {details.includes("date") && at > 0 && Number.isFinite(at) && <time title={clock.date(at)}>
+            disabled={!!selection && (!selectable(row) || removing)}
+            aria-keyshortcuts={!selection && number <= 9 ? `Control+${number} Meta+${number}` : undefined}
+            title={hint} onClick={() => selection ? toggleRow(row) : open(o.id)}>
+            <span className="crew-thread-title">
+              <strong className="flex min-w-0 flex-1 items-center gap-1.5">
+                {state.attention && <i role="img" aria-label={titles[state.attention]} data-attention={state.attention} />}
+                {unread && <span role="img" aria-label={tr("sort.unread")} className="h-2 w-2 shrink-0 rounded-full bg-current" />}
+                {position?.mode === "pinned" && <Pin className="shrink-0" size={12} aria-label={t("board.pinned")} />}
+                <bdi className="min-w-0 flex-1 truncate">{o.name}</bdi>
+              </strong>
+              {draftIds?.has(o.id)&&<small data-has-draft="" className="shrink-0 rounded border border-current px-1 text-[10px] font-medium text-[var(--crew-muted)]">{t("draft.available")}</small>}
+              {details.includes("date") && at > 0 && Number.isFinite(at) && <time className="shrink-0 text-[11px] font-normal tabular-nums text-[var(--crew-muted)]" title={clock.date(at)}>
                 {new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric" })}
               </time>}
-            </span>}
-            <strong className="block truncate"><bdi>{o.name}</bdi></strong>
+            </span>
             {/* 幅が足りないときは前の文を左から隠し、当たった言葉を必ず見せる。 */}
             {hit && <span className="whitespace-pre" data-body-hit="" title={hit.before + hit.hit + hit.after}>
               <span className="shrink-0">{tr("sort.bodyHit")}</span>
@@ -312,20 +420,48 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
                 <span className="min-w-0 flex-1 overflow-hidden text-ellipsis">{hit.after}</span>
               </bdi>
             </span>}
-            <span><bdi className="max-w-[calc(100%-1.5rem)] shrink-0 truncate" title={label}><AgentIcon provider={head?.provider} />{label}</bdi>
-              {branch && details.includes("branch") && <><GitBranch size={12} aria-label={t("crew.branch")} /><bdi className="min-w-0 truncate" title={branch}>{branch}</bdi></>}
+            <span>
+              {details.includes("folder") && <><FolderClosed size={12} aria-hidden />
+                <bdi className="min-w-0 truncate">{projectName || folderLabel(folder) || t("company.workspaceNone")}</bdi></>}
+              <bdi className="ml-auto max-w-[60%] shrink-0 truncate" title={label}><AgentIcon provider={head?.provider} />{label}</bdi>
             </span>
+            {branch && details.includes("branch") && <span><GitBranch size={12} aria-label={t("crew.branch")} /><bdi className="min-w-0 truncate" title={branch}>{branch}</bdi></span>}
             {linked && <span className="min-w-0" data-list-pull="">
               <bdi>PR #{linked.number}</bdi><span className="truncate" title={t("github.lastState")}>{pullStatus}</span>
+            </span>}
+            {moreLinks.length>0 && <span className="min-w-0" data-list-topics="">
+              <bdi className="truncate" title={moreLinks.map(topicName).join(", ")}>{moreLinks.slice(0,2).map(topicName).join(" · ")}
+                {moreLinks.length>2?" +"+(moreLinks.length-2):""}</bdi>
             </span>}
             {details.includes("tags") && !!labels.length && <span><bdi className="truncate">{labels.join(" · ")}</bdi></span>}
             {section === "later" && <span>{position?.until ? clock.date(position.until) : t("board.forever")}</span>}
           </button>
-          <ChatButton label={tr("sort.for", { title: o.name })} className="crew-arrange" disabled={readOnly}
-            onClick={() => {
+          {!selection && !readOnly && selectable(row) && <div className="crew-quick">
+            <ChatButton label={tr(restorable ? "sort.restoreChat" : "sort.doneChat", { name: o.name })}
+              data-quick-place={restorable ? "normal" : "archived"}
+              className="crew-arrange" onClick={() => place([row], restorable ? "normal" : "archived")}>
+              {restorable ? <ArchiveRestore size={15} aria-hidden /> : <CircleCheck size={15} aria-hidden />}
+            </ChatButton>
+            <ChatButton label={tr("sort.laterChat", { name: o.name, when: choice("tomorrow") })}
+              data-quick-place="tomorrow" className="crew-arrange" onClick={() => place([row], "tomorrow")}>
+              <Clock3 size={15} aria-hidden />
+            </ChatButton>
+          </div>}
+          {!selection && <ChatButton label={tr("sidebar.actions", { title: o.name })} className="crew-arrange" disabled={readOnly}
+            aria-haspopup="dialog" aria-expanded={menu?.id === o.id}
+            onClick={(event) => setMenu({ id: o.id, ...threadAnchor(event) })}><Ellipsis size={15} aria-hidden /></ChatButton>}
+          {menu?.id === o.id && !readOnly && <ThreadMenu anchor={menu} title={o.name} close={() => setMenu(undefined)}
+            remove={onDelete && (() => onDelete(o, follow([row], true)))}
+            reason={state.attention ? t("list.deleteBusy") : state.unknown ? tr("sort.unknown") : undefined}>
+            <button type="button" onClick={() => {
               if (revision.failed || state.unknown) return showToast(tr("sort.unknown"), "error");
               setEditing(row);
-            }}><Ellipsis size={15} aria-hidden /></ChatButton>
+            }}><FolderClosed size={14} aria-hidden /><span className="truncate">{tr("sort.for", { title: o.name })}</span></button>
+            {onRename && <button type="button" disabled={!selectable(row)} data-rename-list="" onClick={() => setRenaming(row)}>
+              <Pencil size={14} aria-hidden />{tr("sidebar.renameThread")}</button>}
+            <button type="button" data-select-many="" disabled={!selectable(row)} onClick={() => setSelection([row])}>
+              <ListChecks size={14} aria-hidden />{tr("sort.selectMany")}</button>
+          </ThreadMenu>}
         </div>}
       </div>;
     })}
@@ -334,18 +470,27 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
         : !matching.length && noResults && <p className="py-1">{tr("sort.bodyNone")}</p>}
       {!body.searching && body.unreadable > 0 && <p className="py-1">{tr("sort.bodyUnreadable", { n: body.unreadable })}</p>}
     </div>
+    {renaming && onRename && !readOnly && <ListTitleDialog office={renaming.office} close={() => setRenaming(undefined)}
+      save={async (name) => sameRow(renaming) && readyForListChange([renaming], current, run) && onRename(renaming.office, name)} />}
     {editing && focus && !readOnly && <ChatOrganization row={editing} settings={settings}
-      topics={Array.from(new Set(rows.map((row) => row.revision.value.topic).filter((v): v is string => !!v)))}
+      topics={rows.map(row=>row.revision.value)}
       blocked={!!focus.activity.attention || !!focus.activity.unknown}
       close={() => setEditing(undefined)}
       save={(next) => {
-        if (focus.activity.messageAt !== editing.activity.messageAt || focus.activity.unknown) return false;
+        if (focus.activity.messageAt !== editing.activity.messageAt || focus.activity.unknown ||
+            (focus.activity.attention && next.position !== editing.revision.value.position &&
+              next.position?.mode !== "pinned" && next.position?.mode !== "normal")) return false;
         const revised = revise(editing.revision, next);
         if (!revised) return false;
         keep([{ before: editing.revision, after: revised }]);
+        if (next.position !== editing.revision.value.position && next.position &&
+          ["archived", "later", "stored"].includes(next.position.mode)) {
+          const id = follow([editing]);
+          if (id) open(id);
+        }
         return true;
       }} />}
-    {topicEdit && !readOnly && <TopicDialog name={topicEdit} rows={rows} onNew={onNew}
+    {topicEdit && !readOnly && <TopicDialog name={topicEdit.name} identity={topicEdit.identity} rows={rows} onNew={onNew}
       labelOf={(o) => snapshot.entries.get(o)?.label} close={() => setTopicEdit(undefined)}
       save={(changes) => {
         const revised = reviseAll(changes);

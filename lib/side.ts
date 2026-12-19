@@ -1,5 +1,6 @@
 import type { Thread } from "./types";
-import { createThread } from "./storage";
+import { rosterGrew } from "./participants";
+import { createThread, digest } from "./storage";
 
 /**
  * サイドチャット（v0.4.0・Cursor の side chat の輸入）。
@@ -22,6 +23,15 @@ export function parseSideCommand(text: string): { question: string } | null {
   return { question: (m[1] ?? "").trim() };
 }
 
+/** 質問の無いサイドチャットの名前。親の名前は写さない（親の名前を利用者が直しても、写した名前が残って別の AI に渡る・第21回 監査）。 */
+export const SIDE_TITLE = "↳ サイドチャット";
+
+/** サイドチャットの名前。質問から付ける。質問が無ければ SIDE_TITLE。 */
+export function sideTitle(question: string): string {
+  const head = question.replace(/\s+/g, " ").trim();
+  return head ? `↳ ${head.length > 24 ? `${head.slice(0, 24)}…` : head}` : SIDE_TITLE;
+}
+
 /** 親から派生したサイドスレッドを作る（キャラ・作業フォルダ・モデルを引き継ぎ、plan 固定）。 */
 export function createSideThread(parent: Thread, question: string): Thread {
   const base = createThread({
@@ -30,33 +40,78 @@ export function createSideThread(parent: Thread, question: string): Thread {
     splitMode: false,
     conferenceMode: false,
   });
-  const head = question.replace(/\s+/g, " ").trim();
   return {
     ...base,
     model: parent.model,
     kind: "side",
     parentId: parent.id,
     permissionMode: "plan",
-    title: `↳ ${head ? (head.length > 24 ? `${head.slice(0, 24)}…` : head) : parent.title}`,
+    title: sideTitle(question),
     titleEdited: true,
   };
 }
 
-/** サイドの結論＝最後の AI 発言（無ければ null）。 */
-export function sideConclusion(side: Thread): string | null {
+/** いちばん新しい依頼への、最後の AI 発言（監査役の発言と空の発言は数えない）。 */
+export function lastReply(side: Thread) {
   for (let i = side.messages.length - 1; i >= 0; i--) {
     const m = side.messages[i];
-    if (m.role === "assistant" && !m.audit && m.content.trim()) return m.content.trim();
+    if (m.role === "user") return null;
+    // お知らせ（notice）は返事ではない
+    if (m.role === "assistant" && !m.audit && !m.notice && m.content.trim()) return m;
   }
   return null;
 }
 
-/** 親の「次の送信に前置きする結論」に追加する。 */
-export function withPendingConclusion(parent: Thread, conclusion: string): Thread {
-  return {
-    ...parent,
-    pendingSideConclusions: [...(parent.pendingSideConclusions ?? []), conclusion],
-  };
+/**
+ * サイドの結論＝いちばん新しい依頼への、最後の AI 発言（無ければ null）。
+ * 返事がまだ無い依頼に、前の依頼の返事を当てない。失敗の案内（failed）と、終わりまで書けていない返事（partial）は結論にしない。
+ */
+export function sideConclusion(side: Thread): string | null {
+  const reply = lastReply(side);
+  return reply && !reply.failed && !reply.partial ? reply.content.trim() : null;
+}
+
+/** いちばん新しい依頼への返事が、失敗で終わっているか。 */
+export function sideReplyFailed(side: Thread): boolean {
+  return !!lastReply(side)?.failed;
+}
+
+/** いちばん新しい依頼への返事が、終わりまで書けずに終わっているか（止めた・中止や上限で終わった）。 */
+export function sideReplyPartial(side: Thread): boolean {
+  return !!lastReply(side)?.partial;
+}
+
+/**
+ * 親の「次の送信に前置きする結論」に追加する。roster は、控える時の顔ぶれ（lineupOf）。
+ */
+export function withPendingConclusion(parent: Thread, conclusion: string, roster: string): Thread {
+  const next = [...(parent.pendingSideConclusions ?? []), conclusion];
+  return { ...parent, pendingSideConclusions: next, pendingSideFor: roster, pendingSideMark: conclusionsMark(next) };
+}
+
+/**
+ * 控えた結論の並びの印。宛先（pendingSideFor）は、この並びに付けたもの。
+ * 印を知らない版（0.10.0）が結論を足す・入れ替えると合わなくなる（足した結論の宛先は、どこにも控えられていない）。
+ */
+function conclusionsMark(list: readonly string[]): string {
+  return `s2.${list.length}.${digest(JSON.stringify(list))}`;
+}
+
+/**
+ * 控えた結論を、いまの顔ぶれ（roster）には添えられないか。
+ * 控えた結論は、控えた時の顔ぶれに宛てたもの。その時にいなかった相手（替えた AI・足した人・空いた枠に入った人）がいたら添えない。
+ * 控えた時の顔ぶれを持たない結論（この印ができる前の版で控えたもの）と、宛先を付けたあとで前の版が足した結論（並びの印が合わない）は、宛先を確かめられないので添えない。
+ * 返すのは理由。changed＝顔ぶれが変わった／unknown＝宛先を確かめられない／null＝添えられる。
+ */
+export function conclusionsStale(thread: Thread, roster: string): "changed" | "unknown" | null {
+  if (!thread.pendingSideConclusions?.length) return null;
+  if (thread.pendingSideFor === undefined || thread.pendingSideMark !== conclusionsMark(thread.pendingSideConclusions)) return "unknown";
+  return rosterGrew(thread.pendingSideFor, roster) ? "changed" : null;
+}
+
+/** 控えた結論を外す（サイドチャットはアーカイブに残る）。 */
+export function withoutConclusions(thread: Thread): Thread {
+  return { ...thread, pendingSideConclusions: undefined, pendingSideFor: undefined, pendingSideMark: undefined };
 }
 
 /**
@@ -79,7 +134,8 @@ export function prependConclusions(
   const rest = pending.filter((c) => !use.includes(c));
   const block = use.map((c) => c.trim()).join("\n\n---\n\n");
   return {
-    thread: { ...thread, pendingSideConclusions: rest.length > 0 ? rest : undefined },
+    thread: { ...thread, pendingSideConclusions: rest.length > 0 ? rest : undefined, pendingSideFor: rest.length > 0 ? thread.pendingSideFor : undefined,
+      pendingSideMark: rest.length > 0 && thread.pendingSideMark !== undefined ? conclusionsMark(rest) : undefined },
     text: `## サイドチャットの結論\n\n${block}\n\n---\n\n[ユーザーからのメッセージ]\n${text}`,
   };
 }

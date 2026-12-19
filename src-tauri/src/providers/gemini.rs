@@ -34,6 +34,81 @@ fn refused(code: Option<i32>) -> Option<&'static str> {
     }
 }
 
+/// プランモードの決まり。利用者が「常に許可」にした編集やコマンドは、--approval-mode では止まらない
+/// （gemini-cli 0.41.2 の判定の部品で確認）。管理者用の段で渡すと、利用者の許可より優先される。
+const PLAN_RULES: &str = include_str!("gemini_plan.toml");
+
+/// 会社などが PC に置いた決まりがあると、Gemini CLI は --admin-policy を読まない。読み取り専用を確かめられないので始めない。
+fn managed_rules(dir: &std::path::Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(files) => files.flatten().any(|file| file.file_name().to_string_lossy().ends_with(".toml")),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// 会社の設定ファイルが別の場所の決まりを指しているときも、--admin-policy を渡すと読まれなくなる。
+fn managed_elsewhere(dir: &std::path::Path) -> bool {
+    // 空の一覧は、決まりが無いのと同じ。注釈つきなどで読み解けない設定は、名前があれば「ある」とみなす。
+    fn named(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map.iter().any(|(key, value)| match (key.as_str(), value) {
+                ("adminPolicyPaths", serde_json::Value::Array(paths)) => !paths.is_empty(),
+                ("adminPolicyPaths", value) => !value.is_null(),
+                (_, value) => named(value),
+            }),
+            serde_json::Value::Array(rows) => rows.iter().any(named),
+            _ => false,
+        }
+    }
+    ["settings.json", "system-defaults.json"].iter().any(|name| match std::fs::read(dir.join(name)) {
+        Ok(text) => match serde_json::from_slice(&text) {
+            Ok(value) => named(&value),
+            Err(_) => text.windows(16).any(|part| part == b"adminPolicyPaths"),
+        },
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
+/// 会社などが PC に置いた決まりがあるか。会話を開いたあとに配られることもあるので、依頼のたびに見る。
+fn managed() -> bool {
+    let shared = if cfg!(windows) {
+        r"C:\ProgramData\gemini-cli"
+    } else if cfg!(target_os = "macos") {
+        "/Library/Application Support/GeminiCli"
+    } else {
+        "/etc/gemini-cli"
+    };
+    // 置き場を変える指定があるときは、どこを読むか確かめられない。
+    let shared = std::path::Path::new(shared);
+    managed_rules(&shared.join("policies")) || managed_elsewhere(shared) ||
+        ["GEMINI_CLI_SYSTEM_SETTINGS_PATH", "GEMINI_CLI_SYSTEM_DEFAULTS_PATH"].iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// --admin-policy を知らない古い版は、使い方の誤りとして標準エラーに指定の名前を出して終わる。文は残さず、あったかだけを見る。
+async fn note_unknown_flag(mut from: impl tokio::io::AsyncRead + Unpin, seen: &std::sync::atomic::AtomicBool) -> std::io::Result<()> {
+    let (mut text, mut part) = (Vec::new(), [0; 4096]);
+    loop {
+        let size = tokio::io::AsyncReadExt::read(&mut from, &mut part).await?;
+        if size == 0 { return Ok(()); }
+        text.extend_from_slice(&part[..size]);
+        if String::from_utf8_lossy(&text).lines().any(|line| line.contains("Unknown argument") && line.contains("admin-policy")) {
+            seen.store(true, std::sync::atomic::Ordering::Release);
+        }
+        // 区切りをまたぐ分だけ残す。
+        if text.len() > 8192 { text.drain(..text.len() - 1024); }
+    }
+}
+
+fn plan_rules() -> Result<tempfile::TempDir, ProviderError> {
+    let unavailable = || ProviderError::Session("ACP_PERMISSION_UNAVAILABLE".into());
+    if managed() {
+        return Err(unavailable());
+    }
+    let dir = tempfile::Builder::new().prefix("unicrew-gemini-").tempdir().map_err(|_| unavailable())?;
+    std::fs::write(dir.path().join("plan.toml"), PLAN_RULES).map_err(|_| unavailable())?;
+    Ok(dir)
+}
+
 pub struct GeminiProvider;
 
 impl GeminiProvider {
@@ -53,7 +128,13 @@ impl CliProvider for GeminiProvider {
         opts: SpawnOpts,
         event_sender: UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
-        // Codex 同様、ここでは Ready だけ送って実行は send_user_message で行う。
+        if opts.permission_mode == super::types::PermissionMode::Ask {
+            return super::acp_transport::interactive::start("gemini", opts, event_sender).await;
+        }
+        let plan_rules = (opts.permission_mode == super::types::PermissionMode::Plan)
+            .then(plan_rules)
+            .transpose()?;
+        // 対話せずに動く場合は、依頼ごとに起動する。
         let _ = event_sender.send(NormalizedEvent::Ready {
             session_id: opts.session_id.clone(),
         });
@@ -62,6 +143,7 @@ impl CliProvider for GeminiProvider {
             workspace: opts.workspace,
             model: opts.model,
             system_prompt: opts.system_prompt,
+            plan_rules,
             history: Arc::new(Mutex::new(Vec::new())),
             event_sender,
             stopped: false,
@@ -76,6 +158,8 @@ pub struct GeminiSessionHandle {
     workspace: Option<String>,
     model: String,
     system_prompt: String,
+    /// プランモードで渡す決まりの置き場。会話が終わると消える。
+    plan_rules: Option<tempfile::TempDir>,
     /// (user, assistant) ペアの履歴。毎ターン丸ごと再送する。
     history: Arc<Mutex<Vec<(String, String)>>>,
     event_sender: UnboundedSender<NormalizedEvent>,
@@ -253,14 +337,16 @@ impl GeminiSessionHandle {
             };
             // 標準エラーには環境依存の診断も流れる。本文や履歴に入れず、
             // 返信の終了通知とプロセスの終了結果を両方確認して一度だけ完了を伝える。
-            let mut sink = tokio::io::sink();
+            let outdated = std::sync::atomic::AtomicBool::new(false);
+            let refused = |code: Option<i32>| refused(code).or_else(|| (code == Some(1) &&
+                outdated.load(std::sync::atomic::Ordering::Acquire)).then_some("gemini_update_error"));
             let result = tokio::select! {
                 biased;
                 _ = &mut cancelled => {
                     return running.stop().await;
                 }
                 result = async {
-                    tokio::try_join!(write, read, tokio::io::copy(&mut stderr, &mut sink), running.child.wait())
+                    tokio::try_join!(write, read, note_unknown_flag(&mut stderr, &outdated), running.child.wait())
                 } => result,
             };
             let mut ended = Ok(());
@@ -268,7 +354,10 @@ impl GeminiSessionHandle {
                 Ok((_, _, _, status)) => refused(status.code()).unwrap_or_else(|| turn.subtype(status.success())),
                 Err(err) => {
                     // 依頼を読まずに終わると、終了より先に書き込みが切れることがある。終わり方を少しだけ待って見る。
-                    let exit = tokio::time::timeout(std::time::Duration::from_secs(2), running.child.wait()).await;
+                    let exit = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        let _ = note_unknown_flag(&mut stderr, &outdated).await;
+                        running.child.wait().await
+                    }).await;
                     if let Some(mark) = exit.ok().and_then(Result::ok).and_then(|status| refused(status.code())) {
                         mark
                     } else {
@@ -321,6 +410,15 @@ impl SessionHandle for GeminiSessionHandle {
         cmd.arg("-p")
             .arg("(prompt provided via stdin above)")
             .args(["--output-format", "stream-json"]);
+        if self.plan_rules.is_some() && managed() {
+            return Err(ProviderError::Session("ACP_PERMISSION_UNAVAILABLE".into()));
+        }
+        if let Some(rules) = &self.plan_rules {
+            // 対話しない起動では、確認の要る道具が使われない。さらに読む・探す以外を、利用者の許可があっても断る。
+            // この指定を知らない古い版は、依頼を読む前に使い方の誤りとして終わる。
+            cmd.args(["--approval-mode", "default", "--admin-policy"])
+                .arg(rules.path().join("plan.toml"));
+        }
         if !self.model.is_empty() {
             cmd.arg("-m").arg(&self.model);
         }
@@ -351,6 +449,35 @@ impl SessionHandle for GeminiSessionHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_rules_deny_everything_but_reading_and_yield_to_a_managed_pc() {
+        let rules: toml::Value = toml::from_str(PLAN_RULES).unwrap();
+        let rules = rules["rule"].as_array().unwrap();
+        let number = |row: &toml::Value| row["priority"].as_integer().unwrap();
+        assert_eq!((rules[0]["toolName"].as_str(), rules[0]["decision"].as_str()), (Some("*"), Some("deny")));
+        assert!(rules.len() == 2 && number(&rules[1]) > number(&rules[0]));
+        // 片方のモードだけの決まりにしない。途中で別のモードに移っても効く。
+        assert!(rules.iter().all(|row| row.get("modes").is_none() && row.get("interactive").is_none()));
+        let open = rules[1]["toolName"].as_array().unwrap();
+        for name in ["write_file", "replace", "run_shell_command", "save_memory", "web_fetch", "invoke_agent", "exit_plan_mode", "*"] {
+            assert!(open.iter().all(|allowed| allowed.as_str() != Some(name)), "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!managed_rules(&dir.path().join("none")) && !managed_rules(dir.path()));
+        std::fs::write(dir.path().join("company.toml"), "").unwrap();
+        assert!(managed_rules(dir.path()));
+        assert!(!managed_elsewhere(dir.path()));
+        std::fs::write(dir.path().join("settings.json"), r#"{"ui":{"theme":"dark"}}"#).unwrap();
+        assert!(!managed_elsewhere(dir.path()));
+        std::fs::write(dir.path().join("settings.json"), r#"{"adminPolicyPaths":[],"ui":{"theme":"dark"}}"#).unwrap();
+        assert!(!managed_elsewhere(dir.path()), "空の一覧では止めない");
+        std::fs::write(dir.path().join("system-defaults.json"), "{\n // 会社の決まり\n \"adminPolicyPaths\": [\"X:/policy.toml\"]\n}").unwrap();
+        assert!(managed_elsewhere(dir.path()), "読み解けない設定は、名前があれば止める");
+        std::fs::remove_file(dir.path().join("system-defaults.json")).unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"adminPolicyPaths":["X:/policy.toml"]}"#).unwrap();
+        assert!(managed_elsewhere(dir.path()));
+    }
 
     #[test]
     fn only_assistant_text_is_streamed_and_remembered() {
@@ -441,6 +568,10 @@ mod tests {
             return;
         };
         use std::io::{Read, Write};
+        if mode == "old" {
+            eprintln!("Unknown arguments: admin-policy, adminPolicy\nUsage: gemini [options]");
+            std::process::exit(1);
+        }
         if let Ok(code) = mode.parse::<i32>() {
             eprintln!("始める前に終わるときの診断、画面に出さない");
             std::process::exit(code);
@@ -481,6 +612,7 @@ mod tests {
         let mut session = GeminiSessionHandle {
             session_id: "test".into(),
             workspace: None, model: String::new(),
+            plan_rules: None,
             system_prompt: String::new(), history: Default::default(),
             event_sender: tx, stopped: false, unconfirmed: false,
             running: Some((cancel, tokio::spawn(async move {
@@ -502,6 +634,7 @@ mod tests {
             workspace: None,
             model: String::new(),
             system_prompt: String::new(),
+            plan_rules: None,
             history: Default::default(),
             event_sender: tx,
             stopped: false,
@@ -516,6 +649,8 @@ mod tests {
             ("41", true, &["gemini_login_error"]),
             ("1", false, &["gemini_stream_error", "gemini_io_error"]),
             ("1", true, &["gemini_io_error"]),
+            ("old", false, &["gemini_update_error"]),
+            ("old", true, &["gemini_update_error"]),
         ] {
             let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
             cmd.args(["--exact", "providers::gemini::tests::local_reply_fixture", "--nocapture"])
@@ -549,6 +684,7 @@ mod tests {
             workspace: None,
             model: String::new(),
             system_prompt: String::new(),
+            plan_rules: None,
             history: Default::default(),
             event_sender: tx,
             stopped: false,

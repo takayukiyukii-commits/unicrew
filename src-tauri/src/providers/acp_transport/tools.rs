@@ -48,6 +48,18 @@ fn wanted(request: &RequestPermissionRequest) -> (String, ToolKind) {
     called(request.tool_call.meta.as_ref(), title, fields.kind.unwrap_or_default())
 }
 
+/// 読むだけ・探すだけの道具か。外部の道具は、名乗る種類を当てにしない。
+pub(super) fn reads(request: &RequestPermissionRequest) -> bool {
+    let (name, kind) = wanted(request);
+    matches!(kind, ToolKind::Read | ToolKind::Search) && !name.starts_with("mcp__")
+}
+
+/// ネットから取ってくる道具か。PC の中は変えないが、外へ問い合わせるので本人に聞く。
+pub(super) fn fetches(request: &RequestPermissionRequest) -> bool {
+    let (name, kind) = wanted(request);
+    kind == ToolKind::Fetch && !name.starts_with("mcp__")
+}
+
 /// 許可の札に出す道具の名前。
 pub(super) fn asked_name(request: &RequestPermissionRequest) -> String {
     wanted(request).0

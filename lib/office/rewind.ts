@@ -88,7 +88,7 @@ export function transcript(run: Transcript): Transcript {
 export function freshSession(office: Office, run: OfficeRun): OfficeRun {
   if (!canRewind(office, run) || Object.values(run.staff).some((s) => s.started)) throw new Error("CHECKPOINT_BUSY");
   const staff = Object.fromEntries(Object.entries(run.staff).map(([id, s]) =>
-    [id, { ...s, cliSessionId: null, sessionKey: undefined, cliPlace: undefined, context: undefined, latestInput: undefined }]));
+    [id, { ...s, memories: undefined, before: undefined, cliSessionId: null, sessionKey: undefined, cliPlace: undefined, context: undefined, latestInput: undefined, contextSize: undefined }]));
   return { ...run, staff, briefed: false };
 }
 
@@ -130,6 +130,9 @@ export function rewindRun(office: Office, run: OfficeRun, id: string | null, at:
     autoLog: run.autoLog, routineResults: run.routineResults, history: run.history, limits: run.limits, screens: run.screens,
     // 取り込んだ会話の過去の発言。会話の番号は外れるので、AI が知らないことは画面が伝える。
     importedChat: run.importedChat,
+    // 未送信の指示は時点を戻しても自動送信せず、本人が読み直せるまま保つ。
+    pausedRequests: run.pausedRequests,
+    ...(run.waitingFiles && { waitingFiles: { ...run.waitingFiles, state: "reselect" as const, before: 0 } }),
     rewind: { at, before, files: review ? "pending" : previous?.files ?? "unchanged",
       ...(!review && previous?.safety ? { safety: previous.safety } : {}) },
   };

@@ -1,8 +1,7 @@
 //! Codex CLI driver。
 //!
-//! Codex CLI（OpenAI公式）は Claude と違って `codex exec` が単発実行モデル。
-//! 永続 stdin パイプを開いておく方式ではなく、メッセージごとに `codex exec resume`
-//! を呼び直すパターンにする。
+//! 毎回聞く場合は公式 CLI の app-server と標準入出力で対話する。
+//! それ以外は単発の exec。会話番号で再開する。app-server は条件を満たすときだけ次の依頼まで短時間残す。
 //!
 //! ToS 遵守メモ:
 //!  - `codex-sdk` Node SDK は import しない
@@ -19,6 +18,20 @@ use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Mutex;
+
+mod dialog;
+pub(crate) use dialog::{login_changed, read_account_limits};
+
+// resume は -C を受け付けない。開始時と再開時で作業場所の基準を変えない。
+fn set_native_workspace(cmd: &mut tokio::process::Command, workspace: Option<&str>) -> Result<(), ProviderError> {
+    if let Some(folder) = workspace.filter(|s| !s.is_empty()) {
+        if !std::path::Path::new(folder).is_absolute() {
+            return Err(ProviderError::Session("WORKSPACE_NOT_ABSOLUTE".into()));
+        }
+        cmd.current_dir(folder);
+    }
+    Ok(())
+}
 
 pub struct CodexProvider;
 
@@ -57,12 +70,14 @@ impl CliProvider for CodexProvider {
             service_tier: opts.service_tier,
             wsl_distro: opts.wsl_distro,
             tool_switches: opts.tool_switches,
+            prompt_suggestions: opts.prompt_suggestions,
             auth_mode: opts.auth_mode,
             system_prompt: opts.system_prompt,
             permission_mode: opts.permission_mode,
             cli_session_id: Arc::new(Mutex::new(initial_cli_session)),
             event_sender,
             stopped: false,
+            dialog: None,
             children: super::codex_child::Children::default(),
         }))
     }
@@ -129,8 +144,8 @@ fn build_codex_turn_args(
     v.push("--skip-git-repo-check".into());
 
     // パーミッションモード（Shift+Tab トグル）。
-    // - AcceptEdits: codex exec は非対話なので承認 UI を出せず、UNICREW 側で
-    //   Workspace Trust 済の前提で承認待ち（item.started のまま固まる）を回避する。
+    // - AcceptEdits: 初回も再開も作業場所の保護を維持する。対話のない exec では
+    //   許可が必要な追加操作を断る。失敗時に保護を外して再試行しない。
     // - Plan: 読み取り・分析専用。書込・実行は静かに拒否し、走査と要約だけ通す。
     //
     // 🚨 Plan は 2026-09-01 まで `--sandbox read-only --ask-for-approval never` を
@@ -146,9 +161,14 @@ fn build_codex_turn_args(
     //    （依頼したファイルが作られないことをファイルシステムで確認済み）。
     match permission_mode {
         PermissionMode::AcceptEdits => {
-            v.push("--dangerously-bypass-approvals-and-sandbox".into());
+            v.push("-c".into());
+            v.push("sandbox_mode=\"workspace-write\"".into());
+            v.push("-c".into());
+            v.push("sandbox_workspace_write.writable_roots=[]".into());
+            v.push("-c".into());
+            v.push("approval_policy=\"never\"".into());
         }
-        PermissionMode::Plan => {
+        PermissionMode::Plan | PermissionMode::Ask => {
             v.push("-c".into());
             v.push("sandbox_mode=\"read-only\"".into());
             v.push("-c".into());
@@ -231,6 +251,7 @@ pub struct CodexSessionHandle {
     service_tier: Option<String>,
     wsl_distro: Option<String>,
     tool_switches: crate::tool_switches::Switches,
+    prompt_suggestions: bool,
     auth_mode: AuthMode,
     system_prompt: String,
     permission_mode: PermissionMode,
@@ -238,11 +259,24 @@ pub struct CodexSessionHandle {
     cli_session_id: Arc<Mutex<Option<String>>>,
     event_sender: UnboundedSender<NormalizedEvent>,
     stopped: bool,
+    dialog: Option<dialog::Control>,
     children: super::codex_child::Children,
 }
 
 #[async_trait::async_trait]
 impl SessionHandle for CodexSessionHandle {
+    fn steer(&mut self, turn: &str, text: &str) -> Result<tokio::sync::oneshot::Receiver<bool>, ProviderError> {
+        self.dialog.as_ref().ok_or_else(dialog::expired)?.steer(turn, text)
+    }
+
+    async fn compact_context(&mut self) -> Result<(), ProviderError> {
+        let previous = self.cli_session_id.lock().await.clone();
+        if self.stopped || self.permission_mode != PermissionMode::Ask || previous.is_none() {
+            return Err(ProviderError::Session("COMPACT_UNAVAILABLE".into()));
+        }
+        self.send_interactive("", vec![], vec![], previous, true).await
+    }
+
     async fn send_user_message(&mut self, text: &str) -> Result<(), ProviderError> {
         self.send_user_message_with_images(text, &[]).await
     }
@@ -287,8 +321,8 @@ impl SessionHandle for CodexSessionHandle {
         }
 
         let cli_session = self.cli_session_id.lock().await.clone();
-        // システムプロンプトは Codex の config 経由（-c instructions=...）。
-        // ただし長文の場合 TOML エスケープに弱いので、最初のメッセージ前置きとして合成する。
+        // 毎回確認では dialog 側で、開始・再開の両方に developerInstructions を付ける。
+        // exec 経由では初回の本文にだけ決まりを付ける。
         // 画像を添付できたときは、本文に残っているパス行を見て
         // 律儀にファイルを開きに行かないよう一文を足す（claude 経路と同じ扱い）。
         let text_owned = if image_paths.is_empty() {
@@ -301,6 +335,10 @@ impl SessionHandle for CodexSessionHandle {
             )
         };
         let text = text_owned.as_str();
+
+        if self.permission_mode == PermissionMode::Ask {
+            return self.send_interactive(text, image_paths, files, cli_session, false).await;
+        }
 
         let prompt = if cli_session.is_none() && !self.system_prompt.is_empty() {
             format!("{}\n\n---\n\n{}", self.system_prompt, text)
@@ -333,8 +371,10 @@ impl SessionHandle for CodexSessionHandle {
         } else {
             self.tool_switches.check_cli("codex").await.map_err(ProviderError::Session)?;
             let mut cmd = crate::build_silent_command("codex");
+            set_native_workspace(&mut cmd, self.workspace.as_deref())?;
             self.tool_switches.codex_settings(&mut cmd);
             self.tool_switches.codex_servers(&mut cmd, self.workspace.as_deref()).await.map_err(ProviderError::Session)?;
+            crate::cli_profile::conversation_options("codex", &mut cmd);
             cmd.args(args);
             cmd
         };
@@ -347,7 +387,9 @@ impl SessionHandle for CodexSessionHandle {
         cmd.stderr(Stdio::piped());
 
         let started_at = chrono::Utc::now().timestamp_millis();
-        let subscription = reads_limits(&self.auth_mode, self.wsl_distro.as_deref());
+        // 別の設定フォルダを使った会話で、通常のログイン先の利用枠を表示しない。
+        let subscription = !crate::cli_profile::selected("codex")
+            && reads_limits(&self.auth_mode, self.wsl_distro.as_deref());
         let mut request = super::codex_child::Request::launch(&mut cmd, turn).map_err(|e| {
             ProviderError::SpawnFailed(format!(
                 "codex CLI を起動できませんでした（インストール / PATH を確認してください）: {}",
@@ -419,15 +461,15 @@ impl SessionHandle for CodexSessionHandle {
 
     async fn send_permission_response(
         &mut self,
-        _request_id: &str,
-        _decision: &str,
+        request_id: &str,
+        decision: &str,
     ) -> Result<(), ProviderError> {
-        // Codex は --full-auto モードなので permission prompt を出さない
-        Ok(())
+        self.dialog.as_ref().ok_or_else(dialog::expired)?.answer(request_id, decision).await
     }
 
     async fn stop(&mut self) -> Result<(), ProviderError> {
         self.stopped = true;
+        self.dialog.take();
         self.children.stop().await.map_err(ProviderError::Session)
     }
 }
@@ -559,8 +601,10 @@ fn normalize_new(session_id: &str, v: &Value) -> Vec<NormalizedEvent> {
     let event_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
 
     match event_type {
-        // thread.started / turn.started はライフサイクル系。Ready は spawn 時に既送なので無視。
-        "thread.started" | "turn.started" => vec![],
+        // thread.started / turn.started は、CLI が動き出した印。画面に出す物は無いが、Ready を流す。
+        // 起動時の Ready は CLI の出力を待たずに出しているので、画面の側は、CLI から届いたこちらを「反応があった」証拠に使う
+        // （続きから起動して黙り込んだ CLI の立て直し。lib/resume-watchdog.ts）。
+        "thread.started" | "turn.started" => vec![NormalizedEvent::Ready { session_id: session_id.to_string() }],
         // item.started: コマンド実行が「始まった」シグナル。
         // 完了を待たず ToolUse を即発火しないと、UI 側で「Codex 何やってるか分からない時間」が出る。
         // command_execution 系のときだけ ToolUse を発火（assistant_message は started では未確定なので無視）。
@@ -927,8 +971,23 @@ ERROR: usage limit
         read_codex_output(&lines[..], "s".into(), sender, Arc::new(Mutex::new(None)), false, 0, done, Default::default(), None).await;
         assert!(checked.await.unwrap());
         assert!(matches!(events.try_recv(), Ok(NormalizedEvent::CliSessionId { .. })));
+        // thread.started は、CLI が動き出した印として Ready になる
+        assert!(matches!(events.try_recv(), Ok(NormalizedEvent::Ready { .. })));
         assert!(matches!(events.try_recv(), Ok(NormalizedEvent::Result { .. })));
         assert!(events.try_recv().is_err());
+    }
+
+    /// 続きの会話では CliSessionId を出し直さない。CLI が動き出した証拠は、thread.started・turn.started から作る Ready だけ。
+    #[tokio::test]
+    async fn a_resumed_turn_still_reports_that_the_cli_started() {
+        for line in [r#"{"type":"thread.started","thread_id":"kept"}"#, r#"{"type":"turn.started"}"#] {
+            let lines = format!("{line}\n{{\"type\":\"turn.completed\"}}");
+            let (done, _checked) = tokio::sync::oneshot::channel();
+            let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+            read_codex_output(lines.as_bytes(), "s".into(), sender, Arc::new(Mutex::new(Some("kept".into()))), false, 0, done, Default::default(), None).await;
+            assert!(matches!(events.try_recv(), Ok(NormalizedEvent::Ready { session_id }) if session_id == "s"), "{line}");
+            assert!(matches!(events.try_recv(), Ok(NormalizedEvent::Result { .. })), "{line}");
+        }
     }
 
     /// codex 0.177.3 で、同じ会話に3回頼んだときの実測の並び。
@@ -1197,8 +1256,8 @@ echo '{"type":"turn.completed"}'
             let opts = SpawnOpts {
                 session_id: "s".into(), workspace: Some(workspace), system_prompt: "決まり".into(), model: String::new(), effort: None,
                 auto_compact_window: None, service_tier: None, wsl_distro: Some(distro.clone()), claude_connection: Default::default(),
-                apps: None, claude_details: None, tool_switches: Default::default(), auth_mode: AuthMode::Subscription, api_key: None,
-                resume_cli_session_id: None, resume_on_this_pc: false, permission_mode: PermissionMode::AcceptEdits,
+                apps: None, claude_details: None, prompt_suggestions: false, tool_switches: Default::default(), auth_mode: AuthMode::Subscription, api_key: None,
+                resume_cli_session_id: None, resume_on_this_pc: false, history_on_this_pc: false, permission_mode: PermissionMode::AcceptEdits,
             };
             (opts, tx, rx)
         };
@@ -1350,9 +1409,26 @@ echo '{"type":"turn.completed"}'
     }
 
     #[test]
-    fn accept_edits_bypasses_approval() {
-        let v = build_codex_args(None, PermissionMode::AcceptEdits, "", None, &[]);
-        assert!(v.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
+    fn native_workspace_is_not_the_app_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cmd = tokio::process::Command::new("codex");
+        set_native_workspace(&mut cmd, None).unwrap();
+        assert!(cmd.as_std().get_current_dir().is_none());
+        assert!(set_native_workspace(&mut cmd, Some("./work")).is_err());
+        set_native_workspace(&mut cmd, temp.path().to_str()).unwrap();
+        assert_eq!(cmd.as_std().get_current_dir(), Some(temp.path()));
+    }
+
+    #[test]
+    fn editing_stays_in_workspace_on_start_and_resume() {
+        for sid in [None, Some("remember")] {
+            let v = build_codex_args(sid, PermissionMode::AcceptEdits, "", Some("C:/work"), &[]);
+            assert!(!v.iter().any(|a| a.contains("bypass") || a.contains("danger-full-access")));
+            assert!(has_pair(&v, "-c", "sandbox_mode=\"workspace-write\""));
+            assert!(has_pair(&v, "-c", "sandbox_workspace_write.writable_roots=[]"));
+            assert!(has_pair(&v, "-c", "approval_policy=\"never\""));
+            assert_eq!(v.iter().filter(|a| a.starts_with("sandbox_mode=")).count(), 1);
+        }
     }
 
     #[test]

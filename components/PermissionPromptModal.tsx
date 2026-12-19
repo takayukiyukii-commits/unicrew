@@ -5,6 +5,7 @@ import type { PendingPermission } from "@/lib/types";
 import { useTranslation, t as translate, type Locale } from "@/lib/i18n";
 import { useOfficeT } from "@/lib/office/i18n";
 import { askDetail } from "@/lib/office/ask-text";
+import { asksToLeave, leaveText } from "@/lib/agent-marks";
 
 interface Props {
   pending: PendingPermission | null;
@@ -22,6 +23,7 @@ function iconFor(toolName: string) {
 }
 
 function summary(toolName: string, input: Record<string, unknown>, locale: Locale): string {
+  if (asksToLeave(toolName)) return leaveText(locale);
   const i = input;
   const file = String(i.file_path ?? i.path ?? "");
   // 項目に分けられない中身は text だけで届く。何を許すのか空のまま聞かない
@@ -94,7 +96,7 @@ export function PermissionPromptModal({ pending, conversation, onDecide }: Props
             {/* 題にコマンドの全文を入れてくる AI がある。全文は下の欄で読める */}
             <p className="text-[12px] text-[var(--color-muted)] line-clamp-3 break-all">
               {t("permission.subtitleA")}
-              <span className="font-mono">{pending.toolName}</span>
+              <span className="font-mono">{asksToLeave(pending.toolName) ? "OpenCode" : pending.toolName}</span>
               {t("permission.subtitleB")}
             </p>
             {conversation && <p className="text-[12px] text-[var(--color-muted)] break-words">{t("classic.permissionFrom", { title: conversation })}</p>}

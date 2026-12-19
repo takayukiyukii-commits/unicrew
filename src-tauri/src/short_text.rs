@@ -315,6 +315,34 @@ async fn run_child(
     result
 }
 
+async fn verify_login(provider: Provider, folder: &Path) -> Result<(), &'static str> {
+    let mut status = command(provider, folder);
+    status.args(match provider {
+        Provider::Claude => &["--safe-mode", "auth", "status", "--json"][..],
+        Provider::Codex => &["login", "status"][..],
+    });
+    let login = crate::status_output(&mut status)
+        .await
+        .map_err(|_| LOGIN)?
+        .map_err(|_| LOGIN)?;
+    if !login.status.success() || !signed_in(provider, &login.stdout, &login.stderr) {
+        return Err(LOGIN);
+    }
+    Ok(())
+}
+
+// 外から届いた依頼で料金が発生する経路に切り替わらないよう、公式CLIの契約であることだけを確かめる。
+pub(crate) async fn subscription_ready(name: &str) -> Result<(), &'static str> {
+    let provider = match name {
+        "claude" => Provider::Claude,
+        "codex" => Provider::Codex,
+        _ => return Err(LOGIN),
+    };
+    let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+    verify_login(provider, dir.path()).await?;
+    dir.close().map_err(|_| FAILED)
+}
+
 async fn generate(req: &Request, stop: &mut watch::Receiver<()>) -> Result<Answer, &'static str> {
     let catalog = model_catalog::read(req.provider.name(), None, None)
         .await
@@ -323,18 +351,7 @@ async fn generate(req: &Request, stop: &mut watch::Receiver<()>) -> Result<Answe
         return Err(MODEL);
     }
     let dir = tempfile::tempdir().map_err(|_| FAILED)?;
-    let mut status = command(req.provider, dir.path());
-    status.args(match req.provider {
-        Provider::Claude => &["--safe-mode", "auth", "status", "--json"][..],
-        Provider::Codex => &["login", "status"][..],
-    });
-    let login = crate::status_output(&mut status)
-        .await
-        .map_err(|_| LOGIN)?
-        .map_err(|_| LOGIN)?;
-    if !login.status.success() || !signed_in(req.provider, &login.stdout, &login.stderr) {
-        return Err(LOGIN);
-    }
+    verify_login(req.provider, dir.path()).await?;
     let cmd = request_command(req, dir.path());
     let result = run_child(cmd, req.prompt.as_bytes(), stop, DURATION).await;
     dir.close().map_err(|_| FAILED)?;

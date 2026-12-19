@@ -61,9 +61,9 @@ describe("設定の台帳", () => {
   });
 
   it("会話と入力だけを戻すと、送信キーと表示先が戻り、ほかの設定は変わらない", () => {
-    const current: AppSettings = { ...BASE, ctrlEnterToSend: true, assignmentView: "center", sideView: "alone", keepWorkspaceVisible: true, previewWidth: "phone", notifyOnDone: true };
+    const current: AppSettings = { ...BASE, ctrlEnterToSend: true, followUpBehavior: "steer", assignmentView: "center", sideView: "alone", keepWorkspaceVisible: true, previewWidth: "phone", notifyOnDone: true };
     const items = plannedResets(current, "conversation");
-    expect(items.map((d) => d.id).sort()).toEqual(["assignmentView", "keepWorkspaceVisible", "sendKey", "sideView"]);
+    expect(items.map((d) => d.id).sort()).toEqual(["assignmentView", "followUpBehavior", "keepWorkspaceVisible", "sendKey", "sideView"]);
     expect(applyResets(current, items)).toStrictEqual({ ...BASE, previewWidth: "phone", notifyOnDone: true });
     expect(plannedResets(current, "general").map((d) => d.id)).toEqual(["notifyOnDone"]);
   });

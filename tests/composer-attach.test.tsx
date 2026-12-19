@@ -166,7 +166,7 @@ it("添付できない間は何も入れず、理由を知らせる", async () =
   expect(host.querySelector("[data-drop-here]")).toBeNull();
 });
 
-it("落とす間だけ枠を出し、落としたファイルを入れる。5件目と48KB超は断り、先の分は残す", async () => {
+it("落とす間だけ枠を出し、落としたファイルを入れる。画像9枚と48KB超は断り、先の分は残す", async () => {
   await draw(<Desk />);
   const bar = host.querySelector(".crew-composer-bar")!;
   expect(await give("dragover", [note("a.txt", "a")], "", bar)).toBe(true);
@@ -177,7 +177,7 @@ it("落とす間だけ枠を出し、落としたファイルを入れる。5件
   expect(dialog()!.textContent).toContain(ja["attach.dropped"]);
   await give("paste", [note("big.txt", "x".repeat(48_001))], "", dialog()!.querySelector("textarea")!);
   expect(dialog()!.textContent).toContain(ja["attach.size"]);
-  await give("paste", [png("1.png"), png("2.png"), png("3.png")], "", dialog()!);
+  await give("paste", Array.from({ length: 9 }, (_, i) => png(i + ".png")), "", dialog()!);
   expect(dialog()!.textContent).toContain(ja["attach.size"]);
   expect(names()).toEqual(["a.txt", "b.md"]);
   await give("paste", [note("tool.exe", "MZ")], "", dialog()!);
@@ -251,7 +251,7 @@ it("手で打って切れたときは1回だけ知らせ、減らした後はま
     await type("か".repeat(4001));
     expect(box().value).toHaveLength(4000);
     expect(showToast).toHaveBeenCalledTimes(1);
-    expect(showToast).toHaveBeenCalledWith(ja["attach.limit"], "error");
+    expect(showToast).toHaveBeenCalledWith(ja["attach.limit"].replace("{n}", "4,000"), "error");
     await type("か".repeat(3999));
     await type("か".repeat(4001));
     expect(showToast).toHaveBeenCalledTimes(2);

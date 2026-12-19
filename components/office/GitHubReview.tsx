@@ -1,5 +1,6 @@
 "use client";
 
+import { GitHubMerge } from "./GitHubMerge";
 import { GitHubActions, type GitHubChangeState } from "./GitHubActions";
 import { useEffect, useRef, useState } from "react";
 import { githubProject, githubReview, type GitHubProject, type GitHubSource } from "@/lib/tauri";
@@ -143,6 +144,7 @@ export function GitHubReview({ item, project, source, onDraft, sending = false, 
             onClick={() => void read("next")}>{t("ghReview.next")}</button>}
         </div>
       </>}
+      {pull && onSending && <GitHubMerge key={"merge."+version} page={page} source={{...source,project}} busy={busy} onSending={onSending}/>}
       {page.data.changesAvailable && onSending && <GitHubActions key={version} page={page} source={source} project={project}
         busy={busy} sending={sending} onSending={onSending} />}
       <button type="button" className={button + " justify-self-start"} disabled={busy} onClick={() => void read("read")}>{t("pulls.refresh")}</button>

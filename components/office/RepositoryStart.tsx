@@ -19,7 +19,8 @@ const button = "max-w-full rounded-lg px-3 py-2 font-medium hover:bg-[var(--colo
 const primary = "rounded-xl bg-emerald-800 px-4 py-2 font-semibold text-white disabled:opacity-50";
 const pathText = "block min-w-0 select-text text-sm [overflow-wrap:anywhere]";
 
-export function RepositoryStart({ current, disabled, onReady }: {
+export function RepositoryStart({ current, disabled, onReady, initialUrl }: {
+  initialUrl?: string;
   current: string | null; disabled: boolean; onReady: (folder: string) => void;
 }) {
   const { t } = useTranslation();
@@ -41,7 +42,7 @@ export function RepositoryStart({ current, disabled, onReady }: {
     setPlan(undefined);
     setFailure(undefined);
     setClone(true);
-    setInput("");
+    setInput(initialUrl ?? "");
     setFolder(undefined);
     setGrouped(loadSettings().ghqCloneLayout === true);
     dialog.current?.showModal();
@@ -92,7 +93,7 @@ export function RepositoryStart({ current, disabled, onReady }: {
           <p>{t(plan.url ? "repo.copyNotice" : "repo.initNotice")}</p>
         </> : <>
           <div className={row}>
-            {[true, false].map((copy) => <button type="button" key={String(copy)} aria-pressed={clone === copy}
+            {(initialUrl ? [true] : [true, false]).map((copy) => <button type="button" key={String(copy)} aria-pressed={clone === copy}
               className={button + " aria-pressed:bg-[var(--color-panel)] aria-pressed:underline aria-pressed:underline-offset-4"}
               onClick={() => {
                 if (clone === copy) return;
@@ -103,7 +104,7 @@ export function RepositoryStart({ current, disabled, onReady }: {
           </div>
           {clone && <>
             <label className="block">{t("repo.source")}
-              <input value={input} type="text" dir="ltr" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={2200}
+              <input value={input} readOnly={!!initialUrl} type="text" dir="ltr" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={2200}
                 aria-invalid={invalid} placeholder={t("repo.hint")} onChange={(e) => { setInput(e.target.value); setFailure(undefined); }}
                 className="mt-1 w-full min-w-0 rounded-lg bg-[var(--color-panel)] px-3 py-2.5" />
             </label>

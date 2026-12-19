@@ -92,7 +92,7 @@ export function AssignmentsPanel({ office, run, onOpen, center, settings }: {
                           ? <><AgentIcon provider={line.agent?.provider ?? member.provider} size={14} />{memberAt(line, name)}</>
                           : t(line.role === "tool" ? "assign.tools" : "side.notices")}
                       </span>
-                      <time className="shrink-0 font-normal">{clock.time(line.at)}</time>
+                      <time className="shrink-0 font-normal">{clock.message(line.at)}</time>
                     </div>
                     <div className="whitespace-pre-wrap leading-relaxed">{line.text}</div>
                   </li>

@@ -1,9 +1,5 @@
-//! Antigravity CLI（Google 公式 `agy`）プロバイダ。個人の Google アカウントで使う。
-//!
-//! `agy acp` を起動し、ほかの ACP の AI と同じ通信で話す。ログインは CLI の持ち物
-//! （ターミナルの Antigravity と共通）で、UNICREW は鍵も認証ファイルも読まない。
-//! 使うログインの方式は「個人の Google アカウント」だけ。環境変数の鍵や会社の設定が残っていると
-//! 従量課金の方式に替わり得るので、`clean_env` で子に渡さない。
+//! Antigravity CLI（Google 公式 agy）を ACP で使う。個人のログインは CLI が扱う。
+//! 親プロセスに残った鍵や設定を引き継がない。別途登録した接続だけを本人の確認後に選ぶ。
 
 use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
 use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
@@ -12,14 +8,17 @@ use std::sync::Arc;
 use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex};
 
-const AUTH_METHOD: &str = "oauth-personal";
+pub(crate) const AUTH_METHOD: &str = "oauth-personal";
 /// 画面が次にすることを案内するための印（lib/office/agent-failure.ts と同じ文字）。
 const LOGIN_NEEDED: &str = "ANTIGRAVITY_LOGIN_NEEDED";
 const UPDATE_NEEDED: &str = "ANTIGRAVITY_UPDATE_NEEDED";
 
 // 外す名前は T3 Code 64fe9a63 apps/server/src/provider/antigravityAuthSupport.ts の removedEnvironmentKeys から。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-const REMOVED: [&str; 18] = [
+const REMOVED: [&str; 21] = [
+    "AGY_ADC_AUTH",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -58,12 +57,19 @@ pub(crate) fn command(args: &[&str]) -> Command {
     cmd
 }
 
+/// モデル一覧を取得するときも、会話を始めるときも同じ制限で起動する。
+pub(crate) fn acp_command() -> Command {
+    // 読み取り時も含め、本人のGoogleログインのまま、会話ごとに分ける。
+    command(&["acp", "--disable-telemetry", "--sandbox", "--process-per-session"])
+}
+
 /// 会話に出す理由。相手のエラーの本文は出さない。
 fn failure(error: &agent_client_protocol::Error) -> String {
     match error.data.as_ref().and_then(|data| data.as_str()) {
         Some(acp_transport::LOGIN_NEEDED) => LOGIN_NEEDED.into(),
         Some(acp_transport::AUTH_METHOD_MISSING) => UPDATE_NEEDED.into(),
         Some(acp_transport::NO_ANSWER) => acp_transport::NO_ANSWER.into(),
+        Some("ACP_SELECTION_UNAVAILABLE" | "ACP_PERMISSION_UNAVAILABLE") => acp_transport::connection_error("antigravity", error),
         _ => format!("Antigravity ACP error ({})", i32::from(error.code)),
     }
 }
@@ -81,11 +87,8 @@ impl CliProvider for AntigravityProvider {
         opts: SpawnOpts,
         event_sender: mpsc::UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
-        // 未ログインのまま始めると、会話の途中でブラウザーが開く。先に確かめて止める。
-        if crate::provider_account::signed_in().await == Some(false) {
-            return Err(ProviderError::Session(LOGIN_NEEDED.into()));
-        }
-        let mut cmd = command(&["acp"]);
+        let (mut cmd, method) = crate::cli_profile::google::command().await.map_err(|e|
+            ProviderError::Session(if e=="LOGIN" {LOGIN_NEEDED.into()} else {e}))?;
         if let Some(ws) = &opts.workspace {
             cmd.current_dir(ws);
         }
@@ -105,7 +108,16 @@ impl CliProvider for AntigravityProvider {
         let running = Arc::new(Mutex::new(Some(running)));
 
         let (workspace, broker_for_loop, ended) = (opts.workspace, broker.clone(), running.clone());
-        let open = acp_transport::SessionOpen { resume: opts.resume_cli_session_id, auth: Some(AUTH_METHOD), ..Default::default() };
+        let open = acp_transport::SessionOpen {
+            resume: opts.resume_cli_session_id,
+            model: acp_transport::Model::requested(&opts.model),
+            auth: Some(method),
+            effort: opts.effort,
+            ask: true,
+            read_only: opts.permission_mode == super::types::PermissionMode::Plan,
+            mode: Some("default"),
+            ..Default::default()
+        };
         tokio::spawn(async move {
             let result = acp_transport::run_session(
                 "antigravity",
@@ -166,7 +178,8 @@ mod tests {
         let names = "GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT \
             GOOGLE_CLOUD_LOCATION GOOGLE_CLOUD_QUOTA_PROJECT GOOGLE_GENAI_USE_VERTEXAI GCLOUD_PROJECT \
             CLOUDSDK_CORE_PROJECT AGY_ACP_CCPA_PROJECT AGY_ACP_ENABLE_OAUTH GEMINI_HOME \
-            AGY_ACP_FORCE_FILE_STORAGE BROWSER PYTHONUNBUFFERED ELECTRON_RUN_AS_NODE CHROME_CRASHPAD_PIPE_NAME";
+            AGY_ACP_FORCE_FILE_STORAGE BROWSER PYTHONUNBUFFERED ELECTRON_RUN_AS_NODE CHROME_CRASHPAD_PIPE_NAME \
+            AGY_ADC_AUTH GOOGLE_GEMINI_BASE_URL GOOGLE_VERTEX_BASE_URL";
         let mut cmd = std::process::Command::new("agy");
         for name in names.split_whitespace() {
             cmd.env(name, "x");

@@ -1,8 +1,8 @@
 {
   "name": "unicrew",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
-  "description": "UNICREW - AIを動かすことに特化したマルチAIデスクトップ。公式 claude / codex CLI を subprocess として束ねる Pure CLI Conductor。",
+  "description": "UNICREW - 複数のAIに仕事を頼めるデスクトップアプリ。各社のCLIやClaude Agent SDKを使います。",
   "browserslist": [
     "safari >= 14",
     "chrome >= 105",

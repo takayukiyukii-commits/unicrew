@@ -1,5 +1,11 @@
+import { ifConversationClosed } from "../routine-delivery";
 import { noticeView } from "./notice-view";
 import { agentStamp, numberAgents, rosterKey } from "./agents";
+import { readInterruption } from "./turn-context";
+import { readGoal } from "./local-goal";
+import { readContinuation } from "./continue-after-close";
+import { markPaused, restorePaused } from "./paused-requests";
+import { readWaitingFiles } from "./waiting-files";
 /**
  * 会社（Office）と、その「いま」（OfficeRun）の保存。
  *
@@ -9,26 +15,32 @@ import { agentStamp, numberAgents, rosterKey } from "./agents";
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { chatPreferenceHead } from "../project-preferences";
 import { forgetScreens } from "../mcp-apps/screen";
+import { readWorkDetails } from "./work-details";
 import { removingWorktree } from "../worktree-window";
 import { readResults } from "./routine-history";
+import { readClaudeBaseline } from "./claude-counts";
 import { canSeparate, groupProjects, type Project } from "./projects";
 import type { Locale } from "../i18n";
 import { ASK_DETAIL_MAX } from "./ask-text";
 import { restoreImportedChat } from "./imported-chat";
 import { BOSS_PREFIX, emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, MAX_THREAD_LINES, MAX_WORK_TOOLS, reconcileRun } from "./engine";
+import { ordinaryQuestion } from "./ordinary-question";
 import { readLimitWait } from "./limit-wait";
 import { validBudget } from "./token-budget";
 import { isOid, transcript, type RewindCopy } from "./rewind";
 import { readShortUsage } from "../short-text";
 import { readHistory, readLimits } from "./usage";
+import { usageRetention } from "./usage-options";
+import { restoreDeviceMove } from "./device-receipt";
 import type { Office, OfficeRun, TurnWork } from "./types";
 
-const OFFICES_KEY = "unicrew.offices.v1";
+export const OFFICES_KEY = "unicrew.offices.v1";
 export const PROJECTS_KEY = "unicrew.projects.v1";
 const ACTIVE_KEY = "unicrew.projects.active.v1";
-const PROJECT_RUN = "unicrew.projects.run.v1.";
-const RUN_PREFIX = "unicrew.office.run.v1.";
+export const PROJECT_RUN = "unicrew.projects.run.v1.";
+export const RUN_PREFIX = "unicrew.office.run.v1.";
 /** 取り込み済みの旧会社の番号 → そのときの旧「いま」の印。新しい一覧から消えても残す（本人が消した会話を戻さないため）。 */
 const IMPORTED_KEY = "unicrew.projects.imported.v1";
 
@@ -370,7 +382,7 @@ function workOf(v: unknown): TurnWork | null {
   const total = Number.isSafeInteger(v.total) ? Math.max(tools.length, Number(v.total)) : tools.length;
   const known = tools.filter((x) => x.error).length;
   const failures = Number.isSafeInteger(v.failures) ? Math.min(known + total - tools.length, Math.max(known, Number(v.failures))) : known;
-  return tools.length > 0 ? { ms: v.ms, tools, total, failures } : null;
+  return tools.length > 0 ? { ms: v.ms, tools, total, failures, details: readWorkDetails(v.details) } : null;
 }
 
 /** 社員ごとの会話を読み戻す（形の合う行だけ・上限の行数まで） */
@@ -392,6 +404,7 @@ function threadsOf(v: unknown, office: Office): NonNullable<OfficeRun["threads"]
       // 氏名だけの旧記録は表示に使わず、内部 ID に対応する AI をここで固定する。
       out[sid] = ok.slice(-MAX_THREAD_LINES).map((line) => ({
         ...line, agent: line.agent ?? agentStamp(office, member),
+        details: line.role === "tool" ? readWorkDetails(line.details) : undefined,
         ...(line.role === "in" && lead ? { sender: line.sender ?? agentStamp(office, lead) } : {}),
       }));
     }
@@ -432,10 +445,15 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
   if (!isRecord(saved) || saved.officeId !== office.id || !isRecord(saved.staff)) return null;
   const base = emptyRun(office);
   const s = saved as Partial<OfficeRun> & Record<string, unknown>;
+  const deviceMove = restoreDeviceMove(s.deviceMove);
+  if (s.deviceMove !== undefined && !deviceMove) return null;
   const staff: OfficeRun["staff"] = {};
   for (const [id, rt] of Object.entries(s.staff as Record<string, unknown>)) {
     if (!isRecord(rt)) continue;
     const merged = { ...base.staff[id] ?? emptyStaffRuntime(), ...(rt as object) } as OfficeRun["staff"][string];
+    delete merged.providerTasks;
+    delete merged.steerTurn;
+    if (merged.claudeBaseline !== undefined) merged.claudeBaseline = readClaudeBaseline(merged.claudeBaseline);
     if (!["idle", "working", "waiting", "done"].includes(merged.status)) merged.status = "idle";
     if (!isRecord(merged.tools)) merged.tools = {};
     if (!Number.isSafeInteger(merged.unsplitTokens) || (merged.unsplitTokens ?? 0) <= 0) delete merged.unsplitTokens;
@@ -451,15 +469,21 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
   for (const k of ["leadTurns", "staffTurns", "inputTokens", "outputTokens", "activeMs"] as const) if (typeof usage[k] !== "number" || !Number.isFinite(usage[k])) usage[k] = 0;
   if (!validBudget(usage.tokenBudget) && usage.tokenBudget !== 0) delete usage.tokenBudget;
   if (!usage.tokenBudget || usage.budgetStopped !== true) delete usage.budgetStopped;
+  if (usage.forGoal!==true) delete usage.forGoal;
   if (typeof usage.startedAt !== "number") usage.startedAt = null;
   if (typeof usage.title !== "string" || !usage.title) delete usage.title;
   if (typeof usage.activeSince !== "number") usage.activeSince = null;
+  const held = restorePaused(office.id, arr<OfficeRun["log"][number]>(s.log, base.log)
+    .filter(m => typeof m.text === "string"), s.pausedRequests);
   return {
     ...base,
     importedChat: restoreImportedChat(s.importedChat),
+    ...(deviceMove ? { deviceMove } : {}),
+    interruption: readInterruption(s.interruption),
+    continuation: readContinuation(s.continuation),
+    localGoal: readGoal(s.localGoal),
     staff: { ...base.staff, ...staff },
-    log: arr<OfficeRun["log"][number]>(s.log, base.log)
-      .filter((m) => typeof (m as { text?: unknown }).text === "string")
+    log: held.log
       .map((m) => {
         // 作業の記録は形が合うときだけ残す（壊れていたら返事だけ見せる）
         const speaker = office.staff.find((p) => p.id === m.staffId);
@@ -490,6 +514,9 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     limitWait: readLimitWait(s.limitWait),
     awaiting: Array.isArray(s.awaiting) ? s.awaiting.filter((x): x is string => typeof x === "string") : [],
     reports: arr(s.reports, base.reports),
+    pausedRequests: held.pausedRequests,
+    waitingFiles: readWaitingFiles(s.waitingFiles),
+    pendingTarget: typeof s.pendingTarget === "string" && /^[a-f0-9]{64}$/.test(s.pendingTarget) ? s.pendingTarget : undefined,
     pending: Array.isArray(s.pending) ? s.pending.filter((x): x is string => typeof x === "string")
       .map((line) => line.replace(/^【社長から】\n/, BOSS_PREFIX)) : [],
     busy: s.busy === true,
@@ -605,6 +632,41 @@ export function canRunProjectAction(office: Office) {
   }
 }
 
+function interrupted(before: OfficeRun, after: OfficeRun) {
+  const state = before.routineResults?.[0]?.state;
+  return before.busy || before.permissions.length || before.pending?.length || state === "waiting" ||
+    after.routineResults?.[0]?.state !== state;
+}
+
+/** 選択中の保存基準を切り替えず、終了時に裏で動いていた会話も復旧する。 */
+export async function recoverClosedRuns(list: Office[], selected: string | undefined, locale: Locale, signal: AbortSignal) {
+  if (!navigator.locks) return;
+  const projects = localStorage.getItem(PROJECTS_KEY);
+  for (const office of list) {
+    if (signal.aborted) return;
+    if (office.id === selected) continue;
+    const key = PROJECT_RUN + office.id;
+    const raw = localStorage.getItem(key);
+    if (!raw || guarded.has(key) || broken.includes(key + ".broken")) continue;
+    try {
+      await ifConversationClosed(office.id, () => {
+        if (signal.aborted || lastLocalRun?.id === office.id || localStorage.getItem(PROJECTS_KEY) !== projects) return;
+        const record = backgroundRecord(office, raw);
+        if (!record.current()) return;
+        const saved = JSON.parse(raw);
+        if (!saved?.busy && !saved?.permissions?.length && !saved?.pending?.length && !saved?.routineResults?.length) return;
+        const before = repairRun(saved, office);
+        if (!before) return;
+        const after = reconcileRun(before, office, { afterRestart: true, locale, keep: usageRetention() });
+        if (interrupted(before, after) && !record.save(after)) console.warn("中断した会話の復旧を保存できませんでした");
+      });
+    } catch {
+      // 破損した記録はその会話を開くときの退避処理に任せる。本文はログに出さない。
+      console.warn("開いていない会話の状態を確認できませんでした");
+    }
+  }
+}
+
 /** 開き直したときに読む。動いていた仕事は「止まっている」状態に直して返す。 */
 export function loadRun(office: Office, locale: Locale = "ja"): OfficeRun {
   rememberRun(office.id);
@@ -620,11 +682,10 @@ export function loadRun(office: Office, locale: Locale = "ja"): OfficeRun {
   try {
     const repaired = repairRun(saved, office);
     if (repaired) {
-      const restored = reconcileRun(repaired, office, { afterRestart: true, locale });
+      const restored = reconcileRun(repaired, office, { afterRestart: true, locale, keep: usageRetention() });
       if (lastLocalRun && key === current) {
         lastLocalRun.clean = restored;
-        if (repaired.busy || repaired.permissions.length || repaired.pending?.length || repaired.routineResults?.[0]?.state === "waiting" ||
-            restored.routineResults?.[0]?.state !== repaired.routineResults?.[0]?.state) lastLocalRun.recovered = restored;
+        if (interrupted(repaired, restored)) lastLocalRun.recovered = restored;
       }
       return restored;
     }
@@ -663,8 +724,14 @@ export function saveRun(run: OfficeRun, recovery = false): boolean {
 function serializeRun(run: OfficeRun) {
   // 書きかけの返事と道具の中身は保存しない。
   const staff: OfficeRun["staff"] = {};
-  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", tools: {} };
-  return JSON.stringify({ ...run, staff });
+  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", tools: {}, providerTasks: undefined, steerTurn: undefined };
+  const permissions = run.permissions.map(p => {
+    if (p.questions) return { ...p, questions: undefined };
+    // 道具の引数は本人が今開いている許可の札だけに出す。再起動で許可を復活させない。
+    if (p.toolName.startsWith("mcp__")) return { ...p, text: "", complete: undefined };
+    return p;
+  });
+  return JSON.stringify({ ...run, log:markPaused(run), staff, permissions });
 }
 
 /** 新しい会話の履歴を先に保存する。元の会話の保存先や照合先は切り替えない。 */
@@ -691,52 +758,116 @@ export function openRoutineRun(office: Office, locale: Locale) {
   const key = PROJECT_RUN + office.id;
   if (!office.worktree || office.legacy || guarded.has(key) || broken.includes(key + ".broken")) return null;
   try {
-    let raw = localStorage.getItem(key);
-    const original = raw;
+    const raw = localStorage.getItem(key);
     const prior = raw === null ? emptyRun(office) : repairRun(JSON.parse(raw), office);
     const state = prior?.routineResults?.[0]?.state;
     if (!prior || !canSeparate(prior) || prior.reports.length || state === "running" || state === "waiting") return null;
-    const current = () => localStorage.getItem(key) === raw;
     return {
-      run: reconcileRun(prior, office, { afterRestart: true, locale }),
-      save(run: OfficeRun) {
-        if (run.officeId !== office.id) return false;
-        try {
-          const next = serializeRun(run);
-          if (!current()) return false;
-          localStorage.setItem(key, next);
-          raw = next;
-          window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
-          return true;
-        } catch (error) {
-          console.warn("別の会話で進めている仕事を保存できませんでした", error);
-          return false;
-        }
-      },
-      // 予定の記録を保存できない場合は、送信前にこの窓で書いた分だけを戻す。
-      rollback() {
-        try {
-          if (!current()) return false;
-          if (original === null) localStorage.removeItem(key);
-          else localStorage.setItem(key, original);
-          raw = original;
-          window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
-          return true;
-        } catch (error) {
-          console.warn("送信前の会話に戻せませんでした", error);
-          return false;
-        }
-      },
-      take(run: OfficeRun) {
-        if (!this.save(run)) return false;
-        lastLocalRun = { id: office.id, raw, clean: run };
-        return true;
-      },
+      run: reconcileRun(prior, office, { afterRestart: true, locale, keep: usageRetention() }),
+      ...backgroundRecord(office, raw),
     };
   } catch (error) {
     console.warn("定期の仕事の会話を読み込めませんでした", error);
     return null;
   }
+}
+
+/** 依頼を確認した時点と同じ会話を、今見ている会話の保存基準を変えずに開く。 */
+export function openReviewedRun(office: Office, expected: string | null, locale: Locale, question?: string) {
+  const key = PROJECT_RUN + office.id;
+  if (office.legacy || guarded.has(key) || broken.includes(key + ".broken") ||
+      savedConversation(office) !== expected) return null;
+  try {
+    const prior = expected === null ? emptyRun(office) : repairRun(JSON.parse(expected), office);
+    const state = prior?.routineResults?.[0]?.state;
+    const ready = (value: OfficeRun) => question ? ordinaryQuestion(office,value)?.id === question : canSeparate(value);
+    if (!prior || !ready(prior) || prior.reports.length || prior.interruption ||
+        (prior.limitWait && !prior.limitWait.claimedAt) || state === "running" || state === "waiting") return null;
+    const run = reconcileRun(prior, office, { afterRestart: true, locale, keep: usageRetention() });
+    if (!ready(run)) return null;
+    return {
+      run, ...backgroundRecord(office, expected, true),
+      // 枝の返事を戻すときは、読み込み時に整えた他の値を元の保存内容へ書き戻さない。
+      appendReturn(entry: import("./types").BossMessage) {
+        if (question || !entry.mergedReply || entry.kind !== "system" || !entry.handoffDraft ||
+            guarded.has(key) || broken.includes(key + ".broken")) return false;
+        try {
+          const record = expected === null ? JSON.parse(serializeRun(run)) : JSON.parse(expected);
+          if (record.officeId !== office.id || !Array.isArray(record.log) || record.log.length !== run.log.length ||
+              record.log.some((row: unknown) => !isRecord(row) || row.id === entry.id)) return false;
+          const next = JSON.stringify({ ...record, log: [...record.log, entry] });
+          if (localStorage.getItem(key) !== expected) return false;
+          localStorage.setItem(key, next);
+          window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
+          return true;
+        } catch (error) {
+          console.warn("元の会話に引用を保存できませんでした", error);
+          return false;
+        }
+      },
+    };
+  } catch (error) {
+    console.warn("依頼先の会話を開けませんでした", error);
+    return null;
+  }
+}
+
+/** 画面を離れる直前に保存した時点から、その会話の変更だけを照合する。 */
+export function detachRun(office: Office, run: OfficeRun) {
+  if (run.officeId !== office.id || !lastLocalRun || !isRunCurrent(office.id) ||
+      !isCleanRun(run) || needsRecoverySave(run)) return null;
+  return backgroundRecord(office, lastLocalRun.raw, true);
+}
+
+function backgroundRecord(office: Office, original: string | null, manual = false) {
+  const key = PROJECT_RUN + office.id;
+  let raw = original;
+  const current = () => {
+    try { return localStorage.getItem(key) === raw && !guarded.has(key); }
+    catch { return false; }
+  };
+  return {
+    current,
+    save(run: OfficeRun) {
+      if (run.officeId !== office.id) return false;
+      try {
+        const next = serializeRun(run);
+        if (!current()) return false;
+        localStorage.setItem(key, next);
+        raw = next;
+        window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
+        return true;
+      } catch (error) {
+        console.warn("別の会話で進めている仕事を保存できませんでした", error);
+        return false;
+      }
+    },
+    // 予定の記録を保存できない場合は、送信前にこの窓で書いた分だけを戻す。
+    rollback() {
+      try {
+        if (!current()) return false;
+        if (original === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, original);
+        raw = original;
+        window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
+        return true;
+      } catch (error) {
+        console.warn("送信前の会話に戻せませんでした", error);
+        return false;
+      }
+    },
+    take(run: OfficeRun) {
+      // 容量不足でも、元の版と一致する手動の仕事は最新の応答を表示して通常の保存再試行へ渡せる。
+      if (manual) {
+        if (run.officeId !== office.id || !current()) return false;
+        lastLocalRun = { id: office.id, raw };
+        return true;
+      }
+      if (!this.save(run)) return false;
+      lastLocalRun = { id: office.id, raw, clean: run };
+      return true;
+    },
+  };
 }
 
 /** 履歴の表示だけでは選択中の会話や、他窓との照合に使う記録を変更しない。 */
@@ -751,6 +882,15 @@ export function savedConversation(office: Office) {
     console.warn("並べて読む会話を取得できませんでした", error);
     return undefined;
   }
+}
+
+/** 予定一覧には本文を渡さず、この会話で開始した記録の時刻と状態だけを返す。 */
+export function savedRoutineStates(officeId: string) {
+  const raw = localStorage.getItem(PROJECT_RUN + officeId);
+  if (!raw) return [];
+  const data = JSON.parse(raw);
+  if (data?.officeId !== officeId) throw new Error("履歴の会話番号が一致しません");
+  return readResults(data.routineResults).map(({id,startedAt,state,manual}) => ({id,startedAt,state,manual}));
 }
 
 export function savedResults(officeId: string) {
@@ -797,7 +937,9 @@ export function clearRecords(officeId: string): () => void {
     return raw;
   };
   try {
-    for (const key of [PROJECT_RUN + officeId, RUN_PREFIX + officeId]) {
+    const head = chatPreferenceHead(officeId);
+    const rules = Object.keys(localStorage).filter(key => key.startsWith(head));
+    for (const key of [PROJECT_RUN + officeId, RUN_PREFIX + officeId, ...rules]) {
       keep(key);
       localStorage.removeItem(key);
     }

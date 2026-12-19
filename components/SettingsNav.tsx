@@ -57,7 +57,7 @@ export function SettingsNav({
   }, [q, locale, names, other, t]);
 
   return (
-    <nav className="w-52 shrink-0 [overflow-wrap:anywhere] border-r border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col min-h-0" aria-label={t("settings.title")}>
+    <nav className="w-60 shrink-0 [overflow-wrap:anywhere] border-r border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col min-h-0" aria-label={t("settings.title")}>
       <div className="p-2">
         <label className="flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1.5 text-[var(--color-text)] focus-within:ring-2 focus-within:ring-current">
           <Search size={14} className="shrink-0 text-[var(--color-secondary-text)]" aria-hidden />
@@ -82,7 +82,7 @@ export function SettingsNav({
                 <li key={h.def.id}>
                   <button
                     type="button"
-                    onClick={() => onJump(h.def.section, h.def.id, q)}
+                    onClick={() => { onJump(h.def.section, h.def.id, q); setQ(""); }}
                     className="w-full text-left rounded-md px-2 py-1.5 text-[12.5px] hover:bg-[var(--color-panel,var(--color-bg))]"
                   >
                     <div className="text-[var(--color-text)]">{t(h.def.labelKey)}</div>
@@ -96,7 +96,12 @@ export function SettingsNav({
             </ul>
           )
         ) : (
-          <ul className="space-y-0.5">
+          <>
+          <select aria-label={t("settings.title")} value={active} className="settings-mobile-page w-full rounded-md border bg-[var(--color-bg)] p-2 text-sm"
+            onChange={(e) => onJump(e.target.value as SettingsSectionId)}>
+            {SETTINGS_SECTIONS.map((s) => <option key={s.id} value={s.id}>{t(s.labelKey)}</option>)}
+          </select>
+          <ul className="settings-page-links space-y-0.5">
             {SETTINGS_SECTIONS.map((s) => (
               <li key={s.id}>
                 <button
@@ -113,6 +118,7 @@ export function SettingsNav({
               </li>
             ))}
           </ul>
+          </>
         )}
       </div>
     </nav>

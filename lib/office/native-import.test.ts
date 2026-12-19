@@ -11,7 +11,7 @@ import { groupProjects } from "./projects";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { Office } from "./types";
 
-vi.mock("../tauri", () => ({ isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => null), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(async () => {}), getApiKey: vi.fn(async () => null), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}), answerConversationTool: vi.fn(async () => {}) }));
+vi.mock("../tauri", () => ({ isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => null), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(async () => {}), getApiKeyState: vi.fn(async () => null), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}), answerConversationTool: vi.fn(async () => {}) }));
 vi.mock("../attention", () => ({ listenAttentionActions: vi.fn(async () => () => {}), reportWorkDone: vi.fn(async () => {}) }));
 
 const said = [{ role: "user" as const, text: "直して" }, { role: "assistant" as const, text: "直しました" }];

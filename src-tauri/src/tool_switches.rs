@@ -19,6 +19,9 @@ pub(crate) struct Switches {
     conversation_tools: bool,
     /// 会話の道具に設定を読む・変える道具を足す（追補630）。conversation_tools と一緒のときだけ。
     settings_tools: bool,
+    /// 手動の主会話で、毎回の確認が必要な操作を検索できる。
+    workspace_tools: bool,
+    tool_groups: Vec<crate::local_tools::ToolGroup>,
     #[serde(skip)]
     local: Option<crate::local_tools::Bridge>,
 }
@@ -50,6 +53,8 @@ impl Switches {
     pub(crate) fn empty(&self) -> bool {
         !self.conversation_tools
             && !self.settings_tools
+            && !self.workspace_tools
+            && self.tool_groups.is_empty()
             && self.disabled_skills.is_empty()
             && self.disabled_mcp.is_empty()
             && self.extra_mcp.is_empty()
@@ -67,7 +72,10 @@ impl Switches {
         {
             return Err(crate::local_tools::FAILED.into());
         }
-        if self.settings_tools && !self.conversation_tools {
+        if (self.settings_tools || self.workspace_tools || !self.tool_groups.is_empty()) && !self.conversation_tools {
+            return Err(INVALID.into());
+        }
+        if self.tool_groups.iter().collect::<HashSet<_>>().len() != self.tool_groups.len() {
             return Err(INVALID.into());
         }
         crate::mcp_extra::validate(&self.extra_mcp, &self.disabled_mcp)?;
@@ -154,7 +162,7 @@ impl Switches {
             crate::mcp_names::agent_mcp_names(provider.into(), workspace.map(str::to_owned))
                 .await?;
         self.check_local_name(&names)?;
-        let local = crate::local_tools::Bridge::new(window, session, working, self.settings_tools);
+        let local = crate::local_tools::Bridge::new(window, session, working, self.settings_tools, self.workspace_tools, self.tool_groups.clone());
         self.local = Some(local.clone());
         Ok(Some(local))
     }
@@ -334,6 +342,12 @@ mod tests {
         let parsed: Switches =
             serde_json::from_value(json!({"conversation_tools":true,"settings_tools":true})).unwrap();
         assert!(parsed.settings_tools);
+        assert!(!parsed.workspace_tools);
+        let mut workspace = Switches { workspace_tools: true, ..Default::default() };
+        assert!(!workspace.empty());
+        assert!(workspace.validate("codex").is_err());
+        workspace.conversation_tools = true;
+        workspace.validate("codex").unwrap();
     }
 
     #[test]

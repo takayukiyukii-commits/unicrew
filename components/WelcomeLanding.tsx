@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import {
   Bot,
   Sparkles,
@@ -89,7 +90,7 @@ export function WelcomeLanding({
     <main className="flex-1 overflow-y-auto bg-gradient-to-b from-white to-[var(--color-surface)]">
       <div className="max-w-3xl mx-auto px-8 py-16">
         <div className="text-center mb-10">
-          <img
+          <Image unoptimized width={96} height={96}
             src="/brand/logo-mark-transparent.png"
             alt="UNICREW"
             className="mx-auto w-24 h-24 mb-5 select-none"

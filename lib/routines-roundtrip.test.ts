@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { adoptPreviousRoutines, fireDueRoutines, loadRoutines, saveRoutines, type Routine } from "./routines";
+import { adoptPreviousRoutines, fireDueRoutines, loadRoutines, markFired, routineSnapshot, routinesReadable, saveRoutines, shouldFire, storedRoutineRecords, type Routine } from "./routines";
 import { targetOf } from "./routine-target";
 import { buildOffice, OFFICE_TEMPLATES } from "./office/templates";
 
@@ -20,6 +20,172 @@ const find = (id: string) => loadRoutines().find((r) => r.id === id);
 const noon = new Date(2026, 11, 15, 12);
 
 beforeEach(() => localStorage.clear());
+
+const once = daily("once", {}, { type:"once", date:"2027-01-20", hour:11 });
+const guarded = { ...fixed, reviewedTeam: "7".repeat(64) };
+const separate = "unicrew.routines.guarded.v1";
+
+it.each([false,true])("0.10.0でほかの予定を編集した後も一度限りの宛先と実行状態を保つ（宛先固定 %s）", (addressed) => {
+  const single = addressed ? {...once, target} : once;
+  expect(saveRoutines([daily("a"),single,weekly,guarded])).toBe(true);
+  expect(loadRoutines()).toEqual([daily("a"),single,weekly,guarded]);
+  // 旧版には、担当・権限を再照合できない予定や、一度限りの指示を渡さない。
+  const previous = JSON.parse(localStorage.getItem(V2)!);
+  expect(previous.map((r:Routine)=>r.id)).toEqual(["a","w"]);
+  const stopped = daily("a",{enabled:false});
+  localStorage.setItem(V2, JSON.stringify([stopped,weekly]));
+  for (const key of [V1,COPY]) localStorage.setItem(key, JSON.stringify([stopped]));
+  expect(loadRoutines()).toEqual([stopped,single,weekly,guarded]);
+  const due = new Date(2027,0,20,11);
+  expect(saveRoutines(markFired(loadRoutines(),single.id,due))).toBe(true);
+  localStorage.setItem(V2,JSON.stringify([stopped]));
+  expect(find(single.id)?.enabled).toBe(false);
+  expect(find(single.id)?.schedule.lastFiredAt).toBe(due.getTime());
+  expect(find("w")).toBeUndefined();
+  expect(find("f")).toEqual(guarded);
+  expect(saveRoutines([stopped])).toBe(true);
+  expect(localStorage.getItem(separate)).toBeNull();
+  expect(loadRoutines()).toEqual([stopped]);
+});
+
+it("接続先を分けた会話の予定も、接続を確認できる版だけが実行する", () => {
+  const selected = { ...fixed, target:{ ...target, connections:"a".repeat(64) } };
+  expect(saveRoutines([selected, weekly])).toBe(true);
+  expect(loadRoutines()).toEqual([selected, weekly]);
+  expect(JSON.parse(localStorage.getItem(V2)!)).toEqual([weekly]);
+  const prior = routineSnapshot()!.stamp;
+  expect(saveRoutines([weekly, {...selected,enabled:false}])).toBe(true);
+  expect(routineSnapshot()?.stamp).not.toBe(prior);
+  expect(loadRoutines()[1].enabled).toBe(false);
+});
+
+it("一度限りに移すとき容量不足なら以前の予定をそのまま保つ", () => {
+  expect(saveRoutines([daily("a")])).toBe(true);
+  const saved = [V1, V2, COPY, separate].map(k=>localStorage.getItem(k));
+  const original=Storage.prototype.setItem;
+  const full=vi.spyOn(Storage.prototype,"setItem").mockImplementation(function(this:Storage,key,value){
+    if(key===V2)throw new Error("full");
+    original.call(this,key,value);
+  });
+  try {expect(saveRoutines([{...once,id:"a"}],false)).toBe(false)} finally {full.mockRestore()}
+  expect([V1, V2, COPY, separate].map(k=>localStorage.getItem(k))).toEqual(saved);
+  expect(loadRoutines()).toEqual([daily("a")]);
+});
+
+const CHANGE = "unicrew.routines.change.v1";
+/** 保存の n 回目の書き込みの直後にアプリが終わった状態を作る。後始末も動かない。 */
+function stopAfter(writes: number, next: Routine[]) {
+  const { setItem, removeItem } = Storage.prototype;
+  let done = 0;
+  const gone = () => { throw new Error("stopped"); };
+  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, v) { if (done++ >= writes) gone(); setItem.call(this, k, v); });
+  const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, k) { if (done++ >= writes) gone(); removeItem.call(this, k); });
+  try { saveRoutines(next, false); } finally { set.mockRestore(); remove.mockRestore(); }
+}
+
+it.each([["一度限りへ", daily("a"), { ...once, id: "a" }], ["毎日へ", { ...once, id: "a" }, daily("a")]])(
+  "種類を%s変える保存がどこで終わっても、予定を失わず次の追加もできる", (_, from, to) => {
+    for (let writes = 0; writes < 7; writes++) {
+      localStorage.clear();
+      saveRoutines([from, weekly, guarded]);
+      stopAfter(writes, [to, weekly, guarded]);
+      expect(routinesReadable()).toBe(true);
+      const read = loadRoutines();
+      // 書き終えて控えだけが残ったときは、0.10.0で消した場合と見分けられない。止めて残す。
+      const unsure = writes === 3 && to.schedule.type === "once";
+      expect(read).toEqual([writes > 0 ? { ...to, enabled: !unsure } : from, weekly, guarded]);
+      expect(storedRoutineRecords()).toHaveLength(3);
+      expect(routineSnapshot()?.rows).toEqual(read);
+      expect(saveRoutines([daily("new"), ...read])).toBe(true);
+      expect(loadRoutines()).toEqual([daily("new"), ...read]);
+      expect(localStorage.getItem(CHANGE)).toBeNull();
+    }
+  });
+
+it("起動のときに途中の変更を済ませる", () => {
+  saveRoutines([daily("a"), weekly]);
+  stopAfter(2, [{ ...once, id: "a" }, weekly]);
+  expect(JSON.parse(localStorage.getItem(V2)!).map((r: Routine) => r.id)).toEqual(["a", "w"]);
+  adoptPreviousRoutines();
+  expect(JSON.parse(localStorage.getItem(V2)!).map((r: Routine) => r.id)).toEqual(["w"]);
+  expect(localStorage.getItem(CHANGE)).toBeNull();
+  expect(loadRoutines()).toEqual([{ ...once, id: "a" }, weekly]);
+});
+
+it("途中で終わったあと0.10.0でほかの予定を変えても、その変更と移した予定の両方を残す", () => {
+  const changed = { ...weekly, enabled: false };
+  saveRoutines([daily("a"), weekly]);
+  stopAfter(2, [{ ...once, id: "a" }, weekly]);
+  localStorage.setItem(V2, JSON.stringify([daily("a"), changed]));
+  expect(loadRoutines()).toEqual([{ ...once, id: "a" }, changed]);
+  localStorage.clear();
+  saveRoutines([{ ...once, id: "a" }, weekly]);
+  stopAfter(2, [daily("a"), weekly]);
+  localStorage.setItem(V2, JSON.stringify([daily("a"), changed]));
+  expect(loadRoutines()).toEqual([daily("a"), changed]);
+  expect(saveRoutines(loadRoutines())).toBe(true);
+  expect(localStorage.getItem(separate)).toBeNull();
+});
+
+it("途中で終わったあと0.10.0で同じ予定を止めた・直した・消したら、一度限りへ移して動かさない", () => {
+  const due = new Date(2027, 0, 20, 11);
+  const interrupted = () => {
+    localStorage.clear();
+    saveRoutines([daily("a"), weekly]);
+    stopAfter(2, [{ ...once, id: "a" }, weekly]);
+  };
+  for (const [changed, expected] of [[{ enabled: false }, false], [{ prompt: "直した指示" }, true]] as const) {
+    interrupted();
+    localStorage.setItem(V2, JSON.stringify([daily("a", changed), weekly]));
+    adoptPreviousRoutines();
+    expect(routinesReadable()).toBe(true);
+    expect(find("a")).toEqual(daily("a", changed));
+    expect(shouldFire(find("a")!, due)).toBe(expected);
+    expect(localStorage.getItem(separate)).toBeNull();
+  }
+  for (const enabled of [false, true]) {
+    interrupted();
+    // 消した予定のほかは何も変えていないときも、動かさない。
+    const left = JSON.parse(localStorage.getItem(V2)!).filter((r: Routine) => r.id !== "a").map((r: Routine) => ({ ...r, enabled }));
+    localStorage.setItem(V2, JSON.stringify(left));
+    adoptPreviousRoutines();
+    expect(find("a")?.enabled).toBe(false);
+    expect(shouldFire(find("a")!, due)).toBe(false);
+    expect(find("w")?.enabled).toBe(enabled);
+  }
+});
+
+it("宛先を決めた予定の種類を変える途中で終わり、0.10.0でほかの予定だけを変えても、変更を失わない", () => {
+  const here = { ...fixed, id: "a" };
+  const moved = { ...here, schedule: { ...once.schedule } };
+  saveRoutines([here, weekly]);
+  stopAfter(2, [moved, weekly]);
+  const rows = JSON.parse(localStorage.getItem(V2)!) as Routine[];
+  expect(rows.map((r) => r.id)).toEqual(["a", "w"]);
+  localStorage.setItem(V2, JSON.stringify(rows.map((r) => r.id === "w" ? { ...r, enabled: false } : r)));
+  adoptPreviousRoutines();
+  expect(find("a")).toMatchObject({ schedule: once.schedule, target: here.target, enabled: here.enabled });
+  expect(find("w")?.enabled).toBe(false);
+});
+
+it("控えの無い重なりは空の一覧と区別し、追加で上書きしない", () => {
+  expect(saveRoutines([weekly, once])).toBe(true);
+  localStorage.setItem(V2, JSON.stringify([weekly, daily("once")]));
+  const saved = [V2, separate].map((k) => localStorage.getItem(k));
+  expect(routinesReadable()).toBe(false);
+  expect(loadRoutines()).toEqual([]);
+  expect(saveRoutines([daily("new")], false)).toBe(false);
+  expect([V2, separate].map((k) => localStorage.getItem(k))).toEqual(saved);
+});
+
+it("専用の保存先を読めない場合は欠けたまま上書きも自動送信もしない", () => {
+  expect(saveRoutines([daily("a"),once])).toBe(true);
+  localStorage.setItem(separate,"[{}]");
+  expect(routineSnapshot()).toBeNull();
+  expect(loadRoutines()).toEqual([]);
+  expect(saveRoutines([],false)).toBe(false);
+  expect(localStorage.getItem(separate)).toBe("[{}]");
+});
 
 it("上げる→戻して止める・消す・足す・動かす→また上げる、を前の版の操作どおりに取り込む", () => {
   saveRoutines([daily("stop"), daily("gone"), daily("fired"), daily("same", {}, { lastFiredDay: "2026-12-15" }), weekly, fixed]);

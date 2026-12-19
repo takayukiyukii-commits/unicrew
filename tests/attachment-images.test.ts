@@ -15,7 +15,7 @@
 //
 // ここで守るのは2つ:
 //  1. インライン化してよい形式だけを選ぶこと（SVG を混ぜると送信ごと壊れる）
-//  2. AI へ渡す本文に CLI 固有の道具名を書かないこと（12プロバイダ中11には無い）
+//  2. AI へ渡す本文に、ほかの接続先では使えない CLI 固有の道具名を書かないこと
 import { describe, expect, it } from "vitest";
 import { inlineableImages } from "@/lib/tauri";
 

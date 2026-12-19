@@ -177,21 +177,3 @@ export function captureError(error: unknown) {
   }
   return "capture.failed";
 }
-
-export function playCaptureCue() {
-  // 効果音が使えなくても、撮った画像の確認には進む。
-  try {
-    const context = new AudioContext();
-    const tone = context.createOscillator();
-    const gain = context.createGain();
-    tone.frequency.value = 880;
-    gain.gain.setValueAtTime(0.045, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.09);
-    tone.connect(gain).connect(context.destination);
-    tone.onended = () => void context.close().catch(() => console.warn("capture sound: close failed"));
-    tone.start();
-    tone.stop(context.currentTime + 0.1);
-  } catch {
-    console.warn("capture sound unavailable");
-  }
-}

@@ -1,22 +1,4 @@
-//! Kiro CLI（AWS Labs 製）プロバイダ。
-//!
-//! UNICREW から `kiro-cli acp --trust-all-tools` subprocess を起動し、業界標準 ACP プロトコル
-//! （JSON-RPC over stdio）で Amazon Bedrock backed のエージェントと通信する。
-//!
-//! ## 起動コマンド
-//!
-//! ```text
-//! kiro-cli acp --trust-all-tools
-//! ```
-//!
-//! - binary 名は `kiro-cli`（`kiro` ではない）
-//! - `--trust-all-tools` フラグでツール実行の許可プロンプトを自動承認（auto-approve）
-//! - 認証は AWS credentials（`~/.aws/credentials` または環境変数）に依存し、Bedrock の利用権限が必要
-//!
-//! ## 参考
-//!
-//! - aws-samples/sample-acp-bridge で `kiro-cli acp --trust-all-tools` の起動が公式に示されている
-//! - 本プロバイダ自体は Sprint 1 で導入した `acp_transport` を流用するため、Goose / OpenCode と同形
+//! Kiro CLI は kiro-cli acp で接続する。許可は各操作について利用者に問い合わせる。
 
 use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
 use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
@@ -43,9 +25,8 @@ impl CliProvider for KiroProvider {
         opts: SpawnOpts,
         event_sender: mpsc::UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
-        // `kiro-cli acp --trust-all-tools` を subprocess として起動。
+        // 依頼の途中の問い合わせをほかの ACP 接続と同じように受け取る。
         let mut cmd = acp_transport::launch::conversation("kiro", opts.workspace.as_deref())?;
-        cmd.arg("--trust-all-tools");
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // 読む所が無い。つないだままにすると、たまったところで AI が止まる。
@@ -74,11 +55,15 @@ impl CliProvider for KiroProvider {
         let session_id = opts.session_id.clone();
         let session_id_for_loop = session_id.clone();
         let workspace = opts.workspace;
-        let open = acp_transport::SessionOpen { resume: opts.resume_cli_session_id, ..Default::default() };
+        let open = acp_transport::SessionOpen {
+            resume: opts.resume_cli_session_id,
+            model: acp_transport::Model::requested(&opts.model),
+            ask: opts.permission_mode.checks(),
+            read_only: opts.permission_mode == super::types::PermissionMode::Plan,
+            ..Default::default()
+        };
         let event_sender_for_loop = event_sender.clone();
 
-        // 注: kiro は `--trust-all-tools` 起動なので permission 要求はそもそも来ないが、
-        // 他 ACP プロバイダと同じ shape で broker を組んで将来の trust 制御に備える。
         let broker = acp_transport::PermissionBroker::new();
         let broker_for_perm = broker.clone();
 
@@ -102,7 +87,7 @@ impl CliProvider for KiroProvider {
             if let Err(e) = result {
                 let _ = event_sender_for_loop.send(NormalizedEvent::Error {
                     session_id: session_id_for_loop.clone(),
-                    message: format!("kiro ACP error: {e:?}"),
+                    message: acp_transport::connection_error("kiro", &e),
                 });
             }
 

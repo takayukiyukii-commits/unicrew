@@ -143,7 +143,7 @@ pub(crate) async fn launch(
     if !node_ok(&node).await {
         return Err("node");
     }
-    let claude = crate::resolve_on_path("claude")
+    let claude = crate::cli_profile::program("claude").or_else(||crate::resolve_on_path("claude"))
         .and_then(claude_entry)
         .ok_or("claude")?;
     let std = cli.as_std();

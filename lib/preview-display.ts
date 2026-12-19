@@ -12,7 +12,7 @@ export const pageWidths = { fit: "100%", phone: 390, tablet: 768, desktop: 1280 
 export type PageSize = keyof typeof pageWidths;
 
 export type DisplaySettings = Pick<AppSettings, "previewZoom" | "previewTheme" | "previewWidth">;
-export type PageDisplay = { size: PageSize; zoom: Zoom; theme: PageTheme };
+export type PageDisplay = { size: PageSize; zoom: Zoom; theme: PageTheme; customWidth?: number };
 
 export function pageSize(value: unknown): PageSize {
   return value === "phone" || value === "tablet" || value === "desktop" ? value : "fit";

@@ -21,9 +21,11 @@
 //! - OpenCode ACP docs: <https://opencode.ai/docs/acp/>
 //! - protocol spec: <https://agentclientprotocol.com>
 
+mod review;
+
 use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
 use crate::providers::acp_transport::Model;
-use crate::providers::opencode_local::{choose, on_this_pc, LocalChoice};
+use crate::providers::opencode_local::{choose, on_this_pc, setup_untouched, LocalChoice};
 use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
 use serde_json::Value;
 use std::process::Stdio;
@@ -35,6 +37,46 @@ use tokio::sync::{mpsc, Mutex};
 /// ネットの無料の AI で動くことを伝える印（lib/agent-marks.ts と同じ文字）。
 const ONLINE_NOTICE: &str = "OPENCODE_ONLINE";
 
+/// 外の AI へ送ることを許した印の置き場。この PC の AI で動いたら消し、次に外へ出るときはまた聞く。
+fn leave_mark() -> Option<std::path::PathBuf> {
+    Some(crate::egress::log_dir()?.parent()?.join("opencode-online"))
+}
+
+/// 印ごとの世代。この PC の AI で動くたびに進む。進む前に聞いた確認の許しは、あとから残さない
+/// （外へ送る依頼の返事を待つ間に PC の AI を使ったら、次に外へ出るときはまた聞く）。
+static LEAVE_ERAS: std::sync::Mutex<Vec<(std::path::PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// 印の世代を読む。step があれば、その分だけ進めてから読む。f は、世代を握ったまま行う印の読み書き。
+fn leave_era<T>(mark: &std::path::Path, step: u64, f: impl FnOnce(u64) -> T) -> T {
+    let mut eras = LEAVE_ERAS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let at = eras.iter().position(|(path, _)| path == mark).unwrap_or_else(|| {
+        eras.push((mark.to_path_buf(), 0));
+        eras.len() - 1
+    });
+    eras[at].1 += step;
+    f(eras[at].1)
+}
+
+fn leaving(mark: Option<std::path::PathBuf>) -> acp_transport::Leaving {
+    let (seen, kept, cleared) = (mark.clone(), mark.clone(), mark.clone());
+    acp_transport::Leaving {
+        agreed: Box::new(move || mark.as_ref().is_some_and(|mark| mark.is_file())),
+        era: Box::new(move || seen.as_ref().map_or(0, |mark| leave_era(mark, 0, |era| era))),
+        agree: Box::new(move |asked| {
+            // 残せなければ、次の依頼でまた聞くだけ。聞いたあとに PC の AI で動いていたら残さない。
+            if let Some(mark) = &kept {
+                leave_era(mark, 0, |era| if era == asked {
+                    let _ = mark.parent().map(std::fs::create_dir_all);
+                    let _ = std::fs::write(mark, "");
+                });
+            }
+        }),
+        forget: Box::new(move || if let Some(mark) = &cleared {
+            leave_era(mark, 1, |_| { let _ = std::fs::remove_file(mark); });
+        }),
+    }
+}
+
 /// 会話に答えさせるモデルと、会話を PC の外へ送るときのお知らせ。続きから始めるときも同じ。
 fn plan(choice: LocalChoice) -> (Model, Option<&'static str>) {
     match choice {
@@ -44,6 +86,70 @@ fn plan(choice: LocalChoice) -> (Model, Option<&'static str>) {
         LocalChoice::UserChosen { model } => (Model::Chosen(model), None),
         LocalChoice::NoOllama => (Model::Any, Some(ONLINE_NOTICE)),
     }
+}
+
+// アプリ内のモデル指定で、ローカル専用の会話や設定済みの送信先を変更させない。
+// 断る理由が「PC の中の前の話がある」ことだけなら、その印（OPENCODE_STAYS_HERE）で知らせる。指定の ID を直しても続けられないため（第21回 監査 LOW）。
+fn select_for_chat(base: Model, selection: &str, local_history: bool) -> Result<Model, ProviderError> {
+    let Model::Explicit(id) = Model::requested(selection) else { return Ok(base) };
+    let any = matches!(base, Model::Any) && acp_transport::models::same_provider(Some(&id), &id);
+    let chosen = matches!(&base, Model::Chosen(Some(current)) if current.split_once('/').is_some_and(|(provider, _)| {
+        id.split_once('/').is_some_and(|(next, _)| provider == next)
+    }));
+    if let Model::Local(current) = &base {
+        if on_this_pc(&id) && current.split_once('/').map(|s| s.0) == id.split_once('/').map(|s| s.0) {
+            return Ok(Model::Explicit(id));
+        }
+    }
+    match (any, chosen, local_history) {
+        (true, _, false) => Ok(Model::SameProvider(id)),
+        (_, true, false) => Ok(Model::Explicit(id)),
+        (true, _, true) | (_, true, true) => Err(ProviderError::Session("OPENCODE_STAYS_HERE".into())),
+        _ => Err(ProviderError::Session("ACP_SELECTION_UNAVAILABLE".into())),
+    }
+}
+
+#[test]
+fn chat_model_cannot_change_destination() {
+    let local = || Model::Local("ollama/a".into());
+    let remote = || Model::Chosen(Some("example/a".into()));
+    assert!(select_for_chat(local(), "uc-acp:ollama/b", true).is_ok());
+    assert!(select_for_chat(local(), "uc-acp:example/b", false).is_err());
+    let stays = |r: Result<Model, ProviderError>| matches!(r, Err(ProviderError::Session(m)) if m == "OPENCODE_STAYS_HERE");
+    assert!(stays(select_for_chat(remote(), "uc-acp:example/b", true)));
+    assert!(select_for_chat(remote(), "uc-acp:else/b", false).is_err());
+    assert!(select_for_chat(remote(), "uc-acp:example/b", false).is_ok());
+    assert!(matches!(select_for_chat(Model::Any, "uc-acp:example/b", false), Ok(Model::SameProvider(_))));
+    assert!(stays(select_for_chat(Model::Any, "uc-acp:example/b", true)));
+    assert!(!stays(select_for_chat(remote(), "uc-acp:else/b", true)) && select_for_chat(remote(), "uc-acp:else/b", true).is_err());
+    assert!(select_for_chat(Model::Chosen(None), "uc-acp:example/b", false).is_err());
+    assert!(select_for_chat(Model::Any, "uc-acp:example", false).is_err());
+}
+
+/// 送り先が PC の中だと確かめてあるか。確かめられるのは、UNICREW が書いた PC の中の設定のまま動く時（untouched）だけ（名前だけでは接続先が分からない・第21回 監査 HIGH）。
+/// その設定で答えさせるモデル（Local）か、同じ提供元（ollama）の中から会話で選んだ物（Explicit。select_for_chat が中の物だけ通す）の時。
+fn trusted_setup(choice: &LocalChoice, untouched: impl FnOnce() -> bool) -> bool {
+    matches!(choice, LocalChoice::Local { .. }) && untouched()
+}
+
+fn sure_here(untouched: bool, model: &Model) -> bool {
+    untouched && matches!(model, Model::Local(_) | Model::Explicit(_))
+}
+
+#[test]
+fn only_the_setup_unicrew_wrote_is_sure_to_stay_here() {
+    assert!(sure_here(true, &Model::Local("ollama/a".into())));
+    assert!(sure_here(true, &Model::Explicit("ollama/b".into())));
+    // 設定で選んだ中の名前のモデル（plan が Local にする）でも、UNICREW が書いた設定でなければ確かめられない
+    assert!(!sure_here(false, &Model::Local("ollama/a".into())));
+    assert!(!sure_here(true, &Model::Any) && !sure_here(true, &Model::Chosen(Some("ollama/a".into()))));
+    // UNICREW が書いた設定（Local）で、ほかの設定が送り先を変えない時だけ。利用者が設定で選んだ中の名前のモデル・外の AI は、確かめられない
+    let local = || LocalChoice::Local { config: String::new(), model: "a".into() };
+    assert!(trusted_setup(&local(), || true) && !trusted_setup(&local(), || false));
+    assert!(!trusted_setup(&LocalChoice::UserChosen { model: Some("ollama/a".into()) }, || true));
+    assert!(!trusted_setup(&LocalChoice::NoOllama, || true));
+    // plan：利用者が設定で選んだ中の名前のモデルは Local になる。だから untouched を別に見る
+    assert!(matches!(plan(LocalChoice::UserChosen { model: Some("ollama/a".into()) }).0, Model::Local(_)));
 }
 
 /// `opencode export` の記録で、最後に答えたモデルが外の物か。
@@ -87,6 +193,25 @@ async fn may_leave(id: String, workspace: Option<String>) -> bool {
 
 pub struct OpenCodeProvider;
 
+/// 候補を調べるときも、送信と同じ設定を使う。ローカル専用の設定を外さない。
+pub(super) async fn catalog_for(cmd: &mut tokio::process::Command, workspace: &str) -> Model {
+    let choice = choose(Some(std::path::Path::new(workspace))).await;
+    if let LocalChoice::Local { config, .. } = &choice {
+        cmd.env("OPENCODE_CONFIG_CONTENT", config);
+    }
+    plan(choice).0
+}
+
+pub(super) fn permitted(base: &Model, current: Option<&str>, id: &str) -> bool {
+    let kind = match base {
+        Model::Local(id) => Model::Local(id.clone()),
+        Model::Chosen(id) => Model::Chosen(id.clone()),
+        Model::Any => return acp_transport::models::same_provider(current, id),
+        _ => return false,
+    };
+    select_for_chat(kind, &format!("uc-acp:{id}"), false).is_ok()
+}
+
 impl OpenCodeProvider {
     pub fn new() -> Self {
         Self
@@ -104,14 +229,31 @@ impl CliProvider for OpenCodeProvider {
         opts: SpawnOpts,
         event_sender: mpsc::UnboundedSender<NormalizedEvent>,
     ) -> Result<Box<dyn SessionHandle>, ProviderError> {
+        // 作業フォルダを絶対の形で1回だけ決め、起動・設定の検査・ACP の cwd に同じ値を使う（第23回 監査 MEDIUM：相対の指定で、確かめる場所と動く場所がずれた。.. は畳まない＝第24回）。
+        // 決められない時は元のまま（設定の検査は、今のフォルダが分からないので確かめられないとして止める）
+        let mut opts = opts;
+        opts.workspace = fixed_workspace(opts.workspace);
         // `opencode acp` を subprocess として起動。
         let mut cmd = acp_transport::launch::conversation("opencode", opts.workspace.as_deref())?;
         // このPCの Ollama につなぐ（利用者が OpenCode でモデルを選んでいればそのまま・2026-12-06）
         let choice = choose(opts.workspace.as_deref().map(std::path::Path::new)).await;
-        if let LocalChoice::Local { config, .. } = &choice {
+        let untouched = trusted_setup(&choice, || setup_untouched(opts.workspace.as_deref().map(std::path::Path::new)));
+        let local = match &choice {
+            LocalChoice::Local { config, .. } => Some(config.as_str()),
+            _ => None,
+        };
+        let ask = opts.permission_mode.checks();
+        let read_only = opts.permission_mode == super::types::PermissionMode::Plan;
+        let mut check: Option<acp_transport::ApprovalCheck> = None;
+        if ask {
+            let policy = review::Review::install(&mut cmd, local, read_only)?;
+            check = Some(Box::new(move || policy.applied()));
+        } else if let Some(config) = local {
             cmd.env("OPENCODE_CONFIG_CONTENT", config);
         }
         let (model, notice) = plan(choice);
+        // アプリが文で渡す前の話が PC の中の AI とのものなら、アプリ内のモデル指定でも、PC の外の物には替えさせない
+        let model = select_for_chat(model, &opts.model, opts.resume_on_this_pc || opts.history_on_this_pc)?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // 読む所が無い。つないだままにすると、たまったところで AI が止まる。
@@ -138,8 +280,9 @@ impl CliProvider for OpenCodeProvider {
         let (prompt_tx, prompt_rx) = mpsc::unbounded_channel::<String>();
 
         let session_id_for_loop = opts.session_id.clone();
+        let mut open = opening(&opts, model, notice, ask, read_only, check);
+        open.verified_here = sure_here(untouched, &open.model);
         let workspace = opts.workspace;
-        let mut open = acp_transport::SessionOpen { resume: opts.resume_cli_session_id, model, notice, ..Default::default() };
         if let Some(id) = open.resume.clone().filter(|_| opts.resume_on_this_pc) {
             open.may_leave = Some(Box::pin(may_leave(id, workspace.clone())));
         }
@@ -168,7 +311,7 @@ impl CliProvider for OpenCodeProvider {
             if let Err(e) = result {
                 let _ = event_sender_for_loop.send(NormalizedEvent::Error {
                     session_id: session_id_for_loop.clone(),
-                    message: format!("opencode ACP error: {e:?}"),
+                    message: acp_transport::connection_error("opencode", &e),
                 });
             }
 
@@ -203,7 +346,15 @@ impl SessionHandle for OpenCodeSessionHandle {
         request_id: &str,
         decision: &str,
     ) -> Result<(), ProviderError> {
-        self.broker.complete(request_id, decision).await;
+        // 「PC の外へ送ってよいか」の答えが届かなかったら、届いたことにしない（聞いた AI がもう終わっている）。
+        // 道具の許可は、これまでどおり。遅れた答えで会話を止めない。
+        let delivered = self.broker.deliver(request_id, decision).await;
+        if !delivered && request_id.starts_with(acp_transport::PermissionBroker::LEAVE_ASK) {
+            return Err(ProviderError::Session(crate::ui_lang::tr(
+                "答えを AI に届けられませんでした。この依頼は送っていません。もう一度送ってください。",
+                "Your answer could not be delivered to the AI. This request was not sent. Please send it again.",
+            )));
+        }
         Ok(())
     }
 
@@ -212,10 +363,87 @@ impl SessionHandle for OpenCodeSessionHandle {
     }
 }
 
+/// 会話の始め方。前の話の扱い（続きの番号・アプリが文で渡す前の話が PC の中の物か）は、起動の頼み（opts）からここで写す。
+fn opening(
+    opts: &SpawnOpts, model: Model, notice: Option<&'static str>, ask: bool, read_only: bool, check: Option<acp_transport::ApprovalCheck>,
+) -> acp_transport::SessionOpen {
+    acp_transport::SessionOpen {
+        resume: opts.resume_cli_session_id.clone(),
+        model,
+        notice,
+        // アプリが文で渡す前の話が PC の中の AI とのものなら、答えるのが PC の中の AI だと確かめてから依頼を受け取る
+        stays_here: opts.history_on_this_pc,
+        leaving: Some(leaving(leave_mark())),
+        ask,
+        read_only,
+        approval_check: check,
+        ..Default::default()
+    }
+}
+
+/// 作業フォルダの指定を、アプリの今のフォルダにつないだ絶対の形にする（.. は畳まない。空・決められない時は元のまま）。起動・設定の検査・ACP の cwd に同じ値を使うため（第23回・第24回 監査 MEDIUM）
+fn fixed_workspace(workspace: Option<String>) -> Option<String> {
+    let fixed = workspace
+        .as_deref()
+        .filter(|dir| !dir.is_empty())
+        .and_then(|dir| crate::providers::opencode_local::effective(Some(std::path::Path::new(dir))))
+        .and_then(|p| p.to_str().map(str::to_owned));
+    fixed.or(workspace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_relative_folder_is_fixed_once_before_launch() {
+        // 相対の指定は、アプリの今のフォルダにつないでから、起動・設定の検査・ACP に渡す（第23回 監査 MEDIUM）。.. は畳まず OS に任せる（第24回 監査 MEDIUM）
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(fixed_workspace(Some("paper".into())).map(std::path::PathBuf::from), Some(here.join("paper")));
+        assert_eq!(fixed_workspace(Some("./a/../paper".into())).map(std::path::PathBuf::from), Some(here.join("./a/../paper")));
+        let abs = here.join("w").to_str().unwrap().to_owned();
+        assert_eq!(fixed_workspace(Some(abs.clone())), Some(abs));
+        assert_eq!(fixed_workspace(None), None);
+        assert_eq!(fixed_workspace(Some(String::new())), Some(String::new()));
+    }
+
+    #[test]
+    fn talk_kept_on_this_pc_is_marked_on_the_conversation() {
+        // 印が抜けると、PC の中の AI と交わした話を、外の AI につながった OpenCode に文で渡してしまう（止めるのは acp_transport の stays_here）
+        let opts = |history: bool| SpawnOpts {
+            session_id: "s".into(), workspace: None, system_prompt: String::new(), model: String::new(), effort: None, service_tier: None,
+            auto_compact_window: None, wsl_distro: None, claude_connection: Default::default(), apps: None, prompt_suggestions: false,
+            tool_switches: Default::default(), claude_details: None, auth_mode: crate::providers::types::AuthMode::Subscription, api_key: None,
+            resume_cli_session_id: Some("ses_1".into()), resume_on_this_pc: false, history_on_this_pc: history,
+            permission_mode: crate::providers::types::PermissionMode::Plan,
+        };
+        let open = opening(&opts(true), Model::Any, None, true, true, None);
+        assert!(open.stays_here && open.ask && open.read_only);
+        assert_eq!(open.resume.as_deref(), Some("ses_1"));
+        assert!(!opening(&opts(false), Model::Any, None, false, false, None).stays_here);
+    }
+
+    #[test]
+    fn 外へ出る許しは_ほかの会話がこの_pc_の_ai_で動くまで続く() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("new").join("opencode-online");
+        let (asked, other) = (leaving(Some(mark.clone())), leaving(Some(mark)));
+        assert!(!(asked.agreed)());
+        (asked.agree)((asked.era)());
+        assert!((asked.agreed)() && (other.agreed)());
+        // 返事を待つ間に、ほかの会話がこの PC の AI で動いた。その前に聞いた確認の許しは、あとから残さない。
+        let before = (asked.era)();
+        (other.forget)();
+        assert!(!(asked.agreed)(), "開いたままの会話でも、また聞く");
+        (asked.agree)(before);
+        assert!(!(asked.agreed)(), "古い確認の許しを残さない");
+        (asked.agree)((asked.era)());
+        assert!((other.agreed)());
+        let nowhere = leaving(None);
+        (nowhere.agree)((nowhere.era)());
+        assert!(!(nowhere.agreed)());
+    }
 
     #[test]
     fn 起動のたびにモデルを決め_外へ送るときは必ず知らせる() {
@@ -260,6 +488,24 @@ mod tests {
         ] {
             assert_eq!(answered_outside(&record), outside, "{record}");
         }
+    }
+
+    #[tokio::test]
+    async fn 外へ送る確認の答えが届かなければ_届いたことにしない() {
+        let (prompt_tx, _prompts) = mpsc::unbounded_channel();
+        let broker = acp_transport::PermissionBroker::new();
+        let mut handle = OpenCodeSessionHandle { prompt_tx, running: Arc::new(Mutex::new(None)), broker: broker.clone() };
+        let leave = |n: u32| format!("{}-perm-{n}", acp_transport::PermissionBroker::LEAVE_ASK);
+        // 聞いた側が待っていれば届く。
+        let waiting = broker.register(leave(0)).await;
+        assert!(handle.send_permission_response(&leave(0), "allow_once").await.is_ok());
+        assert_eq!(waiting.await.unwrap(), "allow_once");
+        // 聞いた AI がもう終わっている（待つ側がいない）・そんな確認は無い。どちらも失敗で返す。
+        drop(broker.register(leave(1)).await);
+        assert!(handle.send_permission_response(&leave(1), "allow_once").await.is_err());
+        assert!(handle.send_permission_response(&leave(2), "allow").await.is_err());
+        // 道具の許可は、これまでどおり。遅れた答えで会話を止めない。
+        assert!(handle.send_permission_response("opencode-perm-3", "allow_once").await.is_ok());
     }
 
     #[tokio::test]

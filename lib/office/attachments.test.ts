@@ -22,7 +22,11 @@ it("長すぎるファイルは開かず、追加した合計も切り詰めず�
   const files = await addFiles([], [sample("ok.ts", "あ".repeat(16000))]);
   await expect(addFiles(files, [sample("more.ts", "a")])).rejects.toThrow("size");
   expect(files).toHaveLength(1);
-  await expect(addFiles([], Array(5).fill(sample("a.ts", "b")))).rejects.toThrow("size");
+  await expect(addFiles([], Array(100).fill(sample("a.ts", "b")))).resolves.toHaveLength(100);
+  await expect(addFiles([], Array(101).fill(sample("a.ts", "b")))).rejects.toThrow("size");
+  const image = sample("many.png", "x");
+  await expect(addFiles([], Array(9).fill(image))).rejects.toThrow("size");
+  expect(image.arrayBuffer).not.toHaveBeenCalled();
 });
 
 it("バイナリ、読めない文字、見えない文字、拡張子と異なる画像を混ぜても一部だけ追加しない", async () => {
@@ -67,4 +71,12 @@ it("場所・名簿・モデル・契約が変わった場合は同じ送信先�
   expect(target()).not.toBe(before);
   lead.provider = "gemini";
   expect(target()).toBeNull();
+});
+
+it("Codex への添付は Claude の認証方式と独立している", () => {
+  const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/work", now: 1, provider: "codex" });
+  const lead = office.staff.find((s) => s.lead)!;
+  const target = attachmentTarget(office, lead.id, "apikey");
+  expect(target).toBeTruthy();
+  expect(target).toBe(attachmentTarget(office, lead.id, "subscription"));
 });

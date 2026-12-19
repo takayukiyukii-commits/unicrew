@@ -9,7 +9,7 @@ vi.mock("@/lib/toast", () => ({ showToast: toast }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()), isTauri: () => true }));
 vi.mock("@/lib/voice-transcribe", async (original) => ({
   ...(await original<typeof import("@/lib/voice-transcribe")>()),
-  findVoiceEngine: async () => ({ kind: "own" }),
+  findVoiceEngine: async () => ({ kind: "cloud", route: "openaiAudio" }),
 }));
 vi.mock("@/components/VoiceDialog", () => ({ VoiceDialog: () => <div data-testid="local-dialog" /> }));
 

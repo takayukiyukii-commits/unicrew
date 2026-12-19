@@ -16,7 +16,7 @@ struct Peer {
 }
 
 fn setup() -> Setup {
-    Setup { session_id: "s".into(), read_only: false, resumable: false, lost: false }
+    Setup { selection: Default::default(), session_id: "s".into(), read_only: false, resumable: false, lost: false }
 }
 
 impl Peer {
@@ -506,4 +506,43 @@ async fn a_real_process_asks_before_acting_and_leaves_nothing_behind() {
         ends.push(event);
     }
     assert!(matches!(&ends[..], [NormalizedEvent::Result { subtype, .. }, NormalizedEvent::TurnEnded] if subtype == "interrupted"));
+}
+
+#[tokio::test]
+async fn only_the_selected_pi_label_reaches_the_request_once() {
+    let mut peer = Peer::working(setup()).await;
+    for (id, decision, expected) in [
+        ("a", r#"answer:[{"selected":[1]}]"#, Some("青")),
+        ("b", r#"answer:[{"selected":[],"text":"黄"}]"#, None),
+        ("c", "allow", None),
+    ] {
+        peer.say(json!({"type":"extension_ui_request","id":id,"method":"select","title":"色","options":["赤","青"]})).await;
+        assert!(matches!(peer.event().await, NormalizedEvent::PermissionRequest { request_id, tool_name, input, .. }
+            if request_id == id && tool_name == "AskUserQuestion" && input["questions"][0]["options"][1]["label"] == "青"));
+        for _ in 0..2 {
+            peer.order(Order::Permission {id:id.into(),decision:decision.into()});
+        }
+        let answer = peer.hear().await;
+        assert_eq!(answer["id"], id);
+        assert_eq!(answer["value"].as_str(), expected);
+        assert_eq!(answer["cancelled"] == true, expected.is_none());
+    }
+    for other in [json!(["A","A"]),json!(["", "B"]),json!([]),json!(["A",false])] {
+        assert!(choices(&json!({"title":"色","options":other})).is_none());
+    }
+    assert!(choices(&json!({"title":"色","options":["A"],"isSecret":true})).is_none());
+}
+
+#[tokio::test]
+async fn mismatched_pi_model_provider_or_effort_never_gets_the_prompt() {
+    for (provider, id, level) in [("qa","a","low"), ("other","b","low"), ("qa","b","off")] {
+        let selection = catalog::Selection::parse("uc-pi:qa/b",Some("low")).unwrap();
+        let mut peer = Peer::start(Setup {selection,..setup()});
+        peer.order(Order::Prompt("渡さない".into()));
+        assert_eq!(peer.hear().await["type"], "get_state");
+        peer.ready().await;
+        peer.state(json!({"model":{"id":id,"provider":provider},"thinkingLevel":level})).await;
+        assert_eq!(timeout(SOON, peer.from_app.next_line()).await.unwrap().unwrap(), None);
+        assert!(failed_with(&peer.rest().await, catalog::MISMATCH));
+    }
 }

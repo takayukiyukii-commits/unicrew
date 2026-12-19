@@ -1,13 +1,12 @@
 "use client";
 
+import { Measurements } from "./Measurements";
 import { DocumentLicenses } from "./DocumentLicenses";
 
 import { BetaBadge } from "@/components/BetaBadge";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import {
   X,
-  Eye,
-  EyeOff,
   ExternalLink,
   CheckCircle2,
   AlertCircle,
@@ -35,8 +34,10 @@ import {
   cliVersions,
   codexStatus,
   geminiStatus,
-  getApiKey,
-  getOpenAiApiKey,
+  getApiKeyState,
+  getOpenAiApiKeyState,
+  forgetKey,
+  type KeyState,
   installAcpCli,
   installClaudeCode,
   installCodex,
@@ -90,6 +91,7 @@ import { t as originalLabel, useTranslation, type Locale } from "@/lib/i18n";
 import { tokenBudgets, validBudget } from "@/lib/office/token-budget";
 import { turnModels, validTurnModel } from "@/lib/office/turn-model";
 import { modelTitle } from "@/lib/office/model-options";
+import { CloseConfirm } from "./CloseConfirm";
 import { QuitSetting } from "./QuitShortcut";
 import { chatWidth } from "@/lib/office/chat-layout";
 import { PaletteSettings } from "./PaletteSettings";
@@ -117,6 +119,7 @@ import { DeviceUsage } from "./DeviceUsage";
 import { PriceSettings } from "./PriceSettings";
 import { CompactSettings } from "./CompactSettings";
 import { CodexSpeedSettings } from "./CodexSpeedSettings";
+import { CliProfiles } from "./CliProfiles";
 import { CodexPlaceSettings } from "./CodexPlaceSettings";
 import { ClaudeConnectionSettings } from "./ClaudeConnectionSettings";
 import { ShortcutSettings } from "./ShortcutSettings";
@@ -205,16 +208,23 @@ export function SettingsModal({
   onAddSession,
 }: Props) {
   const { locale, t: tr, setLocale: applyLocale } = useTranslation();
-  // ── 左の一覧（2026-12-13 段1）：押すとその項目へ移る。下へ読み進めると、見えている項目に印が付く
+  // 非表示のページも維持して、キーの入力途中やインストールの進行状況を残す。
   const bodyRef = useRef<HTMLDivElement>(null);
   const [guardVersion, setGuardVersion] = useState(0);
   const projectAgent = useRef<() => void>(null);
   const projectPermission = useRef<() => void>(null);
   const [nameQuery, setNameQuery] = useState("");
-  const [activeSec, setActiveSec] = useState<SettingsSectionId>("general");
+  const [page, setPage] = useState<{ sec: SettingsSectionId; item?: string; query: string }>({ sec: "general", query: "" });
+  const activeSec = page.sec;
   const jumpTo = useCallback((sec: SettingsSectionId, item?: string, query = "") => {
-    setActiveSec(sec);
+    setPage({ sec, item, query });
     setNameQuery(item === "displayNames" ? query : "");
+  }, []);
+  useLayoutEffect(() => {
+    if (!open || !bodyRef.current) return;
+    bodyRef.current.scrollTop = 0;
+    let { item } = page;
+    const { query } = page;
     const ai = item === "providers" ? providerDestination(query) : undefined;
     if (ai && bodyRef.current) {
       const group = bodyRef.current.querySelector<HTMLDetailsElement>('[data-ai-group="' + ai.group + '"]');
@@ -223,6 +233,8 @@ export function SettingsModal({
       else {
         group.open = true;
         const row = group.querySelector<HTMLElement>('[data-ai-row="' + ai.id + '"]') ?? group.querySelector("summary");
+        const more = row?.closest<HTMLDetailsElement>("details[data-manual-agents]");
+        if (more) more.open = true;
         row?.scrollIntoView({ block: "center" });
         row?.focus({ preventScroll: true });
         return;
@@ -240,20 +252,27 @@ export function SettingsModal({
     if (!target && (item === "userEmoji" || item === "userAccent")) target = lookup("userAvatar");
     if (target?.matches(":disabled")) target = target.closest<HTMLElement>("label,section") ?? target;
     if (target) {
-      const details = target.closest("details");
-      if (details) details.open = true;
+      // 音声の鍵など、検索上の分類と実際に入力するページが違う場合もある。
+      const owner = target.closest<HTMLElement>("[data-settings-sec]")?.dataset.settingsSec;
+      if (owner && owner !== page.sec) {
+        setPage({ ...page, sec: owner as SettingsSectionId });
+        return;
+      }
+      for (let details = target.closest("details"); details; details = details.parentElement?.closest("details") ?? null) {
+        details.open = true;
+      }
       if (!target.hasAttribute("tabindex") && target.matches("label,section")) target.tabIndex = -1;
-      target.scrollIntoView({ block: "center" });
+      target.scrollIntoView?.({ block: "center" });
       target.focus({ preventScroll: true });
       return;
     }
-    bodyRef.current?.querySelector(`#settings-sec-${sec}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, []);
+  }, [open, page]);
   useEffect(() => {
     if (open && showProviders) jumpTo("ai", "providers");
     else if (open && showAutomation) jumpTo("permissions", "automation");
     else if (open && showUpdate) jumpTo("about", "selfUpdate");
-  }, [open, showProviders, showAutomation, showUpdate, jumpTo]);
+    else if (open && forceOpenCategory) jumpTo("ai", "providers");
+  }, [open, showProviders, showAutomation, showUpdate, forceOpenCategory, forceOpenAccordionKey, jumpTo]);
 
   // 幅が変わって一覧が上に移ると、検索から選んだ項目も画面の外へ動く。
   // 自分でスクロールして離れた場合は、元の場所に引き戻さない。
@@ -292,16 +311,6 @@ export function SettingsModal({
     };
   }, [open]);
 
-  const onBodyScroll = useCallback(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const top = body.getBoundingClientRect().top + 24;
-    let current: SettingsSectionId = "general";
-    body.querySelectorAll<HTMLElement>("[data-settings-sec]").forEach((el) => {
-      if (el.getBoundingClientRect().top <= top) current = el.dataset.settingsSec as SettingsSectionId;
-    });
-    setActiveSec(current);
-  }, []);
   const [authMode, setAuthMode] = useState<AuthMode>(settings.authMode);
   // 外観は手元に写さず、いま保存されている設定から読む（別の窓で変えた項目を、古い値で上書きしないため）
   const appearance: AppearanceSettings = settings.appearance ?? DEFAULT_APPEARANCE;
@@ -312,9 +321,7 @@ export function SettingsModal({
     setUsagePing(isUsagePingEnabled());
   }, []);
   const [apiKey, setApiKeyLocal] = useState("");
-  const [showKey, setShowKey] = useState(false);
   const [openaiKey, setOpenaiKeyLocal] = useState("");
-  const [showOpenaiKey, setShowOpenaiKey] = useState(false);
   const [status, setStatus] = useState<ClaudeStatus | null>(null);
   const [cxStatus, setCxStatus] = useState<CodexStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -332,7 +339,7 @@ export function SettingsModal({
   const [gmInstallLine, setGmInstallLine] = useState("");
   // ACP / ローカル LLM 系（Goose / OpenCode / Ollama / codex-acp / kiro / qwen）の status + install 進捗。
   // - 自動インストール対応の 5 種（opencode/ollama/codex-acp/qwen/grok）は stage/line も使う
-  // - 手動インストール限定の 4 種（goose/kiro/kimi/cursor）は status のみ参照
+  // - 手動インストール限定（goose/kiro/kimi/cursor/pi/muse/fx）は status のみ参照
   type AcpCliState = {
     status: AcpCliStatus | null;
     startedAt?: number;
@@ -349,6 +356,9 @@ export function SettingsModal({
     kimi: { status: null, stage: "idle", line: "" },
     grok: { status: null, stage: "idle", line: "" },
     cursor: { status: null, stage: "idle", line: "" },
+    pi: { status: null, stage: "idle", line: "" },
+    muse: { status: null, stage: "idle", line: "" },
+    fx: { status: null, stage: "idle", line: "" },
   };
   const [acpStates, setAcpStates] =
     useState<Record<AcpCliProvider, AcpCliState>>(initialAcpState);
@@ -399,6 +409,9 @@ export function SettingsModal({
         readStatus("grok", () => acpCliStatus("grok")),
         readStatus("cursor", () => acpCliStatus("cursor")),
         showAntigravity ? readStatus("antigravity", antigravityStatus) : null,
+        readStatus("pi", () => acpCliStatus("pi")),
+        readStatus("muse", () => acpCliStatus("muse")),
+        readStatus("fx", () => acpCliStatus("fx")),
       ]);
       if (generation !== openGenRef.current) return;
       const val = <T,>(i: number): T | null =>
@@ -427,6 +440,9 @@ export function SettingsModal({
         kimi: { ...prev.kimi, status: acpAt(9) },
         grok: { ...prev.grok, status: acpAt(10) },
         cursor: { ...prev.cursor, status: acpAt(11) },
+        pi: { ...prev.pi, status: acpAt(13) },
+        muse: { ...prev.muse, status: acpAt(14) },
+        fx: { ...prev.fx, status: acpAt(15) },
       }));
       setCheckedAt(new Date());
     } finally {
@@ -529,19 +545,32 @@ export function SettingsModal({
 
   const handleUpdateCli = useCallback(
     async (provider: "claude" | "codex") => {
+      const info = versions?.[provider];
+      if (!info?.update_available || updatingCli || installing || signingIn) return;
+      const generation = openGenRef.current;
+      const inUse = () => workingInTerminal(provider === "codex" ? "codex-acp" : provider);
+      if (inUse()) return showToast(tr("resources.busy"),"error");
       setUpdatingCli(provider);
       setUpdateLine("");
       try {
+        if (!await askUser(tr("resources.confirm", {name:info.name, current:info.current ?? "—", latest:info.latest ?? "—"})) ||
+            generation !== openGenRef.current) return;
+        const latest = (await cliVersions())?.[provider];
+        if (generation !== openGenRef.current) return;
+        if (!latest?.update_available || info.current !== latest.current || info.latest !== latest.latest)
+          return showToast(tr("resources.changed"), "error");
+        if (inUse()) return showToast(tr("resources.busy"),"error");
         await updateCli(provider);
         // 完了後にバージョン再取得
         await refreshStatus();
       } catch (e) {
-        setUpdateLine(`${tr("settings.error")}${e}`);
+        setUpdateLine("");
+        showToast(tr(String(e).includes("CLI_BUSY") ? "resources.busy" : "resources.updateFailed"), "error");
       } finally {
         setUpdatingCli(null);
       }
     },
-    [refreshStatus, tr],
+    [refreshStatus, tr, versions, updatingCli, installing, signingIn],
   );
 
   // モーダルを開くたびに「保存済みの settings」から編集用 state を再同期する。
@@ -556,8 +585,8 @@ export function SettingsModal({
   /** 閉じる途中（鍵を書いている間）。鍵の欄を止める */
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
-  /** 保存済みの鍵（変わったときだけ書く＝開いて閉じただけで鍵の保管庫に触らない）。null は「まだ読めていない」 */
-  const savedKeysRef = useRef<{ anthropic: string | null; openai: string | null }>({ anthropic: null, openai: null });
+  // 値や参照先を読み戻さない。登録の有無と種類だけを表示する。
+  const [keyStates, setKeyStates] = useState<{ anthropic: KeyState; openai: KeyState }>({ anthropic: null, openai: null });
   /** 開いてから打ち直した鍵（読み込みが遅くても、打った値を読み込んだ値で消さない・閉じるときに必ず書く） */
   const dirtyKeysRef = useRef({ anthropic: false, openai: false });
   /** 鍵の読み込みが終わるのを待つための約束 */
@@ -577,22 +606,18 @@ export function SettingsModal({
       setFooterFailed(false);
       setAuthMode(s.authMode);
       const generation = openGenRef.current;
-      savedKeysRef.current = { anthropic: null, openai: null };
+      setKeyStates({ anthropic: null, openai: null });
       dirtyKeysRef.current = { anthropic: false, openai: false };
       setApiKeyLocal("");
-      setShowKey(false);
       setOpenaiKeyLocal("");
-      setShowOpenaiKey(false);
-      const load = (name: "anthropic" | "openai", read: () => Promise<string | null>, show: (key: string) => void) =>
-        read().then((key) => {
-          if (generation !== openGenRef.current) return true;
-          savedKeysRef.current[name] = key ?? "";
-          if (!dirtyKeysRef.current[name]) show(key ?? "");
+      const load = (name: "anthropic" | "openai", read: () => Promise<KeyState>) =>
+        read().then((state) => {
+          if (generation === openGenRef.current) setKeyStates((prev) => ({ ...prev, [name]: state }));
           return true;
         }).catch(() => false);
       keysLoadRef.current = Promise.all([
-        load("anthropic", getApiKey, setApiKeyLocal),
-        load("openai", getOpenAiApiKey, setOpenaiKeyLocal),
+        load("anthropic", getApiKeyState),
+        load("openai", getOpenAiApiKeyState),
       ]).then((loaded) => {
         if (generation === openGenRef.current && loaded.includes(false)) showToast(tr("settings.keyReadFailed"), "error");
       });
@@ -686,16 +711,18 @@ export function SettingsModal({
       for (const name of ["anthropic", "openai"] as const) {
         if (!dirty[name]) continue;
         const value = keyInputRef.current[name].trim();
-        const saved = savedKeysRef.current[name];
-        // 読めなかった鍵は、空の欄で上書きしない（消すときは削除のボタンから）
-        if (value !== saved && !(saved === null && !value)) {
+        // 空欄は「変更なし」。削除は本人が削除ボタンで確認した場合だけ。
+        if (value) {
           await (name === "anthropic" ? setApiKey(value) : setOpenAiApiKey(value));
           if (generation !== openGenRef.current) return false;
-          savedKeysRef.current[name] = value;
+          setKeyStates((prev) => ({ ...prev, [name]: value.startsWith("op://") ? "vault" : "device" }));
           showToast(tr("settings.keySaved"));
         }
-        // 保存中に打ち直された場合は次の保存で扱う。
-        if (keyInputRef.current[name].trim() === value) dirty[name] = false;
+        if (keyInputRef.current[name].trim() === value) {
+          dirty[name] = false;
+          keyInputRef.current[name] = "";
+          (name === "anthropic" ? setApiKeyLocal : setOpenaiKeyLocal)("");
+        }
       }
       return true;
     } catch {
@@ -708,25 +735,23 @@ export function SettingsModal({
     flushChainRef.current = run.catch(() => false);
     return run;
   };
-  /** 押して話すの鍵を端末から消す。途中の保存と入れ違いにならないよう、同じ列に並ぶ */
-  const removeVoiceKey = async () => {
-    if (!await askUser(tr("settings.openaiKey.removeConfirm"))) return;
+  const removeRegistration = async (name: "anthropic" | "openai") => {
     const generation = openGenRef.current;
+    if (!await askUser(tr("keyStore.removeConfirm", { name: name === "openai" ? "OpenAI" : "Anthropic" }))) return;
+    if (generation !== openGenRef.current || closingRef.current) return;
     const run = flushChainRef.current.then(async () => {
       await keysLoadRef.current;
-      await setOpenAiApiKey("");
+      if (generation !== openGenRef.current || dirtyKeysRef.current[name]) throw new Error("KEY_CHANGED");
+      await forgetKey(name);
     });
     flushChainRef.current = run.catch(() => false);
     try {
       await run;
-      if (generation === openGenRef.current) {
-        savedKeysRef.current.openai = "";
-        dirtyKeysRef.current.openai = false;
-        setOpenaiKeyLocal("");
-      }
-      showToast(tr("settings.openaiKey.removed"));
+      if (generation !== openGenRef.current) return;
+      setKeyStates((prev) => ({ ...prev, [name]: null }));
+      showToast(tr("keyStore.removed"));
     } catch {
-      showToast(tr("settings.openaiKey.removeFailed"), "error");
+      showToast(tr("keyStore.removeFailed"), "error");
     }
   };
   /**
@@ -763,7 +788,9 @@ export function SettingsModal({
   const close = () => leave(onClose);
   /** その場で保存する項目。保存できなかったら知らせる（値は保存されている最新に戻る） */
   const saveNow = (next: AppSettings) => {
-    if (!onSave(next)) showToast(tr("settings.saveFailed"), "error");
+    const saved = onSave(next);
+    if (!saved) showToast(tr("settings.saveFailed"), "error");
+    return saved;
   };
   /** 外観を変えた：見た目に当てて、その場で保存する */
   const changeAppearance = (next: AppearanceSettings) => {
@@ -847,7 +874,7 @@ export function SettingsModal({
 
   return (
     <div role="dialog" aria-modal="true" aria-label={tr("settings.title")} className="settings-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="[--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden h-[90vh] flex flex-col">
+      <div className="[--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-xl w-full max-w-[80rem] max-h-[60rem] overflow-hidden h-[calc(100dvh-2rem)] flex flex-col">
         <div className="flex items-center justify-between px-5 py-3 bg-[var(--color-surface)]">
           <h2 className="min-w-0 font-bold text-[15px] [overflow-wrap:anywhere]">{tr("settings.title")}</h2>
           <button
@@ -861,8 +888,8 @@ export function SettingsModal({
 
         <div className="settings-columns flex flex-1 min-h-0">
         <SettingsNav active={activeSec} onJump={jumpTo} hasProject={!!shortcutProject} />
-        <div ref={bodyRef} onScroll={onBodyScroll} className="settings-body p-5 space-y-5 overflow-y-auto flex-1 min-w-0 [overflow-wrap:anywhere]">
-          <div id="settings-sec-general" data-settings-sec="general" className="scroll-mt-2" />
+        <div ref={bodyRef} className="settings-body p-5 overflow-y-auto flex-1 min-w-0 [overflow-wrap:anywhere]">
+          <div id="settings-sec-general" data-settings-sec="general" hidden={activeSec !== "general"} className="space-y-5">
           <section>
             <h3 data-testid="setting-language" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
@@ -1002,10 +1029,12 @@ export function SettingsModal({
                 </span>
               </span>
             </label>
+            <CloseConfirm settings={settings} change={(key,value) => saveNow({ ...latestSettings.current, [key]:value })} />
             <QuitSetting value={settings.confirmQuit} change={(confirmQuit) => saveNow({ ...settings, confirmQuit })} />
           </section>
 
-          <div id="settings-sec-appearance" data-settings-sec="appearance" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-appearance" data-settings-sec="appearance" hidden={activeSec !== "appearance"} className="space-y-5">
           <section>
             <h3 data-testid="setting-appearance" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("appearance.heading")}</h3>
             <PaletteSettings settings={settings} onSave={onSave} />
@@ -1014,11 +1043,13 @@ export function SettingsModal({
                 ["mode", "system", undefined, "appearance.followSystem", "appearance.followSystemHint"],
                 ["contrast", "high", "normal", "appearance.highContrast", "appearance.highContrastHint"],
                 ["motion", "reduce", "normal", "appearance.reduceMotion", "appearance.reduceMotionHint"],
+                ["grayscale", true, undefined, "appearance.grayscale", "appearance.grayscaleHint"],
               ] as const).map(([field, onValue, offValue, label, hint]) => (
                 <label key={field} className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
                   <input
                     type="checkbox"
                     className="mt-0.5"
+                    data-palette-option={field}
                     checked={appearance[field] === onValue}
                     onChange={(e) => {
                       const next = { ...appearance, [field]: e.target.checked ? onValue : offValue };
@@ -1131,7 +1162,8 @@ export function SettingsModal({
             <p className="text-xs leading-relaxed" id="reader-title-help">{tr("reader.private")}</p>
           </section>
 
-          <div id="settings-sec-conversation" data-settings-sec="conversation" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-conversation" data-settings-sec="conversation" hidden={activeSec !== "conversation"} className="space-y-5">
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
             <h4 className="font-semibold">{tr("settingsNav.conversation")}</h4>
             <button type="button" className="block underline" onClick={() => jumpTo("permissions", "automation")}>
@@ -1147,6 +1179,27 @@ export function SettingsModal({
                 <option value="multiline">{tr("send.multiline", { key: sendModifier() })}</option>
                 <option value="ctrl">{sendModifier()}</option>
               </select>
+            </label>
+            <label className="flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                {tr("settingsItem.followUpBehavior")}
+                <span className="mt-0.5 block text-xs opacity-75">{tr("followUp.help")}</span>
+              </span>
+              <select data-testid="setting-followUpBehavior" className="max-w-full shrink-0 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1"
+                value={settings.followUpBehavior==="steer"?"steer":"queue"}
+                onChange={(e)=>saveNow({...settings,followUpBehavior:e.target.value==="steer"?"steer":undefined})}>
+                <option value="queue">{tr("followUp.later")}</option>
+                <option value="steer">{tr("followUp.now")}</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                {tr("settingsItem.promptSuggestions")}
+                <span className="mt-0.5 block text-xs opacity-75">{tr("nextSuggestion.help")}</span>
+              </span>
+              <input type="checkbox" data-testid="setting-promptSuggestions" className="shrink-0"
+                checked={settings.promptSuggestions === true}
+                onChange={(e)=>saveNow({...settings,promptSuggestions:e.target.checked||undefined})} />
             </label>
             <label className="flex items-center justify-between gap-3">
               {tr("settingsItem.showSkillsInSlashMenu")}
@@ -1217,9 +1270,11 @@ export function SettingsModal({
             </div>
           </section>
 
-          <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" hidden={activeSec !== "shortcuts"} className="space-y-5">
           <ShortcutSettings project={shortcutProject} />
-          <div id="settings-sec-ai" data-settings-sec="ai" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-ai" data-settings-sec="ai" hidden={activeSec !== "ai"} className="space-y-5">
           <NewChatSettings part="agent" target={automation?.project} projectRef={projectAgent} />
           <ModelListSettings />
           <ShortWriterSettings kind="shortWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
@@ -1241,11 +1296,18 @@ export function SettingsModal({
               </select>
             </label>
             <p className="text-[12px] text-[var(--color-muted)]">{tr("providerOverview.intervalHint")}</p>
+            <label className="flex items-center gap-2 text-[13px] font-medium">
+              <input type="checkbox" data-testid="setting-cliUpdateNotices" aria-describedby="cli-notices-info"
+                checked={settings.cliUpdateNotices === true} onChange={(e) => saveNow({...settings,cliUpdateNotices:e.target.checked})} />
+              {tr("settingsItem.cliUpdateNotices")}
+            </label>
+            <p id="cli-notices-info" className="text-xs text-[var(--color-muted)]">{tr("resources.cliInfo")}</p>
           </section>
           <ClaudeConnectionSettings settings={settings} onChange={saveNow} />
           <CompactSettings settings={settings} onChange={saveNow} />
           <CodexSpeedSettings settings={settings} onChange={saveNow} />
           <CodexPlaceSettings settings={settings} onChange={saveNow} />
+          <CliProfiles />
           <section>
             <h3 className="font-semibold text-sm mb-2" data-testid="setting-authMode" tabIndex={-1}>{tr("settings.auth.heading")}</h3>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
@@ -1817,6 +1879,27 @@ export function SettingsModal({
                 kind: "auto",
               },
               {
+                provider: "fx",
+                label: "fx",
+                description: tr("settings.acp.fx.desc"),
+                installHelpUrl: "https://fx.sh/docs/getting-started/installation",
+                kind: "manual",
+              },
+              {
+                provider: "muse",
+                label: "Muse Code",
+                description: tr("settings.acp.muse.desc"),
+                installHelpUrl: "https://dev.meta.ai/docs/muse-code",
+                kind: "manual",
+              },
+              {
+                provider: "pi",
+                label: "Pi",
+                description: tr("settings.acp.pi.desc"),
+                installHelpUrl: "https://pi.dev/",
+                kind: "manual",
+              },
+              {
                 provider: "cursor",
                 label: "Cursor Agent",
                 description: tr("settings.acp.cursor.desc"),
@@ -1824,6 +1907,108 @@ export function SettingsModal({
                 kind: "manual",
               },
             ];
+            const manual = acpRows.filter(r => r.kind === "manual" && r.provider !== "cursor" && !acpStates[r.provider].status?.installed);
+            const renderAgent = (r: AcpRow) => {
+              const s = acpStates[r.provider];
+              const installed = !!s.status?.installed;
+              const version = s.status?.version ?? null;
+              const running = s.stage === "running";
+              return (
+                <div
+                  key={r.provider}
+                  tabIndex={-1}
+                  data-ai-row={r.provider}
+                  className="border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface)]"
+                >
+                  <div className="flex items-center gap-2 mb-1">
+                    <CategoryDot category="open_local" size={8} />
+                    <span className="font-semibold text-[12.5px]">
+                      <AgentIcon provider={r.provider} />{agentTitle(r.provider, r.label)}
+                    </span>
+                    {installed ? (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600">
+                        <CheckCircle2 size={12} />
+                        {version ?? tr("settings.acp.installedShort")}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--color-muted)]">
+                        <AlertCircle size={12} />
+                        {tr(s.status ? "settings.acp.notInstalledShort" : refreshing ? "common.checking" : "providerOverview.state.unknown")}
+                      </span>
+                    )}
+                    {r.kind === "manual" && (
+                      <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] text-[var(--color-secondary-text)]">
+                        {tr("settings.acp.manualOnly")}
+                      </span>
+                    )}
+                    <a
+                      href={r.installHelpUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-[var(--color-accent)] hover:underline"
+                    >
+                      {r.kind === "manual" ? tr("settings.acp.installSteps") : tr("settings.acp.manualSteps")}
+                      <ExternalLink size={10} />
+                    </a>
+                  </div>
+                  <p className="text-[11.5px] text-[var(--color-muted)] leading-relaxed mb-2">
+                    {r.description}
+                  </p>
+                  {r.kind === "auto" && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void startAcpInstall(
+                            r.provider as AcpCliAutoInstallProvider,
+                          )
+                        }
+                        disabled={running}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-surface)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-wait"
+                      >
+                        {running ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Download size={12} />
+                        )}
+                        {installed
+                          ? running
+                            ? tr("settings.acp.updating")
+                            : tr("settings.acp.reinstall")
+                          : running
+                            ? tr("settings.acp.installingShort")
+                            : tr("settings.acp.autoInstall")}
+                      </button>
+                      {s.stage === "done" && (
+                        <span className="text-[10.5px] text-emerald-600 inline-flex items-center gap-1">
+                          <CheckCircle2 size={12} />
+                          {tr("settings.acp.done")}
+                        </span>
+                      )}
+                      {s.stage === "failed" && (
+                        <span className="text-[10.5px] text-rose-600 inline-flex items-center gap-1">
+                          <AlertCircle size={12} />
+                          {tr("settings.acp.failed")}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {r.kind === "auto" &&
+                    s.line &&
+                    (running || s.stage === "failed") && (
+                      <pre className="mt-2 text-[10.5px] text-[var(--color-muted)] bg-[var(--color-surface)] rounded p-2 max-h-20 overflow-auto whitespace-pre-wrap break-all">
+                        {s.line}
+                      </pre>
+                    )}
+                  {installed && PROVIDERS.find((p) => p.id === r.provider)?.canLogout && (
+                    <ProviderLogout provider={r.provider} refresh={checks.afterLogin} />
+                  )}
+                  {installed && onAddSession && PROVIDERS.find((p) => p.id === r.provider)?.savedSessions && (
+                    <AcpSessions key={shortcutProject} provider={r.provider as Provider} folder={shortcutProject} add={onAddSession} />
+                  )}
+                </div>
+              );
+            };
             const connected = acpRows.filter(
               (r) => acpStates[r.provider].status?.installed,
             ).length;
@@ -1844,107 +2029,11 @@ export function SettingsModal({
                   {tr("settings.acp.introMid")}
                 </p>
                 <div className="space-y-2">
-                  {acpRows.map((r) => {
-                    const s = acpStates[r.provider];
-                    const installed = !!s.status?.installed;
-                    const version = s.status?.version ?? null;
-                    const running = s.stage === "running";
-                    return (
-                      <div
-                        key={r.provider}
-                        tabIndex={-1}
-                        data-ai-row={r.provider}
-                        className="border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface)]"
-                      >
-                        <div className="flex items-center gap-2 mb-1">
-                          <CategoryDot category="open_local" size={8} />
-                          <span className="font-semibold text-[12.5px]">
-                            <AgentIcon provider={r.provider} />{agentTitle(r.provider, r.label)}
-                          </span>
-                          {installed ? (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600">
-                              <CheckCircle2 size={12} />
-                              {version ?? tr("settings.acp.installedShort")}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--color-muted)]">
-                              <AlertCircle size={12} />
-                              {tr(s.status ? "settings.acp.notInstalledShort" : refreshing ? "common.checking" : "providerOverview.state.unknown")}
-                            </span>
-                          )}
-                          {r.kind === "manual" && (
-                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] text-[var(--color-secondary-text)]">
-                              {tr("settings.acp.manualOnly")}
-                            </span>
-                          )}
-                          <a
-                            href={r.installHelpUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-[var(--color-accent)] hover:underline"
-                          >
-                            {r.kind === "manual" ? tr("settings.acp.installSteps") : tr("settings.acp.manualSteps")}
-                            <ExternalLink size={10} />
-                          </a>
-                        </div>
-                        <p className="text-[11.5px] text-[var(--color-muted)] leading-relaxed mb-2">
-                          {r.description}
-                        </p>
-                        {r.kind === "auto" && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void startAcpInstall(
-                                  r.provider as AcpCliAutoInstallProvider,
-                                )
-                              }
-                              disabled={running}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-surface)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-wait"
-                            >
-                              {running ? (
-                                <Loader2 size={12} className="animate-spin" />
-                              ) : (
-                                <Download size={12} />
-                              )}
-                              {installed
-                                ? running
-                                  ? tr("settings.acp.updating")
-                                  : tr("settings.acp.reinstall")
-                                : running
-                                  ? tr("settings.acp.installingShort")
-                                  : tr("settings.acp.autoInstall")}
-                            </button>
-                            {s.stage === "done" && (
-                              <span className="text-[10.5px] text-emerald-600 inline-flex items-center gap-1">
-                                <CheckCircle2 size={12} />
-                                {tr("settings.acp.done")}
-                              </span>
-                            )}
-                            {s.stage === "failed" && (
-                              <span className="text-[10.5px] text-rose-600 inline-flex items-center gap-1">
-                                <AlertCircle size={12} />
-                                {tr("settings.acp.failed")}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {r.kind === "auto" &&
-                          s.line &&
-                          (running || s.stage === "failed") && (
-                            <pre className="mt-2 text-[10.5px] text-[var(--color-muted)] bg-[var(--color-surface)] rounded p-2 max-h-20 overflow-auto whitespace-pre-wrap break-all">
-                              {s.line}
-                            </pre>
-                          )}
-                        {installed && PROVIDERS.find((p) => p.id === r.provider)?.canLogout && (
-                          <ProviderLogout provider={r.provider} refresh={checks.afterLogin} />
-                        )}
-                        {installed && onAddSession && PROVIDERS.find((p) => p.id === r.provider)?.savedSessions && (
-                          <AcpSessions key={shortcutProject} provider={r.provider as Provider} folder={shortcutProject} add={onAddSession} />
-                        )}
-                      </div>
-                    );
-                  })}
+                  {acpRows.filter(r => !manual.includes(r)).map(renderAgent)}
+                  {!!manual.length && <details data-manual-agents="" className="space-y-2">
+                    <summary className="cursor-pointer py-2 text-xs">{tr("settings.acp.moreManual", { names: manual.map(r => r.label).join(", ") })}</summary>
+                    {manual.map(renderAgent)}
+                  </details>}
                 </div>
                 <p className="text-[10.5px] text-[var(--color-muted)] italic mt-3">
                   {tr("settings.acp.footnote")}
@@ -1953,7 +2042,8 @@ export function SettingsModal({
             );
           })()}
 
-          <div id="settings-sec-permissions" data-settings-sec="permissions" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-permissions" data-settings-sec="permissions" hidden={activeSec !== "permissions"} className="space-y-5">
           <section className="space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]">
             <h4 className="font-semibold">{tr("settingsNav.permissions")}</h4>
             {onOpenAiGuard && <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1985,6 +2075,49 @@ export function SettingsModal({
             </label>
             <p id="project-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "projectTools.help" : "settingsTools.needsTools")}</p>
             <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-workspaceTools" aria-describedby="workspace-tools-help"
+                checked={settings.workspaceTools === true} disabled={settings.conversationTools !== true && !settings.workspaceTools}
+                onChange={(event) => saveNow({ ...settings, workspaceTools: event.target.checked || undefined,
+                  ...(!event.target.checked && {browserTools:undefined,githubTools:undefined,privateTools:undefined,linkTools:undefined,feedbackTools:undefined}) })} />
+              {tr("settingsItem.workspaceTools")}
+            </label>
+            <p id="workspace-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "workspaceTools.help" : "settingsTools.needsTools")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-browserTools" aria-describedby="browser-tools-help"
+                checked={settings.browserTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.browserTools}
+                onChange={(event) => saveNow({ ...settings, browserTools:event.target.checked || undefined })}/>
+              {tr("settingsItem.browserTools")}
+            </label>
+            <p id="browser-tools-help" className="text-xs">{tr("browserTools.help")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-githubTools" aria-describedby="github-tools-help"
+                checked={settings.githubTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.githubTools}
+                onChange={(event) => saveNow({ ...settings, githubTools:event.target.checked || undefined })}/>
+              {tr("settingsItem.githubTools")}
+            </label>
+            <p id="github-tools-help" className="text-xs">{tr("githubTools.help")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-feedbackTools" aria-describedby="feedback-tools-help"
+                checked={settings.feedbackTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.feedbackTools}
+                onChange={(event) => saveNow({ ...settings, feedbackTools:event.target.checked || undefined })}/>
+              {tr("settingsItem.feedbackTools")}
+            </label>
+            <p id="feedback-tools-help" className="text-xs">{tr("feedbackTools.help")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-linkTools" aria-describedby="link-tools-help"
+                checked={settings.linkTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.linkTools}
+                onChange={(event) => saveNow({ ...settings, linkTools:event.target.checked || undefined })}/>
+              {tr("settingsItem.linkTools")}
+            </label>
+            <p id="link-tools-help" className="text-xs">{tr("linkTools.help")}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" data-testid="setting-privateTools" aria-describedby="private-tools-help"
+                checked={settings.privateTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.privateTools}
+                onChange={(event) => saveNow({ ...settings, privateTools:event.target.checked || undefined })}/>
+              {tr("settingsItem.privateTools")}
+            </label>
+            <p id="private-tools-help" className="text-xs">{tr("privateTools.help")}</p>
+            <label className="flex items-center gap-2">
               <input type="checkbox" data-testid="setting-mcpTools" aria-describedby="mcp-tools-help"
                 checked={settings.mcpTools === true} disabled={settings.conversationTools !== true && !settings.mcpTools}
                 onChange={(event) => saveNow({ ...settings, mcpTools: event.target.checked || undefined })} />
@@ -2008,7 +2141,8 @@ export function SettingsModal({
               {tr(settings.conversationTools === true ? "settingsTools.help" : "settingsTools.needsTools")}
             </p>
           </section>
-          <div id="settings-sec-usage" data-settings-sec="usage" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="space-y-5">
           <section className="mb-3 space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <label className="flex items-center gap-2">
               <input type="checkbox" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
@@ -2043,10 +2177,12 @@ export function SettingsModal({
           <DeviceUsage />
           <PriceSettings />
 
-          <div id="settings-sec-organization" data-settings-sec="organization" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-organization" data-settings-sec="organization" hidden={activeSec !== "organization"} className="space-y-5">
           <ConversationSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
           <SideTabsSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
-          <div id="settings-sec-project" data-settings-sec="project" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-project" data-settings-sec="project" hidden={activeSec !== "project"} className="space-y-5">
           <ProjectSettings settings={settings} target={automation?.project} onStart={(part) => {
             if (part === "agent") {
               projectAgent.current?.();
@@ -2063,7 +2199,8 @@ export function SettingsModal({
               onChange={(e) => saveNow({ ...settings, ghqCloneLayout: e.target.checked || undefined })} />
           </label>
           <RecentWorkspaces />
-          <div id="settings-sec-changes" data-settings-sec="changes" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-changes" data-settings-sec="changes" hidden={activeSec !== "changes"} className="space-y-5">
           <ReviewSettings settings={settings} onChange={saveNow} />
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <h4 className="font-semibold">{tr("settingsNav.changes")}</h4>
@@ -2089,12 +2226,14 @@ export function SettingsModal({
               {tr("web.pullSettings")}
             </button>
           </section>
-          <div id="settings-sec-worktrees" data-settings-sec="worktrees" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-worktrees" data-settings-sec="worktrees" hidden={activeSec !== "worktrees"} className="space-y-5">
           <WorktreeSettings settings={settings} onChange={(patch) => {
             const current = settingsRef.current;
             if (!onSave({ ...current, ...patch }, current)) showToast(tr("settings.saveFailed"), "error");
           }} />
-          <div id="settings-sec-routines" data-settings-sec="routines" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-routines" data-settings-sec="routines" hidden={activeSec !== "routines"} className="space-y-5">
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
             <h4 className="font-semibold text-[13px]">{tr("settingsNav.routines")}</h4>
             <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settings.routinesIntro")}</p>
@@ -2118,14 +2257,16 @@ export function SettingsModal({
               </button>
             )}
           </section>
-          <div id="settings-sec-tools" data-settings-sec="tools" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-tools" data-settings-sec="tools" hidden={activeSec !== "tools"} className="space-y-5">
           <section className="space-y-2 rounded-xl p-4">
             <h4 className="text-[13px] font-semibold">{tr("settingsNav.tools")}</h4>
             <ConversationToolSettings settings={settings} onSave={onSave} />
             <McpSettings target={automation?.project} />
             <SkillSettings key={JSON.stringify(automation?.project)} target={automation?.project} />
           </section>
-          <div id="settings-sec-audio" data-settings-sec="audio" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-audio" data-settings-sec="audio" hidden={activeSec !== "audio"} className="space-y-5">
           <VoiceSettings settings={settings} project={shortcutProject} update={(patch) => {
             const current = settingsRef.current;
             const ok = onSave({ ...current, ...patch }, current);
@@ -2153,23 +2294,15 @@ export function SettingsModal({
               <input
                 data-testid="setting-voiceKey"
                 aria-label={tr("settings.openaiKey.label")}
-                type={showOpenaiKey ? "text" : "password"}
+                type="password" autoComplete="off" spellCheck={false} data-registration={keyStates.openai ?? "empty"}
                 value={openaiKey}
                 onChange={(e) => { dirtyKeysRef.current.openai = true; setOpenaiKeyLocal(e.target.value); }}
                 disabled={closing}
                 onBlur={() => void flushKeys()}
-                placeholder="sk-..."
+                placeholder={tr("keyStore." + (keyStates.openai ?? "empty"))}
                 className="w-full rounded-md border border-[var(--color-border)] px-3 py-2 pr-9 font-mono text-sm"
               />
-              <button
-                type="button"
-                aria-label={tr("settings.openaiKey.show")}
-                aria-pressed={showOpenaiKey}
-                onClick={() => setShowOpenaiKey((v) => !v)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--color-muted)] hover:text-[var(--color-text)]"
-              >
-                {showOpenaiKey ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
+              <p className="pt-1 text-xs text-[var(--color-muted)]">{tr("keyStore.help")}</p>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <a
@@ -2182,12 +2315,13 @@ export function SettingsModal({
                 <ExternalLink size={11} />
               </a>
               {/* 鍵を読めなかったときも消せるように、欄が空でも押せる */}
-              <button type="button" className="underline" disabled={closing} onClick={() => void removeVoiceKey()}>
+              <button type="button" className="underline" disabled={closing} onClick={() => void removeRegistration("openai")}>
                 {tr("settings.openaiKey.remove")}
               </button>
             </div>
           </section>
-          <div id="settings-sec-preview" data-settings-sec="preview" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-preview" data-settings-sec="preview" hidden={activeSec !== "preview"} className="space-y-5">
           <BrowserSettings settings={settings} onChange={(patch) => {
             const current = settingsRef.current;
             const ok = onSave({ ...current, ...patch }, current);
@@ -2237,7 +2371,8 @@ export function SettingsModal({
             <p>{tr("fileLimits.notebook")}</p>
             <p>{tr("fileLimits.graph")}</p>
           </details>
-          <div id="settings-sec-privacy" data-settings-sec="privacy" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-privacy" data-settings-sec="privacy" hidden={activeSec !== "privacy"} className="space-y-5">
           <h3 data-testid="setting-apiKey" tabIndex={-1} className="font-semibold text-sm">{tr("settingsItem.apiKey")}</h3>
           <button type="button" className="block text-[12.5px] underline" onClick={() => jumpTo("audio", "voiceKey")}>
             {tr("settingsItem.voiceKey")}
@@ -2251,20 +2386,18 @@ export function SettingsModal({
               <div className="flex items-center gap-2">
                 <div className="flex-1 relative">
                   <input
-                    type={showKey ? "text" : "password"}
+                    aria-label={tr("settings.apikey.heading")}
+                    type="password" autoComplete="off" spellCheck={false} data-registration={keyStates.anthropic ?? "empty"}
                     value={apiKey}
                     onChange={(e) => { dirtyKeysRef.current.anthropic = true; setApiKeyLocal(e.target.value); }}
                     disabled={closing}
                     onBlur={() => void flushKeys()}
-                    placeholder="sk-ant-api03-..."
+                    placeholder={tr("keyStore." + (keyStates.anthropic ?? "empty"))}
                     className="w-full border border-[var(--color-border)] rounded-md px-3 py-2 text-sm pr-9 font-mono"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--color-muted)] hover:text-[var(--color-text)]"
-                  >
-                    {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                  <p className="pt-1 text-xs text-[var(--color-muted)]">{tr("keyStore.help")}</p>
+                  <button type="button" className="mt-1 text-xs underline" disabled={closing} onClick={() => void removeRegistration("anthropic")}>
+                    {tr("settings.openaiKey.remove")}
                   </button>
                 </div>
               </div>
@@ -2280,6 +2413,7 @@ export function SettingsModal({
             </section>
           )}
 
+          {activeSec === "privacy" && <Measurements />}
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
             <h4 className="font-semibold text-[13px]">{tr("settingsNav.privacy")}</h4>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
@@ -2302,6 +2436,21 @@ export function SettingsModal({
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
                 type="checkbox"
+                checked={settings.rememberDrafts === true}
+                onChange={(e) => saveNow({ ...settings, rememberDrafts: e.target.checked || undefined })}
+                className="w-4 h-4 mt-0.5"
+                data-testid="setting-rememberDrafts"
+              />
+              <span className="flex-1">
+                <span className="font-medium">{tr("settingsItem.rememberDrafts")}</span>
+                <span className="block text-[var(--color-muted)] text-[11.5px] mt-0.5 leading-relaxed">
+                  {tr("settings.rememberDrafts.body")}
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+              <input
+                type="checkbox"
                 checked={settings.recordDoneWork === true}
                 onChange={(e) => saveNow({ ...settings, recordDoneWork: e.target.checked })}
                 className="w-4 h-4 mt-0.5"
@@ -2316,8 +2465,17 @@ export function SettingsModal({
             </label>
           </section>
 
-          <div id="settings-sec-system" data-settings-sec="system" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-system" data-settings-sec="system" hidden={activeSec !== "system"} className="space-y-5">
           <h3 className="px-3 text-sm font-semibold">{tr("settingsNav.system")}</h3>
+          <div className="space-y-1 rounded-lg border border-[var(--color-border)] p-3 text-[13px]">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" data-testid="setting-resourceWarnings" aria-describedby="resource-warnings-info"
+                checked={settings.resourceWarnings !== false} onChange={(e) => saveNow({...settings,resourceWarnings:e.target.checked})} />
+              {tr("settingsItem.resourceWarnings")}
+            </label>
+            <p id="resource-warnings-info" className="text-xs text-[var(--color-muted)]">{tr("resources.localOnly")}</p>
+          </div>
           <Diagnostics version={UNICREW_VERSION} />
           <BackgroundSettings key={JSON.stringify([activity?.id, activity?.workspace])} settings={settings} view={activity} save={onSave} />
           <SystemGuardsSection key={guardVersion} onChanged={() => setGuardVersion((v) => v + 1)} />
@@ -2339,7 +2497,8 @@ export function SettingsModal({
             })}
             {resets.length ? <button type="button" className="rounded-md border px-3 py-1.5" onClick={() => resetSelected(resets)}>{tr("settings.resetAll")}</button> : tr("settings.noReset")}
           </details>
-          <div id="settings-sec-experiments" data-settings-sec="experiments" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-experiments" data-settings-sec="experiments" hidden={activeSec !== "experiments"} className="space-y-5">
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <h4 className="font-semibold">{tr("settingsNav.experiments")}</h4>
             <button type="button" className="block text-[var(--color-text)] underline"
@@ -2356,7 +2515,8 @@ export function SettingsModal({
               {tr("settingsItem.reviewGuide")}
             </label>
           </section>
-          <div id="settings-sec-about" data-settings-sec="about" className="scroll-mt-2" />
+          </div>
+          <div id="settings-sec-about" data-settings-sec="about" hidden={activeSec !== "about"} className="space-y-5">
           <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} update={appUpdate} />
           <CliCommandSection />
 
@@ -2397,6 +2557,7 @@ export function SettingsModal({
             </ul>
           </section>
           <CustomScreenSettings />
+          </div>
         </div>
         </div>
 
@@ -2703,6 +2864,7 @@ function UserProfileSection({
           <label className="block">
             <span className="block text-[11px] text-[var(--color-muted)] mb-0.5">
               {tr("settings.profile.displayName")}
+              <span className="block text-xs font-normal text-[var(--color-muted)]">{tr("settings.profile.nameUse")}</span>
             </span>
             <input
               type="text"

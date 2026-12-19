@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { FIND_MOVE } from "@/lib/office/thread-find";
+import { RequestJumps } from "./RequestJumps";
 import { ThreadFind } from "./ThreadFind";
 import { ArrowDown } from "lucide-react";
 import { useOfficeT } from "@/lib/office/i18n";
@@ -148,6 +149,7 @@ export function ChatTimeline({ threadKey, log, children, className = "", pending
 
   return <>
     <ThreadFind key={threadKey} log={log} />
+    <RequestJumps key={"jump"+threadKey} log={log} />
     {/* 上限で古い発言が消えても、追従中はブラウザーの位置補正を手動スクロールと取り違えない。 */}
     <div ref={log} data-chat-log="" tabIndex={0} role="region" aria-label={t("timeline.history")}
       style={{ overflowAnchor: detached ? "auto" : "none", scrollBehavior: "auto" }}

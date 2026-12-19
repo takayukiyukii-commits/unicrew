@@ -3,7 +3,7 @@ import type { WebDisplay } from "./web-view";
 
 // 親窓の倍率と、閲覧中のページだけの倍率を分けて計算する。
 export function webWidth(display: PageDisplay, hostScale: number) {
-  const width = pageWidths[display.size];
+  const width = display.customWidth ?? pageWidths[display.size];
   return width === "100%" ? undefined : width * display.zoom / hostScale;
 }
 export function webDisplay(box: { left: number; top: number; width: number; height: number; scrollLeft: number },

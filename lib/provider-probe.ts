@@ -3,9 +3,10 @@
  * 調べるのに失敗した AI は unknown（使えると読まない）。
  */
 import { savedCodexPlace } from "./office/codex-place";
+import { observeVersion } from "./device-notices";
 import { statusReader } from "./provider-refresh";
 import { loadSettings } from "./storage";
-import { acpCliStatus, antigravityStatus, claudeStatus, codexStatus, geminiStatus, getApiKey, type AcpCliProvider } from "./tauri";
+import { acpCliStatus, antigravityStatus, claudeStatus, codexStatus, geminiStatus, getApiKeyState, type AcpCliProvider } from "./tauri";
 import { anySetUp, assessProvider, geminiLogin, PROVIDERS, type ProviderAssessment, type ProviderId, type ProbeResult, type ProviderState } from "./provider-registry";
 import type { Provider } from "./types";
 
@@ -57,10 +58,12 @@ export async function anyProviderSetUp(codexInWsl = false): Promise<boolean> {
   if (codexInWsl && savedCodexPlace() !== undefined) return true;
   const first: readonly ProviderId[] = ["claude", "codex", "gemini"];
   const core = await Promise.all(first.map(async (id) => assessProvider(id, await probe(id, shared))));
+  core.forEach(observeVersion);
   if (anySetUp(core)) return true;
   const rest = await Promise.all(
     PROVIDERS.filter((p) => !first.includes(p.id)).map(async (p) => assessProvider(p.id, await probe(p.id, shared))),
   );
+  rest.forEach(observeVersion);
   return anySetUp(rest);
 }
 
@@ -69,7 +72,9 @@ export async function probeForChat(id: Provider): Promise<ProviderState> {
   const info = PROVIDERS.find((p) => p.id === id);
   if (!info) return "unknown";
   if (id === "codex" && savedCodexPlace() !== undefined) return "ready";
-  const { state } = assessProvider(info.id, await probe(info.id, shared));
-  if (id === "claude" && state === "needs_login" && loadSettings().authMode === "apikey" && await getApiKey().catch(() => null)) return "ready";
+  const check = assessProvider(info.id, await probe(info.id, shared));
+  observeVersion(check);
+  const { state } = check;
+  if (id === "claude" && state === "needs_login" && loadSettings().authMode === "apikey" && await getApiKeyState().catch(() => null)) return "ready";
   return state;
 }

@@ -1,0 +1,11 @@
+# UNICREW のプランモード（読み取り・分析だけ）。Gemini CLI の管理者用の段で読ませ、
+# 利用者が「常に許可」にした編集・コマンド・外部の道具より優先させる。
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 900
+
+[[rule]]
+toolName = ["read_file", "read_many_files", "glob", "grep_search", "list_directory", "google_web_search", "get_internal_docs", "cli_help", "codebase_investigator", "update_topic", "complete_task"]
+decision = "allow"
+priority = 950

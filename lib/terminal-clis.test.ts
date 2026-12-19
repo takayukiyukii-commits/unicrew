@@ -3,9 +3,17 @@ import {
   availableTerminalClis,
   TERMINAL_CLIS,
   terminalCliById,
+  terminalLaunchDef,
 } from "./terminal-clis";
 
 describe("terminal-clis", () => {
+  it("Muse は Windows ネイティブ版を明示的に選び、保存済みの WSL ペインは同じ場所で開く", () => {
+    expect(terminalLaunchDef("muse", true)).toEqual({program:"wsl.exe",args:["-e","bash","-lic","muse"]});
+    expect(terminalLaunchDef("muse-pc", true)?.program).toBe("muse");
+    expect(availableTerminalClis(true).filter(c=>c.program==="muse").map(c=>c.label).sort())
+      .toEqual(["Muse Code (WSL)","Muse Code (Windows)"]);
+    expect(availableTerminalClis(false).filter(c=>c.program==="muse").map(c=>c.id)).toEqual(["muse"]);
+  });
   it("id は一意", () => {
     const ids = TERMINAL_CLIS.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);

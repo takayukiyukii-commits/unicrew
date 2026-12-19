@@ -169,7 +169,11 @@ class Session {
       } finally { bitmap.close(); }
       // 同時に請求するのは一枚だけ。間に合わない分をため込まない。
       if (!this.stopped) this.next = setTimeout(() => void this.draw(), Math.max(0, 1000 / fps - (performance.now() - started)));
-    } catch (error) { this.stop(problem(error)); }
+    } catch (error) {
+      if (error === "RECORD_PAUSED" && this.owner.startsWith("ucp-") && !this.stopped) {
+        this.next = setTimeout(() => void this.draw(), 160);
+      } else this.stop(problem(error));
+    }
   }
 
   seconds() {

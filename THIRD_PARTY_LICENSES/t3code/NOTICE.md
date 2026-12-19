@@ -6,6 +6,8 @@ Copyright (c) 2026 T3 Tools Inc.
 
 ## 取り込んだ処理
 
+- Open VSX の配布場所、ライセンスと容量の確認、配色ファイルの参照。原本の `apps/web/src/openVsxThemes.ts` を `lib/open-vsx.ts` と `lib/open-vsx-theme.ts` に合わせて変更。配布物のコードは実行せず、色の値だけを読む。
+
 - 設定の検索語の照合。原本の `apps/web/src/components/settings/settingsSearch.ts` を `lib/settings-search.ts` に合わせて変更。
 - Claude Code の固定版と利用に必要な最低バージョン。原本の `apps/server/src/provider/model-manifest.json` を `src-tauri/src/model_catalog.rs` で参照。選択肢は端末上の CLI で確認。
 - モデルと推論の強さを矢印や頭文字で選ぶ操作。原本の `apps/web/src/components/chat/ComposerModelEffort.tsx` を `components/office/ModelPicker.tsx` に合わせて変更。
@@ -93,3 +95,4 @@ Copyright (c) 2026 T3 Tools Inc.
 - Antigravity のログイン。原本の `apps/server/src/provider/antigravityAuthSupport.ts` の `removedEnvironmentKeys`（子に渡さない環境変数の名前）を `src-tauri/src/providers/antigravity.rs`、`isAntigravitySignInRequiredError`（未ログインの見分け方）を `src-tauri/src/providers/acp_transport/conversation.rs` に移植。状態は終了コードだけで読む。
 - AI に残っている会話の一覧。原本の `packages/provider-acp-registry/src/server/probe.ts` の `listAcpRegistrySessions` の、一覧の件数の上限と、読み込みまでできるときだけ一覧を出す見分け方を `src-tauri/src/providers/acp_transport/manage.rs` に移植。取り込みは `apps/server/src/provider/AcpRegistrySessions.ts` の流れを参照し、`lib/office/native-import.ts` で利用者の発言と AI の返事の文字だけを、本人が中身を確かめてから保存する形に変更。
 - 名前付きのプロジェクト。原本の `packages/contracts/src/project.ts` と `apps/server/src/orchestration-v2/ProjectCommands.ts` の決まり（番号は変わらない・1つのフォルダに1つ・同じ名前は許す）を `lib/project-catalog.ts` で端末の保存に合わせて作り直し、`apps/server/src/project/ManagedProjectFolders.ts` の名前からフォルダを用意する流れを `src-tauri/src/project_folder.rs` で参照。作る場所を先に見せ、日本語の名前を残し、Git が無くてもフォルダは作る形に変更した。
+- 会話の道具の検索。T3 Code 64fe9a63 の apps/server/src/mcp/McpToolExposure.ts の一致度の計算と件数・バイト数の上限を src-tauri/src/local_tools/catalog.rs に移植。日本語でも検索でき、引数の定義を含めて返した道具だけを呼べるよう変更。

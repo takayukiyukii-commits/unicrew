@@ -25,14 +25,20 @@ export function failureKind(message: string): FailureKind | undefined {
   }
   if (/ANTIGRAVITY_LOGIN_NEEDED|^gemini_login_error$|PI_LOGIN_FAILED|PI_NO_MODEL/.test(message) || signedOutOf(message)) return "login";
   if (message.includes("PI_LIMIT_FAILED") || message === "ACP_LIMIT_FAILED") return "limit";
-  return message.includes("ACP_MODEL_MISMATCH") ? "model" : undefined;
+  return /ACP_(MODEL_MISMATCH|SELECTION_UNAVAILABLE)/.test(message) ? "model" : undefined;
 }
 
 /** ログインしていない ACP の AI。「kimi ACP error: …」の形で届く。 */
 const signedOutOf = (message: string) => /^(?:session error: )?([\w-]+) ACP error: [\s\S]*"LOGIN_NEEDED"/.exec(message)?.[1];
 
 /** AI の起動や接続、返事の失敗のうち、次にすることを案内できるもの。limitShown は、枠が戻る時刻の案内がもう出ているとき。印は src-tauri/src/providers の antigravity.rs・acp_transport/conversation.rs と同じ文字。 */
+/** どの AI で動くかを起動のときに決める AI。外へ送るのを断って止まったら、次は起動からやり直す（Ollama を起動して頼み直せるように）。 */
+export function restartsAfterRefusal(provider: string, subtype: string): boolean {
+  return provider === "opencode" && subtype === "interrupted";
+}
+
 export function agentFailure(message: string, locale: Locale, limitShown = false): string | undefined {
+  if (message === "BACKGROUND_DISCONNECTED") return officeT("providerTask.lost", locale);
   const claude = claudeError(message);
   if (claude) {
     const kind = failureKind(message);
@@ -47,8 +53,13 @@ export function agentFailure(message: string, locale: Locale, limitShown = false
   if (message.includes("ANTIGRAVITY_LOGIN_NEEDED")) return officeT("engine.antigravityLogin", locale);
   if (message.includes("ANTIGRAVITY_UPDATE_NEEDED")) return officeT("engine.antigravityUpdate", locale);
   if (message === "gemini_login_error") return officeT("engine.geminiLogin", locale);
+  if (message === "gemini_update_error") return officeT("engine.geminiUpdate", locale);
   if (message === "gemini_untrusted_error") return officeT("engine.geminiUntrusted", locale);
   if (message.includes("ACP_NO_ANSWER")) return officeT("engine.noAnswer", locale);
+  if (message.includes("ACP_SELECTION_UNAVAILABLE")) return officeT("engine.modelUnavailable", locale);
+  if (message.includes("OPENCODE_REVIEW_UNAVAILABLE")) return officeT("engine.opencodeReview", locale);
+  if (message.includes("OPENCODE_STAYS_HERE")) return officeT("engine.opencodeStaysHere", locale);
+  if (message.includes("ACP_PERMISSION_UNAVAILABLE")) return officeT("engine.permissionUnavailable", locale);
   if (message.includes("ACP_MODEL_MISMATCH")) return officeT("engine.localModelMissing", locale);
   const signedOut = signedOutOf(message);
   if (signedOut) {

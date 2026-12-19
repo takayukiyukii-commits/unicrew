@@ -80,6 +80,28 @@ it("いまの作業と、頼んでからの時間を出す。最初の動きが�
   expect(box.querySelector("[data-work-time]")!.getAttribute("aria-hidden")).toBe("true");
 });
 
+it("長い無表示を知らせ、道具の結果で解除。許可待ちでは警告しない", async () => {
+  at(0, { t: "boss", text: "確認" });
+  await draw();
+  await pass(299);
+  expect(box.querySelector("[data-quiet]")).toBeNull();
+  await pass(1);
+  expect(status()).toContain("5分以上");
+  tool(302, "a", "Read", {});
+  await draw();
+  expect(box.querySelector("[data-quiet]")).toBeNull();
+  await pass(302);
+  expect(status()).toContain("5分以上");
+  agent(605, { kind: "tool_result", tool_use_id: "a", content: "ok", is_error: false });
+  await draw();
+  expect(box.querySelector("[data-quiet]")).toBeNull();
+  agent(606, { kind: "permission_request", request_id: "p", tool_name: "Write", input: {} });
+  await draw();
+  await pass(301);
+  expect(run.staff[lead.id].status).toBe("waiting");
+  expect(box.querySelector("[data-quiet]")).toBeNull();
+});
+
 it("段取り表があるときだけ、進み具合を出す", async () => {
   at(0, { t: "boss", text: "直して" });
   tool(1, "a", "TodoWrite", todos("completed", "in_progress", "pending"));
@@ -107,6 +129,13 @@ it("ほかの AI の返事を待っている間は、そう伝える。時間は
   await drawMember();
   await pass(1);
   expect(time()).toBe(" · 44秒");
+  await pass(300);
+  expect(box.querySelector("[data-quiet]")).not.toBeNull();
+  await draw();
+  expect(status()).toContain("5分以上");
+  agent(350, { kind: "assistant_text", text: "続き" }, member.id);
+  await draw();
+  expect(status()).not.toContain("5分以上");
 });
 
 it("返事をした後に続けて動いたときは、前の依頼からでなく、その続きが始まった時から数える", async () => {

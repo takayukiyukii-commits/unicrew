@@ -2,7 +2,7 @@
 
 import {
   Plus,
-  Trash2,
+  Ellipsis,
   Settings,
   FolderOpen,
   Loader2,
@@ -18,6 +18,7 @@ import {
   MessageSquare,
   Activity,
 } from "lucide-react";
+import { ThreadMenu, threadAnchor } from "./ThreadMenu";
 import { useState, useMemo } from "react";
 import type { Thread } from "@/lib/types";
 import { archivedCount, orderThreadsForSidebar } from "@/lib/side";
@@ -101,6 +102,7 @@ export function ClassicSidebar({
   /** アイデア11: 全スレッド横断検索（最小実装：In-Memoryでタイトル＋メッセージ全文grep） */
   const [searchQuery, setSearchQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   // サイドチャット（v0.4.0）: 本線の直下にサイドを置く。アーカイブは既定で隠す
@@ -163,7 +165,7 @@ export function ClassicSidebar({
                 className={clsx(
                   "relative w-full flex items-center justify-center py-1.5 rounded-md border transition",
                   isActive
-                    ? "bg-white border-[var(--color-border)] shadow-sm"
+                    ? "bg-[var(--color-picked)] border-transparent font-medium"
                     : isInSplit
                       ? "bg-white/80 border-[var(--color-accent)]/40"
                       : "border-transparent hover:bg-white/60",
@@ -332,12 +334,15 @@ export function ClassicSidebar({
           return (
             <div
               key={th.id}
+              onContextMenu={(event) => {
+                if (editingThreadId !== th.id) setMenu({ id: th.id, ...threadAnchor(event) });
+              }}
               className={clsx(
                 "group flex items-start gap-2 px-2 py-2 rounded-md cursor-pointer text-sm border",
                 depth > 0 && "ml-4",
                 th.archived && "opacity-60",
                 isActive
-                  ? "bg-white border-[var(--color-border)] shadow-sm"
+                  ? "bg-[var(--color-picked)] border-transparent font-medium"
                   : isInSplit
                     ? "bg-white/80 border-[var(--color-accent)]/40"
                     : "border-transparent hover:bg-white/60",
@@ -407,43 +412,20 @@ export function ClassicSidebar({
                   </div>
                 )}
               </div>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setEditingThreadId(th.id);
-                  setEditingTitle(th.title);
-                }}
-                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)] transition"
-                title={t("sidebar.renameThread")}
-                aria-label={t("sidebar.renameThread")}
-              >
-                <Pencil size={13} />
+              <button type="button" data-thread-actions="" aria-haspopup="dialog" aria-expanded={menu?.id === th.id}
+                aria-label={t("sidebar.actions", { title: th.title })} className="rounded p-1 hover:bg-[var(--color-surface)]"
+                onClick={(event) => setMenu({ id: th.id, ...threadAnchor(event) })}>
+                <Ellipsis size={16} aria-hidden />
               </button>
-              {th.kind === "side" && onArchive && !th.archived ? (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onArchive(th.id);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)] transition"
-                  title={t("side.archive")}
-                  aria-label={t("side.archive")}
-                >
-                  <Archive size={13} />
+              {menu?.id === th.id && <ThreadMenu anchor={menu} title={th.title} close={() => setMenu(undefined)}
+                remove={() => onDelete(th.id)}>
+                <button type="button" onClick={() => { setEditingThreadId(th.id); setEditingTitle(th.title); }}>
+                  <Pencil size={14} aria-hidden />{t("sidebar.renameThread")}
                 </button>
-              ) : (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(th.id);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-50 text-red-500 transition"
-                  title={t("sidebar.deleteThread")}
-                  aria-label={t("sidebar.deleteThread")}
-                >
-                  <Trash2 size={13} />
-                </button>
-              )}
+                {th.kind === "side" && onArchive && !th.archived && <button type="button" onClick={() => onArchive(th.id)}>
+                  <Archive size={14} aria-hidden />{t("side.archive")}
+                </button>}
+              </ThreadMenu>}
             </div>
           );
         })}

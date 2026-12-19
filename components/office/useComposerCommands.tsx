@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { draftLimit } from "@/lib/office/prompt-link";
 import { commandInput, type ComposerCommand } from "@/lib/office/composer-command";
 import { skillQuery, slashSkills } from "@/lib/office/skill-menu";
 import { useOfficeT } from "@/lib/office/i18n";
@@ -14,6 +15,8 @@ interface Options {
   model?: (body: string) => void;
   side?: (body: string) => void;
   clear?: (body: string) => void;
+  compact?: (body: string) => void;
+  goal?: (body: string) => void;
   skills?: {
     workspace?: string | null; provider?: string; enabled: boolean; disabled: string[] | null;
     key: string; select: (value: string) => void;
@@ -21,7 +24,7 @@ interface Options {
   onlySkills?: boolean;
 }
 
-export function useComposerCommands({ text, box, model, side, clear, skills, onlySkills }: Options) {
+export function useComposerCommands({ text, box, model, side, clear, compact, goal, skills, onlySkills }: Options) {
   const { t } = useOfficeT();
   const id = useId();
   const current = onlySkills ? undefined : commandInput(text);
@@ -52,17 +55,17 @@ export function useComposerCommands({ text, box, model, side, clear, skills, onl
     ...suggestions,
   ];
   const selected = Math.min(index, Math.max(0, rows.length - 1));
-  const handlers = { model, clear, side, btw: side };
-  const label = { model: "command.model", clear: "command.clear", side: "command.side", btw: "command.side" } as const;
+  const handlers = { model, clear, compact, goal, side, btw: side };
+  const label = { model: "command.model", clear: "command.clear", compact:"command.compact", goal:"command.goal", side: "command.side", btw: "command.side" } as const;
   const blocked = (command: ComposerCommand) => t(command === "model" ? "command.noModel"
-    : command === "clear" ? "command.noClear" : "command.noSide");
+    : command === "goal" ? "goal.notReady" : command === "compact" ? "compact.notReady" : command === "clear" ? "command.noClear" : "command.noSide");
   const pick = (command: ComposerCommand | ReferenceEntry) => {
     const el = box.current;
     if (composing.current || !el || el.value !== text || el.disabled) return;
     if (typeof command !== "string") {
       if (!skills || !suggestions.includes(command) || query === undefined) return;
       const next = text.slice(0, text.length - query.length - 1) + "$" + command.name + " ";
-      if (next.length > 4000) return showToast(t("reference.long"), "error");
+      if (next.length > draftLimit(text.length)) return showToast(t("reference.long"), "error");
       setOpen(false);
       setLoaded(undefined);
       skills.select(next);

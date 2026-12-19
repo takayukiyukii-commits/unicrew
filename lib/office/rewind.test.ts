@@ -192,13 +192,23 @@ it("取り込んだ会話でやり直しても、過去の発言が残る。保�
 it("やり直しで消す欄は、ここに並べた物だけ", () => {
   const { office, run } = setup();
   // 欄を足したら、残すか消すかをここで決める（書き忘れると型の検査で止まる）。
-  const full: Required<OfficeRun> = { ...run,
+  const full: Required<OfficeRun> = { ...run, checkingRecipient: true,
+    pausedRequests: [{text:"まだ送らない文",target:"a".repeat(64),at:20}], pendingTarget: undefined as never,
+    waitingFiles: {id:crypto.randomUUID(),text:"資料を付け直す",count:1,before:0,state:"reselect"},
+    // やり直した先の会話へ元の目標文や自動継続の状態を持ち込まない。
+    localGoal: {objective:"前の目標",target:"a".repeat(64),status:"paused",checks:1,activeMs:500,budget:10000,
+      inputTokens:100,outputTokens:10,unsplitTokens:0},
+    continuation: {target:"b".repeat(64),config:"c".repeat(64)},
+    interruption: { workers:1, awaiting:0, approvals:0, held:0 },
     importedChat: { key: "f".repeat(64), messages: [] }, screens: [{ id: "a".repeat(32) }], autoAnswers: 3, autoApprovals: 2,
     rewind: rewindRun(office, run, "2", 40, "ja").rewind!, pending: [], routineResults: [], autoLog: [],
     history: run.history!, limits: run.limits!, threads: run.threads!,
-    // 確認待ち・利用枠待ち・送信待ちの間は、やり直しを押せない
-    reviewRoster: undefined as never, limitWait: undefined as never };
+    // 確認待ち・利用枠待ち・送信待ち・別のPCへの移動中や移動後は、やり直しを押せない
+    reviewRoster: undefined as never, limitWait: undefined as never, deviceMove: undefined as never };
   const next = rewindRun(office, full, "2", 45, "ja");
   const gone = (Object.keys(full) as (keyof OfficeRun)[]).filter((key) => next[key] === undefined);
-  expect(gone.sort()).toEqual(["limitWait", "pending", "reviewRoster"]);
+  expect(gone.sort()).toEqual(["checkingRecipient", "continuation", "deviceMove", "interruption", "limitWait", "localGoal", "pending", "pendingTarget", "reviewRoster"]);
+  expect(next.pausedRequests).toEqual(full.pausedRequests);
+  expect(next.waitingFiles).toEqual(full.waitingFiles);
+  expect(()=>rewindRun(office,{...run,deviceMove:{state:"received",at:44,receipt:crypto.randomUUID(),peer:"PC"}},"2",46,"ja")).toThrow("CHECKPOINT_BUSY");
 });

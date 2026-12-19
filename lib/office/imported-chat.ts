@@ -5,6 +5,7 @@ import type { Provider } from "../types";
 
 export const IMPORT_LIMIT = 1024 * 1024;
 export interface ImportedLine {
+  privateQuote?: true;
   role: "user" | "assistant";
   text: string;
   /** AI に残っていた会話には無い。取り込んだ時刻を、発言の時刻として見せない。 */
@@ -20,7 +21,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const validTime = (value: unknown) => typeof value === "string" && value.length <= 48 &&
   /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
-function lines(value: unknown, timed = false): ImportedLine[] | null {
+function lines(value: unknown, timed = false, saved = false): ImportedLine[] | null {
   if (!Array.isArray(value) || !value.length || value.length > 2000) return null;
   const result: ImportedLine[] = [];
   let size = 0;
@@ -32,7 +33,8 @@ function lines(value: unknown, timed = false): ImportedLine[] | null {
         ((timed || createdAt !== undefined) && !validTime(createdAt))) return null;
     size += text.length;
     if (size > IMPORT_LIMIT) return null;
-    result.push({ role, text, ...(createdAt !== undefined ? { createdAt: createdAt as string } : {}) });
+    result.push({ role, text, ...(saved && item.privateQuote === true ? {privateQuote:true} : {}),
+      ...(createdAt !== undefined ? { createdAt: createdAt as string } : {}) });
   }
   return result;
 }
@@ -66,7 +68,7 @@ export async function nativeChat(provider: Provider, id: string, said: readonly 
 
 export function restoreImportedChat(value: unknown): ImportedChat | undefined {
   if (!record(value) || typeof value.key !== "string" || !/^[0-9a-f]{64}$/.test(value.key)) return;
-  const messages = lines(value.messages);
+  const messages = lines(value.messages, false, true);
   const session = typeof value.session === "string" && value.session.length <= 1024 ? { session: value.session } : {};
   return messages ? { key: value.key, messages, ...session } : undefined;
 }

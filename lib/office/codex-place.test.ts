@@ -147,14 +147,14 @@ it("開き直したとき、続きから始められる会話だけ「覚えて�
   expect(reopen({ cliSessionId: "before", sessionKey: "codex|D:/work" }, false).log).toEqual([]);
 });
 
-it("「毎回聞く」に切り替えた記録に、許可を求めずに動く AI の名前を添える", () => {
+it("「毎回聞く」でも版や設定により確認が省かれる可能性のある AI を区別して知らせる", () => {
   const made = office();
   const said = (providers: ("claude" | "codex" | "cursor")[], autoLevel: "ask" | "tools") => {
     const team = { ...made, autoLevel, staff: made.staff.map((s, i) => ({ ...s, provider: providers[i % providers.length] })) };
     return step(emptyRun(team), team, { t: "auto", at: 1 }, "ja").run.log.at(-1)!.text;
   };
-  expect(said(["codex", "cursor"], "ask")).toMatch(/Codex.*・Cursor.*許可を求めずに動きます/);
-  expect(said(["claude", "codex"], "ask")).toContain("Codex は、許可を求めずに動きます");
+  expect(said(["codex", "cursor"], "ask")).toMatch(/Codex.*・Cursor.*版や設定によって、許可を求めずに動くことがあります/);
+  expect(said(["claude", "codex"], "ask")).toContain("Codex は、版や設定によって、許可を求めずに動くことがあります");
   expect(said(["claude"], "ask")).not.toContain("許可を求めずに");
   expect(said(["codex"], "tools")).not.toContain("許可を求めずに");
 });

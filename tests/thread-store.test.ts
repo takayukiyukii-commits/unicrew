@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { __resetThreadStoreForTest, createThread, deletePastThread, loadThreadsAsync, saveThreads, shortHash } from "@/lib/storage";
+import { __resetThreadStoreForTest, checkThreadWrites, createThread, deletePastThread, loadThreadsAsync, saveThreads, shortHash } from "@/lib/storage";
 
 const KEY = "unicrew.threads.v2";
 const thread = (id: string, title = id) => ({ ...createThread({}), id, title, model: "sonnet" as const, createdAt: 1, updatedAt: 2 });
@@ -22,6 +22,30 @@ function fakeTauri(options: { failDelete?: boolean; failBackup?: boolean } = {})
 
 beforeEach(() => { localStorage.clear(); __resetThreadStoreForTest(null); });
 afterEach(() => { localStorage.clear(); __resetThreadStoreForTest(null); });
+
+it("書き込み依頼をまだ渡せない間と失敗後には更新できず、新しい保存の成功後に進める", async () => {
+  const fake = fakeTauri();
+  let fail!: (reason: Error) => void;
+  let first = true;
+  const pending = new Promise<never>((_,reject)=> { fail=reject; });
+  __resetThreadStoreForTest(async <T,>(cmd:string,args?: Record<string,unknown>) => {
+    if (cmd==="thread_write" && first) { first=false; return pending; }
+    return fake.invoke<T>(cmd,args);
+  },fake.listen);
+  await loadThreadsAsync(true);
+  const before=checkThreadWrites();
+  expect(before()).toBe(true);
+  const original=thread("a");
+  saveThreads([original]);
+  expect(checkThreadWrites()()).toBe(false);
+  fail(new Error("書き込みを渡せなかった"));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(checkThreadWrites()()).toBe(false);
+  saveThreads([original]);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(checkThreadWrites()()).toBe(true);
+  expect(before()).toBe(false);
+});
 
 describe("チャットの保存・旧版との互換性", () => {
   it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {
@@ -55,19 +79,21 @@ describe("チャットの保存・旧版との互換性", () => {
     expect(result.broken).toHaveLength(2);
     expect(localStorage.getItem(KEY)).not.toBeNull();
   });
-  it.each(["0.7.x", "0.8.0"])("%s までの会話・添付・再開情報を読み、追記して同じ保存先へ書く", async () => {
+  it.each(["0.7.x", "0.8.0"])("%s までの会話・添付を読み、追記して同じ保存先へ書く。前の版の CLI の続きの番号は読むが、保存し直す時には書かない", async () => {
     const fake = fakeTauri();
     const saved = { ...thread("a"), model: "claude-opus-4-7", claudeSessionId: "previous-session", extraField: "keep",
       messages: [{ id: "m1", role: "user", content: "相談の内容", createdAt: 1, attachments: [{ kind: "file", path: "C:/work/note.txt", name: "note.txt" }] }] };
     fake.files.set("a", JSON.stringify(saved));
     const result = await loadThreadsAsync(true);
     expect(result.threads[0].model).toBe("opus");
+    expect(result.threads[0].claudeSessionId).toBe("previous-session");
     saveThreads([{ ...result.threads[0], messages: [...result.threads[0].messages, { id: "m2", role: "assistant", content: "続きの返事", createdAt: 2 }] }]);
     await Promise.resolve();
     const written = JSON.parse(fake.files.get("a")!);
     expect(written.messages).toHaveLength(2);
     expect(written.messages[0]).toEqual(saved.messages[0]);
-    expect(written.claudeSessionId).toBe("previous-session");
+    // 持ち主の控えの無い番号（前の版が保存したもの）は、この版では続きに使わない。この版は、前の版が読む置き場に CLI の番号を書かない（lib/storage.ts の stored）
+    expect("claudeSessionId" in written).toBe(false);
     expect(written.extraField).toBe("keep");
   });
 });

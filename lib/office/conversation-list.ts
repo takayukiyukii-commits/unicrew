@@ -1,17 +1,19 @@
 // T3 Code 64fe9a63 の threadList.ts、threadSort.ts、Sidebar.logic.ts の分類・並べ替え・移動を移植。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
+import { changeTopic, topicIdentity, uniqueTopic, validGroup, type TopicGroup } from "./topic-group";
 import type { AppSettings } from "../types";
 import { findHiddenChars } from "../hidden-chars";
 import { nameSearchKey } from "../display-names/store";
 import { canSeparate, groupProjects } from "./projects";
 import { idlePeriod, placement, type Choice, type Placement } from "./organize";
 import { pullHere, validPull, type ChatPull } from "./chat-pull";
+import { validTopicLinks, type TopicLink } from "./topic-links";
 import type { Office, OfficeRun } from "./types";
 import { repairRun, savedConversation } from "./store";
 
 export type ListSettings = Pick<AppSettings, "chatGrouping" | "chatSort" | "chatRowDetails" |
   "chatSettleMerged" | "chatKeepPulls" | "chatHiddenTags" | "chatReminders" | "chatIdleDays" |
-  "chatHideUsage" | "chatHidePulls" | "chatHideIssues" | "codexWsl">;
+  "chatHideUsage" | "chatHidePulls" | "chatHideIssues" | "codexWsl" | "confirmThreadArchive" | "confirmThreadUnpin">;
 export const rowDetails = ["folder", "date", "branch", "tags"] as const;
 export function visibleDetails(value: ListSettings["chatRowDetails"]) {
   return Array.isArray(value) ? rowDetails.filter((detail) => value.includes(detail)) : [...rowDetails];
@@ -32,7 +34,9 @@ type Position = { mode: Placement["mode"] | "stored"; at: number; until?: number
 export interface Arrangement {
   position?: Position;
   pull?: ChatPull;
+  links?: TopicLink[];
   topic?: string;
+  group?: TopicGroup;
   tags?: string[];
   unread?: boolean;
 }
@@ -48,8 +52,10 @@ function parseArrangement(raw: string | null): Arrangement {
   const pos = value?.position;
   if (!value || typeof value !== "object" || Array.isArray(value)
     || (value.pull !== undefined && !validPull(value.pull))
+    || (value.links !== undefined && !validTopicLinks(value.links))
     || (value.unread !== undefined && typeof value.unread !== "boolean")
     || (value.topic !== undefined && !validTopic(value.topic))
+    || (value.group !== undefined && (!value.topic || !validGroup(value.group)))
     || (value.tags !== undefined && !listTags(value.tags, 8))
     || (pos !== undefined && (!pos || !["normal", "later", "stored", "pinned", "archived"].includes(pos.mode)
       || !validAt(pos.at) || (pos.until !== undefined && !validAt(pos.until)))))
@@ -135,10 +141,12 @@ export function markUnread(office: Office, settings: ListSettings) {
 }
 
 /** 会話を作った直後や分けた直後に話題へ入れる。話題が無ければ何も書かない。 */
-export function joinTopic(next: Office, topic: string | undefined) {
+export function joinTopic(next: Office, topic: string | undefined, offices:Office[]=[], source?:Arrangement) {
   if (!topic) return true;
   const before = arrangement(next);
-  return !!revise(before, { ...before.value, topic });
+  const group=source?.topic===topic ? source.group && {id:source.group.id} :
+    uniqueTopic(offices.map(o=>arrangement(o).value),topic);
+  return group!==null && !!revise(before,changeTopic(before.value,topic,group));
 }
 
 // 畳んだ話題は見た目だけの記録。読めなくても全部開いて一覧を出す。
@@ -159,7 +167,7 @@ export function saveFoldedTopics(keys: string[]) {
  * 移った先が前からある話題なら、その開け閉めを変えない。動かした印の元の名前は、元に戻すとき用に unfolded で返す。
  */
 export function moveFolds(folded: string[], rows: Pick<ConversationRow, "revision">[], changes: { before: Revision; value: Arrangement }[]) {
-  const key = (value: Arrangement) => tagKey(value.topic ?? "");
+  const key = topicIdentity;
   const old = new Map(rows.map(({ revision }) => [revision.key, key(revision.value)]));
   for (const { before } of changes) old.set(before.key, key(before.value));
   const next = new Map(old);
@@ -248,7 +256,7 @@ export interface ConversationRow {
 /** 話題の見出しの下に並ぶ会話なら、その話題の照合用の名前。ほかの欄と「まとめずに表示」では空。 */
 export function topicOf(row: Pick<ConversationRow, "section" | "revision">, settings: ListSettings) {
   const topic = row.revision.value.topic;
-  return row.section === "active" && settings.chatGrouping !== "flat" && topic ? tagKey(topic) : "";
+  return row.section === "active" && settings.chatGrouping !== "flat" && topic ? topicIdentity(row.revision.value) : "";
 }
 
 /** 「あとで表示」の時刻が来て戻り、まだやり取りの無い会話。畳んだ話題の中でも行を出す。 */

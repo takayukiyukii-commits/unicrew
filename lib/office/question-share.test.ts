@@ -28,6 +28,15 @@ function fixture() {
     arguments: { requestId: t.sharedId, answer: "駅", ...extra } }, t, target, lead)[0];
   return { source, target, other, lead, question, run, start, turn, read, answer };
 }
+it("画面で選んだ後でも、個別指示を含むと分かった質問を別のAIへ渡さない", () => {
+  const {start,question,run,turn}=fixture();
+  expect(start()).toBe(true);
+  run.log[1]={...question, privateQuote:true};
+  localStorage.setItem(key,JSON.stringify(run));
+  expect(turn().sharedId).toBeUndefined();
+  expect(start()).toBe(false);
+});
+
 it("別の許可で、本人の選んだ質問だけを一度読み渡し、元の記録も権限も変えない", () => {
   expect(SETTINGS.find((s) => s.id === "questionTools")?.section).toBe("permissions");
   expect(APP_SETTINGS_KEYS).toContain("questionTools");

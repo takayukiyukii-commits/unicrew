@@ -40,6 +40,9 @@ it("「この会話に保存」は、確かめてから1回だけ、開いてい
     await show("b");
     await act(async () => ask.answer(true));
     expect(keep).not.toHaveBeenCalled();
+    expect(box.querySelector("[data-save-model]")).toBeNull();
+    await act(async () => box.querySelector<HTMLButtonElement>("[data-model-trigger]")!.click());
+    await act(async () => [...box.querySelectorAll<HTMLButtonElement>("[data-model-id]")].at(-1)!.click());
     await save();
     await act(async () => ask.answer(true));
     expect(keep).toHaveBeenCalledTimes(1);

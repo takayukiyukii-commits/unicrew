@@ -237,6 +237,53 @@ describe("更新の入れ替え", () => {
     expect(calls()).toEqual([1, 1, 1]);
   });
 
+  it("空き容量が戻った後の更新で失敗した会話だけを書き直す。再失敗なら更新しない", async () => {
+    await ready();
+    const store = await import("@/lib/storage");
+    let writable = false;
+    const writes:string[]=[];
+    store.__resetThreadStoreForTest(async <T,>(name:string,args?:Record<string,unknown>) => {
+      if (name === "threads_load_all") return { threads:[],broken:[],exit_errors:[] } as T;
+      if (name === "thread_write") {
+        writes.push(String(args?.id));
+        if (args?.id === "retry" && !writable) throw new Error("保存先に空きがありません");
+      }
+      return undefined as T;
+    },async () => () => {});
+    await store.loadThreadsAsync(true);
+    store.saveThreads(["saved","retry"].map(id=>({...store.createThread({}),id})));
+    await wait(1);
+    await install();
+    expect(app.errorMsg).toContain("保存を確認できない");
+    expect(calls()).toEqual([1,0,0]);
+    expect(writes).toEqual(["saved","retry","retry"]);
+    writable=true;
+    await install();
+    expect(writes).toEqual(["saved","retry","retry","retry"]);
+    expect(calls()).toEqual([1,1,1]);
+  });
+
+  it("前のチャットの保存失敗や確認中の新しい書き込みで更新を止め、次回は保存を再確認する", async () => {
+    await ready();
+    const store = await import("@/lib/storage");
+    const previous = native.invoke.getMockImplementation()!;
+    for (const reason of ["failed","changed"]) {
+      native.invoke.mockImplementation(async (name: string) => {
+        if (name === "threads_flush") {
+          if (reason === "failed") throw new Error("THREAD_SAVE_FAILED");
+          store.saveThreads([store.createThread({})]);
+        }
+        return previous(name);
+      });
+      await install();
+      expect(app.errorMsg).toContain("保存を確認できない");
+      expect(calls()).toEqual([1, 0, 0]);
+    }
+    native.invoke.mockImplementation(previous);
+    await install();
+    expect(calls()).toEqual([1, 1, 1]);
+  });
+
   it("動いている AI と書きかけを知らせ、取り消したら入れ替えない。もう一度押しても取り直さない", async () => {
     await ready();
     native.risks = ["agent", "terminal"];

@@ -9,11 +9,12 @@ pub(super) mod logs;
 pub(super) mod pull_list;
 pub(super) mod pull_status;
 pub(super) mod review;
+pub(super) mod topics;
 
 const LIMIT: u64 = 2 * 1024 * 1024;
 const FORMAT: &str = "GITHUB_FORMAT";
 
-fn repository(remote: &str) -> Result<String, String> {
+pub(super) fn repository(remote: &str) -> Result<String, String> {
     let raw = [
         "https://github.com/",
         "git@github.com:",

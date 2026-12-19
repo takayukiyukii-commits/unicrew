@@ -1,5 +1,6 @@
 "use client";
 
+import { userAddress } from "@/lib/user-address";
 import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { nanoid } from "nanoid";
@@ -53,32 +54,53 @@ import {
   buildModeratorMinutesPrompt,
   buildModeratorPrompt,
   buildPeekOtherPanesContext,
+  withholdRequest,
+  releaseRequest,
+  guardedIds,
+  GUARDED_NOTE,
+  delivered,
+  placed,
+  keptOnThisPc,
+  relayed,
+  quotesManual,
+  legacyHeld,
+  withLatestMarks,
 } from "@/lib/classic-prompts";
+import { canContinueConference, conferenceStatements } from "@/lib/classic-conference";
 import { onSignOut } from "@/lib/sign-out";
-import { createClassicSessions, SessionStopped } from "@/lib/classic-sessions";
+import { createClassicSessions, RecipientChanged, SessionStopped } from "@/lib/classic-sessions";
 import type { Command } from "@/lib/commands";
 import { countUserMessages, markFeedbackShown, shouldShowFeedback } from "@/lib/feedback";
 import { useTranslation } from "@/lib/i18n";
 import { useOfficeT } from "@/lib/office/i18n";
-import { markText } from "@/lib/agent-marks";
+import { asksToLeave, markText } from "@/lib/agent-marks";
+import { createLeaveAsks } from "@/lib/classic-asks";
 import {
   addParticipant,
   effectiveParticipants,
   findSlot,
   isParallel as isThreadParallel,
+  lineupOf,
   makeSlotSid,
   parseSlotSid,
   removeParticipant,
+  rosterGrew,
+  seatOf as seatIn,
+  resumeIdOf,
+  seatsOfProvider,
+  withResumeId,
   updateParticipant,
+  withSeatBumped,
 } from "@/lib/participants";
 import { buildEffectiveSystemPrompt } from "@/lib/personalities";
 import { openPreviewSession } from "@/lib/preview-window";
 import { anyProviderSetUp } from "@/lib/provider-probe";
-import { agentFailure } from "@/lib/office/agent-failure";
+import { agentFailure, restartsAfterRefusal } from "@/lib/office/agent-failure";
+import { containsManual } from "@/lib/office/shareable";
 import { RULES_IN_MESSAGE } from "@/lib/office/runner";
 import { shouldRecoverStuckResume } from "@/lib/resume-watchdog";
 import type { SearchHit } from "@/lib/search";
-import { createSideThread, isSideThread, parseSideCommand, prependConclusions, sideConclusion, withPendingConclusion } from "@/lib/side";
+import { conclusionsStale, createSideThread, isSideThread, lastReply, parseSideCommand, prependConclusions, sideConclusion, sideReplyFailed, sideReplyPartial, withoutConclusions, withPendingConclusion } from "@/lib/side";
 import { shouldIsolate, withSlotWorktree } from "@/lib/slot-worktree";
 import { appendMessage, createThread, loadLastWorkspace } from "@/lib/storage";
 import {
@@ -94,7 +116,7 @@ import {
   codexStatus,
   defaultWorkspacePath,
   forceAgentStop,
-  getApiKey,
+  getApiKeyState,
   graphifyUpdate,
   inlineableImages,
   isTauri,
@@ -107,7 +129,7 @@ import {
 } from "@/lib/tauri";
 import {
   cloneFromTemplateTeam,
-  exportTeamToJson,
+  conversationTeamJson,
   importTeamFromJson,
   loadUserTeams,
   newTeamId,
@@ -146,6 +168,11 @@ interface PendingSend {
    * 真偽値ではなく**そのときの中身**を控える（キューに2件以上あると真偽値では足りなかった）。
    */
   sideConclusions?: string[];
+  /**
+   * 積んだ時の顔ぶれ（lineupOf）。流す時に、積んだ時にいなかった相手（替えた AI・足した人）がいたら、黙ってその相手へ渡さず、
+   * 続けるか消すかを選んでもらう。人が減っただけなら、残った人にそのまま届く。
+   */
+  lineup: string;
 }
 
 interface ActiveDraft {
@@ -153,6 +180,8 @@ interface ActiveDraft {
   /** どのスロットか。同じproviderが複数並ぶN-wayケースに対応するため必須。 */
   slotId: string;
   provider: Provider;
+  /** 返事を始めた時の担当のキャラクター（途中で替えても、この返事は前の担当のもの）。 */
+  characterId: string;
   /** moderator 役の場合 true。判定結果は通常列でなくラウンド下部に表示される。 */
   isModerator: boolean;
   /** 相互監査（v0.4.0）: 監査役の draft。確定時に Message.audit に写す。 */
@@ -175,6 +204,8 @@ interface ActiveDraft {
    * 出る前でも、`ready` / `cli_session_id`（= CLI の system 行）が届けば埋まる。
    */
   firstEventAt: number | null;
+  /** この返事の依頼を、この席へ送り始めた時刻（sendToSlot に入った時）。順番を待っている間は無い。黙り込みの判定は、ここから数える。 */
+  sentAt?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -188,6 +219,7 @@ const FRESH_DRAFT = (
   threadId,
   slotId: slot.id,
   provider: slot.provider,
+  characterId: slot.characterId,
   isModerator: slot.role === "moderator",
   blocks: [],
   toolMap: new Map(),
@@ -364,17 +396,63 @@ export function ClassicChat({
   const userStopsOf = (threadId: string) => userStopsRef.current.get(threadId) ?? 0;
   /** 発言を足してから AI へ渡すまで（復元点を作る・AI の起動を待つ）の会話。次の送信は順番待ちにする */
   const preparingRef = useRef(new Set<string>());
+  /** OpenCode が「外へ送ってよいか」を聞いた依頼。聞かれた時に印を付け、利用者が許したときだけ外す（答えないままアプリを終了しても印が残る）。 */
+  const [asks] = useState(createLeaveAsks);
+  /** 答えを AI に届けている途中の確認。AI を止めたら外す。 */
+  const answeringRef = useRef(new Set<PendingPermission>());
+  /** 外へ送らないと決まった依頼に印を付ける（ほかの AI への引き継ぎ・参照に入れない）。request が無ければ何もしない。 */
+  const withhold = (sid: string, request: string | null) => {
+    if (request) updateThread(parseSlotSid(sid).threadId, (t) => withholdRequest(t, request));
+  };
+  const unwithhold = (sid: string, request: string | null) => {
+    if (request) updateThread(parseSlotSid(sid).threadId, (t) => releaseRequest(t, request));
+  };
+  const isWithheld = (sid: string, request: string) => !!threadsRef.current.find((t) => t.id === parseSlotSid(sid).threadId)
+    ?.messages.some((m) => m.id === request && m.withheld);
+  /** OpenCode が依頼をそのまま受け取る会話か（審判は別の文を受け取るので数えない）。 */
+  const hasOpenCode = (thread: Thread) => effectiveParticipants(thread).some((slot) => slot.role !== "moderator" && slot.provider === "opencode");
+  /** ほかの AI への参照に入れない会話（OpenCode の会話と、その脇の相談）。 */
+  const guardedNow = () => guardedIds(threadsRef.current, hasOpenCode);
+  /** 席ごとの番号（参加者を外す・その枠の AI を替えるたびに増える。会話と一緒に保存する）。枠の番号（p1, p2…）は、外したあとに足した人が使い回す。 */
+  const seatOf = (threadId: string, slotId: string) => seatIn(threadsRef.current.find((t) => t.id === threadId) ?? {}, slotId);
+  /** いまもその会話の、同じ席の参加者か（会議で順番を待つ間に外されたり、空いた枠に別の人が入ったりする）。seat は順番を決めた時の席の番号。 */
+  const stillIn = (threadId: string, slotId: string, seat: number) => {
+    const now = threadsRef.current.find((t) => t.id === threadId);
+    return seatOf(threadId, slotId) === seat && !!now && effectiveParticipants(now).some((slot) => slot.id === slotId);
+  };
   /** 黙り込んだ AI に送り直すための、最後に送った内容 */
-  const lastSentRef = useRef(new Map<string, { prompt: string; images: InlineImage[] }>());
+  const lastSentRef = useRef(new Map<string, { prompt: string; images: InlineImage[]; request?: string; turn: string }>());
+  /** 接続ごとの、答えるのがこの PC の中の AI か（接続を開いた時に届く cli_session_id の on_this_pc）。起動のたびに消す。無い間は、分からない。使うのは OpenCode の接続だけ。 */
+  const hereRef = useRef(new Map<string, boolean>());
   /** 起動では指示（人格・覚えてほしいこと・直近の会話）を受け取らない AI に、最初の発言と一緒に渡す分 */
   const rulesOwedRef = useRef(new Map<string, string>());
   const [sessions] = useState(() => createClassicSessions(agentStop, forceAgentStop, setUnstopped));
-  /** 会議の進み具合（threadId → 各参加者の最新の応答。null はまだ）。 */
-  const conferenceRef = useRef<Map<string, { round: number; responses: Record<string, string | null> }>>(new Map());
-  /** 順番に話す会議で、1人ぶんの返事の終わりを待つ。返事の本文で解決する。 */
-  const slotCompletionResolversRef = useRef<Map<string, (text: string) => void>>(new Map());
+  /** 接続を起動した時の AI。画面の担当と違う AI の接続は使い回さない（キャラクターの設定で AI を替えると、会話の担当だけが替わる）。 */
+  const startedWithRef = useRef(new Map<string, Provider>());
+  /** 接続ごとの、起動した時に渡した個別の指示（自作のキャラクターのものだけ。画面の中だけで持ち、保存しない）。 */
+  const givenManualRef = useRef(new Map<string, string>());
+  /** 起動したばかりで、アプリ自身が出す最初の ready がまだ届いていない接続。 */
+  const appReadyOwedRef = useRef(new Set<string>());
+  /** 接続ごとの、CLI の会話の続きから起動したか（黙り込みの立て直しは、続きから起動した接続だけが対象）。 */
+  const resumedRef = useRef(new Map<string, boolean>());
+  /*
+   * 依頼を受け取る顔ぶれ（lib/participants.ts の lineupOf＝枠・AI・役と、席の番号）。依頼は、利用者が送った時にいた相手にだけ自動で渡す（どの AI の会話でも）。
+   * 渡す前に、その時にいなかった相手（替えた AI・足した人）が入っていたら、送らずに止めるか（準備中）、続けるか消すかを選んでもらう（順番待ち）。
+   * 比べるのは rosterGrew。人が減っただけなら、残った人に届ける。
+   */
+  /** いまの顔ぶれの席の番号（審判も）。会議は、利用者が依頼を送った時のこの控えにいる担当だけで進める。 */
+  const seatsNow = (thread: Thread) => new Map(effectiveParticipants(thread).map((s) => [s.id, seatOf(thread.id, s.id)]));
+  /** 依頼を送った時から同じ席にいる担当か（あとから足した人・AI を替えた席・外した席は違う）。 */
+  const seated = (threadId: string, seats: ReadonlyMap<string, number>, slotId: string) => {
+    const seat = seats.get(slotId);
+    return seat !== undefined && stillIn(threadId, slotId, seat);
+  };
+  /** 会議の進み具合（threadId → 各参加者の最新の応答。null はまだ）。seats は、依頼を送った時の席の控え。 */
+  const conferenceRef = useRef<Map<string, { round: number; responses: Record<string, string | null>; seats: Map<string, number> }>>(new Map());
+  /** 順番に話す会議で、1人ぶんの返事の終わりを待つ。終わりまで書けた返事の本文で解決する（止めた・失敗した返事は null）。 */
+  const slotCompletionResolversRef = useRef<Map<string, (text: string | null) => void>>(new Map());
   const awaitSlotCompletion = (sid: string) =>
-    new Promise<string>((resolve) => { slotCompletionResolversRef.current.set(sid, resolve); });
+    new Promise<string | null>((resolve) => { slotCompletionResolversRef.current.set(sid, resolve); });
   // 同じフォルダのナレッジ更新を重ねない。終わりが届かなくても、知らせは必ず消す。
   const graphifyInFlightRef = useRef<Set<string>>(new Set());
   const graphifySafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -422,6 +500,10 @@ export function ClassicChat({
 
   /** 1つの AI を止める。次の起動は sessions が終わりを待つ。答えられなくなった許可の頼みも外す。 */
   const closeSession = (sid: string, force = false) => {
+    // 「外へ送ってよいか」に答えないまま AI を止めた依頼は、断ったものとして扱う（聞かれた時に付けた印を残す）
+    asks.close(sid);
+    // 届けている途中の答えは、止めた AI のもの。あとから届いた完了で、起動し直した AI の確認を片付けない
+    for (const item of answeringRef.current) if (item.sessionId === sid) answeringRef.current.delete(item);
     setPermissionQueue((queue) => queue.some((item) => item.sessionId === sid) ? queue.filter((item) => item.sessionId !== sid) : queue);
     const done = force ? sessions.force(sid) : sessions.stop(sid);
     done.catch((error) => console.warn("AI の終了を確認できませんでした", error));
@@ -482,6 +564,9 @@ export function ClassicChat({
     setEnqueuedCounts((prev) => prev[threadId] ? { ...prev, [threadId]: 0 } : prev);
   };
   const resumeQueue = (threadId: string) => {
+    // 「続ける」は、いまの顔ぶれを見て選んだ操作。順番待ちの宛先を、いまの顔ぶれにする
+    const thread = threadsRef.current.find((t) => t.id === threadId);
+    if (thread) for (const item of enqueuedSendsRef.current[threadId] ?? []) item.lineup = lineupOf(thread);
     heldQueuesRef.current.delete(threadId);
     setQueueTick((n) => n + 1);
   };
@@ -559,29 +644,56 @@ export function ClassicChat({
     const sid = "session_id" in event ? event.session_id : undefined;
     // `office.` で始まる番号は「チャット」の画面のもの。ここで起動した AI 以外と、止めた後に遅れて届いたものは扱わない。
     if (!sid || sid.startsWith("office.") || !sessions.accepts(sid)) return;
+    // steer_ready は、Codex（毎回確認の方式）が依頼を受け取って動き出した合図。この画面では使わないが、CLI から反応があった証拠には数える
+    if (event.kind === "steer_ready" && !deletingThreadIdsRef.current.has(parseSlotSid(sid).threadId)) {
+      const seen = Date.now();
+      updateDraft(sid, (d) => ({ ...d, lastEventAt: seen, firstEventAt: d.firstEventAt ?? seen }));
+    }
     if (!KNOWN_EVENTS.has(event.kind)) return;
     if (deletingThreadIdsRef.current.has(parseSlotSid(sid).threadId)) return;
     // 生きている合図。ここで記録しないと、考え中や起動待ちの健康な AI を自動回復が止めてしまう。
     const at = Date.now();
-    updateDraft(sid, (d) => ({ ...d, lastEventAt: at, firstEventAt: d.firstEventAt ?? at }));
+    // 接続を起動した時の最初の ready は、アプリ自身が出す合図（CLI がまだ1行も出していなくても届く）。CLI から反応があった証拠には数えない。
+    // 数えると、続きから起動して黙り込んだ CLI を、返事の無い CLI の立て直し（recoverStuck）が見つけられない。
+    // 2つ目からの ready は、CLI が動き出した時に出る（Claude＝依頼ごとの system init／Codex＝thread.started・turn.started）
+    const appMade = event.kind === "ready" && appReadyOwedRef.current.delete(sid);
+    updateDraft(sid, (d) => ({ ...d, lastEventAt: at, firstEventAt: appMade ? d.firstEventAt : d.firstEventAt ?? at }));
     if (event.kind === "ready") return;
 
     const { thread, slot } = lookupSlot(sid, new Map(threadsRef.current.map((t) => [t.id, t])));
 
     // CLI のセッション ID を会話に保存する（次の起動で続きから始めるため）。
     if (event.kind === "cli_session_id") {
+      // OpenCode の接続は、開いた時に、答えるのがこの PC の中の AI かを知らせる。返事を保存する時と、いま渡している依頼に控える
+      // （PC の中の AI と交わしたやり取りは、あとで OpenCode を新しく始める時に、確認なしに外の AI へ文で渡さない）
+      const here = event.on_this_pc === true;
+      hereRef.current.set(sid, here);
+      const asked = lastSentRef.current.get(sid)?.request;
+      if (thread && asked && startedWithRef.current.get(sid) === "opencode") updateThread(thread.id, (t) => placed(t, asked, here));
       // 監査役の一時セッションは混ぜない（実装した AI の続きが監査役に化ける）
       if (isAuditSid(sid) || !thread || !slot) return;
       // 番号の置き場は Codex と Claude の分だけ。ほかの AI の番号を入れると、Claude を別の会話の番号で起動してしまう。
       if (slot.provider !== "codex" && slot.provider !== "claude") return;
+      // 審判は毎回新しく始める。審判の番号を残すと、同じ AI の参加者が審判の会話の続きから始まる
+      if (slot.role === "moderator") return;
+      // この接続を起動した時と、いまの担当の AI が違う（共通のキャラクター設定で替わった）。前の AI の番号を、いまの AI の置き場に入れない
+      const startedWith = startedWithRef.current.get(sid);
+      if (startedWith && startedWith !== slot.provider) return;
       const key = slot.provider === "codex" ? "codexSessionId" : "claudeSessionId";
-      const id = event.cli_session_id;
-      if (thread[key] !== id) updateThread(thread.id, (t) => ({ ...t, [key]: id }));
+      // 同じ AI が2席以上いる会話では、番号を残さない（置き場は AI ごとに1つで、どの席の続きか分からなくなる）。残っていた番号も消す
+      const id = seatsOfProvider(thread, slot.provider) === 1 ? event.cli_session_id : undefined;
+      // 番号と一緒に、どの席の・どの会話の・どの指示で始めた CLI の会話かを控える（続きから始めるのは、全部が同じ時だけ）。指示は、この接続を起動した時に渡した文
+      const given = givenManualRef.current.get(sid) ?? "";
+      const owner = slot.provider === "codex" ? "codex" as const : "claude" as const;
+      const mark = (t: Thread) => JSON.stringify([t[key], t.resumeFor?.[owner]]);
+      if (mark(thread) !== mark(withResumeId(thread, slot, id, given))) updateThread(thread.id, (t) => withResumeId(t, slot, id, given));
       return;
     }
 
     if (event.kind === "permission_request") {
       const item = { sessionId: sid, requestId: event.request_id, toolName: event.tool_name, input: event.input };
+      // 聞かれた時に、その依頼に印を付ける（答えないままアプリを終了しても、ほかの AI へ引き継がない）。確認ごとに、聞いた時点の依頼を覚える
+      if (asksToLeave(event.tool_name)) withhold(sid, asks.ask(sid, event.request_id, (request) => isWithheld(sid, request)));
       // 同じ頼みが二度届いても二重に積まない。番号は AI ごとに付くので、別の会話の頼みと重なることがある
       setPermissionQueue((queue) => queue.some((q) => q.sessionId === sid && q.requestId === item.requestId) ? queue : [...queue, item]);
       return;
@@ -593,6 +705,7 @@ export function ClassicChat({
       const content = markText(event.code, locale);
       if (content) updateThread(thread.id, (t) => appendMessage(t, {
         id: nanoid(8), role: "assistant", content, createdAt: at, provider: slot.provider, participantSlotId: slot.id,
+        participantRole: slot.role === "moderator" ? "moderator" : "participant", notice: true,
       }));
       return;
     }
@@ -675,12 +788,18 @@ export function ClassicChat({
           if (done) onTurnDone(done, stopped);
           return;
         }
-        finalizeDraft(sid);
+        // 終わりまで書けた返事は success だけ。中止・断り・上限・途中までの返事は、会議の発言やサイドチャットの結論に使わない
+        finalizeDraft(sid, event.subtype === "success" ? {} : { cut: true });
         if (done) onTurnDone(done);
+        // 外へ送るのを断ったあとは、同じ接続を使い回さない。次の依頼で、どの AI で動くかを決め直す。
+        // 断った依頼の印は、聞かれた時に付けてある。
+        if (restartsAfterRefusal(slot.provider, event.subtype)) closeSession(sid);
         return;
       }
       case "error":
         fail(event.message);
+        // 「外へ送ってよいか」に答える前に AI が終わった。答える相手がいない確認を残さず、接続を閉じる（印は残る・依頼は送っていない）
+        if (asks.waiting(sid)) closeSession(sid);
     }
   }
 
@@ -754,6 +873,7 @@ export function ClassicChat({
         : (lastText?.text.trim().replace(/\s+/g, " ").slice(0, 80) ??
           tr("attention.chatDoneBodyPlain"));
     void reportWorkDone({
+      target: { kind: "classic", id: d.threadId },
       title: tr(stopped ? "attention.chatStoppedTitle" : "attention.chatDoneTitle", { title }),
       body,
       notify: s.notifyOnDone ?? true,
@@ -763,8 +883,9 @@ export function ClassicChat({
   /**
    * 書きかけの返事を会話に残して終える。
    * stopped＝利用者が止めた（会議の次の発言へ進まない）。failed＝失敗として残す（画面の言語に頼らない印）。
+   * cut＝AI の側で、終わりまで書けずに終わった（中止・断り・上限）。止めたときと同じく、次の人へは渡さない。
    */
-  function finalizeDraft(sid: string, how: { stopped?: boolean; failed?: boolean } = {}) {
+  function finalizeDraft(sid: string, how: { stopped?: boolean; failed?: boolean; cut?: boolean } = {}) {
     const d = draftsRef.current[sid];
     if (!d) return;
     if (d.audit) {
@@ -778,6 +899,12 @@ export function ClassicChat({
     const finalText = blocks.filter((b): b is TextBlock => b.kind === "text").map((b) => b.text).join("\n").trim();
     const thread = threadsRef.current.find((t) => t.id === d.threadId);
     const finishedAt = Date.now();
+    // 自作のキャラクターへの個別の指示が、返事にそのまま出ていないか。出ていたら印を付け、ほかの AI には渡さない。
+    // 比べる指示は2つ：この接続を起動した時に実際に渡した文（返事の前に指示を書き換え・消しても、AI が持っているのはこの文）と、いまの設定の文。
+    // 保存するのは印だけ（指示の文は保存しない）。審判と監査役の指示は、アプリに入っている文。
+    const manuals = d.isModerator || d.audit ? []
+      : [givenManualRef.current.get(sid) ?? "", loadUserCharacters().find((c) => c.id === d.characterId)?.systemPrompt ?? ""].filter((manual) => manual.trim());
+    const leaks = manuals.length > 0 && containsManual({ staff: manuals.map((manual) => ({ manual })) }, finalText);
     const answer: Message = {
       id: nanoid(8),
       role: "assistant",
@@ -787,9 +914,15 @@ export function ClassicChat({
       provider: d.provider,
       participantSlotId: d.slotId,
       participantRole: d.isModerator ? "moderator" : "participant",
+      participantCharacterId: d.characterId,
+      ...(thread ? { participantSeat: seatIn(thread, d.slotId) } : {}),
+      ...(leaks ? { privateQuote: true as const } : {}),
+      // OpenCode の返事には、書いたのがこの PC の中の AI かを控える（接続を開く前に終わった時は、分からないまま）
+      ...(d.provider === "opencode" && hereRef.current.get(sid) !== undefined ? { onThisPc: hereRef.current.get(sid) } : {}),
       conferenceRound: thread?.conferenceMode ? conferenceRef.current.get(d.threadId)?.round ?? 0 : undefined,
       audit: d.audit,
       ...(how.failed ? { failed: true as const } : {}),
+      ...(how.stopped || how.cut ? { partial: true as const } : {}),
       stats: {
         inputTokens: d.inputTokens,
         outputTokens: d.outputTokens,
@@ -803,15 +936,20 @@ export function ClassicChat({
     // 並列・会議・監査では、誰の返事が無かったか分かるように印を残す。
     if (finalText !== "" || blocks.length > 0) updateThread(d.threadId, (t) => appendMessage(t, answer));
     else if (d.audit || (thread && isThreadParallel(thread))) {
-      updateThread(d.threadId, (t) => appendMessage(t, { ...answer, content: tr("chat.emptyResponsePlaceholder") }));
+      // 中身の無い返事は、発言としては数えない
+      updateThread(d.threadId, (t) => appendMessage(t, { ...answer, content: tr("chat.emptyResponsePlaceholder"), partial: true }));
     }
     const resolver = slotCompletionResolversRef.current.get(sid);
     clearDraft(sid);
-    resolver?.(finalText);
+    // 止めた返事・失敗の案内・本文の無い返事は、その人の発言として次の人や審判に渡さない（会話には残る）
+    const complete = !how.stopped && !how.failed && !how.cut && finalText !== "";
+    // 次の人や審判に渡す本文（個別の指示と同じ行を含む発言は、渡さないと書いた1行に替える）
+    const relay = relayed(answer);
+    resolver?.(complete ? relay : null);
 
     if (thread?.workspace && blocks.some((b) => b.kind === "tool_use" && FILE_EDIT_TOOLS.has(b.toolName))) refreshGraph(thread.workspace);
-    if (!how.stopped && !d.isModerator && !d.audit && thread?.conferenceMode && isThreadParallel(thread)) {
-      advanceConference(thread, d.slotId, finalText);
+    if (complete && !d.isModerator && !d.audit && thread?.conferenceMode && isThreadParallel(thread)) {
+      advanceConference(thread, d.slotId, relay);
     }
   }
 
@@ -842,14 +980,25 @@ export function ClassicChat({
 
   // ----- 会議 -----
 
-  /** 1人の発言が済んだ。全員そろったら審判に総括を頼み、合意か上限でなければ次のラウンドへ進む。 */
+  /**
+   * 1人の発言が済んだ。全員そろったら審判に総括を頼み、合意か上限でなければ次のラウンドへ進む。
+   * 進めるのは、利用者が依頼を送った時から同じ席にいる担当だけ。途中で足した人・AI を替えた席（審判も）は、次に利用者が送る依頼から加わる。
+   * 止めた・失敗した人の返事は届かないので、そのときは総括にも次のラウンドにも進まない。
+   */
   function advanceConference(thread: Thread, slotId: string, text: string) {
     const slots = effectiveParticipants(thread);
-    const speakers = slots.filter((s) => s.role !== "moderator");
-    const moderator = slots.find((s) => s.role === "moderator");
-    const state = conferenceRef.current.get(thread.id) ?? { round: 0, responses: noResponses(speakers) };
+    const state = conferenceRef.current.get(thread.id)
+      ?? { round: 0, responses: noResponses(slots.filter((s) => s.role !== "moderator")), seats: seatsNow(thread) };
+    if (!seated(thread.id, state.seats, slotId)) return;
+    const speakers = slots.filter((s) => s.role !== "moderator" && seated(thread.id, state.seats, s.id));
+    const moderator = slots.find((s) => s.role === "moderator" && seated(thread.id, state.seats, s.id));
     state.responses[slotId] = text;
     conferenceRef.current.set(thread.id, state);
+    // 残りが1人なら、読み合う相手がいない。この依頼の会議はここまで
+    if (speakers.length < 2) {
+      conferenceRef.current.delete(thread.id);
+      return;
+    }
     if (!speakers.every((s) => typeof state.responses[s.id] === "string")) return;
 
     const agreed = speakers.every((s) => (state.responses[s.id] ?? "").trim().startsWith("[合意]"));
@@ -862,52 +1011,37 @@ export function ClassicChat({
       conferenceRef.current.delete(thread.id);
       return;
     }
-    conferenceRef.current.set(thread.id, { round: state.round + 1, responses: noResponses(speakers) });
-    void runConferenceRoundNway(thread, state.responses);
+    conferenceRef.current.set(thread.id, { round: state.round + 1, responses: noResponses(speakers), seats: state.seats });
+    void runConferenceRoundNway(thread, state.responses, state.seats);
   }
 
   /**
    * 会議モードで [合意] に至らずラウンド上限まで行ってしまった時に、
    * もう1ラウンドだけ議論を延長する。N-way対応：参加者全員に他のN-1人の発言を渡す。
    */
-  const handleContinueConference = async (thread: Thread) => {
-    if (!thread.conferenceMode || !isThreadParallel(thread)) return;
+  const handleContinueConference = async (shown: Thread) => {
+    const thread = threadsRef.current.find((t) => t.id === shown.id) ?? shown;
+    // ボタンを出す条件と同じ一覧を使う（lib/classic-conference.ts）
+    if (!isThreadParallel(thread) || isThreadBusy(thread) || !canContinueConference(thread)) return;
     const participantSlots = effectiveParticipants(thread).filter(
       (s) => s.role !== "moderator",
     );
-    // 各 slot の最後の発言を集める
-    const lastBySlot: Record<string, string> = {};
-    for (const slot of participantSlots) {
-      const last = [...thread.messages]
-        .reverse()
-        .find(
-          (m) =>
-            m.role === "assistant" &&
-            (m.participantSlotId === slot.id ||
-              (!m.participantSlotId && m.provider === slot.provider)),
-        );
-      if (!last) return;
-      lastBySlot[slot.id] = last.content;
-    }
+    // いちばん新しい依頼への、各参加者の最後の有効な発言。失敗や中断で終わった人・あとから加わった人は発言が無いまま、ほかの人の発言を読んで加わる
+    const said = conferenceStatements(thread);
+    const lastBySlot: Record<string, string | null> = Object.fromEntries(
+      participantSlots.map((s) => [s.id, ((m) => m ? relayed(m) : null)(said.get(s.id))]),
+    );
 
     // 既存ラウンド+1 を内部 state に登録
-    const prevRound =
-      Math.max(
-        ...participantSlots.map((s) => {
-          const last = [...thread.messages]
-            .reverse()
-            .find(
-              (m) =>
-                m.role === "assistant" && m.participantSlotId === s.id,
-            );
-          return last?.conferenceRound ?? 0;
-        }),
-      ) + 1;
+    const prevRound = Math.max(...[...said.values()].map((m) => m.conferenceRound ?? 0)) + 1;
+    // 「議論を続ける」は利用者の操作。いまの顔ぶれで続ける
+    const seats = seatsNow(thread);
     conferenceRef.current.set(thread.id, {
       round: prevRound,
       responses: Object.fromEntries(
         participantSlots.map((s) => [s.id, null as string | null]),
       ),
+      seats,
     });
     if (prevRound + 1 > thread.conferenceMaxRounds) {
       updateThread(thread.id, (t) => ({
@@ -916,22 +1050,27 @@ export function ClassicChat({
         updatedAt: Date.now(),
       }));
     }
-    await runConferenceRoundNway(thread, lastBySlot);
+    await runConferenceRoundNway(thread, lastBySlot, seats);
   };
 
   /**
    * 議論の1ラウンド。A→B→C の順に起動し、後の人には直前までに更新された発言を渡す。
    * `responses` は前のラウンドの発言。最初の人はこれを読んで見直す。
    */
-  const runConferenceRoundNway = async (thread: Thread, responses: Record<string, string | null>) => {
+  const runConferenceRoundNway = async (thread: Thread, responses: Record<string, string | null>, seats: ReadonlyMap<string, number>) => {
     const epoch = epochOf(thread.id);
-    const slots = effectiveParticipants(thread).filter((s) => s.role !== "moderator");
+    // 依頼を送った時から同じ席にいる人だけで続ける（seats はその時の控え）
+    const slots = effectiveParticipants(thread).filter((s) => s.role !== "moderator" && seated(thread.id, seats, s.id));
     const latest: Record<string, string | null> = { ...responses };
     for (const slot of slots) {
       if (epochOf(thread.id) !== epoch) return;
-      const others = slots.filter((s) => s.id !== slot.id)
+      // 発言がまだ無い人（失敗や中断で終わった人・あとから加わった人）の欄は、空のまま渡さない
+      const others = slots.filter((s) => s.id !== slot.id && latest[s.id])
         .map((s) => ({ name: getCharacter(s.characterId)?.name ?? s.id, text: latest[s.id] ?? "" }));
-      const text = await speak(thread, slot, buildConferencePromptNway(others), [], epoch);
+      if (others.length === 0) continue;
+      // 会議の続きは、前の発言から作った依頼。対応する利用者の発言は無い。
+      asks.assign(makeSlotSid(thread.id, slot.id, isThreadParallel(thread)), null);
+      const text = await speak(thread, slot, buildConferencePromptNway(others), [], epoch, seats.get(slot.id) ?? 0);
       if (text !== null) latest[slot.id] = text;
     }
   };
@@ -939,17 +1078,25 @@ export function ClassicChat({
   /** 中立審判に総括・議事録を頼む。参加者のラウンドとは別に進む。 */
   const runModeratorTurn = async (thread: Thread, moderator: ParticipantSlot, prompt: string) => {
     const sid = makeSlotSid(thread.id, moderator.id, isThreadParallel(thread));
+    asks.assign(sid, null);
     writeDrafts({ ...draftsRef.current, [sid]: FRESH_DRAFT(thread.id, moderator) });
     await sendToSlot(thread, moderator, sid, prompt, [], epochOf(thread.id));
   };
 
   /** 1人に話してもらい、返事の本文を待つ。送れなかった・止められたら null。 */
-  const speak = async (thread: Thread, slot: ParticipantSlot, prompt: string, images: InlineImage[], epoch: number) => {
+  const speak = async (thread: Thread, slot: ParticipantSlot, prompt: string, images: InlineImage[], epoch: number, seat: number, request?: string) => {
+    // 順番を待っている間に会話から外された人は、起動しない。空いた枠に入った別の人にも、この依頼は渡さない
+    if (!stillIn(thread.id, slot.id, seat)) {
+      // 席にまだ人がいるなら、AI かキャラクターを替えた席。替えた先の人には渡していないと知らせる（外しただけなら、知らせは要らない）
+      const now = threadsRef.current.find((t) => t.id === thread.id);
+      if (now && effectiveParticipants(now).some((s) => s.id === slot.id)) showToast(tr("classic.notSentChanged", { title: thread.title }), "error");
+      return null;
+    }
     const sid = makeSlotSid(thread.id, slot.id, isThreadParallel(thread));
     writeDrafts({ ...draftsRef.current, [sid]: FRESH_DRAFT(thread.id, slot) });
     // 送信より先に待ち始める（速い返事の終わりを取りこぼさない）
     const completion = awaitSlotCompletion(sid);
-    if (!(await sendToSlot(thread, slot, sid, prompt, images, epoch))) return null;
+    if (!(await sendToSlot(thread, slot, sid, prompt, images, epoch, request))) return null;
     const text = await completion;
     return epochOf(thread.id) === epoch ? text : null;
   };
@@ -959,10 +1106,27 @@ export function ClassicChat({
   /** 1人ぶんの AI を起動する（動いていれば何もしない）。番号に slot を混ぜるので、同じ AI が複数いても衝突しない。 */
   const ensureSlotSession = (given: Thread, givenSlot: ParticipantSlot) => {
     const sid = makeSlotSid(given.id, givenSlot.id, isThreadParallel(given));
+    // 動いている接続が、いまの担当と別の AI のものなら使い回さない（画面の担当と実際の送り先をそろえる）。止めて、いまの AI で起動し直す
+    const now = findSlot(withLatestSettings(given), givenSlot.id) ?? givenSlot;
+    const wanted = now.provider;
+    const startedWith = startedWithRef.current.get(sid);
+    // 動いている接続に渡してある個別の指示が、いまの指示と違う時も使い回さない。CLI の会話は、始めた時の指示を持ち続ける。
+    // 止めて、いまの指示で新しく始める（下の resumeIdOf が、前の指示で始めた CLI の会話の続きを選ばない）
+    const told = givenManualRef.current.get(sid);
+    const manualNow = now.role === "moderator" ? "" : loadUserCharacters().find((c) => c.id === now.characterId)?.systemPrompt ?? "";
+    if (sessions.accepts(sid) && ((startedWith && startedWith !== wanted) || (told !== undefined && told !== manualNow))) closeSession(sid);
     return sessions.start(sid, async () => {
       // 前の停止の終わりを待つ間に設定が変わることがある。起動の直前の会話と担当を使う。
       const thread = withLatestSettings(given);
       const slot = findSlot(thread, givenSlot.id) ?? givenSlot;
+      // 待つ間に、共通のキャラクター設定でこの担当の AI が替わった。利用者が送った時と別の AI は起動しない（依頼も、これまでの会話も渡さない）
+      if (slot.provider !== givenSlot.provider) throw new RecipientChanged();
+      startedWithRef.current.set(sid, slot.provider);
+      hereRef.current.delete(sid);
+      appReadyOwedRef.current.add(sid);
+      // この接続に渡す個別の指示（自作のキャラクターのものだけ）。返事を保存する時に、返事と比べる。あとで指示を書き換えても、渡した文で比べられる
+      const manual = slot.role === "moderator" ? "" : loadUserCharacters().find((c) => c.id === slot.characterId)?.systemPrompt ?? "";
+      givenManualRef.current.set(sid, manual);
       const current = settingsRef.current;
       const moderator = slot.role === "moderator";
       const character = getCharacter(slot.characterId);
@@ -983,19 +1147,28 @@ export function ClassicChat({
       const memo = moderator ? "" : (thread.persistentMemory ?? "").trim();
       if (memo) parts.push(`## ユーザーが覚えてほしいこと\n\n${memo}`);
       parts.push(effectivePrompt);
+      if (!moderator) parts.push(userAddress(current.userDisplayName));
       // 続きから始められる CLI のセッション。審判は毎回新しく始める。
-      const resumeCliSessionId = moderator ? null
-        : slot.provider === "codex" ? thread.codexSessionId ?? null
-        : slot.provider === "claude" ? thread.claudeSessionId ?? null : null;
+      // 続きから始めるのは、残っている番号がこの席の会話のものだと確かめられる時だけ（lib/participants.ts の resumeIdOf）
+      const resumeCliSessionId = resumeIdOf(thread, slot, manual);
+      resumedRef.current.set(sid, resumeCliSessionId !== null);
       // この AI では初めてで、すでに会話があるなら、直近のやり取りを引き継ぐ（AI を切り替えた後の続きのため）。
       if (resumeCliSessionId === null && !moderator && thread.messages.length > 0) {
-        parts.push(buildConversationHistoryContext(thread.messages, 5));
+        // 送り始めた後に付いた「断った印」も反映する
+        parts.push(buildConversationHistoryContext(
+          withLatestMarks(thread.messages, threadsRef.current.find((t) => t.id === thread.id)?.messages), 5, slot.provider === "opencode", [slot.provider]));
       }
       // 脇の相談には、元の会話の直近のやり取りを渡す。
       const parent = thread.parentId ? threadsRef.current.find((t) => t.id === thread.parentId) : undefined;
-      const side = parent ? buildConversationHistoryContext(parent.messages, 10)
-        .replace("## このスレッドの直近の会話", "## 本線（親スレッド）の直近の会話") : "";
+      // 元の会話が OpenCode の会話（か、その脇の相談）なら、OpenCode 以外の AI には渡さない（OpenCode 自身は、外へ送る前に毎回確かめる）。
+      const side = !parent ? ""
+        : guardedNow().has(parent.id) && slot.provider !== "opencode" ? `## 本線（親スレッド）の直近の会話\n\n${GUARDED_NOTE}`
+        : buildConversationHistoryContext(parent.messages, 10, slot.provider === "opencode", [slot.provider]).replace("## このスレッドの直近の会話", "## 本線（親スレッド）の直近の会話");
       if (side) parts.push(side);
+      // OpenCode に文で渡す前の話（この会話と、脇の相談の元の会話）に、この PC の中の AI と交わしたやり取りがあるか。
+      // ある時は、答えるのが PC の中の AI だと確かめられなければ、OpenCode は依頼を受け取らずに終わる（利用者が OpenCode の設定を外のモデルに書き換えていても、確認なしに外へ出さない）
+      const historyOnThisPc = slot.provider === "opencode"
+        && (keptOnThisPc(threadsRef.current.find((t) => t.id === thread.id)?.messages ?? thread.messages) || (!!parent && keptOnThisPc(parent.messages)));
 
       // 並列・議論では AI ごとに作業場所（git worktree）を分ける。
       let cwd = thread.workspace;
@@ -1025,21 +1198,27 @@ export function ClassicChat({
         systemPrompt,
         // 版数つきの古いモデル名で起動しない／他社 CLI に Claude の名前を渡さない（types.ts 参照）
         model: cliModelFor(slot.provider, thread.model),
-        authMode: current.authMode,
-        apiKey: current.authMode === "apikey" ? await getApiKey() : null,
+        authMode: slot.provider === "claude" ? current.authMode : "subscription",
         claudeConnection: slot.provider === "claude" ? current.claudeConnection : undefined,
         provider: slot.provider,
         resumeCliSessionId,
+        historyOnThisPc,
         permissionMode: toCliPermissionMode(thread.permissionMode),
       });
     });
   };
 
-  /** 起動して送る。失敗は会話に残し、利用者が止めたときは何も残さない。 */
+  /**
+   * 起動して送る。失敗は会話に残し、利用者が止めたときは何も残さない。
+   * request は、渡す依頼（利用者の発言）の番号。渡せたら、その依頼の「まだ渡していない」の印を外す。
+   */
   const sendToSlot = async (
-    thread: Thread, slot: ParticipantSlot, sid: string, prompt: string, images: InlineImage[], epoch: number,
+    thread: Thread, slot: ParticipantSlot, sid: string, prompt: string, images: InlineImage[], epoch: number, request?: string,
+    /** 立て直しの送り直しの時だけ渡す：元の送信の番号（同じ送信を2度は立て直さない）。 */
+    turn: string = nanoid(8),
   ): Promise<boolean> => {
-    lastSentRef.current.set(sid, { prompt, images });
+    lastSentRef.current.set(sid, { prompt, images, request, turn });
+    updateDraft(sid, (d) => ({ ...d, sentAt: Date.now() }));
     const reused = sessions.accepts(sid);
     const preparing = preparingRef.current.has(thread.id);
     const send = async () => {
@@ -1050,12 +1229,16 @@ export function ClassicChat({
       const rules = rulesOwedRef.current.get(sid);
       rulesOwedRef.current.delete(sid);
       await agentSend(sid, rules ? `${rules}\n\n---\n\n[ユーザーからのメッセージ]\n${prompt}` : prompt, images);
+      if (request) updateThread(thread.id, (t) => delivered(t, request));
+      // 開いてある OpenCode の接続に渡した依頼にも、PC の中の AI に渡したかを控える（開いた時の合図は、接続ごとに1回しか届かない）
+      const here = hereRef.current.get(sid);
+      if (request && here !== undefined && startedWithRef.current.get(sid) === "opencode") updateThread(thread.id, (t) => placed(t, request, here));
       return true;
     };
     try {
       return await send().catch((error) => {
         // 前の返事の後に AI の処理が終わっていると、渡せずに断られる。起動し直して1回だけ送る
-        if (!reused || epochOf(thread.id) !== epoch || !draftsRef.current[sid]) throw error;
+        if (error instanceof RecipientChanged || !reused || epochOf(thread.id) !== epoch || !draftsRef.current[sid]) throw error;
         if (preparing) preparingRef.current.add(thread.id);
         closeSession(sid);
         return send();
@@ -1063,6 +1246,13 @@ export function ClassicChat({
     } catch (error) {
       // 止めた側が下書きを片付けている
       if (error instanceof SessionStopped || epochOf(thread.id) !== epoch || !draftsRef.current[sid]) return false;
+      if (error instanceof RecipientChanged) {
+        // 送らずに止め、送っていないと知らせる（会話には残る）。いまの AI の接続は、次に利用者が送る時に起動し直す
+        clearDraft(sid);
+        closeSession(sid);
+        showToast(tr("classic.notSentChanged", { title: thread.title }), "error");
+        return false;
+      }
       console.error("AI へ送れませんでした", error);
       const message = messageOf(error);
       clearDraft(sid);
@@ -1074,6 +1264,8 @@ export function ClassicChat({
         createdAt: Date.now(),
         provider: slot.provider,
         participantSlotId: slot.id,
+        participantCharacterId: slot.characterId,
+        participantRole: slot.role === "moderator" ? "moderator" : "participant",
       }));
       // 動かなくなった AI を残さない。次の送信で起動し直す
       closeSession(sid);
@@ -1100,15 +1292,32 @@ export function ClassicChat({
   ) => {
     if (deletingThreadIdsRef.current.has(given.id)) return;
     const stops = userStopsOf(given.id);
-    const thread = threadsRef.current.find((t) => t.id === given.id) ?? given;
+    const found = threadsRef.current.find((t) => t.id === given.id) ?? given;
+    // 「親に戻す」で控えた結論は、控えた時の顔ぶれに宛てたもの。その時にいなかった相手がいたら添えず、外したと知らせる
+    const stale = conclusionsStale(found, lineupOf(found));
+    if (stale) {
+      updateThread(found.id, (t) => conclusionsStale(t, lineupOf(t)) ? withoutConclusions(t) : t);
+      showToast(tr(stale === "unknown" ? "side.conclusionUnknown" : "side.conclusionDropped"), "error");
+    }
+    const thread = stale ? withoutConclusions(found) : found;
+    // この依頼を受け取る顔ぶれ。渡す前に、ここにいない相手が入ったら、送らずに止める
+    const lineup = lineupOf(thread);
     // 添付画像はパスの文字ではなく画像そのものを渡す（作業フォルダの外のパスは読み取りの許可で止まるため）。
     const images = inlineableImages(attachments);
+    // この依頼を受け取る AI（会話の全員）。自動で添える引用は、この相手に渡してよいかを調べて作る
+    const receivers = [...effectiveParticipants(thread), ...(thread.moderator ? [thread.moderator] : [])].map((s) => s.provider);
     const peek = peekPaneIds.has(thread.id)
-      ? buildPeekOtherPanesContext(thread.id, [...(activeId ? [activeId] : []), ...splitIds], threadsRef.current) : "";
+      ? buildPeekOtherPanesContext(thread.id, [...(activeId ? [activeId] : []), ...splitIds], threadsRef.current, 3, guardedNow(), receivers) : "";
     const withPeek = peek ? `${peek}\n\n---\n\n[ユーザーからのメッセージ]\n${text}` : text;
     // 「親に戻す」で受け取った結論があれば前に付ける。順番待ちの送信には、積んだ時点の結論だけを付ける。
     const prepared = prependConclusions(thread, withPeek, queuedSideConclusions);
-    const userMsg: Message = { id: nanoid(8), role: "user", content: prepared.text, attachments, createdAt: Date.now() };
+    // OpenCode に渡す依頼には、作る時に印を付ける（発言と同じ保存に入る）。この依頼とその返事は、ほかの AI への引き継ぎ・参照に入れない。
+    // 「まだ渡していない」の印も、作る時に付ける。最初の1人に渡せた時に外す。送らずに止めた依頼は、印が残り、あとで別の AI に引き継がれない
+    // 引用を添えていない依頼には、空の控えを付ける（本文の全部が利用者の文。利用者が区切りと同じ文を書いていても、引用つきとは読まない）。
+    // 引用（ほかのペインの会話・控えた結論）を添えた依頼には、引用を受け取る相手と、利用者が自分で書いた文を控える。
+    // 本文には引用ごと残るので、あとで別の AI に引き継ぐ時は、控えを見て引用を除く（lib/classic-prompts.ts の ownWords）
+    const userMsg: Message = { id: nanoid(8), role: "user", content: prepared.text, attachments, createdAt: Date.now(), unsent: true,
+      ...(hasOpenCode(thread) ? { openCode: true as const } : {}), ...(prepared.text !== text ? { quotedFor: receivers, own: text } : { quotedFor: [] }) };
     updateThread(thread.id, (t) => appendMessage(prependConclusions(t, "", queuedSideConclusions).thread, userMsg));
 
     /** AI が動く前に作業ツリーの復元点を作り、この発言に持たせる（「ここに戻す」の鍵・「このターン」の差分の基準）。 */
@@ -1137,6 +1346,11 @@ export function ClassicChat({
           return;
         }
         const latest = withLatestSettings(thread);
+        if (rosterGrew(lineup, lineupOf(latest))) {
+          // 送信を受けたあとで、その時にいなかった相手（替えた AI・足した人）が入った。この依頼は渡さない（会話には残る）
+          showToast(tr("classic.notSentChanged", { title: thread.title }), "error");
+          return;
+        }
         const cwds = latest.workspace ? snapshotCwds(latest) : [];
         if (cwds.length > 0 && cwds.join("\n") !== taken) {
           taken = cwds.join("\n");
@@ -1144,7 +1358,7 @@ export function ClassicChat({
           continue;
         }
         const epoch = epochOf(thread.id);
-        await deliver(latest, prepared.text, images, epoch);
+        await deliver(latest, prepared.text, images, epoch, userMsg.id);
         // まだ誰にも渡さないうちに設定が変わったときだけ、新しい設定で最初から送り直す
         if (!preparingRef.current.has(thread.id) || epochOf(thread.id) === epoch) return;
       }
@@ -1154,12 +1368,15 @@ export function ClassicChat({
     }
   };
 
-  /** 会話の全員に渡す。会議では1人ずつ、前の人の発言を読んでから話してもらう。 */
-  const deliver = async (thread: Thread, text: string, images: InlineImage[], epoch: number) => {
+  /** 会話の全員に渡す。会議では1人ずつ、前の人の発言を読んでから話してもらう。request は、渡す依頼（利用者の発言）の番号。 */
+  const deliver = async (thread: Thread, text: string, images: InlineImage[], epoch: number, request: string) => {
     const slots = effectiveParticipants(thread).filter((s) => s.role !== "moderator");
     const parallel = isThreadParallel(thread);
-    // 新しい発言が来たら、進行中の議論のラウンドを最初に戻す
-    if (thread.conferenceMode) conferenceRef.current.set(thread.id, { round: 0, responses: noResponses(slots) });
+    // 「外へ送ってよいか」を断られたときに、どの発言に印を付けるかを AI ごとに覚える
+    for (const slot of slots) asks.assign(makeSlotSid(thread.id, slot.id, parallel), request);
+    // 新しい発言が来たら、進行中の議論のラウンドを最初に戻す。この依頼の会議は、いまの席にいる担当（審判も）だけで進める
+    const seats = seatsNow(thread);
+    if (thread.conferenceMode) conferenceRef.current.set(thread.id, { round: 0, responses: noResponses(slots), seats });
 
     if (thread.conferenceMode && slots.length >= 2) {
       // 議論は A→B→C の順に話し、後の人は前の発言を読んでから話す。
@@ -1169,7 +1386,7 @@ export function ClassicChat({
         const prompt: string = previous
           ? `直前に【${previous.name}】が次のように発言しました:\n\n${previous.text}\n\n---\n\n上記をふまえ、自分の立場から応答してください。\n\n[ユーザーの最初の発言]\n${text}`
           : text;
-        const answer: string | null = await speak(thread, slot, prompt, images, epoch);
+        const answer: string | null = await speak(thread, slot, prompt, images, epoch, seats.get(slot.id) ?? 0, request);
         if (answer) {
           const label = PROVIDER_LABELS[slot.provider];
           const name = getCharacter(slot.characterId)?.name;
@@ -1187,7 +1404,7 @@ export function ClassicChat({
       if (epochOf(thread.id) !== epoch) return;
       const sid = makeSlotSid(thread.id, slot.id, parallel);
       // 順番を待っている間に、この人だけ止められていれば送らない
-      if (draftsRef.current[sid]) await sendToSlot(thread, slot, sid, text, images, epoch);
+      if (draftsRef.current[sid]) await sendToSlot(thread, slot, sid, text, images, epoch, request);
     }
   };
 
@@ -1204,11 +1421,11 @@ export function ClassicChat({
       onOpenSettings(view);
       return false;
     };
-    const key = settings.authMode === "apikey" ? await getApiKey().catch(() => null) : null;
+    const key = (!providers || providers.includes("claude")) && settings.authMode === "apikey" ? await getApiKeyState().catch(() => null) : null;
     if (!providers) return !!key || await anyProviderSetUp() || fail(tr("classic.needAi"), "setup");
     for (const provider of new Set(providers)) {
       if (provider === "claude" || provider === "codex" || provider === "gemini") {
-        if (settings.authMode === "apikey") {
+        if (provider === "claude" && settings.authMode === "apikey") {
           if (!key) return fail(tr("page.alert.apiKeyMissing"), "setup");
         } else if (provider !== "gemini") {
           const status = await (provider === "claude" ? claudeStatus() : codexStatus()).catch(() => null);
@@ -1337,11 +1554,37 @@ export function ClassicChat({
 
   // ----- 右の欄の操作（適用先は focusedThread） -----
 
+  /**
+   * OpenCode の会話の担当を替える・足すとき。OpenCode に宛てた依頼を、黙って別の AI へ流さない。
+   * まだ誰にも渡していない依頼は、送らずに止める（会話には残り、送っていないと知らせる）。
+   * 順番待ちの依頼は止めておく。続けるか消すかは、利用者が帯のボタンで選ぶ。
+   * 「親に戻す」で控えた結論は、戻した時の担当に宛てたもの。替えた先の AI への依頼には添えず、外したと知らせる（サイドチャットはアーカイブに残る）。
+   */
+  const holdFromOpenCode = (target: Thread) => {
+    if (!hasOpenCode(target)) return;
+    if (target.pendingSideConclusions?.length) {
+      updateThread(target.id, withoutConclusions);
+      showToast(tr("side.conclusionDropped"), "error");
+    }
+    if (preparingRef.current.has(target.id)) {
+      abortThread(target.id, "user");
+    } else if (enqueuedSendsRef.current[target.id]?.length) {
+      heldQueuesRef.current.add(target.id);
+    } else return;
+    setQueueTick((n) => n + 1);
+  };
+
   const handleChangeCharacter = (characterId: string) => {
     const target = focusedThread;
     if (!target) return;
     const model = getCharacter(characterId)?.defaultModel;
-    updateThread(target.id, (t) => ({ ...t, characterId, model: model ?? t.model, updatedAt: Date.now() }));
+    // キャラを替えると、動かす AI も替わることがある（キャラごとに AI が決まっている会話）
+    const before = effectiveParticipants(target);
+    const after = effectiveParticipants({ ...target, characterId });
+    if (after.some((slot, i) => slot.provider !== before[i]?.provider)) holdFromOpenCode(target);
+    // 人が替わった席は、席の番号を進める（前の人あての依頼・前の人の発言を、替わった人のものにしない）
+    const moved = after.filter((slot, i) => slot.provider !== before[i]?.provider || slot.characterId !== before[i]?.characterId).map((slot) => slot.id);
+    updateThread(target.id, (t) => moved.reduce((next, id) => withSeatBumped(next, id), { ...t, characterId, model: model ?? t.model, updatedAt: Date.now() }));
     restartSessions(target.id);
   };
 
@@ -1361,7 +1604,10 @@ export function ClassicChat({
     const target = focusedThread;
     if (!target) return;
     const newChar = getCharacter(characterId);
-    updateThread(target.id, (t) => {
+    // 人が替わった席は、席の番号を進める（会議で順番を待っている前の人あての依頼を、替わった人に渡さない）
+    const same = effectiveParticipants(target).find((slot) => slot.id === slotIdOrProvider)?.characterId === characterId;
+    updateThread(target.id, (given) => {
+      const t = same ? given : withSeatBumped(given, slotIdOrProvider);
       // participants がある場合はそちらを更新
       if (t.participants && t.participants.length > 0) {
         const updated = updateParticipant(t, slotIdOrProvider, { characterId });
@@ -1396,6 +1642,7 @@ export function ClassicChat({
   const handleAddParticipant = (slot: Omit<ParticipantSlot, "id">) => {
     const target = focusedThread;
     if (!target) return;
+    holdFromOpenCode(target);
     updateThread(target.id, (t) => addParticipant(t, slot));
     // 1人から2人になると番号の付け方が変わるので、いまの1人を動かしたまま残さない
     if (!isThreadParallel(target)) restartSessions(target.id);
@@ -1404,6 +1651,7 @@ export function ClassicChat({
   const handleRemoveParticipant = (slotId: string) => {
     const target = focusedThread;
     if (!target) return;
+    // 外した枠の席の番号は removeParticipant が進める（次にその枠に入る人へ、順番を待っている古い依頼や結論が渡らないようにする）
     updateThread(target.id, (t) => removeParticipant(t, slotId));
     // 2人から1人に減ると番号の付け方が変わるので、残る人も止めて起動し直す
     if (effectiveParticipants(target).length <= 2) restartSessions(target.id);
@@ -1417,24 +1665,8 @@ export function ClassicChat({
   const handleExportTeamJson = async () => {
     const target = focusedThread;
     if (!target) return;
-    const slots = effectiveParticipants(target);
-    const participantSlots = slots.filter((s) => s.role !== "moderator");
-    const moderatorSlot = slots.find((s) => s.role === "moderator");
-    const team = {
-      id: "tmp",
-      name: target.title || tr("page.team.untitled"),
-      description: "",
-      emoji: "",
-      defaultConference: target.conferenceMode,
-      defaultMaxRounds: target.conferenceMaxRounds,
-      participants: participantSlots,
-      moderator: moderatorSlot,
-      defaultModel: target.model,
-      isTemplate: false,
-      createdAt: 0,
-      updatedAt: 0,
-    };
-    const json = exportTeamToJson(team);
+    // 会話の名前は入れない（名前に案件の中身が入っていることがある。チームの名前は取り込んだ人が付ける）
+    const json = conversationTeamJson(target, effectiveParticipants(target), tr("page.team.untitled"));
     try {
       await navigator.clipboard.writeText(json);
       showToast(tr("page.alert.teamJsonCopied"));
@@ -1503,11 +1735,16 @@ export function ClassicChat({
     const target = focusedThread;
     const slot = target && effectiveParticipants(target).find((s) => s.id === slotId);
     if (!target || !slot || slot.provider === provider) return;
-    updateThread(target.id, (t) => !t.participants ? t : {
+    holdFromOpenCode(target);
+    // AI を替えた席には、順番を待っている会議の依頼を渡さない。替えた先の AI は、次に利用者が送る依頼から加わる（席の番号を進める）
+    // 替える前の AI の「CLI の続きの番号」は、この席の会話のもの。残すと、あとで同じ AI になった別の席が、この席の続きから始まる
+    const stale = slot.role === "moderator" ? null : slot.provider === "codex" ? "codexSessionId" : slot.provider === "claude" ? "claudeSessionId" : null;
+    updateThread(target.id, (t) => !t.participants ? t : withSeatBumped({
       ...t,
+      ...(stale ? { [stale]: undefined } : {}),
       participants: t.participants.map((p) => (p.id === slotId ? { ...p, provider } : p)),
       updatedAt: Date.now(),
-    });
+    }, slotId));
     restartSlot(makeSlotSid(target.id, slotId, isThreadParallel(target)));
   };
 
@@ -1564,16 +1801,13 @@ export function ClassicChat({
     const cwd = target.cwd;
     // 接続済みのプロバイダ（チーム開始時と同じ判定）
     const available: Provider[] = [];
-    if (settings.authMode === "subscription") {
-      const [cs, cx] = await Promise.all([
-        claudeStatus().catch(() => null),
-        codexStatus().catch(() => null),
-      ]);
-      if (cs?.installed && cs.logged_in) available.push("claude");
-      if (cx?.installed && cx.logged_in) available.push("codex");
-    } else if (await getApiKey()) {
-      available.push("claude", "codex", "gemini");
-    }
+    const [claudeReady, cx] = await Promise.all([
+      settings.authMode === "apikey" ? getApiKeyState().then(Boolean).catch(() => false)
+        : claudeStatus().then((cs) => cs.installed && cs.logged_in).catch(() => false),
+      codexStatus().catch(() => null),
+    ]);
+    if (claudeReady) available.push("claude");
+    if (cx?.installed && cx.logged_in) available.push("codex");
     const picked = pickAuditor(impl.provider, available);
     if (!picked) {
       showToast(tr("audit.noAuditor"), "error");
@@ -1618,12 +1852,15 @@ export function ClassicChat({
     const slot: ParticipantSlot = { id: `audit-${nanoid(6)}`, provider: auditor, characterId: meta.characterId };
     const sid = `${thread.id}::${slot.id}`;
     // 依頼を会話に残す（チェックポイントは取らない＝「ここに戻す」は出ない）
+    const request = nanoid(8);
+    asks.assign(sid, request);
     updateThread(thread.id, (t) =>
       appendMessage(t, {
-        id: nanoid(8),
+        id: request,
         role: "user",
         content: auditRequestLine(meta, changes.files.length),
         createdAt: Date.now(),
+        quotedFor: [],
       }),
     );
     AUDIT_SLOTS.set(sid, slot);
@@ -1634,8 +1871,7 @@ export function ClassicChat({
         workspace: cwd,
         systemPrompt: buildEffectiveSystemPrompt(auditorSystemPrompt(), null, false, "plan"),
         model: cliModelFor(auditor, thread.model),
-        authMode: settings.authMode,
-        apiKey: settings.authMode === "apikey" ? await getApiKey() : null,
+        authMode: auditor === "claude" ? settings.authMode : "subscription",
         claudeConnection: auditor === "claude" ? settings.claudeConnection : undefined,
         provider: auditor,
         resumeCliSessionId: null,
@@ -1689,12 +1925,34 @@ export function ClassicChat({
       showToast(tr("side.noParent"), "error");
       return;
     }
-    const conclusion = sideConclusion(side);
-    if (!conclusion) {
-      showToast(tr("side.noConclusion"), "error");
+    // 書いている途中の返事は、まだ会話に入っていない。前の返事を黙って添えない
+    if (isThreadBusy(side)) {
+      showToast(tr("side.stillReplying"), "error");
       return;
     }
-    updateThread(parent.id, (t) => withPendingConclusion(t, conclusion));
+    // 個別の指示と同じ行を含む返事は、ほかの AI に渡さない決まり。親の会話の AI に渡る「結論」にもしない（要る部分は、利用者が自分で写して送る）
+    const reply = lastReply(side);
+    if (reply && !reply.failed && !reply.partial && quotesManual(reply)) {
+      showToast(tr("side.privateReply"), "error");
+      return;
+    }
+    // 前の版が保存した返事は、保存した時に個別の指示と比べていない。結論にすると利用者の依頼の一部になり、どの AI にも渡る。
+    // 結論にはしない（相手を空で渡す＝書いた AI が誰でも伏せる。いま自作のキャラクターが無くても同じ）
+    if (reply && !reply.failed && !reply.partial && legacyHeld(reply, [])) {
+      showToast(tr("side.legacyReply"), "error");
+      return;
+    }
+    const conclusion = sideConclusion(side);
+    if (!conclusion) {
+      // 失敗の案内や、途中で終わった返事を、結論として本線に添えない
+      showToast(tr(sideReplyFailed(side) ? "side.failedReply" : sideReplyPartial(side) ? "side.partialReply" : "side.noConclusion"), "error");
+      return;
+    }
+    // 控える結論は、いまの顔ぶれに宛てたもの。前に控えた結論の宛先にいなかった相手がいまいるなら、前の結論は先に外す
+    const roster = lineupOf(parent);
+    const stale = conclusionsStale(parent, roster);
+    if (stale) showToast(tr(stale === "unknown" ? "side.conclusionUnknown" : "side.conclusionDropped"), "error");
+    updateThread(parent.id, (t) => withPendingConclusion(conclusionsStale(t, roster) ? withoutConclusions(t) : t, conclusion, roster));
     updateThread(side.id, (t) => ({ ...t, archived: true }));
     setSplitIds((prev) => prev.filter((x) => x !== side.id));
     setActiveId(parent.id);
@@ -1742,7 +2000,9 @@ export function ClassicChat({
     if (isThreadBusy(thread)) {
       const queue = enqueuedSendsRef.current[thread.id] ?? [];
       // 積んだ時点の結論を控える。後から戻ってきた結論を、関係のない古い指示に混ぜない。
-      queue.push({ text: value, attachments, sideConclusions: [...(thread.pendingSideConclusions ?? [])] });
+      const now = threadsRef.current.find((t) => t.id === thread.id) ?? thread;
+      queue.push({ text: value, attachments, sideConclusions: [...(thread.pendingSideConclusions ?? [])],
+        lineup: lineupOf(now) });
       enqueuedSendsRef.current[thread.id] = queue;
       setEnqueuedCounts((prev) => ({ ...prev, [thread.id]: queue.length }));
       return;
@@ -1769,6 +2029,12 @@ export function ClassicChat({
         continue;
       }
       if (heldQueuesRef.current.has(id) || isThreadBusy(thread)) continue;
+      // 積んだ時にいなかった相手（替えた AI・足した人）がいたら、黙ってその相手へ流さない。続けるか消すかを選んでもらう
+      if (rosterGrew(queue[0].lineup, lineupOf(thread))) {
+        heldQueuesRef.current.add(id);
+        setQueueTick((n) => n + 1);
+        continue;
+      }
       const next = queue.shift();
       if (!next) continue;
       setEnqueuedCounts((prev) => ({ ...prev, [id]: queue.length }));
@@ -1783,37 +2049,62 @@ export function ClassicChat({
    * 前の続き（resume）で起動した AI から、送信後しばらく1行も届かないときに、1度だけ新しいセッションで送り直す。
    * 判定の正本は lib/resume-watchdog.ts。生きている CLI はすぐに合図を返すので、ここには当たらない。
    */
-  const resumeRecoveredRef = useRef<Set<string>>(new Set());
+  /** 席ごとの、最後に立て直した送信の番号。同じ送信は1度だけ立て直す。別の送信で、続きから起動した接続がまた黙り込んだら、もう1度立て直す。 */
+  const resumeRecoveredRef = useRef(new Map<string, string>());
   const recoverStuck = () => {
     const now = Date.now();
     for (const [sid, d] of Object.entries(draftsRef.current)) {
       const thread = threadsRef.current.find((t) => t.id === d.threadId);
       const slot = thread && effectiveParticipants(thread).find((s) => s.id === d.slotId);
       const sent = lastSentRef.current.get(sid);
-      if (!thread || !slot || !sent || (slot.provider !== "codex" && slot.provider !== "claude")) continue;
-      const key = slot.provider === "codex" ? "codexSessionId" : "claudeSessionId";
+      // 黙り込んだのは、送った時の AI（下書きに控えてある）。いまの設定の AI ではなく、そちらで判定する
+      // 順番を待っているだけの席（この返事の依頼を、まだ送り始めていない）は対象にしない。控えてあるのは前の依頼で、送り直すと前の依頼をもう一度頼んでしまう
+      if (!thread || !slot || !sent || d.sentAt === undefined || (d.provider !== "codex" && d.provider !== "claude")) continue;
+      const key = d.provider === "codex" ? "codexSessionId" : "claudeSessionId";
       if (!shouldRecoverStuckResume({
         now,
-        startedAt: d.startedAt,
+        startedAt: d.sentAt,
         firstEventAt: d.firstEventAt,
         blockCount: d.blocks.length,
-        hasCliSessionId: !!thread[key],
-        alreadyRecovered: resumeRecoveredRef.current.has(sid),
+        // 保存に番号があるかではなく、この接続を実際に続きから起動したか
+        hasCliSessionId: resumedRef.current.get(sid) === true,
+        alreadyRecovered: resumeRecoveredRef.current.get(sid) === sent.turn,
       })) continue;
-      resumeRecoveredRef.current.add(sid);
+      resumeRecoveredRef.current.set(sid, sent.turn);
+      const role = slot.role === "moderator" ? "moderator" as const : "participant" as const;
+      // 返事を待つ間に、この担当の AI かキャラクターが替わった（共通のキャラクター設定など）。送った時と別の相手には、自動で送り直さない。
+      // 黙り込んだ接続を止めて、送り直していないと会話に残す（いまの相手に頼むかどうかは、利用者が決める）
+      if (slot.provider !== d.provider || slot.characterId !== d.characterId) {
+        finalizeDraft(sid, { stopped: true });
+        closeSession(sid);
+        updateThread(thread.id, (t) => appendMessage({ ...t, [key]: undefined }, {
+          id: nanoid(8),
+          role: "assistant",
+          content: tr("page.assistant.autoRecoverSkipped", { provider: PROVIDER_LABELS[d.provider] }),
+          failed: true,
+          createdAt: now,
+          provider: d.provider,
+          participantSlotId: slot.id,
+          participantCharacterId: d.characterId,
+          participantRole: role,
+        }));
+        continue;
+      }
       const epoch = epochOf(thread.id);
       closeSession(sid);
       updateThread(thread.id, (t) => appendMessage({ ...t, [key]: undefined }, {
         id: nanoid(8),
         role: "assistant",
         content: tr("page.assistant.autoRecover"),
+        notice: true,
         createdAt: now,
         provider: slot.provider,
         participantSlotId: slot.id,
+        participantRole: role,
       }));
       // 待っている会議の順番を崩さないよう、下書きを残したまま同じ内容を送り直す。起動は前の停止の終わりを待つ。
       updateDraft(sid, (current) => ({ ...current, startedAt: now, lastEventAt: now }));
-      void sendToSlot({ ...thread, [key]: undefined }, slot, sid, sent.prompt, sent.images, epoch);
+      void sendToSlot({ ...thread, [key]: undefined }, slot, sid, sent.prompt, sent.images, epoch, sent.request, sent.turn);
     }
   };
   const recoverRef = useRef(recoverStuck);
@@ -1824,15 +2115,34 @@ export function ClassicChat({
   }, []);
 
   const handlePermissionDecision = async (decision: "allow" | "deny" | "allow_once") => {
-    if (!pendingPermission) return;
+    // 答えを届けている途中の確認には、もう一度答えさせない
+    if (!pendingPermission || answeringRef.current.has(pendingPermission)) return;
     const answered = pendingPermission;
+    const leaves = asksToLeave(answered.toolName);
+    answeringRef.current.add(answered);
+    let delivered = false;
     try {
       await agentPermissionResponse(answered.sessionId, answered.requestId, decision);
+      delivered = true;
     } catch (error) {
       // AI がもう終わっていても、次の頼みに進めるよう行列は必ず進める
       console.error("[unicrew] permission response failed", error);
-    } finally {
-      setPermissionQueue((queue) => queue.filter((q) => q !== answered));
+    }
+    setPermissionQueue((queue) => queue.filter((q) => q !== answered));
+    // 届けている間に AI を止めていたら、印は止めた時のまま残す（closeSession が片付けてある）
+    if (!answeringRef.current.delete(answered)) return;
+    // 印は聞かれた時に付けてある。外すのは、許した答えが AI に届いたときだけ（断った・届かなかったら残す）
+    if (leaves) unwithhold(answered.sessionId, asks.answer(answered.sessionId, answered.requestId, decision === "deny" || !delivered));
+    asks.settled(answered.sessionId, answered.requestId);
+    if (leaves && !delivered) {
+      // 聞いた AI がもういない。待ったままの返事を終わらせ、次の依頼で起動し直す（この依頼は送っていない）
+      finalizeDraft(answered.sessionId, { stopped: true });
+      closeSession(answered.sessionId);
+      // 会議・並列では、ほかの AI にはもう渡っている。送り直すと全員に届くことを伝える
+      const asked = threadsRef.current.find((t) => t.id === parseSlotSid(answered.sessionId).threadId);
+      // 依頼を受け取るのは参加者だけ（審判は総括を頼まれる）。参加者が2人以上のときだけ、ほかの AI にも届くと伝える
+      const shared = !!asked && effectiveParticipants(asked).filter((s) => s.role !== "moderator").length >= 2;
+      showToast(tr(shared ? "classic.answerLostShared" : "classic.answerLost"), "error");
     }
   };
 

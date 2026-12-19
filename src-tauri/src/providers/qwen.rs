@@ -68,7 +68,10 @@ impl CliProvider for QwenProvider {
         let session_id = opts.session_id.clone();
         let session_id_for_loop = session_id.clone();
         let workspace = opts.workspace;
-        let open = session_open(opts.resume_cli_session_id);
+        let mut open = session_open(opts.resume_cli_session_id);
+        open.model = acp_transport::Model::requested(&opts.model);
+        open.ask = opts.permission_mode.checks();
+        open.read_only = opts.permission_mode == super::types::PermissionMode::Plan;
         let event_sender_for_loop = event_sender.clone();
 
         let broker = acp_transport::PermissionBroker::new();
@@ -94,7 +97,7 @@ impl CliProvider for QwenProvider {
             if let Err(e) = result {
                 let _ = event_sender_for_loop.send(NormalizedEvent::Error {
                     session_id: session_id_for_loop.clone(),
-                    message: format!("qwen ACP error: {e:?}"),
+                    message: acp_transport::connection_error("qwen", &e),
                 });
             }
 

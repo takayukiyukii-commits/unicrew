@@ -9,12 +9,23 @@ const Clock = createContext(makeClock("en"));
 export function TimeProvider({ value, children }: { value?: TimeFormat; children: ReactNode }) {
   const { locale } = useTranslation();
   const [system, setSystem] = useState(systemClock);
+  const [day, setDay] = useState(() => new Date().toDateString());
   useEffect(() => {
-    const refresh = () => setSystem(systemClock());
+    let timer: number;
+    const refresh = () => {
+      const now = new Date();
+      setDay(now.toDateString());
+      setSystem(systemClock());
+      // 夏時間やPCのスリープをまたいでも、現地の翌日を基準に付け直す。
+      window.clearTimeout(timer);
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = window.setTimeout(refresh, Math.max(100, next.getTime() - Date.now() + 50));
+    };
+    refresh();
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
   }, []);
-  const clock = useMemo(() => makeClock(locale, value, system), [locale, value, system]);
+  const clock = useMemo(() => ({ ...makeClock(locale, value, system), day }), [locale, value, system, day]);
   return <Clock.Provider value={clock}>{children}</Clock.Provider>;
 }
 

@@ -15,7 +15,7 @@ export function resolveEffortGlyph(mode: unknown, choice: ModelChoice | null, ro
   if (mode !== "bars" || !current || named.has(current)) return null;
   const row = rows.find((item) => item.id === choice.model);
   if (!row) return null;
-  const scale = levels.filter((id) => !named.has(id) && row.efforts.includes(id));
+  const scale: ModelRow["efforts"] = levels.filter((id) => !named.has(id) && row.efforts.includes(id));
   const filled = scale.indexOf(current) + 1;
   if (!filled || scale.length < 2 || scale.length > maxBars) return null;
   const count = scale.length;

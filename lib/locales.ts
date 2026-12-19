@@ -66,6 +66,7 @@ export const EXISTING_USER_KEYS = [
   "unicrew.lastSeenVersion",
   "unicrew.routines.v1",
   "unicrew.routines.v2",
+  "unicrew.routines.guarded.v1",
 ] as const;
 
 /** 今までの OS からの推し方（i18n.ts の detectOsLocale と同じ。今まで使っている人の見え方を変えない）。 */

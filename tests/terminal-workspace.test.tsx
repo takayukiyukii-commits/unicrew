@@ -130,6 +130,13 @@ it("担当のページは専用のまま使い、閉じたら直前の通常の�
     await change(null);
     expect(current()).toBe(ordinary);
     expect(first.isConnected).toBe(true);
+    localStorage.setItem("unicrew.settings.v2", JSON.stringify({confirmTerminalClose:false}));
+    const count=pages().length;
+    await change(owner);
+    expect(pages()).toHaveLength(count+1);
+    await act(async () => pages()[count].querySelectorAll("button")[1].click());
+    expect(pages()).toHaveLength(count);
+    expect(first.isConnected).toBe(true);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -160,6 +167,49 @@ it("別のペインを最大化していても、RUNner の続きを開いたら
     expect(host.querySelectorAll("[data-pane-key][inert]")).toHaveLength(0);
   } finally {
     await act(async () => root.unmount());
+    host.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("端末は区画ごとに閉じる確認を取り、取り消したら作業を残す", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  setLocale("ja");
+  vi.mocked(listDirectory).mockResolvedValue([]);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<TerminalPanes workspace="D:/A" />));
+    await act(async () => {
+      expect(requestResumePane({ cwd: "D:/first", command: "claude --resume x", label: "goal" })).toBe(true);
+    });
+    const buttons = () => host.querySelectorAll<HTMLButtonElement>("[data-close-pane]");
+    expect(buttons()).toHaveLength(2);
+    const key = buttons()[1].dataset.closePane;
+    await act(async () => buttons()[1].click());
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("動いている作業も止まります"));
+    expect(buttons()).toHaveLength(2);
+    expect(buttons()[1].dataset.closePane).toBe(key);
+    await act(async () => buttons()[1].click());
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll("[data-pane-key]")).toHaveLength(1);
+    expect(buttons()).toHaveLength(0);
+    expect(host.querySelector('output[data-location="D:/first"]')).toBeNull();
+    localStorage.setItem("unicrew.settings.v2", JSON.stringify({confirmTerminalClose:false}));
+    await act(async () => {
+      expect(requestResumePane({cwd:"D:/third",command:"claude --resume y",label:"goal"})).toBe(true);
+    });
+    expect(buttons()).toHaveLength(2);
+    await act(async () => buttons()[1].click());
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll("[data-pane-key]")).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    confirm.mockRestore();
     host.remove();
     localStorage.clear();
     vi.unstubAllGlobals();

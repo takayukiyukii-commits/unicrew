@@ -2,14 +2,14 @@
 
 /**
  * 押して話す（右Alt）— 画面全体に1つだけ置く（2026-12-05・ペインを選んでボタンを押すと録音、離すと送る）。
- * 右Alt を押している間だけマイクで録音し、離したら文字にして、押したときの送り先（最後に触ったペイン・lib/push-to-talk.ts）へ送る。
+ * 右Altを離すと文字にする。外部を使う回は、録音と送信先、届いた文を順に確認する。
  * 決まり＝lib/push-to-talk.ts／文字にする＝lib/voice-transcribe.ts
  *
  * 監査 ptt-r1 で直したこと：
  * - 押し直しでマイクを開き直したとき、前のマイクを必ず閉じる（録音ごとの番号で、古い取得は捨てる）
  * - 送り先と相手の印は「押したとき」に決める（話している間に別のペインを触っても、RUNner の仕事の回が変わっても、違う所へ送らない）
  * - 無音（話していない）は文字にしない＝費用をかけない
- * - 送れなかった言葉は捨てずにクリップボードに残す
+ * - 端末内で文字にして送れなかった言葉はクリップボードに残す
  * 利用者のふりの回（F2〜F7）・監査 ptt-r2 で直したこと：
  * - 画面の知らせは「実際にどうなったか」（送った／入れただけ／AI が許可の確認を待っていたので入れなかった）で出す
  * - マイクの準備ができるまでは「準備しています」、録音が始まってから「聞いています」
@@ -24,6 +24,7 @@ import { useTranslation } from "@/lib/i18n";
 import { isTauri, writeClipboardText } from "@/lib/tauri";
 import { clip, currentPttTarget, deliverPtt, focusPtt, notePttFocus, pttBlur, pttCovered, pttDown, pttInitial, pttOverdue, pttUp, rmsOf, SILENCE_RMS, snapPtt, type PttState, type PttTargetKind } from "@/lib/push-to-talk";
 import { findVoiceEngine, keepsVoiceLocal, transcribeVoice, VoiceError, type VoiceEngine } from "@/lib/voice-transcribe";
+import { useRecordingReview } from "./ApiReview";
 import { startSystemDictation, tapEnabled } from "@/lib/voice/system";
 import { hintSeen, markHintSeen } from "@/lib/notices";
 import { loadSettings } from "@/lib/storage";
@@ -98,6 +99,7 @@ async function openMic(): Promise<MediaStream> {
 
 export function PushToTalk() {
   const { t } = useTranslation();
+  const { review, dialog } = useRecordingReview();
   const tRef = useRef(t);
   tRef.current = t;
   const [view, setView] = useState<View>({ kind: "idle" });
@@ -107,7 +109,7 @@ export function PushToTalk() {
   /** 録音ごとの番号。押すたび・取り消すたびに進める＝古いマイクの取得が後から届いても使わない */
   const gen = useRef(0);
   /** 押したときに決めた送り先と相手の印 */
-  const pressed = useRef<{ id: string; label: string; mark: unknown; insertOnly: boolean } | null>(null);
+  const pressed = useRef<{ id: string; label: string; mark: unknown; insertOnly: boolean; engine: VoiceEngine } | null>(null);
   /** 押したのに録音しなかった理由（離したときの案内に使う。離すまでに送り先を選んでも「鍵を入れて」とは言わない・監査 ptt-r2） */
   const whyNot = useRef<"noTarget" | "noEngine" | null>(null);
   const tap = useRef<Tap>({ target: null, active: null });
@@ -265,13 +267,19 @@ export function PushToTalk() {
       // 次の録音を押している間は、その表示を上書きしない
       if (st.current.phase !== "holding") setView({ kind: "transcribing" });
       let text = "";
+      let reviewed = false;
       try {
-        text = await transcribeVoice(engine.current, got.blob, got.seconds);
+        if (target.engine.kind !== "local") await prev;
+        text = await transcribeVoice(target.engine, got.blob, got.seconds, (request) => {
+          reviewed = true;
+          return review(request);
+        });
       } catch (e) {
         const code = e instanceof VoiceError ? e.code : "failed";
         if (code === "no_engine") note("warn", tRef.current("ptt.noEngine"), 9000);
         else if (code === "no_local") note("warn", tRef.current("ptt.noLocal"), 9000);
-        else if (code === "local") note("error", tRef.current((e as VoiceError).message), 6000);
+        else if (code === "cancelled") note("info", tRef.current("paid.cancelled"));
+        else if (code === "local" || code === "cloud") note("error", tRef.current((e as VoiceError).message), 6000);
         else if (code === "runner_off") { note("error", tRef.current("ptt.runnerOff"), 6000); engine.current = await findVoiceEngine().catch(() => ({ kind: "none" }) as VoiceEngine); }
         else note("error", tRef.current("ptt.failed", { reason: reasonText(e instanceof Error ? e.message : String(e), tRef.current) }), 6000);
         return;
@@ -279,8 +287,13 @@ export function PushToTalk() {
       if (!text) { note("warn", tRef.current("ptt.empty")); return; }
       await prev;
       const wantSend = send && !target.insertOnly;
+      if (reviewed && !await review({ kind: "result", text, label: target.label, send: wantSend })) {
+        note("info", tRef.current("paid.cancelled"));
+        return;
+      }
       const r = await deliverPtt(target.id, text, wantSend, target.mark);
       if (r === false || r === "waiting" || r === "changed") {
+        if (reviewed) { note("warn", tRef.current("paid.targetChanged"), 8000); return; }
         // 送れなかった言葉は捨てない＝クリップボードに残す
         let copied = false;
         try { copied = await writeClipboardText(text); } catch { copied = false; }
@@ -372,7 +385,7 @@ export function PushToTalk() {
         tap.current = { target: { id: target.id, kind: target.kind, label, mark }, active };
         const begin = () => {
           // 「入れます（送りません）」と出した回は、あとで送り先が送れる状態になっても送らない（監査 ptt-r7）
-          pressed.current = { id: target.id, label, mark, insertOnly: target.insertOnly };
+          pressed.current = { id: target.id, label, mark, insertOnly: target.insertOnly, engine: engine.current };
           // 入れるだけになるのは、Shift を押した（いまの状態で見る＝確かめている間に押しても合う・F5）か、送り先が入れるだけのとき（ふつうのシェル等・F4）
           held(() => {
             show({ kind: "listening", ready: false, insert: st.current.noSend || target.insertOnly, label });
@@ -445,6 +458,7 @@ export function PushToTalk() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  if (dialog) return dialog;
   if (view.kind === "idle") return null;
   const tone =
     view.kind === "hold" ? (view.tone === "info" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-800")

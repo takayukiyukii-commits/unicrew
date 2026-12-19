@@ -31,7 +31,7 @@ import { isTauri, pickWorkspace, recentWorkspaceAvailable, workspaceMissing } fr
 import { showToast } from "@/lib/toast";
 import { useTranslation } from "@/lib/i18n";
 import { initialAgent, newConversation, startSelection, startSnapshot, type StartAgent, type StartSnapshot } from "@/lib/office/new-chat";
-import { isModelProvider, modelLabel, setStaffChoice, staffChoice } from "@/lib/office/model-options";
+import { isModelProvider, namedProvider, modelLabel, setStaffChoice, staffChoice } from "@/lib/office/model-options";
 import { ModelPicker } from "./ModelPicker";
 import { useModelCatalog } from "./useModelCatalog";
 import { useStartAgent } from "./useStartAgent";
@@ -65,7 +65,7 @@ export function StaffPanel({
   const roleName = staff.lead ? names.lead : names.member;
   const [draft, setDraft] = useState<Staff>(staff);
   const selectedModel = staffChoice(draft);
-  const modelCatalog = useModelCatalog(draft.provider, selectedModel);
+  const modelCatalog = useModelCatalog(draft.provider, selectedModel, false, false, true, draft.cliProfile);
   const [saveFailed, setSaveFailed] = useState(false);
   useEffect(() => { setDraft(staff); setSaveFailed(false); }, [staff]);
   const rt = run.staff[staff.id];
@@ -117,9 +117,9 @@ export function StaffPanel({
         <div className="grid grid-cols-2 gap-3">
           <label>
             <span className={label}>{t("staff.ai")}</span>
-            <ProviderSelect value={draft.provider} onChange={(p) => set({ provider: p, modelChoice: p === staff.provider ? staff.modelChoice : undefined, model: staff.model })} />
+            <ProviderSelect value={draft.provider} onChange={(p) => set({ provider: p, cliProfile: p === staff.provider ? staff.cliProfile : undefined, modelChoice: p === staff.provider ? staff.modelChoice : undefined, model: staff.model })} />
           </label>
-          {isModelProvider(draft.provider) && (
+          {(isModelProvider(draft.provider) || namedProvider(draft.provider)) && (
             <div className="min-w-0">
               <span className={label}>{t("staff.model")}</span>
               <ModelPicker office={preview} staff={preview.staff.find((s) => s.id === draft.id) ?? draft}
@@ -146,8 +146,11 @@ export function StaffPanel({
       <footer className="flex items-center gap-2 border-t border-slate-200 px-4 py-3">
         <button
           type="button"
-          disabled={busy || !dirty || !knownAgent(draft.provider) || (isModelProvider(draft.provider) && draft.modelChoice !== staff.modelChoice && !modelCatalog.ready)}
-          onClick={() => {
+          disabled={busy || !dirty || !knownAgent(draft.provider) || ((isModelProvider(draft.provider) || namedProvider(draft.provider)) && draft.modelChoice !== staff.modelChoice && !modelCatalog.ready)}
+          onClick={async () => {
+            if (staff.cliProfile !== draft.cliProfile && !await askUser(t("model.changeProvider", {
+              name:office.name, agent:agentName(office,staff), next:agentTitle(draft.provider) + " · " + t("profile.default"),
+            }) + "\n" + t("profile.switch"))) return;
             if (!onSave(draft)) { setSaveFailed(true); return; }
             setSaveFailed(false);
             showToast(t("staff.saved"));
@@ -355,11 +358,12 @@ export function ClosedProjects({ restore }: { restore: (project: Project) => boo
 
 const noOffices: Office[] = [];
 
-export function OfficeSetup({ canCancel, offices = noOffices, onCreate, onCancel, restore, folder, topic, covered, onPrepareAi, onFreeAi }: {
+export function OfficeSetup({ firstProvider, canCancel, offices = noOffices, onCreate, onCancel, restore, folder, topic, covered, onPrepareAi, onFreeAi }: {
   restore?: (project: Project) => boolean; canCancel: boolean; folder?: string; topic?: string; offices?: Office[];
   /** projectName は、新しいプロジェクトに付けた名前（付けなければフォルダ名で表示する） */
   onCreate: (office: Office, projectName?: string) => void; onCancel: () => void;
   /** 設定などの窓が上に重なっているか、ほかの画面を見ている。戻ったら、使えなかった AI だけ調べ直す。 */
+  firstProvider?: Provider;
   covered?: boolean; onPrepareAi?: (provider?: Provider) => void; onFreeAi?: () => void;
 }) {
   const { t, names } = useOfficeT();
@@ -367,6 +371,10 @@ export function OfficeSetup({ canCancel, offices = noOffices, onCreate, onCancel
   const { t: tr } = useTranslation();
   const [chosen, setSnapshot] = useState(() => startSnapshot(folder ?? (isTauri() ? null : "C:/demo-workspace")));
   const [picked, select] = useState<StartAgent>();
+  // 初回案内で本人が選んだものだけ、この会話の作成欄に反映する。
+  useEffect(() => {
+    if (firstProvider && knownAgent(firstProvider)) select(initialAgent(firstProvider));
+  }, [firstProvider]);
   const [ask, setAsk] = useState(false);
   const [changed, setChanged] = useState(false);
   // 端末から渡されたフォルダは、作る直前にもう一度あるか確かめる（最近の作業場所と同じ扱い）。

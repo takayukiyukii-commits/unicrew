@@ -5,11 +5,12 @@ import { FileText, Folder, BookOpen } from "lucide-react";
 import { insertReference, referenceAt, referenceChoices, type ReferenceEntry, type ReferenceList } from "@/lib/office/composer-reference";
 import { useOfficeT } from "@/lib/office/i18n";
 import { isTauri, referenceNames } from "@/lib/tauri";
+import { useProjectNames } from "../useProjectNames";
 import { skillsForMenu } from "@/lib/office/skill-menu";
 import { projectRoot } from "@/lib/project-preferences";
 import { useSkillRules } from "@/lib/use-skill-rules";
 import { showToast } from "@/lib/toast";
-import { promptLimit } from "@/lib/office/prompt-link";
+import { cutDraft, draftLimit } from "@/lib/office/prompt-link";
 import type { Office, Staff } from "@/lib/office/types";
 import { useCodexPlace } from "./useModelCatalog";
 
@@ -26,7 +27,7 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
   const uid = useId();
   const workspace = office.workspace;
   const provider = staff?.provider ?? "";
-  const { disabled } = useSkillRules(projectRoot(office));
+  const { disabled } = useSkillRules(projectRoot(office),office);
   const inWsl = useCodexPlace(provider === "codex") !== undefined;
   const scope = JSON.stringify([office.id, workspace, office.folderVisit, staff?.id, provider]);
   const [cursor, setCursor] = useState<{ scope: string; text: string; caret: number }>();
@@ -44,7 +45,11 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
   // このパソコンのスキルは Windows 側のフォルダにあり、WSL の Codex からは見えない
   const list = loaded?.list && inWsl && kind !== "file"
     ? { ...loaded.list, entries: loaded.list.entries.filter((item) => item.kind !== "user") } : loaded?.list;
-  const rows = active && list ? referenceChoices(active.kind === "file" ? list : skillsForMenu(list, disabled), active) : [];
+  const deep = kind === "file" && !directory && active?.query && active.query.length <= 256 ? active.query : undefined;
+  const more = useProjectNames("reference", workspace, deep, scope);
+  const rows = active?.kind === "file"
+    ? referenceChoices(list ?? {entries:[],truncated:false}, active, more.data?.paths)
+    : active && list ? referenceChoices(skillsForMenu(list, disabled), active) : [];
   const selected = Math.min(index, Math.max(0, rows.length - 1));
 
   useEffect(() => {
@@ -109,7 +114,7 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
     }
     if (!["Enter", "Tab", "ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return false;
     // 読み込み中の Tab で送信ボタンへ移さない。空の一覧は閉じ、次の Tab から通常の移動に戻す。
-    if (event.key === "Tab" && !rows.length && loaded) close();
+    if (event.key === "Tab" && !rows.length && loaded && !more.pending) close();
     event.preventDefault();
     event.stopPropagation();
     if (event.key === "Escape") close();
@@ -125,11 +130,12 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
     onBlur: () => { composing.current = false; close(); },
     onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const el = event.currentTarget;
-      const over = el.value.length > promptLimit;
+      const limit = draftLimit(value.length);
+      const over = el.value.length > limit;
       // 打つたびに知らせない。減らしたら、次に切るときにまた知らせる。
-      if (over && !cut.current) showToast(t("attach.limit"), "error");
-      if (over || el.value.length < promptLimit) cut.current = over;
-      setValue(el.value.slice(0, promptLimit));
+      if (over && !cut.current) showToast(t("attach.limit", { n: limit.toLocaleString() }), "error");
+      if (over || el.value.length < limit) cut.current = over;
+      setValue(cutDraft(el.value, limit));
       sync(el);
     },
     onSelect: (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
@@ -145,7 +151,7 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
     <span className="text-[11px]">{t(provider === "claude" || provider === "codex" ? "reference.hint" : "reference.files")}</span>;
   const menu = active && <div className="absolute inset-x-1 bottom-full z-30 mb-1 rounded-xl border border-slate-300 bg-white p-2 text-xs text-slate-800 shadow-lg">
     <div className="flex flex-wrap justify-between gap-1 px-2 pb-1">
-      <strong className="break-all">{active.kind === "file" ? t("reference.folder", { name: active.directory || t("reference.root") })
+      <strong className="break-all">{deep ? t("reference.named") : active.kind === "file" ? t("reference.folder", { name: active.directory || t("reference.root") })
         : t("reference.skills", { name: active.kind === "claude" ? "Claude" : "Codex" })}</strong>
       <span>{t("reference.keys")}</span>
     </div>
@@ -162,8 +168,10 @@ export function useComposerReferences({ box, office, staff, value, setValue }: I
         </button>;
       })}
     </div>
-    {!rows.length && <p role="status" className="px-2 py-1">{t(!loaded ? "reference.loading" : !loaded.list ? "reference.failed" : "reference.empty")}</p>}
-    {loaded?.list?.truncated && <p className="px-2">{t("reference.truncated")}</p>}
+    {!rows.length && <p role="status" className="px-2 py-1">{t(!loaded || more.pending ? "reference.loading"
+      : (!loaded.list && !more.data) || more.failed ? "reference.failed" : "reference.empty")}</p>}
+    {rows.length > 0 && more.failed && <p className="px-2">{t("reference.partial")}</p>}
+    {(loaded?.list?.truncated || more.data?.truncated || !!more.data?.skipped || (more.data?.paths.length ?? 0) > 12) && <p className="px-2">{t(deep ? "reference.nameLimit" : "reference.truncated")}</p>}
   </div>;
   return { props, keyDown, hint, menu, disabled };
 }

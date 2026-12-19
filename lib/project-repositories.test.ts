@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOffice, OFFICE_TEMPLATES } from "./office/templates";
 import { projectTarget, readProjectRaw } from "./project-preferences";
 import {
-  duplicate, parseRepositories, readRelated, repositoryCaption, repositoryListKey, saveRepositories,
+  contextPaths, sharedPaths, duplicate, parseRepositories, readRelated, repositoryCaption, repositoryListKey, saveRepositories,
 } from "./project-repositories";
 
 const office = buildOffice({ template: OFFICE_TEMPLATES[0], workspace: "D:/root", name: "staging", now: 8 });
@@ -70,4 +70,22 @@ describe("複数の Git フォルダをまとめる", () => {
     }, probe)).rejects.toThrow("REPOSITORY_CHANGED");
     await expect(readRelated(undefined, target.root, read, probe)).resolves.toBe("local");
   });
+});
+
+it("一覧を見た後だけパスを渡し、別のプロジェクトへのコピー、変更、取消で共有を外す", () => {
+  expect(saveRepositories(target,[office],null,[primary],false,true)).toBe("invalid");
+  expect(saveRepositories(target,[office],null,[primary])).toBe("saved");
+  expect(sharedPaths(target.root)).toBeUndefined();
+  const plain = readProjectRaw(key);
+  expect(saveRepositories(target,[office],plain,[primary],false,true)).toBe("saved");
+  const old = readProjectRaw(key)!;
+  expect(sharedPaths(target.root)).toEqual([primary.path]);
+  localStorage.setItem(repositoryListKey("D:/else")!,old);
+  expect(sharedPaths("D:/else")).toBeUndefined();
+  expect(saveRepositories(target,[office],old,[primary,other])).toBe("saved");
+  expect(sharedPaths(target.root)).toBeUndefined();
+  expect(saveRepositories(target,[office],old,[primary],false,true)).toBe("conflict");
+  expect(contextPaths([{...primary,path:"D:/secrets/readme"}])).toBeUndefined();
+  expect(contextPaths([{...primary,path:"D:/note\u202eA"}])).toBeUndefined();
+  expect(contextPaths(Array(5).fill({...primary,path:"D:/"+"あ".repeat(280)}))).toBeUndefined();
 });

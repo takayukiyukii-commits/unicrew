@@ -1,5 +1,6 @@
 import { agentAddress } from "./agents";
-import { copyModelChoice, isModelChoice, type ModelChoice } from "./model-options";
+import { shareable } from "./shareable";
+import { copyModelChoice, oneTurnChoice, type ModelChoice } from "./model-options";
 import type { Office, Staff } from "./types";
 
 // T3 Code の composerDraftStore.ts と同様に会話別に保つ。UNICREW では窓をまたがず、添付を記録しない。
@@ -44,7 +45,7 @@ export function loadWindowDrafts(storage?: StorageLike): Drafts & { problem?: bo
       if (belongsTo(key, 2) && typeof text === "string" && text) drafts.texts[key] = text;
     }
     for (const [key, value] of Object.entries(data.choices)) {
-      if (belongsTo(key, 3) && isModelChoice(value)) {
+      if (belongsTo(key, 3) && oneTurnChoice(value)) {
         drafts.choices[key] = copyModelChoice(value);
       }
     }
@@ -58,10 +59,12 @@ export function loadWindowDrafts(storage?: StorageLike): Drafts & { problem?: bo
 export function saveWindowDrafts(drafts: Drafts, storage?: StorageLike) {
   try {
     const target = storage ?? window.sessionStorage;
-    const texts = Object.fromEntries(Object.entries(drafts.texts).filter(([key, value]) => value && belongsTo(key, 2)));
+    // 秘密が含まれる文は入力欄だけに保ち、窓の再読み込み用にも書き出さない。
+    const texts = Object.fromEntries(Object.entries(drafts.texts).filter(([key, value]) =>
+      belongsTo(key, 2) && shareable(value, Number.MAX_SAFE_INTEGER)));
     const choices: Drafts["choices"] = {};
     for (const [key, value] of Object.entries(drafts.choices)) {
-      if (belongsTo(key, 3) && isModelChoice(value)) {
+      if (belongsTo(key, 3) && oneTurnChoice(value)) {
         choices[key] = copyModelChoice(value);
       }
     }

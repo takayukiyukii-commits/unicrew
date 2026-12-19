@@ -42,6 +42,7 @@ import { colorOf } from "@/lib/providerCategories";
 import { getCharacter } from "@/lib/characters";
 import { getPersonality } from "@/lib/personalities";
 import { effectiveParticipants } from "@/lib/participants";
+import { canContinueConference } from "@/lib/classic-conference";
 import { MessageItem } from "./MessageItem";
 import { VoiceInputButton } from "./VoiceInputButton";
 import { WorkProgress, progressLine } from "./WorkProgress";
@@ -639,19 +640,8 @@ export function ChatPane({
         if (!onContinueConference) return null;
         if (!thread.conferenceMode || !isParallel) return null;
         if (isStreaming) return null;
-        const participantCount = slots.filter(
-          (s) => s.role !== "moderator",
-        ).length;
-        // 末尾から participantCount 件の assistant メッセージを取り、
-        // 全員が同じラウンドで揃っているか + [合意] が出ていないかチェック。
-        const lastN = thread.messages
-          .filter((m) => m.role === "assistant" && m.participantRole !== "moderator")
-          .slice(-participantCount);
-        if (lastN.length !== participantCount) return null;
-        if (lastN.some((m) => m.conferenceRound === undefined)) return null;
-        const round = lastN[0].conferenceRound;
-        if (lastN.some((m) => m.conferenceRound !== round)) return null;
-        if (lastN.some((m) => m.content.trim().startsWith("[合意]"))) return null;
+        // いちばん新しい依頼に、有効な発言が2人ぶん以上あり、[合意] が出ていないとき。押したあとの処理と同じ一覧で決める
+        if (!canContinueConference(thread)) return null;
         return (
           <div className="shrink-0 border-t border-[var(--color-border)] px-4 py-2 bg-amber-50/60 flex items-center gap-2 text-[12px]">
             <MessageCircle size={13} className="text-amber-600 shrink-0" />

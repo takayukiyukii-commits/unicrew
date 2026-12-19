@@ -45,7 +45,7 @@ vi.mock("@/components/office/OfficeView", () => ({ default: () => <div data-test
 vi.mock("@/lib/telemetry", () => ({ sendLaunchPing: vi.fn() }));
 vi.mock("@/lib/app-version", () => ({ useAppVersion: () => "test" }));
 vi.mock("@/lib/walkthrough", () => ({ isWalkthroughDone: () => true, resetWalkthrough: vi.fn() }));
-vi.mock("@/lib/attention", () => ({ applyTrayResident: vi.fn(), clearUnread: vi.fn(), reportWorkDone: vi.fn() }));
+vi.mock("@/lib/attention", () => ({ applyTrayResident: vi.fn(), clearUnread: vi.fn(), reportWorkDone: vi.fn(), listenAttentionActions: async () => () => {} }));
 const events = vi.hoisted(() => ({ receive: null as ((event: import("@/lib/tauri").AgentEvent) => void) | null }));
 vi.mock("@/lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/tauri")>(),
@@ -197,11 +197,13 @@ describe("会話の一覧は1つ。消す・空で上書きする前に止まる
     const thread = keep("消す前に確認する相談");
     await mount();
     await openClassic();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-thread-actions]")!.click());
     await click("会話を削除");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await click("キャンセル");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(localStorage.getItem(STORE)).toContain(thread.id);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-thread-actions]")!.click());
     await click("会話を削除");
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].at(-1)!.click());
     expect(localStorage.getItem(STORE) ?? "").not.toContain(thread.id);
@@ -213,6 +215,7 @@ describe("会話の一覧は1つ。消す・空で上書きする前に止まる
     await openClassic();
     await click("送る");
     vi.mocked(agentStop).mockRejectedValue(new Error("まだ動いています"));
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-thread-actions]")!.click());
     await click("会話を削除");
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].at(-1)!.click());
     expect(localStorage.getItem(STORE)).toContain(thread.id);

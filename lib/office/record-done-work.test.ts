@@ -5,7 +5,7 @@ const record = vi.hoisted(() => vi.fn());
 vi.mock("./run-done", async (real) => ({ ...(await real<typeof import("./run-done")>()), recordTaskDone: record }));
 vi.mock("../tauri", () => ({
   isTauri: () => true,
-  getApiKey: async () => null,
+  getApiKeyState: async () => null,
   agentMcpNames: async () => ({ entries: {}, partial: false }),
   agentModelCatalog: async () => ({}),
   answerConversationTool: async () => {},

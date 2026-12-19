@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tokio::process::Command;
 
+pub(crate) mod online;
+
 const UNAVAILABLE: &str = "MODEL_UNAVAILABLE";
 const UNSUPPORTED: &str = "MODEL_UNSUPPORTED";
 const NO_COMPACT: &str = "COMPACT_UNAVAILABLE";
@@ -223,11 +225,18 @@ where
 }
 
 /// 送る直前の一覧。WSL の名前は、呼ぶ前に agent_start が確かめている。
-async fn before_send(provider: &str, model: &str, place: Option<&str>) -> Result<Catalog, String> {
-    match place {
+async fn before_send(provider: &str, model: &str, effort: Option<&str>, place: Option<&str>) -> Result<Catalog, String> {
+    if provider == "claude" && model.starts_with("live:") {
+        return online::agent_connected_models(provider.into(), None).await;
+    }
+    let local = match place {
         Some(distro) => wsl_catalog(distro, true, |args| probe_wsl(distro, args)).await,
         None => read(provider, Some(model), None).await,
+    };
+    if provider == "codex" && !model.is_empty() && !local.as_ref().is_ok_and(|c| c.supports(model, effort)) {
+        return online::agent_connected_models(provider.into(), place.map(str::to_owned)).await;
     }
+    local
 }
 
 fn plain_version(bytes: &[u8]) -> Result<String, String> {
@@ -350,7 +359,7 @@ pub(crate) async fn service_tier(
     }
     let catalog = match known {
         Some(catalog) => catalog,
-        None => match before_send(provider, model, place).await {
+        None => match before_send(provider, model, None, place).await {
             Ok(catalog) => catalog,
             Err(_) => return Ok(None),
         },
@@ -380,6 +389,21 @@ pub(crate) async fn validate(
     if window.is_some_and(|w| provider != "claude" || !valid_window(w)) {
         return Err(NO_COMPACT.into());
     }
+    if matches!(provider, "antigravity" | "goose" | "codex-acp") {
+        if details.is_some() || place.is_some() ||
+            !crate::providers::acp_transport::thought::valid(provider, model, effort) {return Err(UNSUPPORTED.into())}
+        return Ok(None);
+    }
+    if provider == "muse" {
+        if details.is_some() || place.is_some() {return Err(UNSUPPORTED.into())}
+        crate::providers::muse::catalog::Selection::parse(model, effort).map_err(|_| UNSUPPORTED)?;
+        return Ok(None);
+    }
+    if provider == "pi" {
+        if details.is_some() || place.is_some() {return Err(UNSUPPORTED.into())}
+        crate::providers::pi::catalog::Selection::parse(model, effort).map_err(|_| UNSUPPORTED)?;
+        return Ok(None);
+    }
     let fixed = match provider {
         "claude" => !matches!(model, "" | "sonnet" | "opus" | "haiku"),
         "codex" => !model.is_empty(),
@@ -391,7 +415,7 @@ pub(crate) async fn validate(
     if !fixed && window.is_none() {
         return Ok(None);
     }
-    let catalog = before_send(provider, model, place).await.map_err(|err| {
+    let catalog = before_send(provider, model, effort, place).await.map_err(|err| {
         if window.is_some() {
             NO_COMPACT.into()
         } else {

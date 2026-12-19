@@ -58,7 +58,8 @@ export function estimateCost(row: UsageRow, prices: Prices) {
   if (!row.cache || (!row.input && !row.output)) return null;
   const target = row.provider === "codex" || row.provider === "cursor" || row.provider === "gemini" || row.provider === "qwen" ? row.provider :
     row.provider === "claude" && row.model ? ("claude." + row.model) as PriceTarget : null;
-  const rates = target && prices[target];
+  const alias = row.priceAs && priceTargets.includes(row.priceAs) && (row.selection || row.model) ? row.priceAs : undefined;
+  const rates = alias ? prices[alias] : target && prices[target];
   if (!rates) return null;
   const units = { input: row.input - row.cache.read - row.cache.write, output: row.output, ...row.cache };
   let total = 0;
@@ -102,7 +103,7 @@ export function usageDays(rows: UsageRow[] | undefined, now: number, days: numbe
 export function usageSummary(rows: UsageRow[], now: number, days: number, prices: Prices, provider = "") {
   const daily = usageDays(rows, now, days, prices);
   // 短い期間で該当なしになっても、選んだ AI を勝手に全体へ戻さない。
-  const names = new Set(rows.filter((r) => r.at > now - 90 * 86400000 && r.at <= now)
+  const names = new Set(rows.filter((r) => r.at > now - Math.max(90, days) * 86400000 && r.at <= now)
     .map((row) => row.provider ?? "unknown"));
   // 別の窓で該当の会話がなくなった場合も、他の AI の金額に置き換えない。
   if (provider === "unknown") names.add(provider);

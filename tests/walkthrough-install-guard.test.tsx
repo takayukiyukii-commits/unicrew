@@ -54,6 +54,10 @@ vi.mock("@/lib/walkthrough", () => ({ markWalkthroughDone: () => {} }));
 import { setLocale } from "@/lib/i18n";
 import { Walkthrough } from "@/components/Walkthrough";
 
+function prepare(container: HTMLElement, category = "claude_family") {
+  return act(async () => container.querySelector<HTMLButtonElement>(`[data-prepare-kind="${category}"]`)!.click());
+}
+
 // jsdom の navigator.language は en-US。文言で要素を探すため日本語に固定する。
 setLocale("ja");
 
@@ -92,6 +96,8 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
       await act(async () => {
         root.render(React.createElement(Walkthrough, { open: true, onClose: () => {}, onOpenOffice: () => {} }));
       });
+      expect(installButton(container)).toBeUndefined();
+      await prepare(container);
       expect(installButton(container)?.disabled).toBe(true);
       installButton(container)?.click();
       expect(installCalls).toBe(0);
@@ -113,6 +119,7 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
         root.render(React.createElement(Walkthrough, { open: true, onClose: () => {}, onOpenOffice: () => {} }));
       });
       await settle();
+      await prepare(container,"openai_family");
       expect(container.textContent).toContain("Codex を準備");
       expect(container.textContent).toContain("自動でもう一度確かめます");
       expect(container.textContent).not.toContain("PROVIDER_STATUS_TIMEOUT");
@@ -133,6 +140,7 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
         root.render(React.createElement(Walkthrough, { open: true, onClose: () => {}, onOpenOffice: () => {} }));
       });
       await settle();
+      await prepare(container);
       await press();
       await press();
       expect(loginIds).toHaveLength(1);
@@ -163,14 +171,14 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
     try {
       await show(true);
       const first = container.textContent;
-      await press("スキップして次へ");
+      await prepare(container, "openai_family");
       await press("Codex は後で");
       expect(container.textContent).not.toContain("スキップして次へ");
       await show(false);
       await show(true);
       expect(container.textContent).toBe(first);
       // 前に「Codex は後で」を押していても、Codex の段を飛ばさない
-      await press("スキップして次へ");
+      await prepare(container, "openai_family");
       expect(container.textContent).toContain("Codex は後で");
     } finally {
       await act(async () => root.unmount());
@@ -187,11 +195,13 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
     claudeReady = true;
     try {
       await show(true);
-      expect(container.textContent).toContain("Codex は後で");
+      await prepare(container);
+      expect(container.querySelector("[data-prepared-start]")).not.toBeNull();
       await show(false);
       claudeReady = false;
       await show(true);
-      expect(container.textContent).not.toContain("Codex は後で");
+      await prepare(container);
+      expect(container.querySelector("[data-prepared-start]")).toBeNull();
       expect(installButton(container)).toBeDefined();
     } finally {
       await act(async () => root.unmount());
@@ -214,6 +224,7 @@ describe("Walkthrough インストールボタンの多重起動ガード", () =
     });
     await settle();
 
+    await prepare(container);
     const btn = installButton(container);
     expect(btn).toBeDefined();
     expect(btn!.disabled).toBe(false);

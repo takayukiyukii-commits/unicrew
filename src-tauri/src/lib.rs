@@ -1,5 +1,4 @@
 use anyhow::Result;
-use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -30,6 +29,7 @@ mod voice;
 mod local_voice;
 mod process_group;
 mod provider_account;
+mod account_usage;
 mod thread_store;
 mod keep_awake;
 mod background_power;
@@ -40,6 +40,8 @@ mod project_action;
 mod quit_shortcut;
 mod recent_workspaces;
 mod cli_command;
+mod cli_profile;
+mod cli_maintenance;
 mod custom_screen;
 pub mod egress;
 pub mod vm;
@@ -129,120 +131,7 @@ fn try_acquire_install_lock(flag: &'static AtomicBool) -> Option<InstallLock> {
         .map(|_| InstallLock(flag))
 }
 
-// ---------- Keychain ----------
 
-#[tauri::command]
-fn get_api_key() -> Result<Option<String>, String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-    match entry.get_password() {
-        Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-#[tauri::command]
-fn set_api_key(key: String) -> Result<(), String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-    if key.is_empty() {
-        let _ = entry.delete_credential();
-        return Ok(());
-    }
-    entry.set_password(&key).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn delete_api_key() -> Result<(), String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-    let _ = entry.delete_credential();
-    Ok(())
-}
-
-#[tauri::command]
-fn get_openai_api_key() -> Result<Option<String>, String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER_OPENAI).map_err(|e| e.to_string())?;
-    match entry.get_password() {
-        Ok(s) => Ok(Some(s)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-#[tauri::command]
-fn set_openai_api_key(key: String) -> Result<(), String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER_OPENAI).map_err(|e| e.to_string())?;
-    if key.is_empty() {
-        let _ = entry.delete_credential();
-        return Ok(());
-    }
-    entry.set_password(&key).map_err(|e| e.to_string())
-}
-
-/// 録音音声を OpenAI Whisper API に送って書き起こす。
-///
-/// renderer から渡される base64 を bytes に戻し、`/v1/audio/transcriptions` に
-/// multipart で投げる。失敗時はユーザー向けのわかりやすい日本語エラーを返す。
-#[tauri::command]
-async fn transcribe_audio(audio_base64: String, mime: String) -> Result<String, String> {
-    use base64::Engine;
-    let key = match Entry::new(KEYRING_SERVICE, KEYRING_USER_OPENAI)
-        .map_err(|e| e.to_string())?
-        .get_password()
-    {
-        Ok(k) => k,
-        Err(_) => {
-            return Err(ui_lang::tr(
-                "OpenAI API キーが未設定です。「設定」から登録してください。",
-                "No OpenAI API key is set. Add one in Settings.",
-            ))
-        }
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(audio_base64.as_bytes())
-        .map_err(|e| format!("音声データの復元に失敗: {}", e))?;
-    let ext = match mime.as_str() {
-        "audio/webm" | "audio/webm;codecs=opus" => "webm",
-        "audio/ogg" | "audio/ogg;codecs=opus" => "ogg",
-        "audio/mp4" => "mp4",
-        "audio/wav" | "audio/x-wav" => "wav",
-        "audio/mpeg" | "audio/mp3" => "mp3",
-        _ => "webm",
-    };
-    let part = reqwest::multipart::Part::bytes(bytes)
-        .file_name(format!("audio.{}", ext))
-        .mime_str(if mime.is_empty() { "audio/webm" } else { mime.as_str() })
-        .map_err(|e| e.to_string())?;
-    let form = reqwest::multipart::Form::new()
-        .text("model", "whisper-1")
-        .text("language", "ja")
-        .text("response_format", "json")
-        .part("file", part);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .post("https://api.openai.com/v1/audio/transcriptions")
-        .bearer_auth(&key)
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| format!("OpenAI へのリクエスト失敗: {}", e))?;
-    let status = resp.status();
-    let body_text = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("OpenAI API エラー ({}): {}", status, body_text));
-    }
-    let v: serde_json::Value = serde_json::from_str(&body_text)
-        .map_err(|e| format!("OpenAI 応答のパース失敗: {} body={}", e, body_text))?;
-    let text = v
-        .get("text")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Ok(text)
-}
 
 // ---------- Avatar image handling ----------
 
@@ -2234,6 +2123,7 @@ async fn update_cli(app: AppHandle, provider: String) -> Result<(), String> {
         "codex" => ("codex", "@openai/codex"),
         other => return Err(format!("unknown provider: {}", other)),
     };
+    let _maintenance = cli_maintenance::update(bin, &app.state::<AgentState>())?;
     // 第1経路: CLI 自己更新（導入経路を自認して適切に更新する）
     if run_streamed_update(&app, bin, &["update"]).await? {
         return Ok(());
@@ -3098,7 +2988,13 @@ fn merge_path_dirs(
 }
 
 pub fn build_silent_command(program: &str) -> Command {
-    let mut cmd = silent_command(program);
+    let mut cmd = if let Some(path) = cli_profile::program(program) {
+        let mut chosen = Command::new(path);
+        #[cfg(windows)]
+        chosen.creation_flags(CREATE_NO_WINDOW);
+        chosen
+    } else { silent_command(program) };
+    cli_profile::configure(program, &mut cmd);
     // AI の通信の記録で「どの AI がどこへ」を見分ける名札（中継が動いていないときは何もしない）。
     // AI でない道具（git・node など）には付けない。つなぎ役の node には、起動側が AI の名札を写す。
     if let Some(proxy) = egress::ai_proxy(program) {
@@ -3476,6 +3372,9 @@ mod login_helper_tests {
         }
         for (provider, working, refused) in [("codex", true, true), ("codex-acp", true, true), ("codex", false, false), ("claude", true, false)] {
             let session = crate::AgentSession {
+                profile_id: None,
+                may_compact: false,
+                asks: false,
                 provider: provider.into(), local_tools: None, mcp_apps: None,
                 control: crate::agent_session::Control::new("main".into(), Box::new(Idle)),
                 span: tokio::sync::Mutex::new(None), folder: None,
@@ -3517,13 +3416,15 @@ async fn start_claude_login(app: AppHandle, attempt_id: Option<String>) -> Resul
     #[cfg(not(target_os = "windows"))]
     let resolved = "claude".to_string();
 
-    let mut cmd = portable_pty::CommandBuilder::new(&resolved);
+    let target = cli_profile::program("claude").unwrap_or_else(|| resolved.into());
+    let mut cmd = portable_pty::CommandBuilder::new(target);
     cmd.arg("auth");
     cmd.arg("login");
     cmd.arg("--claudeai");
     for (k, v) in std::env::vars() {
         cmd.env(k, v);
     }
+    cli_profile::login_terminal(&mut cmd);
     cmd.env("TERM", "xterm-256color");
 
     let (browser_app, browser_id) = (app.clone(), attempt_id.clone());
@@ -4013,6 +3914,7 @@ async fn start_codex_login(app: AppHandle, state: State<'_, AgentState>, attempt
     if codex_working(&*state.sessions.lock().await) {
         return Err("BUSY".into());
     }
+    providers::codex::login_changed();
     let mut cmd = build_silent_command("codex");
     cmd.arg("login");
     cmd.stdin(Stdio::piped());
@@ -4036,6 +3938,7 @@ async fn start_codex_login(app: AppHandle, state: State<'_, AgentState>, attempt
     tauri::async_runtime::spawn(async move {
         let exit = child.wait().await;
         let success = matches!(&exit, Ok(s) if s.success());
+        providers::codex::login_changed();
         let _ = app.emit("codex_login:done", serde_json::json!({ "id": attempt_id, "success": success }));
     });
     Ok(())
@@ -4207,6 +4110,9 @@ fn acp_cli_command_name(provider: &str) -> Option<&'static str> {
         "kimi" => Some("kimi"),
         // Grok CLI（xAI 公式・2026-08-27）。ACP 対応（grok agent stdio）。npm 配布で auto install 可。
         "grok" => Some("grok"),
+        "pi" => Some("pi"),
+        "muse" => Some("muse"),
+        "fx" => Some("fx"),
         // Cursor Agent（2026-08-27）。stream-json 経路。Windows ネイティブ版が無いため
         // Windows は WSL の中を見る（acp_cli_status）。
         "cursor" => Some("cursor-agent"),
@@ -4218,6 +4124,11 @@ fn acp_cli_command_name(provider: &str) -> Option<&'static str> {
 async fn acp_cli_status(provider: String) -> Result<AcpCliStatus, String> {
     let bin = acp_cli_command_name(&provider)
         .ok_or_else(|| format!("unknown acp cli: {}", provider))?;
+
+    if provider == "fx" {
+        let version=providers::fx::version().await?;
+        return Ok(AcpCliStatus {provider, installed:version.is_some(), version});
+    }
 
     #[cfg(target_os = "windows")]
     if provider == "cursor" {
@@ -4359,7 +4270,7 @@ fn resolve_acp_install_command(provider: &str) -> Result<(String, Vec<String>), 
             ))
         }
         "cursor" => Err(
-            "Cursor Agent の自動インストールは未対応です。macOS/Linux/WSL で `curl https://cursor.com/install -fsS | bash` を実行してください（Windows ネイティブ版はありません。WSL 内に導入すれば UNICREW が WSL 経由で起動します）。"
+            "この接続には cursor-agent が必要です。Windows では WSL 内で cursor-agent acp --help が動く版を使ってください。Grok 用の接続は別に選べます。"
                 .to_string(),
         ),
         other => Err(format!("unknown acp cli: {}", other)),
@@ -4555,6 +4466,9 @@ async fn install_acp_cli(app: AppHandle, provider: String) -> Result<(), String>
 // 接続を残しているだけの AI と、作業中の AI を区別して同じ場所での二重実行を防ぐ。
 struct AgentSession {
     provider: String,
+    profile_id: Option<String>,
+    may_compact: bool,
+    asks: bool,
     local_tools: Option<local_tools::Bridge>,
     mcp_apps: Option<std::sync::Arc<mcp_apps::Bridge>>,
     control: agent_session::Control,
@@ -4585,18 +4499,35 @@ fn working_in(sessions: &HashMap<String, std::sync::Arc<AgentSession>>, dir: &st
     })
 }
 
-/// AI の出来事を画面へ流し、1回の返事が終わったところで「作業中」の印を外す。
+/// AI の出来事を画面へ流す。裏の処理が残る最初の返事では作業場所を解放しない。
 /// 送り手が全部いなくなったとき（AI の処理が終わったとき）も外す。残すと、同じ場所での「ここに戻す」などが断られ続ける。
 async fn forward_events(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<NormalizedEvent>,
     working: &AtomicBool,
     emit: impl Fn(&str),
 ) {
+    // Claude は裏の処理が終わる前と後に別々の result を送る。
+    // 一覧が空になってからも、後の返事が来るまで同じ場所への変更を防ぐ。
+    let mut background = false;
+    let mut outstanding = None;
     while let Some(event) = events.recv().await {
-        if event.ends_turn() {
+        if let NormalizedEvent::ProviderTasks { session_id, tasks } = &event {
+            background = tasks.iter().any(|task| !task.ambient);
+            if background {
+                outstanding = Some(session_id.clone());
+                working.store(true, Ordering::Release);
+            }
+        }
+        if matches!(event, NormalizedEvent::Result { .. }) && !background {
+            outstanding = None;
             working.store(false, Ordering::Release);
         }
         if matches!(event, NormalizedEvent::TurnEnded) {
+            background = false;
+            working.store(false, Ordering::Release);
+            if let Some(id) = outstanding.take() {
+                interrupted_background(id, &emit);
+            }
             continue;
         }
         // 旧 SidecarOut と同じ JSON 形式で emit（React 側を変えなくて済む）
@@ -4605,6 +4536,16 @@ async fn forward_events(
         }
     }
     working.store(false, Ordering::Release);
+    if let Some(id) = outstanding {
+        interrupted_background(id, &emit);
+    }
+}
+
+fn interrupted_background(session_id: String, emit: &impl Fn(&str)) {
+    let event = NormalizedEvent::Error { session_id, message: "BACKGROUND_DISCONNECTED".to_owned() };
+    if let Ok(text) = serde_json::to_string(&event) {
+        emit(&text);
+    }
 }
 
 #[tauri::command]
@@ -4619,6 +4560,8 @@ async fn agent_model_catalog(
 #[derive(Debug, Serialize, Deserialize)]
 struct AgentStartRequest {
     session_id: String,
+    #[serde(default)]
+    profile_id: Option<String>,
     workspace: Option<String>,
     system_prompt: String,
     model: String,
@@ -4639,13 +4582,13 @@ struct AgentStartRequest {
     #[serde(default)]
     mcp_apps: bool,
     #[serde(default)]
+    prompt_suggestions: bool,
+    #[serde(default)]
     claude_details: Option<claude_details::Details>,
     #[serde(default)]
     tool_switches: tool_switches::Switches,
     /// "subscription" (CLI が持つ OAuth) or "apikey"
     auth_mode: String,
-    /// Required only when auth_mode == "apikey"
-    api_key: Option<String>,
     /// "claude" (default) or "codex"
     #[serde(default = "default_provider")]
     provider: String,
@@ -4655,6 +4598,8 @@ struct AgentStartRequest {
     resume_cli_session_id: Option<String>,
     #[serde(default)]
     resume_on_this_pc: bool,
+    #[serde(default)]
+    history_on_this_pc: bool,
     /// "acceptEdits"（既定）または "plan"。Shift+Tab で切替されるパーミッションモード。
     #[serde(default = "default_permission_mode")]
     permission_mode: String,
@@ -4672,6 +4617,10 @@ fn default_permission_mode() -> String {
 struct AgentSendRequest {
     session_id: String,
     text: String,
+    #[serde(default)]
+    steer_turn: Option<String>,
+    #[serde(default)]
+    compact_context: bool,
     #[serde(default)]
     images: Vec<crate::providers::images::InputImage>,
     /// 利用者が確認した画像そのもの。パスとの混在は認めない。
@@ -4691,12 +4640,28 @@ async fn agent_start(
     app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
+    req: AgentStartRequest,
+) -> Result<(), String> {
+    cli_profile::check_mode(req.profile_id.as_deref(), req.wsl_distro.as_deref(), &req.auth_mode)?;
+    let profile = cli_profile::resolve(&window, &req.provider, req.profile_id.as_deref())?;
+    cli_profile::google::start(&window, profile.as_ref(), &req).await?;
+    cli_profile::scope(profile, start_on_connection(app, window, state, req)).await
+}
+
+async fn start_on_connection(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AgentState>,
     mut req: AgentStartRequest,
 ) -> Result<(), String> {
+    let asks = matches!(req.permission_mode.as_str(), "ask" | "plan");
+    app.state::<owned_link::OwnerState>().fresh_policy(&window, asks).await?;
     let provider = build_provider(&req.provider)
         .ok_or_else(|| format!("unknown provider: {}", req.provider))?;
 
+    let _start = cli_maintenance::start(&req.provider)?;
     req.tool_switches.validate(&req.provider)?;
+    cli_profile::signed_in(&req.provider).await?;
     if let Some(distro) = &req.wsl_distro {
         wsl::check_place(&req.provider, distro).await?;
         // 道具とスキルは Windows の実行ファイルと場所を渡す作りなので、WSL の中では動かない
@@ -4724,12 +4689,32 @@ async fn agent_start(
         req.wsl_distro.as_deref(),
     )
     .await?;
+    if req.provider == "claude" {
+        req.model = model_catalog::online::selected(&req.model)?.to_owned();
+    }
     let folder = req.workspace.clone().filter(|s| !s.is_empty());
     req.tool_switches.approve_mcp(&window, &req.provider, folder.as_deref()).await?;
     if let Some(dir) = folder.as_deref() {
         project_action::ensure_idle(std::path::Path::new(dir))?;
     }
-    let (auth_mode, api_key) = AuthMode::for_provider(&req.provider, &req.auth_mode, req.api_key.take());
+    // 鍵の値を画面や会話に渡さず、利用者が指定した会社の公式 CLI にだけ渡す。
+    let (auth_mode, _) = AuthMode::for_provider(&req.provider, &req.auth_mode, None);
+    if req.prompt_suggestions && (window.label() != "main" || req.permission_mode != "ask"
+        || auth_mode != AuthMode::Subscription || req.auth_mode != "subscription"
+        || !matches!(req.provider.as_str(), "claude" | "codex") || req.wsl_distro.is_some()) {
+        return Err(ui_lang::tr("この接続では次の一言を提案できません。", "Suggestions are unavailable for this connection."));
+    }
+    let api_key = if auth_mode == AuthMode::ApiKey {
+        let key = user_keys::resolve(user_keys::Slot::Anthropic).await.map_err(|_| ui_lang::tr(
+            "Anthropic の鍵を確認できませんでした。登録と 1Password の状態を確認してください。",
+            "Could not read the Anthropic key. Check your saved key or 1Password.",
+        ))?;
+        app.state::<owned_link::OwnerState>().fresh_policy(&window, asks).await?;
+        if let Some(dir) = folder.as_deref() {
+            project_action::ensure_idle(std::path::Path::new(dir))?;
+        }
+        Some(key.as_str().to_owned())
+    } else { None };
     let working = std::sync::Arc::new(AtomicBool::new(false));
     let local_tools = req.tool_switches.attach_local(&window, &req.session_id, &req.provider, folder.as_deref(), working.clone()).await?;
     // Mac と Linux では、画面を箱の中に閉じ込められることを確かめられていないので使わない。
@@ -4748,12 +4733,14 @@ async fn agent_start(
         wsl_distro: req.wsl_distro,
         claude_connection: req.claude_connection,
         apps: apps.clone(),
+        prompt_suggestions: req.prompt_suggestions,
         claude_details: req.claude_details,
         tool_switches: req.tool_switches,
         auth_mode,
         api_key,
         resume_cli_session_id: req.resume_cli_session_id,
         resume_on_this_pc: req.resume_on_this_pc,
+        history_on_this_pc: req.history_on_this_pc,
         permission_mode: PermissionMode::from_str(&req.permission_mode),
     };
 
@@ -4769,24 +4756,15 @@ async fn agent_start(
         .await;
     });
 
-    let provider_id: &'static str = match req.provider.as_str() {
-        "claude" => "claude",
-        "codex" => "codex",
-        "gemini" => "gemini",
-        "goose" => "goose",
-        "opencode" => "opencode",
-        "codex-acp" => "codex-acp",
-        "kiro" => "kiro",
-        "antigravity" => "antigravity",
-        _ => "unknown",
-    };
-    let span = observability::start_session_span(req.session_id.clone(), provider_id);
+    let span = observability::start_session_span().await;
 
+    let may_compact = opts.auth_mode == AuthMode::Subscription && opts.permission_mode == PermissionMode::Ask
+        && matches!(req.provider.as_str(), "claude" | "codex");
     let handle = match provider.spawn_session(opts, tx).await {
         Ok(h) => h,
         Err(e) => {
             let msg = e.to_string();
-            span.finish_err(&msg);
+            span.finish_err();
             return Err(msg);
         }
     };
@@ -4798,6 +4776,9 @@ async fn agent_start(
         if let std::collections::hash_map::Entry::Vacant(slot) = sessions.entry(req.session_id) {
             slot.insert(std::sync::Arc::new(AgentSession {
                 provider: req.provider,
+                profile_id: req.profile_id,
+                may_compact,
+                asks,
                 local_tools,
                 mcp_apps: apps,
                 control,
@@ -4809,16 +4790,24 @@ async fn agent_start(
         }
     }
     // 同じ番号で既存の接続を置き換えない。後から届いた起動だけを取り消す。
-    span.finish_err("AGENT_DUPLICATE");
+    span.finish_err();
     control.stop(&owner, true).await?;
     Err("AGENT_DUPLICATE".into())
 }
 
 #[tauri::command]
 async fn agent_send(
+    window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
     req: AgentSendRequest,
 ) -> Result<(), String> {
+    if req.compact_context && (!req.text.is_empty() || !req.snapshots.is_empty() || !req.images.is_empty()) {
+        return Err("COMPACT_UNAVAILABLE".into());
+    }
+    if req.steer_turn.is_some() && (req.compact_context || !req.snapshots.is_empty() ||
+        !req.images.is_empty() || req.text.trim().is_empty() || req.text.len() > 128_000) {
+        return Err("STEER_UNAVAILABLE".into());
+    }
     let images = if req.snapshots.is_empty() {
         req.images
     } else {
@@ -4831,7 +4820,28 @@ async fn agent_send(
     };
     let session = state.sessions.lock().await.get(&req.session_id).cloned()
         .ok_or_else(|| format!("session not found: {}", req.session_id))?;
+    if !session.control.owned_by(window.label()) { return Err("AGENT_CLOSING".into()); }
+    window.state::<owned_link::OwnerState>().fresh_policy(&window, session.asks).await?;
+    let _sending = cli_maintenance::start(&session.provider)?;
+    let profile = cli_profile::resolve(&window, &session.provider, session.profile_id.as_deref())?;
+    cli_profile::google::send(&window, profile.as_ref(), &req.text,
+        req.steer_turn.is_none() && !req.compact_context && images.is_empty()).await?;
+    if profile.is_some() && session.provider == "codex" && req.steer_turn.is_none() {
+        // Codex は次の依頼で CLI を開き直すことがある。設定を外した後は元の接続へ戻さない。
+        cli_profile::scope(profile.clone(), cli_profile::signed_in(&session.provider)).await?;
+        cli_profile::resolve(&window, &session.provider, session.profile_id.as_deref())?;
+    }
     let mut operation = session.control.operation().await?;
+    if let Some(turn) = &req.steer_turn {
+        if !session.working.load(Ordering::Acquire) || session.control.closing() || session.provider != "codex" {
+            return Err("STEER_UNAVAILABLE".into());
+        }
+        let ack = operation.steer(turn, &req.text)?;
+        return match tokio::time::timeout(std::time::Duration::from_secs(12), ack).await {
+            Ok(Ok(true)) if !session.control.closing() => Ok(()),
+            _ => Err("STEER_UNCONFIRMED".into()),
+        };
+    }
     let already_working = {
         // 同じフォルダでのコマンド起動との照合までを一覧の鍵で守る。送信では鍵を離す。
         let sessions = state.sessions.lock().await;
@@ -4842,9 +4852,15 @@ async fn agent_send(
         if let Some(dir) = session.folder.as_deref() {
             project_action::ensure_idle(std::path::Path::new(dir))?;
         }
+        if req.compact_context && (!session.may_compact || session.busy()) {
+            return Err("COMPACT_UNAVAILABLE".into());
+        }
         session.working.swap(true, Ordering::AcqRel)
     };
-    if let Err(error) = operation.message(&req.text, &images).await {
+    let sent = cli_profile::scope(profile, async {
+        if req.compact_context { operation.compact().await } else { operation.message(&req.text, &images).await }
+    }).await;
+    if let Err(error) = sent {
         if !already_working {
             session.working.store(false, Ordering::Release);
         }
@@ -4870,6 +4886,7 @@ async fn conversation_tool_answer(
 
 #[tauri::command]
 async fn agent_permission_response(
+    window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
     session_id: String,
     request_id: String,
@@ -4877,6 +4894,7 @@ async fn agent_permission_response(
 ) -> Result<(), String> {
     let session = state.sessions.lock().await.get(&session_id).cloned()
         .ok_or_else(|| format!("session not found: {}", session_id))?;
+    if !session.control.owned_by(window.label()) { return Err("AGENT_CLOSING".into()); }
     session.control.operation().await?.permission(&request_id, &decision).await?;
     Ok(())
 }
@@ -4900,9 +4918,7 @@ async fn agent_stop(
             sessions.remove(&req.session_id);
         }
     }
-    if let Some(span) = session.span.lock().await.take() {
-        span.finish_ok();
-    }
+    drop(session.span.lock().await.take());
     Ok(())
 }
 
@@ -6029,6 +6045,13 @@ struct StatusPath {
     file: String,
     staged: bool,
     working: bool,
+    #[serde(skip)]
+    untracked: bool,
+    conflict: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged_lines: Option<change_counts::Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_lines: Option<change_counts::Count>,
 }
 
 fn status_paths(raw: &[u8]) -> Result<StatusList, String> {
@@ -6042,9 +6065,12 @@ fn status_paths(raw: &[u8]) -> Result<StatusList, String> {
         let conflict = matches!(&record[..2], b"DD" | b"AU" | b"UD" | b"UA" | b"DU" | b"AA" | b"UU");
         let staged = !conflict && !matches!(record[0], b' ' | b'?');
         let working = !staged || record[1] != b' ';
+        let untracked = &record[..2] == b"??";
         // 削除をステージして同じ場所にファイルを作り直すと、Git は同じ名前を2回返す。
         if let Some(&index) = seen.get(name) {
             paths[index].working |= working;
+            paths[index].untracked |= untracked;
+            paths[index].conflict |= conflict;
             paths[index].staged |= staged;
             continue;
         }
@@ -6052,7 +6078,8 @@ fn status_paths(raw: &[u8]) -> Result<StatusList, String> {
             return Ok(StatusList { paths, truncated: true, history: None });
         }
         seen.insert(name, paths.len());
-        paths.push(StatusPath { file: name.to_owned(), staged, working });
+        paths.push(StatusPath { file: name.to_owned(), staged, working, untracked, conflict,
+            staged_lines: None, working_lines: None });
     }
     Ok(StatusList { paths, truncated: false, history: None })
 }
@@ -6072,14 +6099,24 @@ async fn workspace_status(workspace: String) -> Result<StatusList, String> {
 }
 
 mod branch_history;
+mod change_counts;
+mod git_steps;
 mod commit_history;
 mod side_review;
 mod document_copy;
+mod private_entry;
+mod user_keys;
+mod reviewed_api;
 mod document_open;
 mod external_editor;
 mod browser_keys;
 mod browser_surface;
+mod preview_services;
 mod browser_record;
+mod browser_assist;
+mod browser_quote;
+mod owned_link;
+mod device_changes;
 mod android_preview;
 mod branch_switch;
 mod checkpoint_changes;
@@ -6838,7 +6875,6 @@ pub fn run() {
     // AI の通信の記録の中継を立てる（以降に起動する子プロセスが受け継ぐ）。失敗しても本体は動く
     egress::init();
 
-    observability::init(None);
     let mut context = tauri::generate_context!();
     #[cfg(desktop)]
     conversation_window::prepare(&mut context);
@@ -6871,6 +6907,8 @@ pub fn run() {
         .plugin(mcp_apps::guard())
         .plugin(custom_screen::guard())
         .manage(AgentState::default())
+        .manage(owned_link::OwnerState::default())
+        .manage(local_tools::outside::State::default())
         .manage(project_search::SearchState::default())
         .manage(cli_command::PendingOpen::default())
         // 通知領域のアイコン（作業完了の印・開く・終了）。失敗しても本体は動かす
@@ -6926,9 +6964,9 @@ pub fn run() {
             thread_store::threads_backup_legacy,
             thread_store::thread_write_now,
             thread_store::threads_flush,
-            get_api_key,
-            set_api_key,
-            delete_api_key,
+            private_entry::add_private_entry,
+            user_keys::api_key_status,
+            user_keys::api_key_store,
             default_workspace_path,
             recent_workspaces::recent_workspaces,
             recent_workspaces::recent_workspace_available,
@@ -6959,11 +6997,15 @@ pub fn run() {
             branch_switch::default_branch::branch_default_apply,
             branch_switch::branch_upstream,
             branch_switch::branch_current,
+            branch_switch::places::worktree_places,
             branch_switch::branch_check,
             github_activity::github_project,
             github_activity::github_activity,
             github_activity::pull_list::github_pull_list,
             github_activity::review::github_review,
+            github_activity::topics::github_topic,
+            github_activity::topics::github_topic_log,
+            github_activity::topics::write::github_topic_change,
             github_activity::actions::github_review_change,
             github_activity::pull_status::github_pull_status,
             github_activity::logs::github_job_log,
@@ -6982,6 +7024,12 @@ pub fn run() {
             workspace_snapshot,
             workspace_changes,
             workspace_status,
+            change_counts::workspace_change_list,
+            git_steps::save::git_save_plan,
+            git_steps::save::git_save_selection,
+            git_steps::publish::git_delivery_target,
+            git_steps::publish::git_delivery_plan,
+            git_steps::publish::git_delivery_push,
             commit_history::commit_page,
             commit_history::commit_files,
             commit_history::commit_content,
@@ -6991,16 +7039,27 @@ pub fn run() {
             document_open::open_saved_document,
             document_open::open_web_page,
             browser_surface::browser_available,
+            preview_services::preview_services,
             browser_surface::browser_window,
             browser_surface::browser_take,
             browser_surface::browser_surface,
             browser_record::record_page,
+            browser_assist::inspect_page,
+            browser_quote::pick_web_quote,
+            owned_link::owner_link,
+            owned_link::owner_link_reply,
+            local_tools::outside::outside_mcp_start,
+            local_tools::outside::outside_mcp_review,
+            device_changes::device_job_key,
+            device_changes::preview_device_changes,
+            device_changes::receive_device_changes,
             android_preview::android_preview,
             document_copy::save_browser_recording,
             external_editor::external_editors,
             external_editor::open_in_external_editor,
             side_review::large_change,
             diagnostics::resource_snapshot,
+            diagnostics::pressure::resource_warning,
             workspace_file_diff,
             workspace_patch,
             checkpoint_create,
@@ -7017,10 +7076,16 @@ pub fn run() {
             codex_status,
             start_codex_login,
             provider_account::antigravity_status,
+            account_usage::account_usage,
             provider_account::start_antigravity_login,
             provider_account::provider_key_present,
             provider_account::provider_logout,
             providers::acp_transport::manage::acp_sessions_list,
+            providers::acp_transport::manage::agent_named_models,
+            providers::pi::catalog::pi_model_levels,
+            providers::muse::catalog::muse_model_levels,
+            providers::acp_transport::manage::antigravity_model_levels,
+            providers::acp_transport::manage::acp_model_levels,
             providers::acp_transport::manage::acp_session_read,
             install_codex,
             gemini_status,
@@ -7029,7 +7094,12 @@ pub fn run() {
             install_acp_cli,
             ollama_pull,
             cli_versions,
+            cli_profile::cli_profiles,
+            cli_profile::profile_models,
+            cli_profile::profile_mcp_names,
+            cli_profile::google::google_choices,
             agent_model_catalog,
+            model_catalog::online::agent_connected_models,
             short_text::short_text,
             short_text::cancel_short_text,
             update_cli,
@@ -7068,8 +7138,11 @@ pub fn run() {
             quit_shortcut::quit_from_shortcut,
             list_directory,
             composer_reference::reference_names,
+            composer_reference::templates::artifact_skill_matches,
             mcp_names::agent_mcp_names,
+            mcp_extra::signin::agent_mcp_auth,
             project_search::project_search,
+            project_search::project_file_names,
             project_search::cancel_project_search,
             fs_rename,
             fs_delete,
@@ -7081,14 +7154,16 @@ pub fn run() {
             trust::untrust_workspace,
             trust::list_trusted_workspaces,
             observability::observability_status,
+            observability::observability_set,
+            observability::observability_prepare,
+            observability::observability_send,
             list_claude_plugins,
             list_claude_skills,
             list_claude_mcp,
             list_codex_plugins,
             list_codex_skills,
-            get_openai_api_key,
-            set_openai_api_key,
-            transcribe_audio,
+            reviewed_api::api_once,
+            reviewed_api::api_stop,
             toggle_claude_mcp,
             add_claude_mcp,
             remove_claude_mcp,
@@ -7147,6 +7222,7 @@ pub fn run() {
             // 終了時に、会話の書き残しを書き切ってから終わる（src/thread_store.rs・最大5秒）。
             // それでも保存できなかった会話は記録して、次の起動で知らせる
             if let tauri::RunEvent::Exit = event {
+                owned_link::exit(app);
                 providers::end_all();
                 thread_store::flush_on_exit(app, std::time::Duration::from_secs(5));
                 keep_awake::release_on_exit();
@@ -7227,6 +7303,32 @@ mod turn_tests {
         NormalizedEvent::Error { session_id: "office.1".into(), message: "warning: failed to refresh".into() }
     }
 
+    #[tokio::test]
+    async fn a_background_command_holds_the_folder_until_the_last_response_or_disconnect() {
+        use crate::providers::types::ProviderTask;
+        let task = ProviderTask { id:"x".into(), run:None, command:true, ambient:false };
+        let event = |tasks| NormalizedEvent::ProviderTasks { session_id: "s".into(), tasks };
+        let done = NormalizedEvent::Result { session_id:"s".into(), subtype:"success".into(), cost_usd:None, usage:None };
+        for disconnect in [false, true] {
+            let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            for msg in [event(vec![task.clone()]), done.clone(), event(Vec::new()),
+                        if disconnect { NormalizedEvent::TurnEnded } else { done.clone() }] {
+                sender.send(msg).unwrap();
+            }
+            drop(sender);
+            let flag = AtomicBool::new(true);
+            let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
+            forward_events(&mut rx, &flag, |msg| {
+                observed.send((flag.load(Ordering::Acquire), msg.contains("BACKGROUND_DISCONNECTED"))).unwrap();
+            }).await;
+            for expected in [(true, false), (true, false), (true, false), (false, disconnect)] {
+                assert_eq!(observations.try_recv().unwrap(), expected);
+            }
+            assert!(observations.try_recv().is_err());
+            assert!(!flag.load(Ordering::Acquire));
+        }
+    }
+
     /// 前のチャットも中心の会話も同じ印を使う。印が残ると、そのフォルダの「ここに戻す」などが断られ続ける。
     #[tokio::test]
     async fn a_reply_that_fails_frees_its_folder_but_a_warning_does_not() {
@@ -7241,6 +7343,9 @@ mod turn_tests {
             let mut sessions = HashMap::new();
             sessions.insert(name.to_string(), std::sync::Arc::new(AgentSession {
                 provider: "claude".into(),
+                profile_id: None,
+                may_compact: false,
+                asks: false,
                 local_tools: None,
                 mcp_apps: None,
                 control: agent_session::Control::new("main".into(), Box::new(Idle)),
@@ -7285,5 +7390,18 @@ mod turn_tests {
         assert_eq!(program_in(std::ffi::OsStr::new(""), "node"), None);
         // 試験は src-tauri で動くので、作業フォルダから見れば src/lib.rs はある
         assert_eq!(program_in(std::ffi::OsStr::new("src"), "lib.rs"), None);
+    }
+
+    #[test]
+    fn a_start_request_carries_the_marks_for_talk_kept_on_this_pc() {
+        // 名前が変わると印が黙って消え、PC の中の AI と交わした話が外の AI へ渡る。送る側は lib/tauri.ts の agentStart。
+        let base = serde_json::json!({"session_id":"s","workspace":null,"system_prompt":"","model":"","auth_mode":"subscription"});
+        let plain: AgentStartRequest = serde_json::from_value(base.clone()).unwrap();
+        assert!(!plain.resume_on_this_pc && !plain.history_on_this_pc);
+        let mut marked = base;
+        marked["resume_on_this_pc"] = true.into();
+        marked["history_on_this_pc"] = true.into();
+        let marked: AgentStartRequest = serde_json::from_value(marked).unwrap();
+        assert!(marked.resume_on_this_pc && marked.history_on_this_pc);
     }
 }

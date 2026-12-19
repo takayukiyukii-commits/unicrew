@@ -2,14 +2,19 @@ import { describe, expect, it } from "vitest";
 import type { Message, Thread } from "./types";
 import {
   archivedCount,
+  conclusionsStale,
   createSideThread,
   isSideThread,
   orderThreadsForSidebar,
   parseSideCommand,
   prependConclusions,
   sideConclusion,
+  sideReplyFailed,
+  sideReplyPartial,
+  withoutConclusions,
   withPendingConclusion,
 } from "./side";
+import { shortHash } from "./storage";
 
 function msg(id: string, role: Message["role"], content = `msg ${id}`, over: Partial<Message> = {}): Message {
   return { id, role, content, createdAt: 0, ...over };
@@ -50,8 +55,8 @@ describe("parseSideCommand / createSideThread", () => {
     expect(s.title).toBe("↳ 計算量は？");
     expect(s.id).not.toBe(p.id);
   });
-  it("質問が無ければ親の題名、長ければ切り詰める", () => {
-    expect(createSideThread(thread(), "").title).toBe("↳ 本線");
+  it("質問が無ければ決まった名前（親の名前を写さない）、長ければ切り詰める", () => {
+    expect(createSideThread(thread(), "").title).toBe("↳ サイドチャット");
     expect(createSideThread(thread(), "あ".repeat(30)).title).toBe(`↳ ${"あ".repeat(24)}…`);
   });
 });
@@ -69,8 +74,21 @@ describe("sideConclusion / withPendingConclusion / prependConclusions", () => {
     expect(sideConclusion(s)).toBe("結論A");
     expect(sideConclusion(thread())).toBeNull();
   });
+  it("失敗の案内は結論にしない。返事がまだ無い依頼に、前の依頼の返事を当てない", () => {
+    const before = [msg("u1", "user"), msg("a1", "assistant", "春の見本")];
+    const failed = thread({ messages: [...before, msg("u2", "user", "見出しだけにして"), msg("a2", "assistant", "opencode ACP error (-32603)", { failed: true })] });
+    expect(sideConclusion(failed)).toBeNull();
+    expect(sideReplyFailed(failed)).toBe(true);
+    const waiting = thread({ messages: [...before, msg("u2", "user", "見出しだけにして")] });
+    expect(sideConclusion(waiting)).toBeNull();
+    expect(sideReplyFailed(waiting)).toBe(false);
+    expect(sideReplyFailed(thread({ messages: before }))).toBe(false);
+    // 失敗のあとに頼み直して返事をもらえば、その返事が結論になる。
+    const retried = thread({ messages: [...failed.messages, msg("u3", "user", "もう一度"), msg("a3", "assistant", "見出しは「確認結果」")] });
+    expect(sideConclusion(retried)).toBe("見出しは「確認結果」");
+  });
   it("親の次の送信に前置きし、前置きしたら消える", () => {
-    const p = withPendingConclusion(withPendingConclusion(thread(), "結論1"), "結論2");
+    const p = withPendingConclusion(withPendingConclusion(thread(), "結論1", "single:claude:#0"), "結論2", "single:claude:#0");
     expect(p.pendingSideConclusions).toEqual(["結論1", "結論2"]);
     const r = prependConclusions(p, "本題です");
     expect(r.thread.pendingSideConclusions).toBeUndefined();
@@ -128,4 +146,67 @@ describe("prependConclusions の only（2026-09-04 監査・キューに積ん�
     expect(r.text).toBe("指示1");
     expect(r.thread.pendingSideConclusions).toEqual(["B"]);
   });
+});
+
+describe("途中で終わった返事・お知らせ・顔ぶれの変わった結論（第14回監査）", () => {
+  it("止めた途中の返事（partial）は結論にしない。お知らせ（notice）は返事に数えない", () => {
+    const stopped = thread({ messages: [msg("u1", "user"), msg("a1", "assistant", "仮案は対象外、これから確認します", { partial: true })] });
+    expect(sideConclusion(stopped)).toBeNull();
+    expect(sideReplyPartial(stopped)).toBe(true);
+    expect(sideReplyFailed(stopped)).toBe(false);
+    const noticed = thread({ messages: [msg("u1", "user"), msg("n1", "assistant", "ネットの無料の AI で動きます", { notice: true })] });
+    expect(sideConclusion(noticed)).toBeNull();
+    expect(sideReplyPartial(noticed)).toBe(false);
+    // お知らせのあとに返事があれば、その返事が結論。前の依頼の返事には戻らない
+    const answered = thread({ messages: [msg("u0", "user"), msg("a0", "assistant", "前の返事"), msg("u1", "user"),
+      msg("a1", "assistant", "見出しは「確認結果」"), msg("n1", "assistant", "お知らせ", { notice: true })] });
+    expect(sideConclusion(answered)).toBe("見出しは「確認結果」");
+    expect(sideConclusion(thread({ messages: [msg("u0", "user"), msg("a0", "assistant", "前の返事"), msg("u1", "user"),
+      msg("n1", "assistant", "お知らせ", { notice: true })] }))).toBeNull();
+  });
+
+  it("控えた結論は、控えた時にいなかった相手がいたら添えない（人が減っただけなら添える）。控えた時の顔ぶれを持たない結論は、宛先を確かめられないので添えない", () => {
+    const kept = withPendingConclusion(thread(), "社内限定の案件名は春の見本", "single:opencode:#0");
+    expect(kept.pendingSideFor).toBe("single:opencode:#0");
+    expect(conclusionsStale(kept, "single:opencode:#0")).toBeNull();
+    expect(conclusionsStale(kept, "single:codex:#0")).toBe("changed");
+    const pair = withPendingConclusion(thread(), "2人に宛てた結論", "p1:codex:#0|p2:claude:#0");
+    expect(conclusionsStale(pair, "p1:codex:#0")).toBeNull();
+    expect(conclusionsStale(pair, "p1:codex:#0|p2:claude:#0|p3:gemini:#0")).toBe("changed");
+    expect(conclusionsStale(pair, "p1:codex:#0|p2:gemini:#0")).toBe("changed");
+    // 空いた枠に同じ AI の別の人が入った（席の番号が進んでいる）ときも、添えない
+    expect(conclusionsStale(pair, "p1:codex:#0|p2:claude:#1")).toBe("changed");
+    expect(withoutConclusions(kept)).toMatchObject({ pendingSideConclusions: undefined, pendingSideFor: undefined });
+    // 前の版で控えた結論（顔ぶれの控えが無い）は、顔ぶれが同じに見えても添えない
+    const old = thread({ pendingSideConclusions: ["春の見本の原価は700円"] });
+    expect(conclusionsStale(old, "single:claude:#0")).toBe("unknown");
+    expect(conclusionsStale(thread({ pendingSideFor: "single:opencode:#0" }), "single:codex:#0")).toBeNull();
+    // 宛先の控えは、控えた時の結論の並びに付けたもの。並びが変わっていたら（0.10.0 は、宛先の控えを知らずに結論だけを足す）、宛先を確かめられないので添えない
+    const appended = { ...kept, pendingSideConclusions: [...kept.pendingSideConclusions!, "別の相手の時に 0.10.0 で控えた結論"] };
+    expect(conclusionsStale(appended, "single:opencode:#0")).toBe("unknown");
+    expect(conclusionsStale({ ...kept, pendingSideConclusions: ["書き換えた結論"] }, "single:opencode:#0")).toBe("unknown");
+    expect(conclusionsStale({ ...kept, pendingSideMark: undefined }, "single:opencode:#0")).toBe("unknown");
+    expect(JSON.stringify(kept.pendingSideMark)).not.toContain("春の見本");
+    expect(withoutConclusions(kept).pendingSideMark).toBeUndefined();
+    // 使い切ったら、控えた時の顔ぶれも消す（次に控える結論へ持ち越さない）
+    expect(prependConclusions(kept, "続けて").thread.pendingSideFor).toBeUndefined();
+    const two = withPendingConclusion(kept, "2つ目", "single:opencode:#0");
+    const rest = prependConclusions(two, "続けて", ["2つ目"]).thread;
+    expect(rest).toMatchObject({ pendingSideConclusions: ["社内限定の案件名は春の見本"], pendingSideFor: "single:opencode:#0" });
+    // 一部だけ使った残りも、いまの並びの印に付け直す（次の送信で添えられる）
+    expect(conclusionsStale(rest, "single:opencode:#0")).toBeNull();
+    expect(prependConclusions(kept, "続けて").thread.pendingSideMark).toBeUndefined();
+  });
+});
+
+it("控えた結論の並びの印は SHA-256。件数と短い印（32ビット）が同じになる別の結論に入れ替わっていても、宛先を確かめられない結論として添えない（第18回監査）", () => {
+  // 第18回監査が挙げた組：JSON にした並びの短い印が同じになる
+  const first = "営業部の結論は見本4022044601を使う。", second = "調査部の結論は見本1003284903を使う。";
+  expect(shortHash(JSON.stringify([first]))).toBe(shortHash(JSON.stringify([second])));
+  const kept = withPendingConclusion(thread(), first, "single:codex:#0@custom-a");
+  expect(kept.pendingSideMark).toMatch(/^s2\.1\.[0-9a-f]{64}$/);
+  expect(conclusionsStale(kept, "single:codex:#0@custom-a")).toBeNull();
+  // 前の版（0.10.0）が、結論を使い切ったあとで別の宛先の結論を1件入れた（宛先と印は、前のまま残る）
+  const replaced = { ...kept, pendingSideConclusions: [second] };
+  expect(conclusionsStale(replaced, "single:codex:#0@custom-a")).toBe("unknown");
 });

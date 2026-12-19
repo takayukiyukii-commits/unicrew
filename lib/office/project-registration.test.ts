@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { PROJECT_JOBS, projectJobs } from "../project-jobs";
-import { STORAGE_KEY_V2 } from "../routines";
+import { saveRoutines, STORAGE_KEY_V2 } from "../routines";
+import { targetOf } from "../routine-target";
 import { beginWorkflow, WORKFLOWS_KEY } from "../workflow";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { emptyRun } from "./engine";
@@ -112,6 +113,17 @@ it("別窓、作業中、承認待ち、未送信の仕事、登録内容の変�
   expect(check()).not.toBeNull();
   localStorage.setItem("unicrew.projects.run.v1." + first.id, JSON.stringify(current));
   expect(check()).toBeNull();
+});
+
+it("別に保管した一度だけの予定も、動く間は宛先のプロジェクトを外せない", () => {
+  const { list, offer, current } = setup();
+  const check = () => removableProject(offer, list, current, [first.id]);
+  const item = { id:"once", target:targetOf(first)!, label:"試験", prompt:"試験", createdAt:1, enabled:true,
+    schedule:{ type:"once" as const, date:"2027-01-20", hour:11, minute:0 } };
+  expect(saveRoutines([item])).toBe(true);
+  expect(check()).toBeNull();
+  expect(saveRoutines([{ ...item, enabled:false }])).toBe(true);
+  expect(check()).not.toBeNull();
 });
 
 it("予約の対象が同じか不明なら外さない。停止済みや別のプロジェクトの予定は維持", () => {

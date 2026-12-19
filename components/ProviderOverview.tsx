@@ -19,7 +19,8 @@ import { probeAllProviders } from "@/lib/provider-probe";
 
 export type SetupStatus = { installed: boolean; logged_in: boolean; version?: string | null; loading: boolean; checked?: number; unavailable?: boolean };
 
-export function ProviderOverview({ read, claude, codex }: {
+export function ProviderOverview({ read, claude, codex, start }: {
+  start?: (list: ProviderAssessment[] | null) => React.ReactNode;
   read: ReturnType<typeof statusReader>;
   claude: SetupStatus;
   codex: SetupStatus;
@@ -50,7 +51,10 @@ export function ProviderOverview({ read, claude, codex }: {
       installed: live.installed, loggedIn: live.logged_in, version: live.version ?? null,
     });
   }) ?? null;
-  return <ProviderSummary list={current} checkedAt={checkedAt} busy={busy} refresh={refresh} />;
+  return <>
+    {start?.(current)}
+    <ProviderSummary compact={!!start} list={current} checkedAt={checkedAt} busy={busy} refresh={refresh} />
+  </>;
 }
 
 export function ProviderSummary({ list, checkedAt, busy, refresh, compact = false, onChoose }: {

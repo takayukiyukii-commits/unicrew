@@ -44,6 +44,9 @@ import {
   type TerminalCli,
 } from "@/lib/terminal-clis";
 import { useTranslation } from "@/lib/i18n";
+import { askUser } from "@/lib/ask-user";
+import { askBefore } from "@/lib/office/close-confirm";
+import { loadSettings } from "@/lib/storage";
 import { cancelPtyTask, ptyWriteText, ptyIdForPane } from "@/lib/pty";
 import { oneLine, registerPttTarget, type PttFocus } from "@/lib/push-to-talk";
 import { WorkDetector } from "@/lib/work-detector";
@@ -158,6 +161,7 @@ interface Page {
 
 interface Props {
   selectTerminal?: Ref<SelectTerminal>;
+  showExistingPane?: Ref<(key: string) => boolean>;
   onPageSwitch?: (owner: StaffTerminal | null) => void;
   workspace?: string | null;
   /**
@@ -166,7 +170,7 @@ interface Props {
    */
   onSendToAi?: (
     text: string,
-    meta: { cwd: string | null; label: string },
+    meta: { cwd: string | null; label: string; owner?: StaffTerminal },
   ) => void;
   /**
    * いまのスレッドで AI ごとに切られている作業場（git worktree）。
@@ -178,7 +182,7 @@ interface Props {
    * AI のターミナルが働いたあと静かになった（作業が終わった・確認待ち）とき。
    * label はペインの名前（例: "2. Claude"）。シェルのペインでは呼ばない
    */
-  onWorkDone?: (label: string, workedMs: number, detail?: WorkDoneDetail) => void;
+  onWorkDone?: (key: string, label: string, workedMs: number, detail?: WorkDoneDetail) => void;
 }
 
 /** 作業の終わりの詳しい中身（Claude Code はタイトルで正確に取れるので付く） */
@@ -364,6 +368,7 @@ function placePane(pages: Page[], pane: Pane, activeId: string | null, pageId?: 
 
 export function TerminalPanes({
   selectTerminal,
+  showExistingPane,
   onPageSwitch,
   workspace = null,
   onSendToAi,
@@ -581,7 +586,7 @@ export function TerminalPanes({
           continue;
         }
         if (titleAwareRef.current.has(key)) continue;
-        if (worked !== null) onWorkDoneRef.current?.(label, worked);
+        if (worked !== null) onWorkDoneRef.current?.(key, label, worked);
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -1033,7 +1038,18 @@ export function TerminalPanes({
   }, []);
 
   const handleClosePane = useCallback(
-    (pageId: string, key: string) => {
+    async (pageId: string, key: string, button: HTMLButtonElement) => {
+      const page = pagesRef.current.find((pg) => pg.id === pageId);
+      const pane = page?.panes.find((p) => p.key === key);
+      const label = paneLabelsRef.current.get(key);
+      if (!pane || !page || page.panes.length < 2 || !label) return;
+      // 作業表示だけでは子プロセスの有無が分からない。本人が設定で外すまでは確認する。
+      if (askBefore(loadSettings(), "confirmTerminalClose") && !await askUser(t("terminal.closePaneCheck", { name: label }), {
+        ok: t("terminal.stopPane"), cancel: t("common.cancel"),
+      })) return;
+      const latest = pagesRef.current.find((pg) => pg.id === pageId);
+      if (!button.isConnected || activePageIdRef.current !== pageId || !latest || latest.panes.length < 2 ||
+          !latest.panes.includes(pane) || paneLabelsRef.current.get(key) !== label) return;
       // 閉じたペインの作業見分けを止める（閉じた後に「終わりました」と鳴らさない）
       // AIオフィスには終わりを知らせる（閉じたペインの社員が、作業中・待ちのまま残らないように）
       const closedNumber = paneNumberOf(paneLabelsRef.current.get(key));
@@ -1058,13 +1074,27 @@ export function TerminalPanes({
         prev[pageId] === key ? { ...prev, [pageId]: null } : prev,
       );
     },
-    [forgetPaneCwds],
+    [forgetPaneCwds, t],
   );
 
   const opening = useRef(false);
   const onPageSwitchRef = useRef(onPageSwitch);
   onPageSwitchRef.current = onPageSwitch;
   useLayoutEffect(() => { opening.current = false; }, [pages]);
+  // 通知では端末を新しく作らず、同じペインが残っているときだけ開く。
+  useImperativeHandle(showExistingPane, () => (key: string) => {
+    const page = pages.find((p) => p.panes.some((pane) => pane.key === key));
+    if (!page || opening.current || (page.owner && !currentStaffTerminal(page.owner, loadOffices()))) return false;
+    setArmedClose(null);
+    setActivePageId(page.id);
+    setMaximized((prev) => prev[page.id] && prev[page.id] !== key ? { ...prev, [page.id]: null } : prev);
+    requestAnimationFrame(() => {
+      const pane = document.querySelector<HTMLElement>(`[data-pane-key="${CSS.escape(key)}"]`);
+      // タイトル側に印を付ける。返事待ちの入力欄には触れない。
+      if (pane?.getClientRects().length) pane.focus({ preventScroll: true });
+    });
+    return true;
+  });
   useImperativeHandle(selectTerminal, (): SelectTerminal => (owner) => {
     if (opening.current) return false;
     const found = owner
@@ -1227,10 +1257,10 @@ export function TerminalPanes({
 
   // RUNner の仕事は、ここ（ターミナル）ではなくサイドバーの「RUNner」の画面に流す（components/RunnerView.tsx）
 
-  /** ページを閉じる（二度押し確認）。閉じるとそのページの全 PTY が終了する。 */
+  /** ページを閉じる（既定は二度押しで確認）。閉じるとそのページの全 PTY が終了する。 */
   const handleClosePage = useCallback(
     (pageId: string) => {
-      if (armedClose !== pageId) {
+      if (armedClose !== pageId && askBefore(loadSettings(), "confirmTerminalClose")) {
         setArmedClose(pageId);
         if (armedTimerRef.current) clearTimeout(armedTimerRef.current);
         armedTimerRef.current = setTimeout(() => {
@@ -1716,11 +1746,12 @@ export function TerminalPanes({
                 <div
                   key={pane.key}
                   data-pane-key={pane.key}
+                  tabIndex={-1}
                   data-staff-shell={pg.owner ? "true" : undefined}
                   inert={!!maxKey && !isMax}
                   data-ptt-id={pane.run ? `run:${pane.run.key}` : `pane:${pane.key}`}
                   style={cellStyle}
-                  className={`min-w-0 min-h-0 flex flex-col ${
+                  className={`min-w-0 min-h-0 flex flex-col focus:ring-2 focus:ring-inset focus:ring-sky-600 ${
                     !isMax && col > 1
                       ? "border-l border-[var(--color-border)]"
                       : ""
@@ -2024,7 +2055,8 @@ export function TerminalPanes({
                       {canClose && (
                         <button
                           type="button"
-                          onClick={() => handleClosePane(pg.id, pane.key)}
+                          data-close-pane={pane.key}
+                          onClick={(event) => void handleClosePane(pg.id, pane.key, event.currentTarget)}
                           className="p-1 rounded hover:bg-red-50 text-[var(--color-muted)] hover:text-red-500 transition"
                           title={t("terminal.closePaneTitle")}
                           aria-label={t("terminal.closePaneAria")}
@@ -2047,6 +2079,7 @@ export function TerminalPanes({
                       kind={pane.kind}
                       command={paneCommand(pane)}
                       initialCwd={pane.savedCwd ?? null}
+                      historyOwner={pg.owner}
                       verifyOwner={pg.owner ? () => currentStaffTerminal(pg.owner!, loadOffices()) : undefined}
                       initialInput={pane.initialInput}
                       cliId={
@@ -2099,15 +2132,16 @@ export function TerminalPanes({
                           toolLinesRef.current.forget(n);
                           publishTerminal({ pane: n, key: pane.key, kind: ev.waiting ? "waiting" : "stop", instruction: ev.instruction, at: Date.now() });
                         }
-                        onWorkDoneRef.current?.(label, ev.workedMs, {
+                        onWorkDoneRef.current?.(pane.key, label, ev.workedMs, {
                           waiting: ev.waiting,
                           instruction: ev.instruction,
                         });
                       }}
                       onSendToAi={
-                        onSendToAi && !pg.owner
+                        onSendToAi
                           ? (text) =>
                               onSendToAi(text, {
+                                ...(pg.owner ? { owner: pg.owner } : {}),
                                 cwd: paneCwds[pane.key] ?? workspace ?? null,
                                 label:
                                   cli?.label ??

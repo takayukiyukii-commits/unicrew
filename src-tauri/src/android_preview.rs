@@ -42,6 +42,14 @@ pub(crate) enum Request {
     Check {
         session: String,
     },
+    Capture {
+        session: String,
+        version: u32,
+    },
+    Close {
+        session: String,
+        version: u32,
+    },
     Apply {
         session: String,
         version: u32,
@@ -60,6 +68,8 @@ pub(crate) struct Target {
 pub(crate) struct Reply {
     devices: Vec<String>,
     current: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picture: Option<String>,
 }
 
 #[tauri::command]
@@ -201,7 +211,7 @@ mod native {
     }
 
     // 最後の照合と操作を同じ接続で行う。照合後に別の見本が同じ番号になっても押さない。
-    fn checked_input(target: &Target, action: Action) -> Result<Vec<String>, &'static str> {
+    fn same_boot(target: &Target, operation: &[&'static str]) -> Result<Vec<String>, &'static str> {
         if !(4..=40).contains(&target.session.len())
             || !target.session.starts_with("uc")
             || !target.session.as_bytes()[2..]
@@ -217,10 +227,37 @@ mod native {
             target.session.clone(),
             "]".into(),
             "&&".into(),
-            "input".into(),
         ];
+        words.extend(operation.iter().map(|s| s.to_string()));
+        Ok(words)
+    }
+
+    fn checked_input(target: &Target, action: Action) -> Result<Vec<String>, &'static str> {
+        let mut words = same_boot(target, &["input"])?;
         words.extend(arguments(action)?);
         Ok(words)
+    }
+
+    fn screenshot(bytes: &[u8]) -> Result<String, &'static str> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use image::{codecs::jpeg::JpegEncoder, ImageFormat, ImageReader};
+        if bytes.is_empty() || bytes.len() > 8_000_000 {
+            return Err(FAILED);
+        }
+        let (w, h) = ImageReader::with_format(std::io::Cursor::new(bytes), ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|_| FAILED)?;
+        if w == 0 || h == 0 || w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 {
+            return Err(FAILED);
+        }
+        let raw =
+            image::load_from_memory_with_format(bytes, ImageFormat::Png).map_err(|_| FAILED)?;
+        let small = raw.thumbnail(1400.min(w), 1400.min(h)).to_rgb8();
+        let mut data = Vec::new();
+        JpegEncoder::new_with_quality(&mut data, 90)
+            .encode_image(&small)
+            .map_err(|_| FAILED)?;
+        Ok(STANDARD.encode(data))
     }
 
     #[cfg(windows)]
@@ -273,7 +310,7 @@ mod native {
     }
 
     #[cfg(windows)]
-    async fn output(mut cmd: Command) -> Result<String, &'static str> {
+    async fn read_bytes(mut cmd: Command, limit: usize) -> Result<Vec<u8>, &'static str> {
         use tokio::{
             io::AsyncReadExt,
             time::{timeout, Duration},
@@ -286,17 +323,22 @@ mod native {
         let out = child.stdout.take().ok_or(FAILED)?;
         timeout(Duration::from_secs(8), async {
             let mut data = Vec::new();
-            out.take(65537)
+            out.take((limit + 1) as u64)
                 .read_to_end(&mut data)
                 .await
                 .map_err(|_| FAILED)?;
-            if data.len() > 65536 || !child.wait().await.map_err(|_| FAILED)?.success() {
+            if data.len() > limit || !child.wait().await.map_err(|_| FAILED)?.success() {
                 return Err(FAILED);
             }
-            String::from_utf8(data).map_err(|_| FAILED)
+            Ok(data)
         })
         .await
         .map_err(|_| FAILED)?
+    }
+
+    #[cfg(windows)]
+    async fn output(cmd: Command) -> Result<String, &'static str> {
+        String::from_utf8(read_bytes(cmd, 65536).await?).map_err(|_| FAILED)
     }
 
     #[cfg(windows)]
@@ -308,6 +350,11 @@ mod native {
 
     #[cfg(windows)]
     fn adb(tools: &Tools) -> Command {
+        adb_command(tools, "shell")
+    }
+
+    #[cfg(windows)]
+    fn adb_command(tools: &Tools, operation: &'static str) -> Command {
         let mut cmd = program(&tools.adb);
         cmd.args([
             "-H",
@@ -316,7 +363,7 @@ mod native {
             "5037",
             "-s",
             &format!("emulator-{PORT}"),
-            "shell",
+            operation,
         ]);
         cmd
     }
@@ -378,6 +425,7 @@ mod native {
                 return Ok(Reply {
                     devices: names,
                     current: opened.as_ref().map(|page| page.target.clone()),
+                    picture: None,
                 });
             }
             Request::Open { name } => {
@@ -388,6 +436,35 @@ mod native {
             Request::Check { session } => {
                 let page = opened.as_ref().ok_or(CHANGED)?;
                 verify(page, &session, page.target.version).await?;
+            }
+            Request::Capture { session, version } => {
+                let page = opened.as_ref().ok_or(CHANGED)?;
+                verify(page, &session, version).await?;
+                let mut cmd = adb_command(&page.tools, "exec-out");
+                cmd.args(same_boot(&page.target, &["screencap", "-p"])?);
+                let bytes = read_bytes(cmd, 8_000_000).await?;
+                let picture = tokio::task::spawn_blocking(move || screenshot(&bytes))
+                    .await
+                    .map_err(|_| FAILED)??;
+                verify(page, &session, version).await?;
+                return Ok(Reply {
+                    current: Some(page.target.clone()),
+                    picture: Some(picture),
+                    ..Default::default()
+                });
+            }
+            Request::Close { session, version } => {
+                let page = opened.as_mut().ok_or(CHANGED)?;
+                verify(page, &session, version).await?;
+                let mut cmd = adb(&page.tools);
+                // 名前やポート番号だけで終了しない。同じ起動に対する通常の終了要求だけを送る。
+                cmd.args(same_boot(&page.target, &["svc", "power", "shutdown"])?);
+                page.target.version = version.checked_add(1).ok_or(CHANGED)?;
+                let result = output(cmd).await?;
+                if !result.trim().is_empty() {
+                    return Err(FAILED);
+                }
+                *opened = None;
             }
             Request::Apply {
                 session,
@@ -486,6 +563,24 @@ mod native {
             assert_eq!(confirm(&goal, id, 1, ""), Err(STARTING));
             assert_eq!(confirm(&goal, id, 1, &format!("{id}a")), Err(CHANGED));
             assert_eq!(confirm(&goal, id, 1, &format!("{id}\nother")), Err(CHANGED));
+        }
+
+        #[test]
+        fn capture_and_close_are_bound_to_this_emulator() {
+            let mut t = target();
+            for args in [&["screencap", "-p"][..], &["svc", "power", "shutdown"][..]] {
+                let words = same_boot(&t, args).unwrap();
+                assert_eq!(words[3], t.session);
+                assert_eq!(&words[6..], args);
+            }
+            t.session.clear();
+            assert!(same_boot(&t, &["screencap", "-p"]).is_err());
+            let mut image = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(20, 30)
+                .write_to(&mut image, image::ImageFormat::Png)
+                .unwrap();
+            assert!(screenshot(image.get_ref()).unwrap().starts_with("/9j/"));
+            assert!(screenshot(b"unavailable").is_err());
         }
 
         #[test]

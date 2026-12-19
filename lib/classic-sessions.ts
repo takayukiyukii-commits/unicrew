@@ -17,6 +17,14 @@ export class SessionStopped extends Error {
   }
 }
 
+/** 起動を待つ間に、担当の AI が利用者の送った時と別の AI に替わった。その AI は起動せず、依頼も渡さない。 */
+export class RecipientChanged extends Error {
+  constructor() {
+    super("RECIPIENT_CHANGED");
+    this.name = "RecipientChanged";
+  }
+}
+
 /** 停止を頼んでからこれだけ終わりを確かめられなければ、画面に出して強制停止を選べるようにする。 */
 export const STOP_SLOW_MS = 4_000;
 

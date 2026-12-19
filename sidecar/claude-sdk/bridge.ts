@@ -55,12 +55,34 @@ async function run(start: { claude: string; argv: string[]; apps: boolean }) {
       ...(t.resume ? { resume: t.resume } : {}),
       ...(t.permissionMode ? { permissionMode: t.permissionMode } : {}),
       ...(t.allowedTools ? { allowedTools: t.allowedTools } : {}),
+      ...(t.promptSuggestions ? { promptSuggestions: true } : {}),
       extraArgs: t.extraArgs,
       // Claude の stderr は Rust 側の読み取り（起動の失敗・再開できない等の知らせ）にそのまま渡す。
       stderr: (data: string) => { process.stderr.write(data); },
       // 画面を出せることを Claude に伝えると、Claude が接続先の MCP にも伝える（追補636）。
       env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "unicrew", ...(start.apps ? { CLAUDE_CODE_MCP_APPS_HOST: "1" } : {}) },
       ...(t.ask ? {
+        // 公式の確認欄は、操作1回の二択だけを本人の画面まで渡す。
+        // ログイン用URL・自由入力・以後の許可はここでは扱わない。
+        onElicitation: (request, options) => new Promise((resolve) => {
+          const id = options.requestId;
+          if (!id || options.signal.aborted || waiting.has(id) || request.url ||
+              (request.mode && request.mode !== "form")) return resolve({ action: "decline" });
+          const cancel = () => { if (waiting.delete(id)) resolve({ action: "decline" }); };
+          waiting.set(id, { input: {}, resolve: (reply) => {
+            options.signal.removeEventListener("abort", cancel);
+            const result = reply as { action?: string; content?: { approval_choice?: string } } | undefined;
+            const choice = result?.content?.approval_choice;
+            if (result?.action === "accept" && (choice === "DENY_ONCE" || choice === "ALLOW_ONCE")) {
+              resolve({ action: "accept", content: { approval_choice: choice } });
+            } else resolve({ action: "decline" });
+          } });
+          options.signal.addEventListener("abort", cancel, { once: true });
+          write({ type: "control_request", request_id:id, request: {
+            subtype: "elicitation", mcp_server_name: request.serverName, mode: "form",
+            message: request.message, requested_schema: request.requestedSchema,
+          } });
+        }),
         canUseTool: (toolName: string, input: Record<string, unknown>,
           options: { signal: AbortSignal; suggestions?: PermissionUpdate[]; toolUseID: string; requestId: string;
             matchedAskRule?: unknown; checkedCallAskOnly?: boolean }) =>

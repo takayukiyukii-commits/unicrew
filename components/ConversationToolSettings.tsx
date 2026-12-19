@@ -30,7 +30,7 @@ export function ConversationToolSettings({ settings, onSave }: {
   return <div className="grid min-w-0 gap-1.5 text-xs leading-relaxed" data-chat-tools="">
     <label className="flex items-center gap-2 py-1 text-sm font-medium">
       <input data-testid="setting-conversationTools" type="checkbox" checked={settings.conversationTools === true}
-        onChange={(e) => setFailed(!onSave({ ...settings, conversationTools: e.target.checked, ...(!e.target.checked && { settingsTools: undefined, questionTools: undefined, projectTools: undefined, mcpTools: undefined }) }, settings))} />
+        onChange={(e) => setFailed(!onSave({ ...settings, conversationTools: e.target.checked, ...(!e.target.checked && { settingsTools: undefined, questionTools: undefined, projectTools: undefined, workspaceTools: undefined, browserTools: undefined, githubTools: undefined, privateTools: undefined, linkTools: undefined, feedbackTools: undefined, mcpTools: undefined }) }, settings))} />
       {t("settingsItem.conversationTools")}
     </label>
     <p>{t("chatTools.use")}</p>

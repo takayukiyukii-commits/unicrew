@@ -4,6 +4,14 @@ import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 
 afterEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); });
 
+it("鍵を入力し始めたら、窓の再読み込み用にも残さない", () => {
+  const key = '["id",null]';
+  saveWindowDrafts({ texts: { [key]: "次の作業" }, choices: {} });
+  expect(loadWindowDrafts().texts[key]).toBe("次の作業");
+  saveWindowDrafts({ texts: { [key]: "次の作業\n秘密鍵: QA_PRIVATE" }, choices: {} });
+  expect(sessionStorage.getItem(DRAFTS_KEY)).toBeNull();
+});
+
 it("主会話・個別・同じ場所の別会話は別々に戻す。添付、宛先の付加情報、空の下書きは記録しない", () => {
   const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/work", now: 1 });
   const other = { ...office, id: office.id + ":lead" };

@@ -1,3 +1,4 @@
+import { shareable } from "./office/shareable";
 import {
   preferenceKey, readProjectRaw, saveProjectSection, sectionPreferenceKey, type ProjectTarget,
 } from "./project-preferences";
@@ -7,7 +8,7 @@ import type { Office } from "./office/types";
 // 登録はこの端末の一覧だけ。会話の作業場所や AI の権限は書き換えない。
 export interface ProjectRepository { path: string; identity: string; shared: string }
 export interface RelatedRepository { project: string; repository: ProjectRepository }
-export interface RepositoryList { folders?: ProjectRepository[] }
+export interface RepositoryList { folders?: ProjectRepository[]; shareFrom?: string }
 export const maxRepositories = 32;
 export const repositoryListKey = (project: string | null) => sectionPreferenceKey(project, "repositories");
 const keyFormat = /^[0-9a-f]{64}$/;
@@ -29,23 +30,41 @@ export function parseRepositories(raw: string | null | undefined): RepositoryLis
   if (raw == null) return raw === null ? {} : null;
   try {
     const data = JSON.parse(raw);
-    if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).some((k) => k !== "folders")) return null;
-    if (!Object.hasOwn(data, "folders")) return {};
+    if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).some((k) => k !== "folders" && k !== "shareFrom")) return null;
+    if (!Object.hasOwn(data, "folders")) return Object.keys(data).length ? null : {};
     if (!Array.isArray(data.folders) || data.folders.length > maxRepositories) return null;
     const folders: ProjectRepository[] = [];
     for (const entry of data.folders) {
       if (!valid(entry) || duplicate(folders, entry)) return null;
       folders.push(entry);
     }
+    if (Object.hasOwn(data,"shareFrom")) {
+      if (typeof data.shareFrom !== "string" || !preferenceKey(data.shareFrom) || !contextPaths(folders)) return null;
+      return { folders, shareFrom:data.shareFrom };
+    }
     return { folders };
   } catch { return null; }
 }
 
+// 許可する単位はこのプロジェクトの、この一覧全体。追加・削除・移動後は確認をやり直す。
+export function contextPaths(folders: ProjectRepository[]) {
+  if (!folders.length || !folders.every(r => shareable(r.path,1024) && !/\[\[|\]\]|[\p{Cf}]/u.test(r.path))) return;
+  const paths = folders.map(r => r.path);
+  return new TextEncoder().encode(JSON.stringify(paths)).length <= 3600 ? paths : undefined;
+}
+
+export function sharedPaths(root: string | null) {
+  if (!root) return;
+  const list = parseRepositories(readProjectRaw(repositoryListKey(root)));
+  return list?.shareFrom === root ? contextPaths(list.folders ?? []) : undefined;
+}
+
 export function saveRepositories(target: ProjectTarget, offices: Office[], previous: string | null | undefined,
-                                 folders: ProjectRepository[], repair = false) {
+                                 folders: ProjectRepository[], repair = false, share = false) {
   if (folders.some((r) => preferenceKey(r.path) === preferenceKey(target.root))) return "invalid";
+  if (share && (!contextPaths(folders) || JSON.stringify(parseRepositories(previous)?.folders) !== JSON.stringify(folders))) return "invalid";
   return saveProjectSection<RepositoryList>("repositories", parseRepositories, target, offices,
-    previous, folders.length ? { folders } : {}, repair);
+    previous, folders.length ? { folders, ...(share ? { shareFrom:target.root } : {}) } : {}, repair);
 }
 
 export async function probeRepository(project: string, path: string) {

@@ -4,6 +4,8 @@ use tauri::WebviewWindow;
 
 const INVALID: &str = "RECORD_UNAVAILABLE";
 const STOPPED: &str = "RECORD_STOPPED";
+#[cfg(windows)]
+const PAUSED: &str = "RECORD_PAUSED";
 const PROTECTED: &str = "RECORD_PROTECTED";
 const TOO_LARGE: &str = "RECORD_SIZE";
 
@@ -211,6 +213,17 @@ mod capture {
                 // 非表示のページからは画像を受け取らない。画面スレッドで操作中の窓と照合。
                 let shown = unsafe { view.controller().IsVisible(&mut visible) }.is_ok()
                     && visible.as_bool();
+                // 確認ダイアログが依頼用タブを覆っている間は撮影せず、同じ録画だけ再開できる。
+                if !shown
+                    && page.dialogs.is_some()
+                    && rec.owns(&session)
+                    && matches!(step, Step::Check | Step::Image)
+                    && parent.is_visible().unwrap_or(false)
+                    && !parent.is_minimized().unwrap_or(true)
+                {
+                    let _ = tx.send(Err(PAUSED));
+                    return;
+                }
                 if !shown
                     || !parent.is_visible().unwrap_or(false)
                     || parent.is_minimized().unwrap_or(true)
@@ -287,7 +300,7 @@ mod capture {
             }
             Action::Stop => unreachable!(),
         };
-        if result.is_err() {
+        if result.as_ref().is_err_and(|e| *e != PAUSED) {
             let _ = part(window, id, session, Step::End).await;
         }
         result

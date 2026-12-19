@@ -98,7 +98,8 @@ export function useUnicrewUpdate() {
       if (replaced) setProgress(tr("settings.selfUpdate.applied"));
     } catch (e) {
       setProgress("");
-      setErrorMsg(e instanceof Error ? e.message : String(e));
+      setErrorMsg(e instanceof Error && e.message === "THREAD_SAVE_UNCONFIRMED"
+        ? tr("update.threadSave") : e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
       busy.current = false;

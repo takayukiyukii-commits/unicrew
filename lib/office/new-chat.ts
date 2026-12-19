@@ -3,7 +3,7 @@ import type { Provider } from "../types";
 import { isPermissionLevel, resolvePermission, type PermissionLevel } from "../project-settings";
 import { preferenceKey, preferencesChanged, preferencesPrefix, readProjectRaw, sameProjectTarget, type ProjectTarget } from "../project-preferences";
 import { knownAgent, numberAgents } from "./agents";
-import { isModelChoice, isModelProvider, selectable, setStaffChoice, type ModelChoice, type ModelRow } from "./model-options";
+import { isModelChoice, isModelProvider, namedProvider, selectable, setStaffChoice, type ModelChoice, type ModelRow } from "./model-options";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { AutoLevel, Office } from "./types";
 
@@ -21,6 +21,7 @@ const modes: Record<PermissionLevel, AutoLevel> = { ask: "ask", mostlyAuto: "too
 export function initialAgent(provider: Provider): StartAgent {
   if (provider === "claude") return { provider, choice: { model: "sonnet" } };
   if (provider === "codex") return { provider, choice: { model: "codex-default" } };
+  if (namedProvider(provider)) return { provider, choice: { model: `${provider}:` } };
   return { provider };
 }
 
@@ -30,7 +31,10 @@ function only(value: unknown, keys: string[]): value is Record<string, unknown> 
 
 export function validStartAgent(value: unknown): value is StartAgent {
   if (!only(value, ["provider", "choice"]) || !knownAgent(value.provider)) return false;
-  if (!isModelProvider(value.provider)) return value.choice === undefined;
+  if (!isModelProvider(value.provider)) {
+    if (value.choice === undefined) return true;
+    if (!namedProvider(value.provider)) return false;
+  }
   return only(value.choice, ["model", "effort", "contextWindow", "thinking"]) && isModelChoice(value.choice, value.provider);
 }
 
@@ -132,7 +136,7 @@ export async function newConversation(input: {
   if (!workspace || !workspace.trim() || !resolved) return "invalid";
   if (!currentSnapshot(snapshot)) return "conflict";
   const { agent, level } = resolved;
-  if (agent.choice && !selectable(rows, agent.choice)) return "model";
+  if (agent.choice && !namedProvider(agent.provider) && !selectable(rows, agent.choice)) return "model";
   if (level !== "ask" && await input.confirm(level, agent) !== true) return "cancelled";
   if (!currentSnapshot(snapshot)) return "conflict";
   return soloOffice(name, workspace, agent, level);

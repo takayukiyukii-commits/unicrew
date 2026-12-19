@@ -4,6 +4,8 @@ import { commandInput, composerCommands } from "./composer-command";
 it("先頭の操作名と下書きだけを分ける。本文中の空白や改行は維持", () => {
   expect(commandInput("/")?.choices).toEqual(composerCommands);
   expect(commandInput("/cl")?.choices).toEqual(["clear"]);
+  expect(commandInput("/co")?.choices).toEqual(["compact"]);
+  expect(commandInput("/compact 続きの依頼")?.body).toBe("続きの依頼");
   expect(commandInput(" /cl \n")).toEqual(commandInput("/cl"));
   expect(commandInput(" / \t")).toEqual(commandInput("/"));
   expect(commandInput("/BTw 別の相談  \n２行目 ")?.body).toBe("別の相談  \n２行目 ");

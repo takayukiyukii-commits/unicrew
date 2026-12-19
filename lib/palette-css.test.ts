@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { contrastRatio, resolveVars, themeVars } from "./appearance";
+import { colorFile, parseColorFile, readThemes } from "./color-themes";
+import { CSS_LIMIT, paletteCss, parsePaletteCss } from "./palette-css";
+
+const light = {canvas:"#ffffff",accent:"#224477"};
+const dark = {canvas:"#111115",accent:"#6699ff"};
+const original = {light,dark};
+const sheet = ':root { --color-bg: #faF; --color-border: #456; }\n:root[data-theme-side="dark"] { --color-bg:#000; --color-muted:#bbbbbb }';
+describe("配色のCSSは明暗別の色だけを読み書きする",()=>{
+  it("両側の指定より個別の指定を優先し、見本で編集できる形に戻す",()=>{
+    const next = parsePaletteCss(" /* test */ "+sheet, original)!;
+    expect(next).toEqual({
+      light:{...light,canvas:"#ffaaff",border:"#445566"},
+      dark:{...dark,canvas:"#000000",border:"#445566",muted:"#bbbbbb"},
+    });
+    expect(parsePaletteCss(paletteCss(next),original)).toEqual(next);
+    expect(parsePaletteCss(paletteCss(original),next)).toEqual(original);
+    expect(parsePaletteCss(':root[data-theme-side="light"] { --color-accent:#000 }',next)?.dark).toEqual(next.dark);
+    const saved = colorFile({id:"a",name:"Ocean",variants:next});
+    expect(saved.version).toBe(2);
+    expect(parseColorFile(JSON.stringify(saved))?.variants).toEqual(next);
+    expect(parseColorFile(JSON.stringify({...saved,version:1}))).toBeNull();
+    expect(colorFile({id:"a",name:"Old",variants:original}).version).toBe(1);
+  });
+  it("ファイル参照、読みづらい隠し文字、別要素、上書きや不明な宣言は採用しない",()=>{
+    for(const other of ["","x".repeat(CSS_LIMIT+1),sheet+sheet,"@import 'file.css';"+sheet,
+        "input { color:#fff }",":root:has(a) { --color-bg:#999 }",sheet+"/*",sheet+"\u202e",sheet+";"]){
+      expect(parsePaletteCss(other,original)).toBeNull();
+    }
+    for(const value of ["display:none", "--color-bg: #fff;--color-bg:#000","--color-bg:#888 !important","--color-bg:#fff0",
+      "--color-bg: url(https://example.invalid/)","--color-bg:var(--x)","--color-unknown:#fff","--color-text:#fff;opacity:0"]){
+      expect(parsePaletteCss(":root{"+value+"}",original)).toBeNull();
+    }
+    for(const value of ["url(x)","#abc",9,undefined,null]){
+      expect(readThemes([{id:"a",name:"x",variants:{light:{...light,text:value},dark}}])).toBeNull();
+    }
+  });
+  it("文字色・面・枠の指定を反映し、読みにくい組み合わせを調整",()=>{
+    const changes = parsePaletteCss(":root{--color-text:#234;--color-muted:#345;--color-surface:#eee;--color-border:#777;--color-accent-soft:#ddd}",original)!;
+    const v = themeVars(changes.light);
+    expect(v).toMatchObject({text:"#223344",muted:"#334455",surface:"#eeeeee",border:"#777777",accentSoft:"#dddddd"});
+    const w = themeVars(changes.dark);
+    for(const fg of [w.text,w.muted])for(const bg of [w.surface,w.bg,w.accentSoft])expect(contrastRatio(fg,bg)).toBeGreaterThanOrEqual(4.5);
+    const high=resolveVars({themeId:"user",preset:"dark",contrast:"high"},false,[{id:"user",name:"Sea",variants:changes}]);
+    expect(contrastRatio(high.text,high.bg)).toBeGreaterThanOrEqual(7);
+  });
+});

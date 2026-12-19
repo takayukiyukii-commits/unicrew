@@ -37,7 +37,7 @@ async fn working(ws: &Path, file: &str) -> Result<Option<String>, String> {
     working_bytes(ws, file, SIZE).await?.map(text).transpose()
 }
 
-async fn working_bytes(ws: &Path, file: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+pub(super) async fn working_bytes(ws: &Path, file: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
     match working_path(ws, file, limit).await? {
         Some(path) => bounded_bytes(&path, limit).await.map(Some),
         None => Ok(None),
@@ -673,6 +673,7 @@ pub(super) async fn large_change(
     let large = visible.len() >= 3 || (!visible.is_empty() && many_lines(ws, &visible).await?);
     if large {
         // 判定に使った一覧をそのまま渡し、判定後の別ブランチの状態を開かない。
+        super::change_counts::populate(ws, &mut status).await;
         status.history = Some(super::branch_history::finish(ws, start).await?);
         return Ok(Some(status));
     }

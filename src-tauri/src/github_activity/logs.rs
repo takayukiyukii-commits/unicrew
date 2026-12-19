@@ -11,8 +11,8 @@ const MAX_CHARS: usize = 64 * 1024;
 // JavaScript を通しても桁が落ちないよう番号を文字列で渡す。
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Job {
-    run: String,
-    id: String,
+    pub(super) run: String,
+    pub(super) id: String,
 }
 
 #[derive(Deserialize)]
@@ -178,11 +178,18 @@ fn display(data: &[u8]) -> Result<Log, String> {
     })
 }
 
-async fn retrieve(project: &Project, job: &Job, head: &str) -> Result<Log, String> {
+pub(super) async fn verify_remote(project: &Project, job: &Job, head: &str) -> Result<(), String> {
+    if !positive(&job.run) || !positive(&job.id) {
+        return Err(CHANGED.into());
+    }
     let meta = query(&api_args(&project.repo, &job.id, false))
         .await
         .map_err(|_| UNAVAILABLE)?;
-    verify_job(&meta, job, head)?;
+    verify_job(&meta, job, head)
+}
+
+pub(super) async fn retrieve(project: &Project, job: &Job, head: &str) -> Result<Log, String> {
+    verify_remote(project, job, head).await?;
     let data = query_limited(&api_args(&project.repo, &job.id, true), MAX_BYTES)
         .await
         .map_err(|code| {

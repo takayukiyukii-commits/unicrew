@@ -165,18 +165,16 @@ it("Enter で移る。日本語の変換中の Enter では移らない", async 
   expect(askUser).not.toHaveBeenCalled();
 });
 
-it("作業中は、移る前に確かめる", async () => {
-  vi.mocked(askUser).mockResolvedValueOnce(false);
+it("作業中も移動でき、停止確認は出さない", async () => {
   await mount();
   const run = seen.host!.getRun()!;
   const lead = offices[0].staff.find((s) => s.lead)!.id;
   await act(async () => seen.host!.setRun({ ...run, busy: true, staff: { ...run.staff, [lead]: { ...run.staff[lead], status: "working", started: true } } }));
-  for (const expected of ["o0", "o1"]) {
-    await openPalette();
-    await key({ key: "Enter" }, box());
-    expect(opened()).toBe(expected);
-  }
-  expect(askUser).toHaveBeenCalledTimes(2);
+  await openPalette();
+  await key({ key: "Enter" }, box());
+  expect(opened()).toBe("o1");
+  expect(seen.host!.getRun()!.busy).toBe(false);
+  expect(askUser).not.toHaveBeenCalled();
 });
 
 it("ほかの画面から選ぶと、会話の画面に切り替えてから開く", async () => {

@@ -5,13 +5,13 @@
 //! Pi は既定で確認なしに道具を使うので、許可を聞く拡張（pi/permission_gate.ts）を渡して起動する。
 //! 拡張の合図が届くまで、依頼は1文字も送らない。
 //!
-//! 🚨 まだ AI の表（`build_provider` など）に載せていない。実物の Pi で確かめてから載せる。
+//! 各作業場所の会話を専用フォルダーに保管する。モデルを指定した場合は起動結果も照合。
 
 use crate::local_tools::{read_line, skip_line};
 use crate::providers::types::{NormalizedEvent, PermissionMode, ProviderError, SpawnOpts};
 use crate::providers::{CliProvider, Running, SessionHandle};
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
+pub(crate) mod catalog;
 #[cfg(test)]
 mod tests;
 
@@ -34,8 +35,7 @@ const ABORT_LIMIT: Duration = Duration::from_secs(2);
 /// これより前の版は、拡張の命令を済ませても終わりを知らせないので、会話が作業中のまま止まる。
 const MIN_VERSION: (u64, u64, u64) = (0, 99, 0);
 const VERSION_LIMIT: Duration = Duration::from_secs(10);
-/// 続きから始めるか。会話の置き場が本当にここかを実物の Pi で確かめるまでは、新しい会話だけにする。
-const RESUME: bool = false;
+
 
 // 画面で言葉に直す印（lib/agent-marks.ts）。Pi から届いた文はそのまま出さない。
 const TOO_OLD: &str = "PI_OLD";
@@ -76,21 +76,25 @@ impl CliProvider for PiProvider {
             .map(|dir| dir.join("jp.unilinks.unicrew").join("pi"))
             .and_then(|dir| write_gate(&dir).ok())
             .ok_or_else(|| ProviderError::Session(NO_GATE.into()))?;
-        let history = if RESUME { history_dir() } else { None };
+        let selection = catalog::Selection::parse(&opts.model,opts.effort.as_deref())
+            .map_err(|message|ProviderError::Session(message.into()))?;
+        let history = opts.workspace.as_deref().and_then(history_dir);
         let resume = opts
             .resume_cli_session_id
             .as_deref()
             .zip(history.as_deref())
             .and_then(|(id, root)| past_conversation(id, root));
         let setup = Setup {
+            selection,
             session_id: opts.session_id,
             read_only: opts.permission_mode == PermissionMode::Plan,
             resumable: history.is_some(),
             lost: opts.resume_cli_session_id.is_some() && resume.is_none(),
         };
 
-        let mut cmd = crate::build_silent_command("pi");
-        cmd.args(["--mode", "rpc", "--extension"]).arg(gate);
+        let mut cmd = command();
+        cmd.arg("--extension").arg(gate);
+        selection_args(&mut cmd, &setup.selection, history.as_deref());
         if let Some(file) = resume {
             cmd.arg("--session").arg(file);
         }
@@ -190,21 +194,28 @@ fn write_gate(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Pi が会話を置く場所。順番は Pi 自身の探し方に合わせる。
-fn history_dir() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-    let set = |name: &str| {
-        let value = std::env::var_os(name).filter(|value| !value.is_empty())?;
-        let path = PathBuf::from(value);
-        Some(match path.strip_prefix("~") {
-            Ok(rest) => home.join(rest),
-            Err(_) => path,
-        })
-    };
-    set("PI_CODING_AGENT_SESSION_DIR").or_else(|| {
-        let agent = set("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent"));
-        Some(agent.join("sessions"))
-    })
+// Pi が自動で探した拡張を許可画面より先に動かさない。明示した確認用の拡張だけを追加する。
+fn command() -> Command {
+    let mut cmd = crate::build_silent_command("pi");
+    cmd.args(["--offline","--no-extensions","--mode","rpc"]);
+    cmd
+}
+
+fn selection_args(cmd:&mut Command, selection:&catalog::Selection, history:Option<&Path>) {
+    selection.apply(cmd);
+    if let Some(dir)=history {cmd.arg("--session-dir").arg(dir);}
+    else {cmd.arg("--no-session");}
+}
+
+fn history_dir(workspace:&str) -> Option<PathBuf> {
+    use sha2::{Digest,Sha256};
+    let path=Path::new(workspace);
+    if !path.is_absolute()||!path.is_dir() {return None}
+    let actual=path.canonicalize().ok()?;
+    let scope=format!("{:x}",Sha256::digest(actual.as_os_str().as_encoded_bytes()));
+    let dir=dirs::data_dir()?.join("jp.unilinks.unicrew").join("pi").join("sessions").join(scope);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// 続きに使う番号はファイルの場所。Pi の会話置き場にある会話だけを返す。
@@ -224,6 +235,7 @@ fn past_conversation(id: &str, root: &Path) -> Option<PathBuf> {
 }
 
 struct Setup {
+    selection: catalog::Selection,
     session_id: String,
     /// 読むだけの約束（Plan）。聞かずに断る。
     read_only: bool,
@@ -246,7 +258,7 @@ async fn converse(
         events,
         stdin,
         turn: None,
-        asks: HashSet::new(),
+        asks: HashMap::new(),
         prompts: 0,
         no_model: false,
         question_noted: false,
@@ -304,7 +316,7 @@ struct Session<W> {
     stdin: W,
     turn: Option<Turn>,
     /// 答えを待っている確認の番号。
-    asks: HashSet<String>,
+    asks: HashMap<String, Option<Value>>,
     prompts: u64,
     no_model: bool,
     question_noted: bool,
@@ -320,6 +332,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
         let Some(state) = self.prepare(lines, orders, &mut waiting).await? else {
             return Ok(());
         };
+        if !self.setup.selection.matches(&state) {return Err(catalog::MISMATCH)}
         self.no_model = state["model"].is_null();
         let session_id = self.setup.session_id.clone();
         self.emit(NormalizedEvent::Ready { session_id: session_id.clone() });
@@ -380,7 +393,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                     let line = line.ok_or(NO_GATE)?;
                     if line["method"] == "setStatus" && line["statusKey"] == GATE_KEY {
                         gate = line["statusText"] == GATE_READY;
-                    } else if line["type"] == "response" && line["command"] == "get_state" {
+                    } else if line["type"] == "response" && line["command"] == "get_state" && line["id"]=="unicrew-state" {
                         if line["success"] != true {
                             return Err(NO_GATE);
                         }
@@ -458,6 +471,9 @@ impl<W: AsyncWrite + Unpin> Session<W> {
 
     async fn dialog(&mut self, line: &Value) -> Result<(), &'static str> {
         let Some(id) = line["id"].as_str() else { return Ok(()) };
+        if id.is_empty() || id.len() > 256 || self.asks.contains_key(id) {
+            return Err(FAILED);
+        }
         match line["method"].as_str() {
             Some("confirm") => {
                 if self.turn.as_ref().is_none_or(|turn| turn.interrupted) {
@@ -466,7 +482,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 if self.setup.read_only {
                     return self.answer(id, Some(false)).await;
                 }
-                self.asks.insert(id.to_owned());
+                self.asks.insert(id.to_owned(), None);
                 let message = text_of(&line["message"]);
                 let input = serde_json::from_str(&message)
                     .ok()
@@ -482,6 +498,18 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 Ok(())
             }
             Some("select" | "input" | "editor") => {
+                if line["method"] == "select" && self.turn.as_ref().is_some_and(|turn| !turn.interrupted) {
+                    if let Some(input) = choices(line) {
+                        self.asks.insert(id.to_owned(), Some(input.clone()));
+                        self.emit(NormalizedEvent::PermissionRequest {
+                            session_id: self.setup.session_id.clone(),
+                            request_id: id.to_owned(),
+                            tool_name: "AskUserQuestion".into(),
+                            input,
+                        });
+                        return Ok(());
+                    }
+                }
                 if !self.question_noted {
                     self.question_noted = true;
                     self.notice(QUESTION);
@@ -493,8 +521,14 @@ impl<W: AsyncWrite + Unpin> Session<W> {
     }
 
     async fn decide(&mut self, id: &str, decision: &str) -> Result<(), &'static str> {
-        if !self.asks.remove(id) {
-            return Ok(());
+        let Some(question) = self.asks.remove(id) else { return Ok(()) };
+        if let Some(input) = question {
+            if let Some(value) = super::questions::answers(&input, decision, true)
+                .and_then(|answer| answer["choice"]["answers"][0].as_str().map(str::to_owned))
+            {
+                return self.send(json!({"type":"extension_ui_response","id":id,"value":value})).await;
+            }
+            return self.answer(id, None).await;
         }
         let allowed = match decision {
             "allow" | "allow_once" => Some(true),
@@ -522,7 +556,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
             // 先に待ちを空にする。残すと、打ち切った直後に次が動き出す版がある。
             self.send(json!({ "type": "clear_queue" })).await?;
             self.send(json!({ "type": "abort" })).await?;
-            for id in asks {
+            for id in asks.into_keys() {
                 self.answer(&id, None).await?;
             }
             while self.turn.is_some() {
@@ -597,6 +631,26 @@ impl Turn {
         self.output += count("output");
         self.usd += usage["cost"]["total"].as_f64().filter(|usd| usd.is_finite() && *usd > 0.0).unwrap_or(0.0);
     }
+}
+
+/// 選択式に限り元の候補をそのまま返す。自由入力・秘密・不明な形式は取り消す。
+fn choices(line: &Value) -> Option<Value> {
+    let title = line["title"].as_str()?;
+    let raw = line["options"].as_array()?;
+    if !super::questions::visible(title) || title.chars().count() > 1200 ||
+        !matches!(line.get("isSecret"), None | Some(Value::Bool(false))) ||
+        !(1..=12).contains(&raw.len()) {
+        return None;
+    }
+    let mut options = Vec::new();
+    for (i, item) in raw.iter().enumerate() {
+        let label = item.as_str()?;
+        if !super::questions::visible(label) || label.chars().count() > 200 || raw[..i].contains(item) {
+            return None;
+        }
+        options.push(json!({"label":label}));
+    }
+    Some(json!({"questions":[{"id":"choice","question":title,"options":options,"isOther":false}]}))
 }
 
 fn text_of(value: &Value) -> String {

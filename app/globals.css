@@ -382,6 +382,33 @@ html, body {
 .office-save-alert p + p { margin-top: 6px; }
 .office-root .office-save-alert button { min-height: 0; height: 26px; margin-left: 6px; padding: 0 10px; border-radius: 6px; border: 1px solid #FCA5A5; background: #fff; color: #B91C1C; font-weight: 600; }
 
+/* 文書の根と最前面のダイアログにかける。画面用の効果だけで、ファイルや色の設定は加工しない。 */
+html[data-grayscale="true"] {
+  filter: grayscale(100%);
+}
+html[data-grayscale="true"] dialog[open],
+html[data-grayscale="true"] [popover] {
+  filter: grayscale(100%);
+}
+
+/* 窓の共有を止めてから出す合図。画像の画素を変えず、画面全体を光らせない。 */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) [data-capture-flash="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    box-shadow: inset 0 0 0 4px var(--color-accent), inset 0 0 0 6px white;
+    animation: capture-border 520ms ease-out;
+  }
+  html:not([data-motion="reduce"]) [data-capture-motion="true"] {
+    animation: capture-move 180ms ease-out;
+  }
+}
+@keyframes capture-border { from { opacity: 1; } to { opacity: 0; } }
+@keyframes capture-move { from { transform: translateY(5px); } to { transform: translateY(0); } }
+
 /* 2026-12-13 段1：設定「動きを減らす」（lib/appearance.ts が html に data-motion="reduce" を付ける） */
 html[data-motion="reduce"] *,
 html[data-motion="reduce"] *::before,
@@ -525,9 +552,11 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   gap: 8px;
 }
 [data-user-avatar] { flex: none; margin-top: 10px; }
+.unicrew-user-content { max-width: 80%; min-width: 0; }
 [data-user-card] {
   width: fit-content;
-  max-width: 80%;
+  margin-left: auto;
+  max-width: 100%;
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -683,10 +712,13 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   .crew-icon-button, .crew-tooltip { border: 1px solid ButtonText; }
   .crew-icon-button:disabled { opacity: 1; color: GrayText; }
 }
-.settings-body > section.border { border-color: transparent; }
+.settings-mobile-page { display: none; }
+.settings-body > [data-settings-sec] > section.border { border-color: transparent; }
 
 /* 小さな窓は検索と一覧を上にして、選択欄と説明に横幅を残す。 */
 @media (max-width: 42rem) {
+  .settings-mobile-page { display: block; }
+  .settings-page-links { display: none; }
   .settings-overlay { padding: 0; }
   .settings-overlay > div { height: 100dvh; border-radius: 0; }
   .settings-overlay > div > :is(:first-child,:last-child) { padding: .45rem .75rem; }

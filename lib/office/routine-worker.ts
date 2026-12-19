@@ -4,6 +4,7 @@ import { projectKey } from "../project-settings";
 import { trackConversation, type RoutineGate } from "../routine-delivery";
 import { sameTarget, targetOf, type RoutineTarget } from "../routine-target";
 import { loadSettings } from "../storage";
+import { reviewedTeam } from "../routine-review";
 import { isTauri } from "../tauri";
 import type { AppSettings } from "../types";
 import type { BossDelivery } from "./boss-bus";
@@ -61,6 +62,8 @@ export class RoutineWorker {
         gate.routine.manual || !text.trim()) return "routineBusy";
     const office = backgroundOffice(target, loadOffices());
     if (!office) return "differentTarget";
+    if (gate.reviewedTeam !== undefined && (!gate.reviewedTeam || gate.reviewedTeam !== reviewedTeam(office, settings) ||
+        gate.reviewedTeam !== reviewedTeam(office, loadSettings()))) return "differentTarget";
     const record = openRoutineRun(office, locale);
     if (!record) return "routineBusy";
     const release = trackConversation(office.id);

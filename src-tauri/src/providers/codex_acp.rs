@@ -81,7 +81,14 @@ impl CliProvider for CodexAcpProvider {
         let session_id = opts.session_id.clone();
         let session_id_for_loop = session_id.clone();
         let workspace = opts.workspace;
-        let open = acp_transport::SessionOpen { resume: opts.resume_cli_session_id, ..Default::default() };
+        let open = acp_transport::SessionOpen {
+            resume: opts.resume_cli_session_id,
+            model: acp_transport::Model::requested(&opts.model),
+            effort: opts.effort,
+            ask: opts.permission_mode.checks(),
+            read_only: opts.permission_mode == super::types::PermissionMode::Plan,
+            ..Default::default()
+        };
         let event_sender_for_loop = event_sender.clone();
 
         let broker = acp_transport::PermissionBroker::new();
@@ -107,7 +114,7 @@ impl CliProvider for CodexAcpProvider {
             if let Err(e) = result {
                 let _ = event_sender_for_loop.send(NormalizedEvent::Error {
                     session_id: session_id_for_loop.clone(),
-                    message: format!("codex-acp ACP error: {e:?}"),
+                    message: acp_transport::connection_error("codex-acp", &e),
                 });
             }
 

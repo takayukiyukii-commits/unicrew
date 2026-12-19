@@ -47,7 +47,7 @@ vi.mock("@/components/office/OfficeView", () => ({ default: () => <div data-test
 vi.mock("@/lib/telemetry", () => ({ sendLaunchPing: vi.fn() }));
 vi.mock("@/lib/app-version", () => ({ useAppVersion: () => "test" }));
 vi.mock("@/lib/walkthrough", () => ({ isWalkthroughDone: () => true, resetWalkthrough: vi.fn() }));
-vi.mock("@/lib/attention", () => ({ applyTrayResident: vi.fn(), clearUnread: vi.fn(), reportWorkDone: vi.fn() }));
+vi.mock("@/lib/attention", () => ({ applyTrayResident: vi.fn(), clearUnread: vi.fn(), reportWorkDone: vi.fn(), listenAttentionActions: async () => () => {} }));
 const events = vi.hoisted(() => ({ receive: null as ((event: import("@/lib/tauri").AgentEvent) => void) | null }));
 vi.mock("@/lib/tauri", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/tauri")>(),
@@ -111,6 +111,7 @@ async function startAndDelete() {
   await click("前のチャット");
   await click("送る");
   expect(agentSend).toHaveBeenCalledTimes(1);
+  await act(async () => document.querySelector<HTMLButtonElement>("[data-thread-actions]")!.click());
   await click("会話を削除");
   vi.useFakeTimers();
   await click("会話を削除");

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usageSummary } from "./pricing";
-import { isRunCurrent, loadRun, PROJECTS_KEY, readDeviceUsage } from "./store";
+import { isRunCurrent, loadRun, needsRecoverySave, PROJECTS_KEY, readDeviceUsage, saveOffices, saveRun } from "./store";
+import { step } from "./engine";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 
 const now = 1797192000000;
@@ -17,6 +18,27 @@ function record(id: string, history: unknown[]) {
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
+
+it.each(["stop","suspend","error","restart","result"] as const)("途中の使用量は %s と再起動をまたいでも1回だけ明細に残る", (end) => {
+  const at = Date.now();
+  expect(saveOffices([first])).toBe(true);
+  const staffId = first.staff.find(s=>s.lead)!.id;
+  let run=step(loadRun(first),first,{t:"boss",text:"この文を明細には含めない",at}).run;
+  run=step(run,first,{t:"agent",staffId,at,ev:{kind:"usage_delta",input_tokens:1600,output_tokens:120}}).run;
+  if (end === "stop" || end === "suspend") run=step(run,first,{t:end,at}).run;
+  else if (end === "error") run=step(run,first,{t:"agent",staffId,at,ev:{kind:"error",message:"通信失敗"}}).run;
+  else if (end === "result") run=step(run,first,{t:"agent",staffId,at,ev:{kind:"result",subtype:"success"}}).run;
+  expect(saveRun(run)).toBe(true);
+  for (let i=0;i<2;i++) {
+    const restored=loadRun(first);
+    if (needsRecoverySave(restored)) expect(saveRun(restored,true)).toBe(true);
+    expect(saveRun(step(restored, first, {t:"stop",at:at+1}).run)).toBe(true);
+    const snapshot=readDeviceUsage()!;
+    expect(snapshot.incomplete).toBe(false);
+    expect(snapshot.rows).toMatchObject([{input:1600,output:120,usd:null}]);
+    expect(JSON.stringify(snapshot)).not.toContain("この文");
+  }
+});
 
 it("引き継いだ会話の使用量を一度だけ読む。非表示の控え、削除済みの会話と本文は含めない", () => {
   localStorage.setItem(office, JSON.stringify([first, next, { ...first, id: "removed" }]));

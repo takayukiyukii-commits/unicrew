@@ -4,7 +4,7 @@ use super::{composer_reference::link, side_review::relative, worktree_handoff::l
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     io::Read,
     path::PathBuf,
@@ -23,6 +23,7 @@ const TOTAL_LIMIT: u64 = 192 * 1024 * 1024;
 const FILES: usize = 20_000;
 const PER_FILE: usize = 100;
 const MATCHES: usize = 500;
+const FILE_NAMES: usize = 100;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +80,8 @@ struct Hit {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Results {
     matches: Vec<Hit>,
+    #[serde(skip)]
+    names: BTreeSet<(u8, usize, String)>,
     truncated: bool,
     regex_fallback: bool,
     searched: usize,
@@ -140,7 +143,7 @@ fn line_hit(
     })
 }
 
-fn include(name: &str) -> bool {
+pub(super) fn include(name: &str) -> bool {
     relative(name)
         && name.len() <= 4096
         && name.split('/').all(|part| {
@@ -176,12 +179,27 @@ fn include(name: &str) -> bool {
         })
 }
 
+enum Scope {
+    Content {
+        pattern: Regex,
+        whole: bool,
+        fallback: bool,
+    },
+    Names(String),
+}
+
+#[derive(Serialize)]
+pub(super) struct NameMatches {
+    paths: Vec<String>,
+    truncated: bool,
+    skipped: usize,
+}
+
 struct Search {
     folder: PathBuf,
     cancel: Arc<AtomicBool>,
     started: Instant,
-    pattern: Regex,
-    whole: bool,
+    scope: Scope,
     bytes: u64,
     visited: usize,
     result: Results,
@@ -203,7 +221,7 @@ impl Search {
         Ok(true)
     }
 
-    fn read(&mut self, file: &str) -> Option<String> {
+    fn checked_path(&self, file: &str, limit_size: bool) -> Option<PathBuf> {
         let mut path = self.folder.clone();
         let mut parts = file.split('/').peekable();
         while let Some(part) = parts.next() {
@@ -212,13 +230,20 @@ impl Search {
             if link(&meta) || (parts.peek().is_some() && !meta.is_dir()) {
                 return None;
             }
-            if parts.peek().is_none() && (!meta.is_file() || meta.len() > FILE_LIMIT) {
+            if parts.peek().is_none()
+                && (!meta.is_file() || (limit_size && meta.len() > FILE_LIMIT))
+            {
                 return None;
             }
         }
         if fs::canonicalize(&path).ok()? != path {
             return None;
         }
+        Some(path)
+    }
+
+    fn read(&mut self, file: &str) -> Option<String> {
+        let path = self.checked_path(file, true)?;
         let file = fs::File::open(&path).ok()?;
         if fs::canonicalize(&path).ok()? != path || !file.metadata().ok()?.is_file() {
             return None;
@@ -238,9 +263,52 @@ impl Search {
             return Ok(());
         }
         self.visited += 1;
+        if let Scope::Names(query) = &self.scope {
+            // 名前から探すときは、候補のファイルも含めて本文を一度も開かない。
+            if !file.split('/').all(super::composer_reference::normal) {
+                return Ok(());
+            }
+            let lower = file.to_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or_default();
+            let rank = if name == query {
+                0
+            } else if name.starts_with(query) {
+                1
+            } else if name.contains(query) {
+                2
+            } else if query.contains('/') && lower.contains(query) {
+                3
+            } else {
+                return Ok(());
+            };
+            let candidate = (rank, file.matches('/').count(), file.to_owned());
+            if self.result.names.len() == FILE_NAMES {
+                self.result.truncated = true;
+                if self
+                    .result
+                    .names
+                    .last()
+                    .is_some_and(|worst| *worst <= candidate)
+                {
+                    return Ok(());
+                }
+            }
+            if self.checked_path(file, false).is_none() {
+                self.result.skipped += 1;
+                return Ok(());
+            }
+            self.result.names.insert(candidate);
+            if self.result.names.len() > FILE_NAMES {
+                self.result.names.pop_last();
+            }
+            return Ok(());
+        }
         let Some(text) = self.read(file) else {
             self.result.skipped += 1;
             return Ok(());
+        };
+        let Scope::Content { pattern, whole, .. } = &self.scope else {
+            return Err(INVALID.into());
         };
         self.result.searched += 1;
         let mut count = 0;
@@ -262,7 +330,7 @@ impl Search {
                 self.result.truncated = true;
                 continue;
             }
-            if let Some(hit) = line_hit(file, index + 1, line, &self.pattern, self.whole) {
+            if let Some(hit) = line_hit(file, index + 1, line, pattern, *whole) {
                 if count == PER_FILE || self.result.matches.len() >= MATCHES {
                     self.result.truncated = true;
                     break;
@@ -371,6 +439,45 @@ async fn search(
     options: Query,
     cancel: Arc<AtomicBool>,
 ) -> Result<Results, String> {
+    let (pattern, fallback) = options.pattern()?;
+    search_in(
+        workspace,
+        Scope::Content {
+            pattern,
+            whole: options.whole_word,
+            fallback,
+        },
+        cancel,
+    )
+    .await
+}
+
+async fn names(
+    workspace: String,
+    query: String,
+    cancel: Arc<AtomicBool>,
+) -> Result<NameMatches, String> {
+    if query.encode_utf16().count() > 256 || query.chars().any(char::is_control) {
+        return Err("SEARCH_QUERY".into());
+    }
+    let result = search_in(
+        workspace,
+        Scope::Names(query.trim().replace('\\', "/").to_lowercase()),
+        cancel,
+    )
+    .await?;
+    Ok(NameMatches {
+        paths: result.names.into_iter().map(|(_, _, path)| path).collect(),
+        truncated: result.truncated,
+        skipped: result.skipped,
+    })
+}
+
+async fn search_in(
+    workspace: String,
+    scope: Scope,
+    cancel: Arc<AtomicBool>,
+) -> Result<Results, String> {
     let raw = PathBuf::from(workspace);
     if !raw.is_absolute() {
         return Err(INVALID.into());
@@ -379,7 +486,7 @@ async fn search(
     if !folder.is_dir() || folder.parent().is_none() {
         return Err(INVALID.into());
     }
-    let (pattern, fallback) = options.pattern()?;
+    let fallback = matches!(scope, Scope::Content { fallback: true, .. });
     let mut tracked = false;
     for parent in folder.ancestors() {
         match tokio::fs::symlink_metadata(parent.join(".git")).await {
@@ -424,8 +531,7 @@ async fn search(
     let scan = Search {
         folder,
         cancel,
-        pattern,
-        whole: options.whole_word,
+        scope,
         started: Instant::now(),
         bytes: 0,
         visited: 0,
@@ -488,12 +594,40 @@ pub(super) async fn project_search(
 }
 
 #[tauri::command]
+pub(super) async fn project_file_names(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, SearchState>,
+    request_id: String,
+    workspace: String,
+    channel: String,
+    query: String,
+) -> Result<NameMatches, String> {
+    if window.label() != "main"
+        || request_id.is_empty()
+        || request_id.len() > 64
+        || !matches!(channel.as_str(), "picker" | "reference" | "explorer" | "draft")
+    {
+        return Err("SEARCH_QUERY".into());
+    }
+    let owner = format!("{}:{channel}", window.label());
+    let cancel = state.start(&owner, &request_id).await;
+    let result = names(workspace, query, cancel).await;
+    state.remove(&owner, &request_id).await;
+    result
+}
+
+#[tauri::command]
 pub(super) async fn cancel_project_search(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, SearchState>,
     request_id: String,
 ) -> Result<(), String> {
     state.remove(window.label(), &request_id).await;
+    for channel in ["picker", "reference", "explorer", "draft"] {
+        state
+            .remove(&format!("{}:{channel}", window.label()), &request_id)
+            .await;
+    }
     Ok(())
 }
 

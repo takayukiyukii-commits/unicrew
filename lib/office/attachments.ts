@@ -1,7 +1,7 @@
 // 長い貼り付けの判定と名前は T3 Code 64fe9a63 packages/client-runtime/src/textPaste.ts を、
 // 4,000字の入力欄に合わせた。Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import { findHiddenChars } from "../hidden-chars";
-import { promptLimit } from "./prompt-link";
+import { draftLimit, promptLimit } from "./prompt-link";
 import { targetOf } from "../routine-target";
 import { workflowTeam } from "../workflow-schedule";
 import type { Office } from "./types";
@@ -14,10 +14,25 @@ export type AttachmentSend = (text: string, files: readonly Attachment[]) => boo
 export const fileTypes = ".txt,.md,.csv,.tsv,.json,.yaml,.yml,.toml,.js,.jsx,.ts,.tsx,.css,.html,.py,.rs,.sql,.log,.png,.jpg,.jpeg";
 const textBytes = 48_000;
 export const imageBytes = 2_000_000;
+export const attachmentLimit = 100;
+// ほかの会話への転送と、実際の画像ブロックにはそれぞれ別の上限がある。
+export const transferLimit = 8;
+export const imageLimit = 8;
+export function checkFileCount(current: readonly Attachment[], added: readonly File[]) {
+  if (!added.length || current.length + added.length > attachmentLimit ||
+      current.filter(f => f.kind === "image").length +
+      added.filter(f => /\.(png|jpe?g)$/i.test(f.name)).length > imageLimit) throw new Error("size");
+}
+export function withinAttachmentLimit(files: readonly Attachment[]) {
+  return files.length > 0 && files.length <= attachmentLimit &&
+    files.filter(f => f.kind === "image").length <= imageLimit &&
+    files.reduce((n, f) => n + (f.kind === "text" ? f.size : 0), 0) <= textBytes &&
+    files.reduce((n, f) => n + (f.kind === "image" ? f.size : 0), 0) <= 12_000_000;
+}
 
 /** 貼った後の全文が入力欄に入りきらないか。 */
 export function pasteTooLong(box: Pick<HTMLTextAreaElement, "value" | "selectionStart" | "selectionEnd">, text: string) {
-  return box.value.length - (box.selectionEnd - box.selectionStart) + text.length > promptLimit;
+  return box.value.length - (box.selectionEnd - box.selectionStart) + text.length > draftLimit(box.value.length) || text.length > promptLimit;
 }
 
 export function pastedTextFile(text: string, current: readonly Attachment[]) {
@@ -32,9 +47,10 @@ export function oversizedImage(size: number, width: number, height: number) {
 }
 
 export function attachmentTarget(office: Office, staffId: string, authMode: string) {
-  const team = workflowTeam(office, authMode);
   const target = targetOf(office);
   const staff = office.staff.find((s) => s.id === staffId);
+  // Claude の API キーの設定は Codex の添付に使わない。
+  const team = workflowTeam(office, staff?.provider === "codex" ? "subscription" : authMode);
   if (!team || !target || !staff || (staff.provider !== "claude" && staff.provider !== "codex")) return null;
   return JSON.stringify([target, team, staffId, office.localBranch?.current]);
 }
@@ -77,10 +93,12 @@ async function readOne(file: File): Promise<Attachment> {
 
 // 一つでも読めなければ、今回追加した分はまとめて取り消す。前回の確認済みの分は残す。
 export async function addFiles(current: readonly Attachment[], added: File[]) {
-  if (!added.length || current.length + added.length > 4) throw new Error("size");
+  checkFileCount(current, added);
   const files = [...current];
-  for (const file of added) files.push(await readOne(file));
-  if (files.reduce((n, f) => n + (f.kind === "text" ? f.size : 0), 0) > textBytes) throw new Error("size");
+  for (const file of added) {
+    files.push(await readOne(file));
+    if (!withinAttachmentLimit(files)) throw new Error("size");
+  }
   return files;
 }
 

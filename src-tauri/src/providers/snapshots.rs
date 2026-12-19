@@ -1,5 +1,5 @@
 //! 添付を一括で検査する。形式が違う物や読めない物があれば一通ごと止める。
-use super::images::InputImage;
+use super::images::{InputImage, MAX_IMAGES_PER_MESSAGE, MAX_TOTAL_IMAGE_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageFormat, ImageReader, Limits};
 use std::io::{Cursor, Write};
@@ -15,7 +15,18 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) fn prepare_images(items: Vec<Snapshot>) -> Result<Vec<InputImage>, &'static str> {
-    if items.len() > 4 {
+    if items.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(INVALID);
+    }
+    // 各画像の端数とパディングを除いた実際のバイト数で合計を制限する。
+    let mut total = 0u64;
+    for item in &items {
+        if item.data.len() > MAX_BYTES.div_ceil(3) * 4 {
+            return Err(INVALID);
+        }
+        total += (item.data.trim_end_matches('=').len() * 3 / 4) as u64;
+    }
+    if total > MAX_TOTAL_IMAGE_BYTES {
         return Err(INVALID);
     }
     items.into_iter().map(prepare_image).collect()
@@ -150,8 +161,8 @@ mod tests {
             };
             assert!(prepare_images(vec![sample(ImageFormat::Png), wrong]).is_err());
         }
-        assert!(prepare_images((0..5).map(|_| sample(ImageFormat::Png)).collect()).is_err());
-        assert!(prepare_images((0..4).map(|_| sample(ImageFormat::Png)).collect()).is_ok());
+        assert!(prepare_images((0..9).map(|_| sample(ImageFormat::Png)).collect()).is_err());
+        assert!(prepare_images((0..8).map(|_| sample(ImageFormat::Png)).collect()).is_ok());
     }
 
     #[cfg(windows)]

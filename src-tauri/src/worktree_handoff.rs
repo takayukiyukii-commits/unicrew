@@ -129,6 +129,11 @@ pub(super) async fn limited(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String
 
 // 差分本体とファイル一覧を一度の git diff から読む。改名や削除、特殊ファイルを暗黙に反映しない。
 fn parse(data: &[u8], prefix: &str) -> Result<(Vec<String>, Vec<String>, String, bool), String> {
+    parse_for_tree(data, prefix, false)
+}
+
+// まっさらな受け取り用の作業場所だけは、取り除いたファイルも再現できる。
+pub(super) fn parse_for_tree(data: &[u8], prefix: &str, new_tree: bool) -> Result<(Vec<String>, Vec<String>, String, bool), String> {
     if data.is_empty() {
         return Ok((vec![], vec![], String::new(), true));
     }
@@ -153,7 +158,8 @@ fn parse(data: &[u8], prefix: &str) -> Result<(Vec<String>, Vec<String>, String,
             return Err("HANDOFF_LOCATION".into());
         }
         let fields: Vec<_> = meta.split_whitespace().collect();
-        regular &= matches!(
+        regular &= (new_tree && matches!(fields.as_slice(),
+            [":100644" | ":100755", "000000", _, _, "D"])) || matches!(
             fields.as_slice(),
             [":000000", "100644" | "100755", _, _, "A"]
                 | [":100644", "100644", _, _, "M"]

@@ -11,6 +11,7 @@
 import { useClock } from "@/components/TimeFormat";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { ReadReplyButton } from "./ReadReplyButton";
+import { WorkNotes } from "./WorkDetails";
 import { UserMessage } from "../UserAvatar";
 import { AgentIcon } from "./AgentIcon";
 import { findChatReference, isChatReference } from "@/lib/office/chat-reference";
@@ -32,15 +33,19 @@ import { androidContext } from "@/lib/android-preview";
 import { composerEnter, type SendSetting } from "@/lib/office/composer-enter";
 import { ComposerWorkspace, type OpenWorkspace } from "./ComposerWorkspace";
 import { ChatComposer } from "./ChatComposer";
+import { captureFeedback } from "@/lib/office/capture-feedback";
 import { AttachmentButton } from "./AttachmentButton";
 import type { Attachment } from "@/lib/office/attachments";
 import { memberAt, requestSender } from "@/lib/office/assigned-work";
 import type { TurnPick } from "@/lib/office/turn-model";
 import { modelLabel, type ModelChoice } from "@/lib/office/model-options";
 import type { AppSettings } from "@/lib/types";
+import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
+import { ComposerProvider, type ChangeProvider } from "./ComposerProvider";
 import { ModelPicker, useTurnModel, type KeepModel } from "./ModelPicker";
 import { LiveAnswer } from "./LiveAnswer";
-import { WorkTime } from "./WorkStatus";
+import { WorkTime, lastActivity } from "./WorkStatus";
+import { canResumeTask, canStopTask, lastDelegation } from "@/lib/office/delegated-task";
 import { workSince } from "@/lib/office/work-view";
 import { ChatTimeline, followLatest } from "./ChatTimeline";
 import { ProjectHistory } from "./ProjectHistory";
@@ -48,7 +53,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Archive, ArrowLeft, ArrowRight, CornerUpLeft, FileSearch, FolderKanban, FolderOpen, GitBranch, Hammer, List, PanelLeftClose, Search, Settings2, SquarePen, SquareTerminal, UserPlus } from "lucide-react";
 import { ResultInChat } from "./ResultInChat";
 import { Markdown } from "@/components/Markdown";
-import { chatLinks } from "./WebLinks";
+import { useReplyActions } from "./ReplyActions";
 import { activeMsOf, boardOf, canDirect, leadOf, waitingForBoss, type BoardColumn } from "@/lib/office/engine";
 import { useComposerCommands } from "./useComposerCommands";
 import { useComposerReferences } from "./useComposerReferences";
@@ -61,6 +66,8 @@ import type { Office, OfficeRun, Staff, ThreadLine } from "@/lib/office/types";
 import { mayOrganize, ORGANIZE, sectionFor, type Choice } from "@/lib/office/organize";
 import { updateSettings } from "@/lib/settings-store";
 import { showToast } from "@/lib/toast";
+import { usageView, defaultUsage } from "@/lib/office/usage-options";
+import { useUsageOptions } from "@/lib/office/use-usage-options";
 import { usePrices } from "@/lib/office/use-prices";
 import { showUsd, usageDays } from "@/lib/office/pricing";
 import { limitView } from "@/lib/office/limit-wait";
@@ -111,7 +118,7 @@ function DailyUsage({ rows, days, now }: { rows: OfficeRun["history"]; days: num
 }
 
 /** この仕事で使った量と、選択中の会話の履歴。 */
-function UsageLine({ run, spent, hide, codexInWsl }: { run: OfficeRun; spent?: boolean; hide?: boolean; codexInWsl?: boolean }) {
+function UsageLine({ office, run, spent, hide, codexInWsl }: { office: Office; run: OfficeRun; spent?: boolean; hide?: boolean; codexInWsl?: boolean }) {
   const { t, locale } = useOfficeT();
   const clock = useClock();
   const [days, setDays] = useState(7);
@@ -139,10 +146,19 @@ function UsageLine({ run, spent, hide, codexInWsl }: { run: OfficeRun; spent?: b
       </div>
     </div>
   );
-  const total = recentUsage(run.history, now, days);
+  const {options,invalid} = useUsageOptions();
+  const usageRows = useMemo(() => defaultUsage(options) ? run.history : usageView(run.history ?? [],now,options),
+    [run.history,now,options]);
+  const total = recentUsage(usageRows, now, days);
   const limits = (run.limits ?? []).flatMap((limit) => {
     const view = limit.source === "codex" && codexInWsl ? null : limitView(limit, now);
-    return view ? [{ ...limit, ...view }] : [];
+    if (!view) return [];
+    const provider = limit.source ?? "claude";
+    const members = office.staff.filter(s => s.provider === provider && s.cliProfile === limit.cliProfile);
+    if (limit.cliProfile && !members.length) return [];
+    const label = limit.cliProfile ? members.map(s => agentName(office,s)).join(", ") :
+      office.staff.some(s=>s.provider===provider && s.cliProfile) ? t("usage.defaultConnection") : "";
+    return [{ ...limit, ...view, label }];
   });
   const when = (at: number) => clock.date(at, "short");
   return (
@@ -150,6 +166,7 @@ function UsageLine({ run, spent, hide, codexInWsl }: { run: OfficeRun; spent?: b
       {!hide && <details className="mb-2 max-h-[40vh] overflow-y-auto text-slate-700">
         <summary className="cursor-pointer py-1 text-[13px] font-bold text-indigo-700">{t("usage.title")}</summary>
         {!used && currentJob}
+        {invalid?<p role="alert">{t("usageView.error")}</p>:!defaultUsage(options)&&<p>{t("usageView.adjusted")}</p>}
         <select className="my-1 w-full rounded border bg-white p-1" value={days} aria-label={t("usage.period")} onChange={(e) => setDays(Number(e.target.value))}>
           {[1, 7, 30, 90].map((n) => <option key={n} value={n}>{n === 1 ? t("usage.hours") : t("usage.days", { n })}</option>)}
         </select>
@@ -157,7 +174,7 @@ function UsageLine({ run, spent, hide, codexInWsl }: { run: OfficeRun; spent?: b
         <p>{t("usage.cost")} {total.usd === null ? t("usage.none") : showUsd(total.usd)}</p>
         <details className="mt-2" onToggle={(e) => setShowDays(e.currentTarget.open)}>
           <summary className="cursor-pointer font-semibold text-indigo-700">{t("usage.daily")}</summary>
-          {showDays && <DailyUsage rows={run.history} days={days} now={now} />}
+          {showDays && <DailyUsage rows={usageRows} days={days} now={now} />}
         </details>
         <p className="mt-1 text-slate-500">{t("usage.note")}</p>
         <h4 className="mt-2 font-bold">{t("usage.limits")}</h4>
@@ -167,8 +184,9 @@ function UsageLine({ run, spent, hide, codexInWsl }: { run: OfficeRun; spent?: b
         }} /> {t("usage.left")}</label>}
         {limits.map((l) => {
           const value = Math.round((remaining ? 1 - l.utilization : l.utilization) * 1000) / 10;
-          const label = t(l.source === "codex" ? `usage.codex.${l.window}` : `usage.${l.window}`);
-          return <div key={label} className="mt-2">
+          const period = t(l.source === "codex" ? `usage.codex.${l.window}` : `usage.${l.window}`);
+          const label = l.label ? l.label + " · " + period : period;
+          return <div key={[l.source,l.window,l.cliProfile].join(".")} data-limit-row="" className="mt-2">
             <div><AgentIcon provider={l.source ?? "claude"} />{label} · {t(remaining ? "usage.remaining" : "usage.spent")} {value}%</div>
             <progress className="block w-full accent-indigo-600" aria-label={label} max={100} value={value} />
             <div>{t("usage.reset", { time: when(l.resetsAt) })}</div>
@@ -203,7 +221,7 @@ export function CrewList({
   onEnterRun,
   onSelect,
   readOnly,
-  onSwitchOffice,
+  onSwitchOffice, onDeleteConversation, onDeleteMany, onRenameConversation, draftIds,
   trail,
   onNavigate,
   listKeys,
@@ -237,6 +255,10 @@ export function CrewList({
   onEnterRun?: (key: string) => void;
   onSelect: (staffId: string | null) => void;
   readOnly?: boolean;
+  onDeleteConversation?: (office: Office, next?: string) => void;
+  onDeleteMany?: (offices: Office[], next?: string) => Promise<boolean>;
+  onRenameConversation?: (office: Office, name: string) => Promise<boolean>;
+  draftIds?: ReadonlySet<string>;
   onSwitchOffice: (id: string) => boolean | void;
   trail: ConversationTrail;
   onNavigate?: (direction: Direction) => void;
@@ -373,9 +395,10 @@ export function CrewList({
               <bdi>{reference.office.name}</bdi>
               <span><AgentIcon provider={reference.member.provider} /> <bdi>{agentName(reference.office, reference.member)}</bdi></span>
             </button> : <p role="status">{t("ref.missing")}</p>}
-          </div> : <ConversationList offices={offices} run={run} current={office.id} scope={scope} query={needle}
+          </div> : <ConversationList offices={offices} run={run} current={office.id} scope={scope} query={needle} draftIds={draftIds}
             settings={listSettings} now={now} noResults={!!needle && !entries.length && !showLead}
             showCurrent={!!showLead} keys={!!listKeys && !inactive} readOnly={readOnly}
+            onDelete={onDeleteConversation} onDeleteMany={onDeleteMany} onRename={onRenameConversation}
             choose={(id) => id === office.id ? onSelect(null) : onSwitchOffice(id)} onNew={onNew} />}
         </div>
         {managing && projectActions && <ProjectsDialog offices={offices} actions={projectActions} onNew={readOnly ? undefined : onNew} close={() => setManaging(false)} />}
@@ -430,7 +453,7 @@ export function CrewList({
           </button>
           {gitHub}
         </div>
-        <UsageLine run={run} spent={spent} hide={listSettings.chatHideUsage === true}
+        <UsageLine office={office} run={run} spent={spent} hide={listSettings.chatHideUsage === true}
           codexInWsl={office.staff.some((s) => !!codexPlaceFor(s.provider, listSettings.codexWsl))} />
       {runGoals > 0 ? (
         <button type="button" onClick={onOpenRun} title={t("run.openHint")} className="m-2 rounded-lg bg-emerald-50 px-3 py-2 text-left text-[12px] font-bold text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100">
@@ -454,8 +477,9 @@ export function StaffThread({
   stopping,
   onStop,
   stopKey,
+  onTask,
   onDirect,
-  settings, picked, setPicked, onKeepModel,
+  settings, picked, setPicked, onKeepModel, onProvider,
   onAttach,
   onOrganize,
   draft,
@@ -478,15 +502,20 @@ export function StaffThread({
   picked: ModelChoice | null;
   setPicked: (value: ModelChoice | null) => void;
   onKeepModel?: KeepModel;
+  onProvider?: ChangeProvider;
   onAttach?: (text: string, files: readonly Attachment[], pick?: TurnPick) => boolean;
   stopping?: boolean;
   /** 止める。確かめるのは受け取る側。 */
   onStop?: () => void;
   /** いま Esc でも止められるか */
   stopKey?: boolean;
+  onTask?: (action: "task_stop" | "task_resume", taskId: string) => void;
   onDirect: (text: string, pick?: TurnPick) => boolean;
 }) {
   const { t } = useOfficeT();
+  const task = onTask ? lastDelegation(run, staff.id) : null;
+  const taskAction = task && (canStopTask(run, staff, task) ? "task_stop"
+    : canResumeTask(office, run, staff, task, "user") ? "task_resume" : null);
   const clock = useClock();
   const box = useRef<HTMLTextAreaElement | null>(null);
   const draftNow = useRef(draft);
@@ -500,6 +529,8 @@ export function StaffThread({
   const history = usePromptHistory({ box, run, staffId: staff.id, value: draft, setValue: setDraft });
   const references = useComposerReferences({ box, office, staff, value: draft, setValue: setDraft });
   const control = useTurnModel(office, run, settings, staff, picked);
+  const replyLinks = useReplyActions({ office, id: staff.id, provider: staff.provider,
+    here: !control.place.name, box, set: setDraft, max: 4000 });
   const commands = useComposerCommands({ text: draft, box, onlySkills: true,
     skills: { workspace: office.workspace, provider: staff.provider, enabled: settings.showSkillsInSlashMenu !== false && !control.place.name,
       disabled: references.disabled, key: JSON.stringify([office.id, office.folderVisit, staff.id]), select: setDraft },
@@ -561,12 +592,17 @@ export function StaffThread({
           if (l.role === "in" || l.role === "direct") {
             return (
               <div key={l.id} data-timeline-row={l.id} className={l.role === "direct" ? "flex flex-col items-end" : ""}>
-                <div className="mb-0.5 text-[11.5px] font-medium text-slate-500">{l.role === "in" && <AgentIcon provider={l.sender?.provider ?? lead?.provider} />}{l.role === "direct" ? t("crew.fromYou") : t("crew.fromLead", { lead: requestSender(l) ?? agentName(office, lead) })}
+                <div className="mb-0.5 text-[11.5px] font-medium text-slate-500">{l.role === "in" && <AgentIcon provider={l.sender?.provider ?? lead?.provider} />}{l.role === "direct" ? settings.userDisplayName?.trim() || t("crew.fromYou") : t("crew.fromLead", { lead: requestSender(l) ?? agentName(office, lead) })}
                   {historyName !== name && <> → <AgentIcon provider={l.agent?.provider} size={14} />{historyName}</>}</div>
+                {l.role === "in" && (l.delegation?.role || l.delegation?.approvalRequired) &&
+                  <div data-task-limits="" className="mb-1 text-xs font-medium text-slate-600">
+                    {[l.delegation.role && t(`task.role.${l.delegation.role}`),
+                      l.delegation.approvalRequired && t("task.requireApproval")].filter(Boolean).join(" · ")}
+                  </div>}
                 {l.role === "direct" ? <UserMessage>{l.text}</UserMessage> :
                   <div data-agent-body="" className="whitespace-pre-wrap">{l.text}</div>}
                 <div className="unicrew-message-tools mt-0.5 text-[11.5px] text-slate-500">
-                  <MessageCopyButton text={l.text} /><time>{clock.time(l.at)}</time>
+                  <MessageCopyButton text={l.text} /><time>{clock.message(l.at)}</time>
                 </div>
               </div>
             );
@@ -581,6 +617,7 @@ export function StaffThread({
                 <ul data-chat-searchable="" className="mt-1 list-disc space-y-0.5 pl-5">
                   {l.text.split("\n").map((x, i) => <li key={i}>{x}</li>)}
                 </ul>
+                <WorkNotes details={l.details} />
               </details>
             );
           }
@@ -594,12 +631,12 @@ export function StaffThread({
               <div data-agent-body="" className="office-md">
                 {l.publication ? <ResultInChat publication={l.publication} text={l.text} format={settings}
                   place={{ staffId: staff.id, insert: insertFromScreen }} />
-                  : <Markdown openFiles format={settings} components={chatLinks}>{l.text}</Markdown>}
+                  : <Markdown openFiles actions format={settings} components={replyLinks}>{l.text}</Markdown>}
               </div>
               <div className="unicrew-message-tools mt-0.5 text-[11.5px] text-slate-500">
                   <MessageCopyButton text={l.text} />
                   {settings.readAloud === true && l.text.trim() && <ReadReplyButton id={l.id} />}
-                  <time>{clock.time(l.at)}</time>
+                  <time>{clock.message(l.at)}</time>
                 </div>
             </div>
           );
@@ -608,7 +645,7 @@ export function StaffThread({
           <div className="py-2 text-[12.5px] text-slate-600">
             <div className="text-xs font-medium text-slate-500">
               <AgentIcon provider={staff.provider} />{name} · {rt?.bubble ?? t("crew.working")}
-              <WorkTime since={workSince(lines.findLast((l) => l.role === "in" || l.role === "direct")?.at, lines.findLast((l) => l.role === "out")?.at, rt?.turnAt)} />
+              <WorkTime activity={lastActivity(run, staff)} since={workSince(lines.findLast((l) => l.role === "in" || l.role === "direct")?.at, lines.findLast((l) => l.role === "out" && !l.publication)?.at, rt?.turnAt)} />
             </div>
             {liveTools.length > 0 ? <div className="mt-1 text-[12px] text-slate-500">{t("crew.toolsSoFar", { n: liveTools.length })}</div> : null}
             <LiveAnswer conversation={office.id} member={staff.id} state={rt} settings={settings} />
@@ -618,6 +655,9 @@ export function StaffThread({
       <footer className="unicrew-chat-footer relative text-xs text-slate-500">
         {commands.menu}
         {references.menu}
+        {task && taskAction && <button type="button" disabled={stopping} data-delegated-task={taskAction}
+          className="mb-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+          onClick={() => onTask?.(taskAction, task.id)}>{t(taskAction === "task_stop" ? "task.stop" : "task.resume")}</button>}
         <div className="mb-1">{knownAgent(lead?.provider) && <AgentIcon provider={lead.provider} size={14} />}{ready ? t("crew.threadFooter", { lead: agentName(office, lead) }) : !knownAgent(staff.provider) || !knownAgent(lead?.provider) ? t("staff.choose") : t("crew.directBusy", { agent: agentName(office, lead) })}</div>
         <ComposerWorkspace office={office} run={run} keep={settings.keepWorkspaceVisible} open={onOpenWorkspace} />
         <ChatComposer input={box} place={control.place} ctrlEnter={ctrlEnter} references={references.hint} send={send}
@@ -631,7 +671,7 @@ export function StaffThread({
             office={office} staff={staff} run={run} draft={draft} setDraft={setDraft}
             suggestions={settings.androidProposals === true} focus={() => box.current?.focus()} />}
           files={<AttachmentButton office={office} windowCapture={settings.windowCapture === true}
-            sound={settings.windowCaptureSound === true} staff={staff} run={run} text={draft} setText={setDraft}
+            feedback={captureFeedback(settings)} staff={staff} run={run} text={draft} setText={setDraft}
             model={control.value ? modelLabel(control.value) : undefined}
             send={ready && !control.blocked && onAttach ? (message, files) => {
               if (!onAttach(message, files, control.pick)) return false;
@@ -639,9 +679,9 @@ export function StaffThread({
               setPicked(null);
               return true;
             } : undefined} />}
-          model={control.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={staff} normal={control.normal} value={control.value}
+          model={<><ComposerProvider value={staff.provider} profile={staff.cliProfile} change={onProvider} history={onProvider && !draft && !run.importedChat ? (next,lang) => historyDraft(office,run,staff,next,lang) : undefined} quote={onProvider && !draft ? providerQuote(office, run, staff) : undefined} />{control.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={staff} normal={control.normal} value={control.value}
             catalog={control.catalog} disabled={!control.choice} once={{ picked, setPicked, onKeepModel }} /> :
-            picked && <button type="button" onClick={() => setPicked(null)}>{t("model.reset")}</button>}>
+            picked && <button type="button" onClick={() => setPicked(null)}>{t("model.reset")}</button>}</>}>
           <textarea value={draft} rows={2} placeholder={t("crew.direct", { name })}
             aria-label={t("crew.direct", { name })} ref={box} {...references.props} {...commands.aria}
             onChange={(e) => { references.props.onChange(e); commands.sync(e.currentTarget); }}

@@ -13,6 +13,8 @@ import { loadSettings } from "@/lib/storage";
 import { loadOffices } from "@/lib/office/store";
 import { arrangement, revise, listChange, listKey, type Revision } from "@/lib/office/conversation-list";
 import { confirmPull, connectPull, pullMatches, type ChatPull } from "@/lib/office/chat-pull";
+import { TopicLinks } from "./TopicLinks";
+import { SourceGuides } from "./SourceGuides";
 import { GitHubReview } from "./GitHubReview";
 import { RepositoryPulls } from "./RepositoryPulls";
 import { addPullPage, type PullList } from "@/lib/office/pull-list";
@@ -381,6 +383,8 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
           {repo && source && <>
             <p className="break-all font-mono text-xs"><bdi>{repo}</bdi> · <bdi>{source.branch}</bdi> · {source.head.slice(0, 10)}</p>
             {linked.failed && <p role="alert">{t("github.savedFail")}</p>}
+            <TopicLinks office={office} repo={repo} linked={linked}
+              visit={(url)=>void act("open",{url,number:Number(url.split("/").at(-1))})}/>
             {pull && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-pr-link="">
               <b>{t("github.tracked", { n: pull.number })}</b>
               {!same && <bdi>{pull.repo} · {pull.head.slice(0, 10)}</bdi>}
@@ -404,6 +408,7 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
           {loading && <p role="status">{t("github.connection")}</p>}
           {error && <p role="alert" className="text-red-800">{t(error)}</p>}
           {notice && <p role="status">{t(notice)}</p>}
+          {!busy && <SourceGuides/>}
         </header>
         {directory && source && project && section === "repository" && <RepositoryPulls repo={repo} list={directory} busy={busy}
           detail={(item) => <GitHubReview sending={sending} onSending={onSending} key={item.head} item={item} source={source} project={project} onDraft={onDraft} />}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
 import { Sparkles, X } from "lucide-react";
 import { fetchWhatsNew, markWhatsNewSeen, UNICREW_VERSION } from "@/lib/whatsnew";
@@ -12,15 +12,23 @@ interface Props {
 }
 
 export function WhatsNewModal({ open, onClose }: Props) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [content, setContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!open || !el) return;
+    el.showModal();
+    return () => el.close();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    fetchWhatsNew()
+    fetchWhatsNew(UNICREW_VERSION, locale)
       .then((md) => {
         if (cancelled) return;
         setContent(md);
@@ -31,19 +39,21 @@ export function WhatsNewModal({ open, onClose }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, locale]);
 
   if (!open) return null;
 
   const close = () => {
-    markWhatsNewSeen();
+    if (content && !loading) markWhatsNewSeen();
     onClose();
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-black/40 p-4"
-      role="dialog"
+    <dialog
+      ref={dialog}
+      data-release-notes={UNICREW_VERSION}
+      className="m-auto w-full max-w-2xl border-0 bg-transparent p-3 backdrop:bg-black/40"
+      onCancel={(event) => { event.preventDefault(); close(); }}
       aria-label={t("whatsNew.dialogLabel")}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
@@ -65,6 +75,7 @@ export function WhatsNewModal({ open, onClose }: Props) {
           <button
             onClick={close}
             className="p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]"
+            aria-label={t("whatsNew.closeHint")}
             title={t("whatsNew.closeHint")}
           >
             <X size={16} />
@@ -98,6 +109,6 @@ export function WhatsNewModal({ open, onClose }: Props) {
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

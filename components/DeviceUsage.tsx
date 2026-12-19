@@ -1,5 +1,9 @@
 "use client";
 
+import { UsageOptionsPanel, UsageByModel } from "./UsageOptions";
+import { usageView, defaultUsage } from "@/lib/office/usage-options";
+import { useUsageOptions } from "@/lib/office/use-usage-options";
+import { AccountUsage } from "./AccountUsage";
 import { useClock } from "@/components/TimeFormat";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
@@ -31,11 +35,14 @@ function UsageReport() {
   const [days, setDays] = useState(7);
   const [provider, setProvider] = useState("");
   const prices = usePrices();
-  const summary = useMemo(() => snapshot && usageSummary(snapshot.rows, snapshot.at, days, prices ?? {}, provider),
-    [snapshot, days, prices, provider]);
+  const {options,raw,invalid} = useUsageOptions();
+  const shown = useMemo(() => snapshot && usageView(snapshot.rows,snapshot.at,options), [snapshot, options]);
+  const summary = useMemo(() => snapshot && shown && usageSummary(shown, snapshot.at, days, prices ?? {}, provider),
+    [snapshot, shown, days, prices, provider]);
   const total = summary?.total;
   return (
     <div className="space-y-2">
+      <AccountUsage />
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className="rounded-md border bg-[var(--color-surface)] px-2 py-1" onClick={() => setSnapshot(readDeviceUsage())}>
           {t("usage.refresh")}
@@ -45,11 +52,14 @@ function UsageReport() {
         </span>}
       </div>
       {!summary || !snapshot ? <p role="alert">{t("usage.unavailable")}</p> : <>
+        {invalid ? <p role="alert">{t("usageView.error")}</p> :
+          <UsageOptionsPanel previous={raw} options={options} rows={snapshot.rows} />}
+        {!defaultUsage(options)&&<p role="status" data-usage-limited="">{t("usageView.adjusted")}</p>}
         {snapshot.incomplete && <p role="status" className="text-amber-800">{t("usage.partial")}</p>}
         <div className="flex flex-wrap gap-3">
           <label className="flex items-center gap-2">{t("usage.period")}
             <select className="rounded-md border bg-[var(--color-surface)] px-2 py-1" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-              {[1, 7, 30, 90].map((n) => <option key={n} value={n}>
+              {[1, 7, 30, 90, 180, 365].map((n) => <option key={n} value={n}>
                 {n === 1 ? t("usage.hours") : t("usage.days", { n })}
               </option>)}
             </select>
@@ -63,7 +73,7 @@ function UsageReport() {
             </select>
           </label>
         </div>
-        <div aria-live="polite" className="space-y-1 tabular-nums">
+        <div data-usage-total="" aria-live="polite" className="space-y-1 tabular-nums">
           {total ? <>
             <TokenAmounts counts={total} />
             {total.reported !== null && <p>{t("usage.reported", { amount: showUsd(total.reported) })}</p>}
@@ -71,6 +81,7 @@ function UsageReport() {
             {!!total.unknown && <p>{t("usage.unknown", { n: total.unknown })}</p>}
           </> : t("usage.none")}
         </div>
+        {shown&&<UsageByModel rows={shown} at={snapshot.at} days={days} provider={summary.selected} prices={prices??{}} />}
       </>}
       <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{t("usage.deviceNote")}</p>
     </div>

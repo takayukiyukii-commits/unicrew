@@ -1,16 +1,21 @@
-import { isExtraModel } from "./model-options";
+import { retained, selectedModel, type Retention } from "./usage-policy";
+import { validProfile } from "./cli-profile";
+import { connectedClaude, isExtraModel } from "./model-options";
 import { PROVIDER_LABELS, type ModelId, type Provider } from "../types";
 
 /** この会社のチャットで受け取った数字だけを保存する。本文・認証情報は含めない。 */
 export type LimitWindow = "five_hour" | "seven_day";
 export type LimitSource = "claude" | "codex";
 // 以前の版が出所を付けずに保存したのは Claude の通知だけ。
-export type Limit = { source?: LimitSource; window: LimitWindow; utilization: number; resetsAt: number; at: number };
+export type Limit = { source?: LimitSource; cliProfile?: string; window: LimitWindow; utilization: number; resetsAt: number; at: number };
 export type TokenCounts = { input: number; output: number; unsplit?: number };
 export type UsageRow = TokenCounts & {
   at: number; usd: number | null;
   provider?: Provider;
   model?: ModelId;
+  selection?: string;
+  /** 手元の集計だけで使用。保存済みの明細からは読み込まない。 */
+  priceAs?: import("./pricing").PriceTarget;
   // 入力の合計に含まれる再利用分と新しく保存した分。内訳を受け取れなければ空欄。
   cache?: { read: number; write: number };
 };
@@ -25,8 +30,8 @@ export function addTokenCounts(target: TokenCounts, row: TokenCounts) {
   if (row.unsplit) target.unsplit = (target.unsplit ?? 0) + row.unsplit;
 }
 
-const acp = new Set<Provider>(["goose", "opencode", "kiro", "qwen", "kimi", "grok", "codex-acp", "antigravity"]);
-type UsageDetail = Pick<UsageRow, "provider" | "model" | "cache" | "unsplit">;
+const acp = new Set<Provider>(["fx", "goose", "opencode", "kiro", "qwen", "kimi", "grok", "codex-acp", "antigravity", "gemini", "cursor"]);
+type UsageDetail = Pick<UsageRow, "provider" | "model" | "selection" | "cache" | "unsplit">;
 
 export function resultTokens(value: unknown) {
   const u = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
@@ -47,18 +52,22 @@ function source(provider: unknown, model: unknown): Pick<UsageRow, "provider" | 
 }
 
 export function usageDetail(who: Pick<import("./types").Staff, "provider" | "model" | "modelChoice">, raw: unknown, input: number, output: number) {
-  const detail: UsageDetail = source(who.provider, who.modelChoice?.model === "claude-fable-5-2" || isExtraModel(who.modelChoice?.model) ? undefined : who.model);
+  const model = who.modelChoice?.model;
+  const detail: UsageDetail = source(who.provider, connectedClaude(model) ? model.slice(5) :
+    model === "claude-fable-5-2" || isExtraModel(model) ? undefined : who.model);
+  const selected = selectedModel(who.provider,model);
+  if (selected && selected !== detail.model) detail.selection = selected;
   const u = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   // 途中の集計や入出力があるとき、合計を重ねて数えない。
   if (!input && !output && acp.has(who.provider) && count(u.unsplit_tokens)) {
     detail.unsplit = count(u.unsplit_tokens);
   }
   if (!validCount(u.input_tokens) || u.output_tokens !== output || !validCount(output)) return detail;
-  if (who.provider === "claude") {
+  if (who.provider === "claude" || who.provider === "pi") {
     const read = u.cache_read_input_tokens;
     const write = u.cache_creation_input_tokens;
     if (validCount(read) && validCount(write) && u.input_tokens + read + write === input) detail.cache = { read, write };
-  } else if (who.provider === "codex" || who.provider === "gemini" || who.provider === "qwen") {
+  } else if (who.provider === "muse" || who.provider === "codex" || who.provider === "gemini" || who.provider === "qwen") {
     // 再利用分は入力の内数。合計にもう一度足さない。
     const read = u.cached_input_tokens;
     if (validCount(read) && read <= input && u.input_tokens === input) detail.cache = { read, write: 0 };
@@ -74,10 +83,10 @@ export function usageDetail(who: Pick<import("./types").Staff, "provider" | "mod
 }
 
 export function appendUsage(rows: UsageRow[] = [], at: number, input: number, output: number, reported: unknown,
-  detail: UsageDetail = {}) {
+  detail: UsageDetail = {}, keep: Retention = 90) {
   const usd = cost(reported);
   if (!input && !output && !detail.unsplit && usd === null) return rows;
-  return [...rows.filter((r) => r.at > at - 90 * DAY), { at, input, output, usd, ...detail }].slice(-MAX_ROWS);
+  return [...retained(rows, at, keep), { at, input, output, usd, ...detail }].slice(-MAX_ROWS);
 }
 
 export function recentUsage(rows: UsageRow[] = [], now: number, days: number) {
@@ -96,6 +105,8 @@ export function readHistory(rows: unknown): UsageRow[] {
     if (!r || !count(r.at) || !Number.isFinite(new Date(r.at).getTime())) return [];
     const row: UsageRow = { at: r.at, input: count(r.input), output: count(r.output), usd: cost(r.usd),
       ...source(r.provider, r.model) };
+    const selected = selectedModel(row.provider,r.selection);
+    if (selected && selected !== row.model) row.selection = selected;
     if (row.provider && acp.has(row.provider) && r.input === 0 && r.output === 0 && count(r.unsplit)) {
       row.unsplit = count(r.unsplit);
     }
@@ -111,15 +122,18 @@ export function readLimits(value: unknown): Limit[] {
   const latest = new Map<string, Limit>();
   for (const l of value) {
     if (!l || (l.source !== undefined && l.source !== "codex" && l.source !== "claude") ||
+        (l.cliProfile !== undefined && !validProfile(l.cliProfile)) ||
         (l.window !== "five_hour" && l.window !== "seven_day") ||
         !Number.isFinite(l.utilization) || l.utilization < 0 || l.utilization > 1 ||
         !count(l.at) || !count(l.resetsAt) || l.at >= l.resetsAt ||
         l.resetsAt - l.at > (l.window === "five_hour" ? 300 : 10080) * 60000 + 60000) continue;
-    const key = (l.source ?? "claude") + "." + l.window;
+    // 既定の接続と登録した接続の利用枠を混ぜない。氏名や CLI の出力は保存しない。
+    const key = [l.source ?? "claude", l.cliProfile ?? "", l.window].join(".");
     if ((latest.get(key)?.at ?? 0) > l.at) continue;
     const limit: Limit = { window: l.window, utilization: l.utilization, resetsAt: l.resetsAt, at: l.at };
     if (l.source) limit.source = l.source;
+    if (l.cliProfile !== undefined) limit.cliProfile = l.cliProfile;
     latest.set(key, limit);
   }
-  return [...latest.values()];
+  return [...latest.values()].slice(-68);
 }

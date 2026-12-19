@@ -30,34 +30,44 @@ import {
   PackageCheck,
   Send,
   Camera,
+  ClipboardList,
   Undo2,
   Archive,
   X,
 } from "lucide-react";
 import { formatWorkTime, loadToolView, saveToolView, TOOL_VIEWS, type ToolView } from "@/lib/office/work-view";
 import { commandInput } from "@/lib/office/composer-command";
+import { mayContinue } from "@/lib/office/continue-after-close";
+import { mayResumeRequest, requestTarget, type PausedRequest } from "@/lib/office/paused-requests";
 import { firstSideTab, hiddenSideTabs, sideTabOrder, type SideTab } from "@/lib/office/side-tabs";
 import { useComposerCommands } from "./useComposerCommands";
 import { useQuoteSelection } from "./useQuoteSelection";
 import { useComposerReferences } from "./useComposerReferences";
 import { useComposerFocus } from "./useComposerFocus";
+import { PromptSuggestion } from "./PromptSuggestion";
+import { canSuggest } from "@/lib/office/prompt-suggestion";
 import { usePromptHistory } from "./usePromptHistory";
 import { RewindDialog } from "./RewindDialog";
 import type { RewindActions } from "@/lib/office/rewind-actions";
 import { rewindError } from "@/lib/office/rewind";
 import { canCopyInstruction } from "@/lib/office/conversation-fork";
 import { useShortHandoff } from "./useShortHandoff";
-import { loadStash, looksLikeResend, stashChoice, pushStash, removeStash, saveStash, type StashItem } from "@/lib/office/stash";
+import { MAX_STASH, loadStash, looksLikeResend, stashChoice, pushStash, removeStash, saveStash, type StashItem } from "@/lib/office/stash";
 import { ResultInChat } from "./ResultInChat";
 import { Markdown } from "@/components/Markdown";
-import { chatLinks } from "./WebLinks";
+import { useReplyActions } from "./ReplyActions";
 import { AndroidButton } from "@/components/AndroidPreview";
 import { androidContext } from "@/lib/android-preview";
 import { composerEnter, type SendSetting } from "@/lib/office/composer-enter";
 import { ComposerWorkspace, type OpenWorkspace } from "./ComposerWorkspace";
 import { ChatComposer } from "./ChatComposer";
-import { BOSS_PREFIX, leadFree, MAX_AUTO_LOG, waitingForBoss } from "@/lib/office/engine";
+import { BOSS_PREFIX, canCompact, canPlan, leadFree, MAX_AUTO_LOG, waitingForBoss } from "@/lib/office/engine";
 import { SteadyButton } from "./Steady";
+import { ProviderQuestionCard } from "./ProviderQuestionCard";
+import { DeclineNote } from "./DeclineNote";
+import { LocalGoalPanel, type GoalReview } from "./LocalGoal";
+import { goalCommand, type GoalAction } from "@/lib/office/local-goal";
+import { IdleCompact } from "./IdleCompact";
 import { failedRequest } from "@/lib/office/failed-request";
 import { useOfficeT } from "@/lib/office/i18n";
 import { agentName, stampedName, knownAgent } from "@/lib/office/agents";
@@ -69,7 +79,10 @@ import { WorktreeForm } from "./WorktreeForm";
 import { canSeparate, needsFileCheck } from "@/lib/office/projects";
 import { BranchActions } from "./BranchActions";
 import { RepositorySelection } from "@/components/ProjectRepositories";
-import { readRelated, repositoryCaption, type RelatedRepository } from "@/lib/project-repositories";
+import { GitSteps } from "./GitSteps";
+import { useChangeStatus } from "./useChangeStatus";
+import { changeRequests, type ChangeSequence } from "@/lib/office/change-review";
+import { repositoryCaption, type RelatedRepository } from "@/lib/project-repositories";
 import { CommitHistory } from "./CommitHistory";
 import { CommitDraft } from "./CommitDraft";
 import { GitHubPanel } from "./GitHubPanel";
@@ -80,13 +93,17 @@ import { projectRoot } from "@/lib/project-preferences";
 import type { WorktreeOptions } from "@/lib/worktree";
 import type { AppSettings, Provider } from "@/lib/types";
 import { AssignmentsPanel } from "./AssignmentsPanel";
+import { captureFeedback } from "@/lib/office/capture-feedback";
 import { AttachmentButton } from "./AttachmentButton";
 import type { Attachment } from "@/lib/office/attachments";
 import type { TurnPick } from "@/lib/office/turn-model";
 import { modelLabel, type ModelChoice } from "@/lib/office/model-options";
+import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
+import { ComposerProvider, type ChangeProvider } from "./ComposerProvider";
 import { ModelPicker, useTurnModel, type KeepModel } from "./ModelPicker";
 import { LiveAnswer } from "./LiveAnswer";
-import { WorkStatus } from "./WorkStatus";
+import { ProviderWork, WorkStatus } from "./WorkStatus";
+import { WorkNotes } from "./WorkDetails";
 import { ChatTimeline, followLatest } from "./ChatTimeline";
 import { messageFiles } from "@/lib/office/message-files";
 import { ImportedHistory } from "./ImportedHistory";
@@ -178,7 +195,7 @@ export function useDeskEdits(officeId?: string, approval?: OfficeRun["approval"]
 }
 
 /** 送る前の確認に「はい」と答えた内容。答えた時の会話と文にだけ効く。 */
-type Agreed = { officeId: string; text: string; again?: boolean; folder?: string | null };
+type Agreed = { officeId: string; text: string; turn: string; again?: boolean; folder?: string | null };
 
 export function BossDesk({
   projectReview,
@@ -192,11 +209,15 @@ export function BossDesk({
   theme,
   onSend,
   onAttach,
-  onKeepModel,
+  onKeepModel, onProvider,
   canSteer,
   onSteer,
   onRevise,
+  onContinueAfterClose,
+  onPaused,
+  onCancelFiles,
   onFork,
+  onReturnReply,
   onShorten,
   onSide,
   rewind,
@@ -205,6 +226,10 @@ export function BossDesk({
   ctrlEnter,
   onApprove,
   onPermission,
+  onAnswerProvider,
+  sharingStatus,
+  onCompact,
+  onGoal,
   stopping,
   onStop,
   stopKey,
@@ -221,6 +246,9 @@ export function BossDesk({
   fill?: boolean;
   active?: boolean;
   projectReview?: React.ReactNode;
+  sharingStatus?: React.ReactNode;
+  onCompact?: (expires?: number) => boolean;
+  onGoal?: (change:GoalAction) => boolean;
   edits: ReturnType<typeof useDeskEdits>;
   /** 自動で進める度合いの切り替え */
   ctrlEnter?: SendSetting;
@@ -230,17 +258,23 @@ export function BossDesk({
   setPicked: (model: ModelChoice | null) => void;
   settings: AppSettings;
   onKeepModel?: KeepModel;
+  onProvider?: ChangeProvider;
   onAttach?: (text: string, files: readonly Attachment[], pick?: TurnPick) => boolean;
-  onSend: (text: string, pick?: TurnPick) => boolean | "stale" | "modelChanged" | "authChanged";
+  onSend: (text: string, pick?: TurnPick, planning?: boolean) => boolean | "stale" | "modelChanged" | "authChanged";
   canSteer: boolean;
   onSteer: (text: string) => boolean;
   rewind?: RewindActions;
   onFork?: (messageId: string) => void;
+  onReturnReply?: (messageId: string) => void;
   onShorten?: (replyId: string) => void;
   onSide?: (original: string, draft: string) => void;
   onRevise: (input: Extract<import("@/lib/office/types").OfficeInput, { t: "revise_queue" }>) => void;
+  onContinueAfterClose?: () => boolean;
+  onPaused?: (item: PausedRequest, send: boolean) => boolean;
+  onCancelFiles?: (item: import("@/lib/office/waiting-files").WaitingFiles) => boolean;
   onApprove: (ok: boolean, comment: string) => void;
-  onPermission: (askId: string, allow: boolean) => void;
+  onPermission: (askId: string, allow: boolean, note?: string) => void;
+  onAnswerProvider?: (askId: string, picks: import("@/lib/office/provider-question").ProviderPick[] | null) => void;
   stopping?: boolean;
   /** 止める。確かめるのは受け取る側。 */
   onStop: () => void;
@@ -270,7 +304,7 @@ export function BossDesk({
   const [stash, setStash] = useState<StashItem[]>([]);
   useEffect(() => setStash(loadStash(office.id)), [office.id]);
   const keepStash = (next: StashItem[]) => {
-    if (!saveStash(office.id, next)) {
+    if (!saveStash(office.id, next, undefined, stash)) {
       showToast(t("boss.stashSaveFailed"), "error");
       return false;
     }
@@ -278,6 +312,14 @@ export function BossDesk({
     return true;
   };
   const filesByMessage = useMemo(() => messageFiles(run.log, run.deliveries), [run.log, run.deliveries]);
+  const putAside = (current:StashItem[]) => {
+    const next=pushStash(current,text,Date.now(),picked);
+    if(text.trim()&&next===current) {
+      showToast(t(current.length>=MAX_STASH?"boss.stashFull":"boss.stashPrivate"),"error");
+      return false;
+    }
+    return keepStash(next);
+  };
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
   const draftNow = useRef(text);
   draftNow.current = text;
@@ -299,7 +341,11 @@ export function BossDesk({
   const [, refreshChoice] = useState(0);
   const modelControl = useTurnModel(office, run, settings, lead, picked);
   const { choice, pick } = modelControl;
+  const replyLinks = useReplyActions({ office, id: lead?.id, provider: lead?.provider,
+    here: !modelControl.place.name, box: boxRef, set: setText, max: 16_000 });
   const modelRef = useRef<HTMLButtonElement>(null);
+  const [goalEdit,setGoalEdit]=useState<GoalReview|null>(null);
+  const review=goalEdit?.officeId===office.id?goalEdit:null;
   const commands = useComposerCommands({
     text, box: boxRef,
     skills: { workspace: office.workspace, provider: lead?.provider, enabled: settings.showSkillsInSlashMenu !== false && !modelControl.place.name,
@@ -311,6 +357,26 @@ export function BossDesk({
     side: onSide ? (body) => {
       if (body && !canCopyInstruction(body)) return showToast(t("fork.long"), "error");
       onSide(text, body);
+    } : undefined,
+    goal:(body)=>{
+      const cmd=goalCommand(body);
+      if (cmd==="pause" && run.localGoal?.status==="active" && run.busy) {
+        onStop();
+        return;
+      }
+      if (!run.localGoal && cmd!=="set" && cmd!=="show") return showToast(t("goal.hold"),"error");
+      if (run.localGoal && cmd==="set") return showToast(t("goal.keep"),"error");
+      setGoalEdit({officeId:office.id,draft:text,body,target:requestTarget(office)});
+    },
+    compact: onCompact && canCompact(run,office) && settings.authMode==="subscription" ? (body) => {
+      void askUser(t("compact.confirm")).then(yes=>{
+        if (!yes || live.current.officeId!==office.id || live.current.text!==text) return;
+        if (onCompact()) setText(body);
+        else showToast(t("compact.notReady"),"error");
+      }).catch(error=>{
+        console.warn("会話の短縮を開始できませんでした",error);
+        showToast(t("compact.notReady"),"error");
+      });
     } : undefined,
     clear: rewind?.ready ? (body) => {
       void askUser(t("command.confirm")).then(async (yes) => {
@@ -357,8 +423,8 @@ export function BossDesk({
     return looksLikeResend(v, lastBoss, run.busy, Date.now()) ? "again" : true;
   };
   /** 指示を渡す。受け取られたときだけ true（受け取られなければ理由を出す） */
-  const give = (v: string) => {
-    const result = onSend(v, pick);
+  const give = (v: string, planning = false) => {
+    const result = onSend(v, pick, planning);
     if (result !== true) {
       showToast(t(result === "authChanged" ? "limit.authChanged" : result === "modelChanged" ? "limit.modelChanged" : result === "stale" ? "limit.stale" : "boss.queueFull"), "error");
       return false;
@@ -367,11 +433,16 @@ export function BossDesk({
     followLatest(logRef.current);
     return true;
   };
-  const send = (now = false, record = false, agreed?: Agreed) => {
+  const canAdd = willQueue && canSteer && !commands.active && !picked && !stopping;
+  const addFirst = canAdd && settings.followUpBehavior === "steer";
+  const leadRun = lead && run.staff[lead.id];
+  const turn = JSON.stringify([office.workspace,office.folderVisit,lead?.id,lead?.provider,leadRun?.turnAt,leadRun?.steerTurn]);
+  const send = (now = addFirst, record = false, agreed?: Agreed) => {
     // 確認の答えを待つ間に会話や文が変わっていたら、前の答えでは送らない。
     if (agreed && (agreed.officeId !== office.id || agreed.text !== text)) return;
+    if (now && (!canAdd || (agreed && agreed.turn !== turn))) return showToast(t("steer.changed"), "error");
     const ask = (body: string, yes: Partial<Agreed>) => void askUser(body).then((ok) => {
-      if (ok) live.current.send(now, record, { officeId: office.id, text, ...agreed, ...yes });
+      if (ok) live.current.send(now, record, { officeId: office.id, text, turn, ...agreed, ...yes });
     });
     if (stopping) return;
     if (commands.intercept()) return;
@@ -494,10 +565,11 @@ export function BossDesk({
           if (m.kind === "boss") {
             return (
               <div key={m.id} data-timeline-row={m.id} className="flex flex-col items-end">
+                {m.steering && who && <span className="text-xs">{t("perm.alternativeTo", { name: agentName(office, who) })}</span>}
                 <UserMessage>{m.text}</UserMessage>
                 {m.steering && <div role="status" className={m.steering === "unknown" ? "text-xs text-red-600" : "text-xs"}>
                   {t(m.steering === "sending" ? "steer.sending" : m.steering === "sent" ? "steer.sent" : "steer.unknown")}
-                  {m.steering === "unknown" && !text && <button type="button" className="ml-2 underline" onClick={() => setText(m.text)}>{t("steer.restore")}</button>}
+                  {m.steering === "unknown" && (!m.staffId || who?.lead) && !text && <button type="button" className="ml-2 underline" onClick={() => setText(m.text)}>{t("steer.restore")}</button>}
                 </div>}
                 <div className="unicrew-message-tools flex flex-wrap items-center justify-end gap-2 text-xs">
                   {m.instruction === true && <button type="button" className="underline" onClick={() => restoreText(m.text)}>
@@ -511,7 +583,7 @@ export function BossDesk({
                     {m.filePoint && <span>{t("rewind.recorded")}</span>}
                   </>}
                   <MessageCopyButton text={m.text} />
-                  <time>{clock.time(m.at)}</time>
+                  <time>{clock.message(m.at)}</time>
                 </div>
               </div>
             );
@@ -526,8 +598,18 @@ export function BossDesk({
                 {m.text}
                 {typeof m.rewindDraft === "string" && <button type="button" className="mt-1 block underline"
                   onClick={() => restoreText(m.rewindDraft ?? "")}>{t("rewind.draft")}</button>}
+                {m.mergedReply && m.handoffDraft && <blockquote className="mt-2 max-h-36 overflow-y-auto break-words border-l-2 pl-2" data-returned-reply="">{m.handoffDraft}</blockquote>}
                 {typeof m.handoffDraft === "string" && <button type="button" className="mt-1 block underline"
                   onClick={() => restoreText(m.handoffDraft ?? "")}>{t("fork.draft")}</button>}
+                {m.forkHistory && lead && <button type="button" data-fork-history="" className="mt-1 block underline"
+                  onClick={() => {
+                    if (draftNow.current && draftNow.current !== m.handoffDraft) return showToast(t("fork.keep"), "error");
+                    const position = run.log.indexOf(m);
+                    const batch = position > 0 && historyDraft(office,run,lead,null,locale,position);
+                    if (!batch) return showToast(t("model.historyNone"), "error");
+                    setText(batch + "\n\n");
+                    boxRef.current?.focus();
+                  }}>{t("fork.moreHistory")}</button>}
                 {failure && (prepare || otherModel || again) && <div data-failure={failure} className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                   {prepare ? <>
                     {onPrepareAi && <button type="button" className="font-semibold underline" onClick={() => onPrepareAi(lead?.provider)}>{t("failure.settings")}</button>}
@@ -564,6 +646,7 @@ export function BossDesk({
                     {t("work.failed", { list: m.work.tools.filter((x) => x.error).map((x) => x.text).join(" / ") })}
                   </div>
                 ) : null}
+                <WorkNotes details={m.work?.details} notes={toolView !== "none"} />
                 {m.work && omitted > 0 && (toolView !== "none" || (m.work.failures ?? failed) > failed) ? (
                   <p className="text-xs">{t("work.omitted", { n: omitted, errors: (m.work.failures ?? failed) - failed })}</p>
                 ) : null}
@@ -574,7 +657,7 @@ export function BossDesk({
                 >
                   {m.publication ? <ResultInChat publication={m.publication} text={m.text} format={settings}
                       place={lead && { staffId: lead.id, insert: insertFromScreen }} />
-                    : <Markdown openFiles format={settings} components={chatLinks}>{question?.body ?? m.text}</Markdown>}
+                    : <Markdown openFiles actions={!question} format={settings} components={replyLinks}>{question?.body ?? m.text}</Markdown>}
                   {filesByMessage.has(m.id) && <div className="mt-2 flex flex-wrap gap-1.5">
                     {filesByMessage.get(m.id)?.map(({ artifact }) => (
                       <button type="button" key={artifact.target} title={artifact.target}
@@ -605,36 +688,38 @@ export function BossDesk({
                 </div>}
                 <div className={`${m.kind === "lead" ? "unicrew-message-tools" : ""} mt-0.5 text-xs ${sub(theme.dark)}`}>
                   {m.kind === "question" && m.answered ? `${t("boss.answered")}・` : ""}
-                  <time>{clock.time(m.at)}</time>
+                  <time>{clock.message(m.at)}</time>
                   {m.kind === "lead" && !m.workOnly && <MessageCopyButton text={m.text} />}
                   {settings.readAloud === true && m.kind === "lead" && !m.workOnly && m.text.trim() && <ReadReplyButton id={m.id} />}
                   {m.kind === "lead" && !m.workOnly && !m.stopped && m.text.trim() && <button type="button"
                     className="ml-2 underline disabled:no-underline disabled:opacity-60"
                     disabled={!onFork} title={onFork ? undefined : t("fork.unavailable")}
                     onClick={() => onFork?.(m.id)}>{t("fork.action")}</button>}
+                  {onReturnReply && m.kind === "lead" && m.staffId === lead?.id && !m.publication && !m.manualAttachment &&
+                    !m.stopped && !m.workOnly && m.text.trim() && !run.log.slice(at + 1).some(row => row.id === office.id + ".origin") &&
+                    <button type="button" className="ml-2 underline" data-return-reply="" onClick={() => onReturnReply(m.id)}>
+                      {t("pair.returnReply")}
+                    </button>}
                 </div>
               </div>
             </div>
           );
         })}
 
+        {sharingStatus}
         {run.permissions.map((p) => {
           const who = office.staff.find((s) => s.id === p.staffId);
+          if (p.questions) return <ProviderQuestionCard key={p.id} name={agentName(office,who)} questions={p.questions}
+            onAnswer={picks=>onAnswerProvider?.(p.id,picks)} stopping={stopping||!onAnswerProvider} onStop={onStop} />;
           return (
             <div key={p.id} className="crew-decision" data-decision="permission" role="group" aria-label={t("perm.title", { name: agentName(office, who) })}>
               <div className="text-[12.5px] font-bold"><AgentIcon provider={who?.provider} />{t("perm.title", { name: agentName(office, who) })}</div>
               <p className="unipilot-scroll mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px]">{p.text}</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <SteadyButton onPress={() => onPermission(p.id, true)} className="crew-decision-primary">
-                  {t("perm.allow")}
-                </SteadyButton>
-                <button type="button" onClick={() => onPermission(p.id, false)} className="crew-decision-secondary">
-                  {t("perm.deny")}
-                </button>
-                <button type="button" data-stop-job="" disabled={stopping} onClick={onStop} className="crew-decision-secondary">
-                  {t("perm.stop")}
-                </button>
-              </div>
+              <DeclineNote disabled={!!stopping} name={agentName(office, who)} onStop={onStop}
+                available={!!who && !!run.staff[who.id]?.started && !run.staff[who.id]?.planning &&
+                  !run.staff[who.id]?.compaction && (who.provider === "claude" ||
+                    (who.provider === "codex" && !!run.staff[who.id]?.steerTurn && p.requestId.startsWith("codex.")))}
+                onDecision={(allow, note) => onPermission(p.id, allow, note)} />
             </div>
           );
         })}
@@ -647,7 +732,7 @@ export function BossDesk({
                 <div className="crew-decision" data-decision="approval" role="group" aria-label={t("approval.from", { name: agentName(office, who) })}>
                   <div className="flex items-center gap-2 text-[12px] text-[var(--crew-muted)]">
                     <span className="flex-1"><AgentIcon provider={who?.provider} />{t("approval.from", { name: agentName(office, who) })}</span>
-                    <span>{clock.time(ap.at)}</span>
+                    <span>{clock.message(ap.at)}</span>
                   </div>
                   <div className="mt-1.5 text-[15px] font-extrabold">{ap.title}</div>
                   {ap.body ? <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px]">{ap.body}</p> : null}
@@ -698,6 +783,7 @@ export function BossDesk({
             })()
           : null}
 
+        <ProviderWork run={run} stop={onStop} />
         {run.busy && lead ? (
           <div className="min-w-0">
             <div className={`flex items-center gap-2 text-[12px] ${sub(theme.dark)}`}>
@@ -728,7 +814,7 @@ export function BossDesk({
                     title={s.model ? modelLabel(stashChoice(s)!) + " · " + s.text : s.text}
                     onClick={() => {
                       // 戻す：いま書いている文があれば、入れ替えに脇へ置く
-                      if (!keepStash(pushStash(removeStash(stash, s.id), text, Date.now(), picked))) return;
+                      if (!putAside(removeStash(stash, s.id))) return;
                       setPicked(stashChoice(s));
                       setText(s.text);
                       boxRef.current?.focus();
@@ -767,6 +853,66 @@ export function BossDesk({
             }}>{t("queue.apply")}</button>}
           <button type="button" className="underline" onClick={() => setEditing(null)}>{t("setup.cancel")}</button>
         </div>}
+        {run.waitingFiles && onCancelFiles && <div data-file-wait={run.waitingFiles.state}
+          className="mb-2 grid gap-1 rounded-lg border border-[var(--crew-line)] p-2 text-xs">
+          <p role="status">{t(run.waitingFiles.state === "queued" ? "attach.inQueue" : "attach.reselect",
+            {n:run.waitingFiles.count, ahead:run.waitingFiles.before})}</p>
+          <bdi className="max-h-16 overflow-auto whitespace-pre-wrap break-words">{run.waitingFiles.text}</bdi>
+          <div className="flex flex-wrap gap-3 underline">
+            {run.waitingFiles.state === "reselect" && <button type="button" data-file-restore="" disabled={!!text}
+              className="disabled:opacity-50" onClick={() => {
+                const item=run.waitingFiles;
+                if (text || !item || !onCancelFiles(item)) return showToast(t("queue.changed"),"error");
+                setText(item.text);
+                boxRef.current?.focus();
+              }}>{t("attach.restoreText")}</button>}
+            <button type="button" data-file-cancel="" onClick={() => {
+              const item=run.waitingFiles;
+              if (!item || !onCancelFiles(item)) return showToast(t("queue.changed"),"error");
+            }}>{t("attach.cancelWait")}</button>
+          </div>
+        </div>}
+        {onContinueAfterClose && run.continuation && run.interruption && !stopping && assigned && !picked &&
+          !modelControl.blocked && !modelControl.place.block && settings.authMode === "subscription" && mayContinue(office, run) &&
+          <div data-resume-interrupted="" className="mb-2 rounded-lg border border-[var(--crew-line)] px-3 py-2 text-xs">
+            <p>{t("restart.explain")}</p>
+            <button type="button" className="mt-1 py-1 font-semibold underline" onClick={() => {
+              if (checkSend(t("restart.request")) !== true) return;
+              if (!onContinueAfterClose()) return showToast(t("restart.changed"), "error");
+              followLatest(logRef.current);
+            }}>{t("restart.continue")}</button>
+          </div>}
+        {!!run.pausedRequests?.length && onPaused && <details data-paused-requests="" className="mb-2 max-h-44 overflow-auto rounded-lg border border-[var(--crew-line)] px-2 py-1 text-xs">
+          <summary className="cursor-pointer">{t("queue.paused", {n:run.pausedRequests.length})}</summary>
+          <ol className="divide-y divide-[var(--crew-line)]">
+            {run.pausedRequests.map((item,index) => {
+              const allowed = !stopping && assigned && !picked && !modelControl.blocked && !modelControl.place.block &&
+                settings.authMode === "subscription" && mayResumeRequest(office,run,item);
+              const resume = async () => {
+                if (!allowed || checkSend(item.text) !== true) return;
+                if (run.usage.budgetStopped && !await askUser(t("queue.budgetConfirm", {text:item.text}))) return;
+                if (!onPaused(item,true)) return showToast(t("queue.notSent"), "error");
+                followLatest(logRef.current);
+              };
+              return <li key={index} className="grid gap-1 py-2">
+                <bdi className="whitespace-pre-wrap break-words text-[13px]">{item.text}</bdi>
+                <p className="text-[var(--crew-muted)]">{t(allowed ? "queue.continueWhat" : "queue.resumeUnavailable")}</p>
+                <div className="flex flex-wrap gap-3 underline">
+                  <button type="button" data-resume-request="" disabled={!allowed} className="disabled:opacity-50"
+                    onClick={() => void resume()}>{t("queue.continue")}</button>
+                  <button type="button" disabled={!!text} className="disabled:opacity-50" onClick={() => {
+                    if (text) return;
+                    setText(item.text);
+                    boxRef.current?.focus();
+                  }}>{t("queue.keepText")}</button>
+                  <button type="button" data-remove-request="" onClick={async () => {
+                    if (await askUser(t("queue.removeHeld", {text:item.text})) && !onPaused(item,false)) showToast(t("queue.changed"),"error");
+                  }}>{t("queue.remove")}</button>
+                </div>
+              </li>;
+            })}
+          </ol>
+        </details>}
         {!!run.pending?.length && <details className="mb-2 max-h-28 overflow-auto text-[12px]">
           <summary className="cursor-pointer">{t("boss.queue", { n: run.pending.length })}</summary>
           <ol className="list-decimal space-y-1 pl-5">{run.pending.map((line, index, queue) => {
@@ -777,8 +923,10 @@ export function BossDesk({
             return <li key={index} className="whitespace-pre-wrap break-words">
               {body}
               <div className="flex gap-3 text-xs underline">
-                {queue[index - 1]?.startsWith(BOSS_PREFIX) && <button type="button" onClick={() => revise("up")}>{t("queue.up")}</button>}
-                {queue[index + 1]?.startsWith(BOSS_PREFIX) && <button type="button" onClick={() => revise("down")}>{t("queue.down")}</button>}
+                {queue[index - 1]?.startsWith(BOSS_PREFIX) && !(run.waitingFiles?.state==="queued" && run.waitingFiles.before===index) &&
+                  <button type="button" onClick={() => revise("up")}>{t("queue.up")}</button>}
+                {queue[index + 1]?.startsWith(BOSS_PREFIX) && !(run.waitingFiles?.state==="queued" && run.waitingFiles.before===index+1) &&
+                  <button type="button" onClick={() => revise("down")}>{t("queue.down")}</button>}
                 <button type="button" onClick={() => setEditing({ queue, index, value: body })}>{t("queue.edit")}</button>
                 <button type="button" onClick={() => revise("remove")}>{t("queue.remove")}</button>
               </div>
@@ -801,6 +949,16 @@ export function BossDesk({
           {run.rewind.safety && <details><summary className="cursor-pointer">{t("rewind.safety")}</summary>
             <code className="select-all break-all">{run.rewind.safety}</code></details>}
         </div>}
+        {(review || run.localGoal) && <LocalGoalPanel key={JSON.stringify([office.id,review?.draft,run.localGoal?.target])}
+          review={review} text={text} office={office} run={run} limit={settings.jobTokenBudget} picked={!!picked}
+          ready={!!active && !stopping && !editing && !rejecting && assigned && settings.authMode==="subscription" &&
+            !modelControl.blocked && !modelControl.place.block} controls={onGoal} pause={onStop}
+          close={clear=>{
+            if (clear && review && draftNow.current===review.draft) setText("");
+            setGoalEdit(null);
+          }}/>}
+        <IdleCompact office={office} run={run} settings={settings} start={onCompact}
+          ready={!!active && !stopping && !text && !picked && !editing && !rejecting && !sharingStatus} />
         {compact && <details key={compact.replyId} className="mb-2 max-h-[min(34dvh,17rem)] overflow-y-auto px-2 py-1 text-xs text-[var(--crew-ink)]">
           <summary className="cursor-pointer font-semibold text-[var(--crew-focus)]">{t("short.label", { tokens: compact.tokens.toLocaleString(locale) })}</summary>
           <p className="my-1">{t("short.explain", { n: compact.count })}</p>
@@ -808,6 +966,13 @@ export function BossDesk({
           <button type="button" className="mt-2 rounded-md bg-indigo-600 px-3 py-1.5 font-bold text-white"
             onClick={() => onShorten?.(compact.replyId)}>{t("short.open")}</button>
         </details>}
+        {active && !stopping && !text && !picked && !editing && !rejecting && !sharingStatus && !review &&
+          canSuggest(settings) && <PromptSuggestion office={office} run={run} insert={(value)=>{
+            if(!boxRef.current || boxRef.current.value || live.current.text || live.current.officeId!==office.id)return false;
+            setText(value);
+            boxRef.current.focus();
+            return true;
+          }}/>}
         {settings.questionTools === true && settings.conversationTools === true &&
           <IncomingQuestion office={office} disabled={!!text.trim() || willQueue || !!run.approval || !!run.permissions.length}
             insert={(prompt) => { setText(prompt); boxRef.current?.focus(); }} />}
@@ -818,8 +983,11 @@ export function BossDesk({
         {commands.menu}
         {references.menu}
         {willQueue && !run.approval && <div className="mb-2 flex items-center gap-2 text-xs" role="status">
-          <span className="flex-1">{t(canSteer ? "steer.available" : lead?.provider === "claude" && isTauri() ? "steer.later" : "steer.unsupported")}</span>
-          {canSteer && !commands.active && <button type="button" className="shrink-0 rounded-full border px-3 py-1 font-bold disabled:opacity-50" disabled={!text.trim()} onClick={() => send(true)}>{t("steer.now")}</button>}
+          <span className="flex-1">{t(canSteer ? "steer.available" : lead?.provider === "claude" && isTauri() ? "steer.later"
+            : lead?.provider === "codex" && isTauri() ? "steer.codex" : "steer.unsupported")}</span>
+          {canAdd && <button type="button" data-other-follow={addFirst?"queue":"steer"}
+            className="shrink-0 rounded-full border px-3 py-1 font-bold disabled:opacity-50" disabled={!text.trim()}
+            onClick={() => send(!addFirst)}>{t(addFirst?"steer.after":"steer.now")}</button>}
         </div>}
         <ChatComposer input={boxRef} place={modelControl.place} ctrlEnter={ctrlEnter} references={references.hint} commands
           prompt={{ office, staff: lead, value: text, choice: modelControl.enabled && !modelControl.blocked ? modelControl.value : null }}
@@ -827,18 +995,25 @@ export function BossDesk({
             name: agentName(office, lead, t("staff.unset")), setDraft: setText }}
           disabled={!office.workspace || !!run.approval} sendBlocked={stopping || !assigned || !text.trim() || modelControl.blocked}
           send={() => send()} stop={run.busy ? onStop : undefined} stopKey={stopKey}
-          sendLabel={t(commands.active ? "command.use" : willQueue ? "steer.after" : "boss.send")}
+          sendLabel={t(commands.active ? "command.use" : addFirst ? "steer.now" : willQueue ? "steer.after" : "boss.send")}
           showLabel={commands.active || willQueue}
           files={lead && <AttachmentButton office={office} windowCapture={settings.windowCapture === true}
-            sound={settings.windowCaptureSound === true} run={run} staff={lead} text={text} setText={setText}
+            feedback={captureFeedback(settings)} run={run} staff={lead} text={text} setText={setText}
             model={modelControl.value ? modelLabel(modelControl.value) : undefined}
-            send={onAttach && !modelControl.blocked ? (message, files) => {
+            send={onAttach && !modelControl.blocked && (!pick || canSeparate(run)) ? (message, files) => {
               if (!onAttach(message, files, pick)) return false;
               followLatest(logRef.current);
               setPicked(null);
               return true;
             } : undefined} />}
           actions={<>
+            {isTauri() && lead?.provider === "claude" && !commands.active && canPlan(run, office) &&
+              <ChatButton label={t("plan.send")} hint={t("plan.hint")}
+                disabled={stopping || !text.trim() || modelControl.blocked}
+                onClick={() => {
+                  const value = text.trim();
+                  if (value && checkSend(value) === true && give(value, true)) setText("");
+                }}><ClipboardList size={17} aria-hidden /></ChatButton>}
             {lead && settings.androidPreview === true && <AndroidButton
               key={androidContext(office, lead) + String(settings.androidProposals === true)}
               office={office} staff={lead} run={run} draft={text} setDraft={setText}
@@ -848,18 +1023,18 @@ export function BossDesk({
                 disabled={!rewind.ready || !text.trim() || modelControl.blocked}
                 onClick={() => send(false, true)}><Camera size={17} aria-hidden /></ChatButton>}
             {!!text.trim() && <ChatButton label={t("boss.stash")} hint={t("boss.stashHint")} onClick={() => {
-              if (!keepStash(pushStash(stash, text, Date.now(), picked))) return;
+              if (!putAside(stash)) return;
               setPicked(null);
               setText("");
             }}><Archive size={16} aria-hidden /></ChatButton>}
           </>}
-          model={lead && modelControl.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={lead} normal={modelControl.normal}
+          model={<>{lead && <ComposerProvider value={lead.provider} profile={lead.cliProfile} change={onProvider} history={onProvider && !text && !run.importedChat ? (next,lang) => historyDraft(office,run,lead,next,lang) : undefined} quote={onProvider && !text ? providerQuote(office, run, lead) : undefined} />}{lead && modelControl.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={lead} normal={modelControl.normal}
             value={modelControl.value} catalog={modelControl.catalog} buttonRef={modelRef} disabled={!choice}
             fallback={!!choice?.until} once={{ picked, setPicked, onKeepModel }} /> : picked && (
             <button type="button" className="font-semibold underline" onClick={() => setPicked(null)}>
               {t("limit.clearModel", { model: modelLabel(picked) })}
             </button>
-          )}>
+          )}</>}>
           <textarea
             ref={boxRef}
             data-boss-composer=""
@@ -902,7 +1077,7 @@ export function BossDesk({
 /* ───────── 右：通知・納品・相談の受け箱 ───────── */
 
 type Status = Awaited<ReturnType<typeof workspaceStatus>>;
-type OpenReview = (request: ReviewRequest, trigger: HTMLButtonElement) => void;
+type OpenReview = (request: ReviewRequest, trigger: HTMLButtonElement, sequence?:ChangeSequence) => void;
 
 /** 一覧に戻ったり会話を移ったりした後の書きかけ。ほかの作業場所の分も、ここから続きに戻れる。 */
 export function UnsavedEdits({ onOpen }: { onOpen: OpenReview }) {
@@ -919,7 +1094,8 @@ export function UnsavedEdits({ onOpen }: { onOpen: OpenReview }) {
   </div>;
 }
 
-function ChangeList({ office, workspace, expected, blocked, onBranch, onDraft, settings, onReview, initial, related }: {
+function ChangeList({ office, workspace, expected, blocked, onBranch, onDraft, settings, onReview, initial, related, busy, reviewing }: {
+  busy:boolean; reviewing:boolean;
   related?: RelatedRepository;
   settings: AppSettings;
   office: Office;
@@ -928,38 +1104,30 @@ function ChangeList({ office, workspace, expected, blocked, onBranch, onDraft, s
   onDraft: (text: string) => boolean;
   workspace: string | null; expected?: string; blocked: boolean; onBranch?: ApplyBranch;
 }) {
-  const { t } = useOfficeT();
-  const [result, setResult] = useState<Status | null>(initial);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<"changes.noRepo" | "changes.error" | "changes.retry" | "repos.changed" | null>(null);
+  const { t,locale } = useOfficeT();
+  const { panel,result,loading,error,load }=useChangeStatus(workspace,related,initial,busy,reviewing);
+  const requests=useMemo(()=>{
+    if(!workspace||!result)return [];
+    const items=changeRequests(workspace,result,locale);
+    if(!related)return items;
+    return items.map(req=>({...req,related,label:repositoryCaption(related.repository)+" · "+req.label}));
+  },[workspace,result,locale,related]);
   if (!workspace || !isTauri()) return <p className="text-sm">{t("changes.desktop")}</p>;
-  const load = async () => {
-    setLoading(true);
-    setError(null);
-    setResult(null);
-    try {
-      setResult(await readRelated(related, workspace, () => workspaceStatus(workspace)));
-    } catch (err) {
-      setError(String(err).includes("REPOSITORY_CHANGED") ? "repos.changed"
-        : String(err).includes("BRANCH_CHANGED") ? "changes.retry"
-        : String(err).includes("NOT_A_REPO") ? "changes.noRepo" : "changes.error");
-    } finally {
-      setLoading(false);
-    }
-  };
-  return <div className="space-y-2 text-[12px]">
+  return <div ref={panel} data-changes="" className="space-y-2 text-[12px]">
     {initial && result === initial && <p role="status" className="rounded bg-indigo-50 p-2 text-indigo-900">{t("review.auto")}</p>}
     <p>{t("changes.hint")}</p>
     <button type="button" disabled={loading} aria-busy={loading} onClick={load} className="rounded-lg border px-3 py-2 font-bold disabled:opacity-50">
       {t("changes.read")}{loading ? "…" : ""}
     </button>
     {error && <p role="alert">{t(error)}</p>}
-    {result && (result.history ? <div className="space-y-1 rounded-lg border p-2">
+    {result && (result.history ? <div data-loaded-changes="" className="space-y-1 rounded-lg border p-2">
       <p className="break-all font-semibold">{result.history.branch
         ? t("changes.branch", { branch: result.history.branch }) : t("changes.detached")}</p>
       {expected && expected !== result.history.branch && <p role="alert" className="font-bold text-red-700">
         {t("changes.wrongBranch", { branch: expected })}
       </p>}
+      {!related && (!expected || expected === result.history.branch) && <GitSteps
+        workspace={workspace} status={result} disabled={blocked||loading} refresh={load} apply={onBranch}/>}
       {!related && (!expected || expected === result.history.branch) && result.paths.some((p) => p.staged) &&
         <CommitDraft key={JSON.stringify(["subject", office.id, office.createdAt, workspace, office.folderVisit, result.history.branch, result.history.commits[0]?.id])}
           office={office} changes={result} settings={settings} blocked={blocked} />}
@@ -982,17 +1150,22 @@ function ChangeList({ office, workspace, expected, blocked, onBranch, onDraft, s
     </div> : <p>{t("changes.noHistory")}</p>)}
     {result?.truncated && <p>{t("changes.more")}</p>}
     {result?.paths.length === 0 && <p>{t("changes.empty")}</p>}
-    {result?.paths.map(({ file, staged, working }) => {
+    {result?.paths.map(({ file, staged, working, staged_lines, working_lines, conflict }) => {
       const open = (comparison?: "staged" | "unstaged") => {
         const label = comparison ? t(comparison === "staged" ? "changes.staged" : "changes.unstaged") : t("changes.open");
         const history = result.history;
         const side = comparison ?? "head";
+        const count=side==="staged"?staged_lines:working_lines;
         const source = t(side === "staged" ? "review.staged" : side === "unstaged" ? "review.unstaged" : "review.head");
         return <div className="flex flex-wrap items-center gap-1">
+          <span data-change-count={side} className="font-mono tabular-nums">{conflict?t("changes.conflict"):
+            !count?t("changes.uncounted"):count.binary?t("changes.binary"):"+"+count.added+" / −"+count.deleted}</span>
           {history && (!expected || expected === history.branch) && <button type="button"
             className="rounded border bg-white px-2 py-1 font-semibold hover:bg-indigo-50"
-            onClick={(e) => onReview({ workspace, file, comparison: side, label: source, branch: history.branch,
-              head: history.commits[0]?.id ?? null }, e.currentTarget)}>{label}</button>}
+            data-open-change={side} onClick={(e) => {
+              const index=requests.findIndex(req=>req.file===file&&req.comparison===side);
+              if(index>=0) onReview(requests[index],e.currentTarget,{items:requests,index});
+            }}>{label}</button>}
           {!related && <button type="button" className="rounded border bg-white px-2 py-1 hover:bg-indigo-50"
             aria-label={source + " · " + t("review.window")}
             onClick={() => void openDiffInEditorWindow({ workspace, file, comparison, label }).catch(() => showToast(t("changes.openError"), "error"))}>
@@ -1027,6 +1200,7 @@ export function OfficeSide({
   onOpenFile,
   onReveal,
   creating,
+  comparison,
   onSeparate,
   onHandoff,
   onBranch,
@@ -1054,10 +1228,11 @@ export function OfficeSide({
   onReveal: (file: string) => void;
   creating: boolean;
   settings: AppSettings;
+  comparison?: React.ReactNode;
   onSeparate: (name: string, options: WorktreeOptions, reviewSetup: boolean, move: boolean) => void;
   onHandoff: HandoffAction;
   onBranch: ApplyBranch;
-  onDraft: (text: string) => boolean;
+  onDraft: (text: string, keepReview?:boolean) => boolean;
   onInquiry: (text: string) => boolean;
   onOpenStaff: (id: string) => void;
 }) {
@@ -1069,13 +1244,13 @@ export function OfficeSide({
   const [choosing, setChoosing] = useState(false);
   const [refresh, setRefresh] = useState(0);
   // ブランチ切替の確認画面、相談の入力を保ったまま、前の作業場所の比較だけを閉じる。
-  const [opened, setOpened] = useState<{ key: string; request: ReviewRequest } | null>(null);
+  const [opened, setOpened] = useState<{ key: string; request: ReviewRequest; sequence?:ChangeSequence } | null>(null);
   const review = opened?.key === reviewKey ? opened.request : memo?.request;
   const [automatic, setAutomatic] = useState<{ key: string; status: Status } | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const openReview: OpenReview = (request, button) => {
+  const openReview: OpenReview = (request, button, sequence) => {
     trigger.current = button;
-    setOpened({ key: reviewKey, request });
+    setOpened({ key: reviewKey, request, sequence });
   };
   const back = () => {
     setOpened(null);
@@ -1144,7 +1319,14 @@ export function OfficeSide({
   const tabs = sideTabOrder(settings.sideTabs).map((key) => tabList.find((x) => x.key === key)!);
   return (
     <section className={fill ? "flex h-full w-full min-h-0 flex-col overflow-hidden bg-white text-slate-900" : `pointer-events-auto flex max-h-full w-[300px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl ${card(theme.dark)}`}>
-      {review && <ReviewPane key={reviewKey} memo={memo} onMemo={onMemo} request={review} settings={settings} onBack={back} onDraft={onDraft} working={run.busy ? workspace : null} />}
+      {review && <ReviewPane key={JSON.stringify([reviewKey,review.file,review.comparison])} memo={memo} onMemo={onMemo}
+        sequence={opened?.key===reviewKey?opened.sequence:undefined}
+        onMove={(index)=>{
+          const sequence=opened?.sequence;
+          if(!sequence||opened?.key!==reviewKey||memo||!sequence.items[index])return;
+          setOpened({key:reviewKey,request:sequence.items[index],sequence:{...sequence,index}});
+        }}
+        request={review} settings={settings} onBack={back} onDraft={onDraft} working={run.busy ? workspace : null} />}
       <div className={review ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
       <div className="crew-place">
         <div className="min-w-0 flex-1">
@@ -1199,6 +1381,7 @@ export function OfficeSide({
           {actionTarget && isTauri() && <div className="mb-3">
             <ProjectActions key={JSON.stringify(actionTarget)} target={actionTarget} disabled={creating || !canSeparate(run)} />
           </div>}
+          {comparison}
           {office.worktree ? <div className="mb-3 space-y-1 px-1.5 py-2 text-xs">
             <h3 className="font-semibold">{t("split.active")}</h3>
             <p className="break-all font-mono">{office.worktree.branch}</p>
@@ -1216,9 +1399,7 @@ export function OfficeSide({
             onApplied={() => { setAutomatic(null); setRefresh((n) => n + 1); }} />}
           <RepositorySelection key={JSON.stringify([office.id, office.workspace, office.folderVisit])} project={projectRoot(office)}>
             {(related) => <ChangeList office={office} settings={settings} related={related}
-              onReview={(req, button) => openReview(related ? {
-                ...req, related, label: repositoryCaption(related.repository) + " · " + req.label,
-              } : req, button)}
+              busy={!!run.busy} reviewing={!!review} onReview={openReview}
               initial={!related && automatic?.key === reviewKey ? automatic.status : null}
               key={JSON.stringify([office.id, office.workspace, office.folderVisit, refresh, related?.repository.identity])}
               workspace={related?.repository.path ?? office.workspace}
@@ -1239,7 +1420,7 @@ export function OfficeSide({
                       <div className="min-w-0 flex-1">
                         <div className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-bold">{d.artifact.name}</div>
                         <div className={`text-[12px] ${sub(theme.dark)}`}>
-                          <AgentIcon provider={d.agent?.provider ?? who?.provider} />{d.agent ? stampedName(d.agent) : agentName(office, who)}・{clock.time(d.at)}
+                          <AgentIcon provider={d.agent?.provider ?? who?.provider} />{d.agent ? stampedName(d.agent) : agentName(office, who)}・{clock.message(d.at)}
                         </div>
                       </div>
                     </div>
@@ -1273,7 +1454,7 @@ export function OfficeSide({
             <ul className="mt-1.5 space-y-1.5">
               {(run.autoLog ?? []).map((g) => (
                 <li key={g.id} className="border-t border-slate-300/40 pt-1.5">
-                  <div className={`text-[12px] ${sub(theme.dark)}`}>{clock.time(g.at)}・<AgentIcon provider={g.agent?.provider} />{stampedName(g.agent)}</div>
+                  <div className={`text-[12px] ${sub(theme.dark)}`}>{clock.message(g.at)}・<AgentIcon provider={g.agent?.provider} />{stampedName(g.agent)}</div>
                   <div className="whitespace-pre-wrap break-words">{g.text}</div>
                 </li>
               ))}
@@ -1292,7 +1473,7 @@ export function OfficeSide({
                   <li key={n.id} className="flex items-start gap-2 text-[12.5px]">
                     <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ background: c }} />
                     <span className="min-w-0 flex-1 break-words"><AgentIcon provider={n.agent?.provider} />{typeof n.display === "string" ? n.display : n.text}</span>
-                    <span className={`shrink-0 text-[12px] ${sub(theme.dark)}`}>{clock.time(n.at)}</span>
+                    <span className={`shrink-0 text-[12px] ${sub(theme.dark)}`}>{clock.message(n.at)}</span>
                   </li>
                 );
               })}
@@ -1332,7 +1513,7 @@ export function OfficeSide({
                   {q.text ? (
                     <>
                       <div className={`text-[12px] font-bold ${sub(theme.dark)}`}>
-                        {t("inbox.customer")}・{clock.time(q.at)}
+                        {t("inbox.customer")}・{clock.message(q.at)}
                       </div>
                       <p className="mt-0.5 max-h-[72px] overflow-hidden whitespace-pre-wrap break-words text-[12.5px]">{q.text}</p>
                     </>

@@ -44,7 +44,9 @@ it("別の相談でファイル名を選んだときは、次の Enter まで相
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code, bubbles: true, cancelable: true, repeat }));
     });
     await input("/");
-    expect(container.querySelectorAll('[role="option"]')).toHaveLength(4);
+    const commands=Array.from(container.querySelectorAll('[role="option"]'));
+    expect(commands.map(el=>el.querySelector("code")?.textContent)).toEqual(["/model","/side","/btw","/clear","/compact","/goal"]);
+    expect(commands[4].getAttribute("aria-disabled")).toBe("true");
     await input("/side @on");
     await enter();
     expect(field.value).toBe("/side @on");

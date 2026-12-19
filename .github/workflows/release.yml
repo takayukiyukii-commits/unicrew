@@ -8,8 +8,8 @@ name: release
 #
 # 出力（GitHub Release のドラフトに自動添付）:
 #   - Windows : .msi / -setup.exe + 各 .sig + latest.json
-#   - macOS   : universal .dmg + .app.tar.gz + 各 .sig （Apple Silicon / Intel 両対応 universal バイナリ）
-#   - Linux   : .AppImage / .deb （ベストエフォート、失敗してもリリースを止めない）
+#   - macOS   : universal .dmg + .app.tar.gz とその .sig （Apple Silicon / Intel 両対応 universal バイナリ）
+#   - Linux   : .AppImage / .deb / .rpm と各 .sig
 #
 # 必要な GitHub Secrets:
 #   - TAURI_SIGNING_PRIVATE_KEY            ... minisign 秘密鍵の本文
@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Tag to release (e.g. v0.2.3). Leave empty to use commit SHA"
+        description: "既存のタグ（例 v0.10.1）を指定。タグから実行した場合だけ省略可"
         required: false
       windows_only:
         description: "Windows だけビルドする（急ぎの直しを Windows 版だけ出すとき）"
@@ -33,7 +33,7 @@ on:
 
 # 同じタグの多重実行をブロック
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.version_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -46,46 +46,31 @@ jobs:
   # ジョブはどれも "success" を返すので、CI の結果からは気づけない。
   #
   # ここで作った 1 つの release_id を全ジョブに配り、tauri-action には releaseId だけを渡す。
-  # 既に同じタグのドラフトがあればそれを使い回す（再実行しても増やさない）。
+  # 同じタグの未公開ドラフト1件で、ビルドしたコミットの印がある場合だけ再利用する。
   create-release:
     permissions:
       contents: write
     runs-on: ubuntu-22.04
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
+      tag: ${{ steps.draft.outputs.tag }}
+      commit: ${{ steps.draft.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       # タグと中身の版が違うまま作ると、自動更新が「同じ版」と見て届かない。ドラフトを作る前に止める。
-      # （手動実行でタグを書かなかったときは、版どうしがそろっているかだけを見る）
       - name: Version matches the tag
         env:
           TAG: ${{ github.event.inputs.version_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in
-            v*) python3 scripts/verify_version_sync.py --tag "$TAG" ;;
-            *) python3 scripts/verify_version_sync.py ;;
-          esac
+        run: python3 scripts/verify_version_sync.py --tag "$TAG"
 
       - name: Create or reuse draft release
         id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.version_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq "[.[] | select(.tag_name == \"$TAG\")] | first | .id // empty")
-          if [ -n "$existing" ]; then
-            echo "既存のリリースを使う: id=$existing"
-            echo "release_id=$existing" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          body="$(cat .github/release-body.md)"
-          id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f name="UNICREW $TAG" -F draft=true -F prerelease=false -f body="$body" --jq .id)
-          echo "新しくドラフトを作った: id=$id"
-          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/release_draft.py
 
   build:
     needs: create-release
@@ -94,15 +79,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 手動実行で windows_only を選んだときは Windows だけ。タグ push では従来どおり3OS（Linux は失敗してもよい）。
+        # 手動実行で windows_only を選んだときは Windows だけ。タグの配布では3 OSすべての成功が必要。
         # 🚨 Windows だけで出すと latest.json に macOS・Linux が載らない＝その版ではそれらの自動更新は来ない。
-        include: ${{ fromJSON(inputs.windows_only && '[{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows","allow-failure":false}]' || '[{"platform":"macos-latest","args":"--target universal-apple-darwin","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin","label":"macOS (universal)","allow-failure":false},{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows","allow-failure":false},{"platform":"ubuntu-22.04","args":"","rust-targets":"","label":"Linux","allow-failure":true}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"}]' || '[{"platform":"macos-latest","args":"--target universal-apple-darwin","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin","label":"macOS (universal)"},{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"},{"platform":"ubuntu-22.04","args":"","rust-targets":"","label":"Linux"}]') }}
     runs-on: ${{ matrix.platform }}
-    continue-on-error: ${{ matrix.allow-failure }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.commit }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -145,7 +135,20 @@ jobs:
       # Windows コード署名（Azure Trusted Signing）の道具立て。
       # scripts/sign-windows.mjs が signtool(x64) + Azure.CodeSigning.Dlib を
       # %TRUSTED_SIGNING_DIR% から解決する。metadata.json はスクリプトが自動生成。
-      # Secrets（AZURE_*）が無い fork 等ではスクリプト側が警告して未署名で続行する。
+      # 配布用は認証情報が不足したままビルドしない。
+      - name: Check signing configuration
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          foreach ($name in 'AZURE_TENANT_ID','AZURE_CLIENT_ID','AZURE_CLIENT_SECRET') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "署名設定が不足しています $name"
+            }
+          }
       - name: Setup Trusted Signing tools (Windows)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
@@ -156,6 +159,14 @@ jobs:
           nuget install Microsoft.Trusted.Signing.Client -Version 1.0.95 -OutputDirectory $dir -x
           nuget install Microsoft.Windows.SDK.BuildTools -Version 10.0.26100.4188 -OutputDirectory $dir -x
           echo "TRUSTED_SIGNING_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Confirm draft before upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+          DRAFT_ID: ${{ needs.create-release.outputs.release_id }}
+        run: python scripts/release_draft.py --verify "$DRAFT_ID"
 
       - name: Build & release
         uses: tauri-apps/tauri-action@v0
@@ -171,13 +182,7 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          # スマホ連携クラウドリレー（Supabase Realtime broadcast）用。
-          # build_tauri.js → next build がこの env を static export に焼き込み、
-          # 配布バイナリで isCloudConfigured()=true（「QRですぐ使う」が実働）になる。
-          # publishable キーは公開前提設計だが、public 化予定リポにソースで載せ
-          # ないため値は GitHub Secrets に置き、ビルド時のみ注入する。
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          UNICREW_REQUIRE_WINDOWS_SIGNATURE: "1"
           # ── 以下は Apple Developer Program に加入後、コード署名 + notarization する時に有効化:
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                # base64(.p12)
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -192,6 +197,20 @@ jobs:
           includeUpdaterJson: true
           args: ${{ matrix.args }}
 
+      - name: Verify Windows app and installers
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $release = 'src-tauri/target/release'
+          foreach ($file in @(
+            "$release/unicrew.exe",
+            "$release/bundle/nsis/UNICREW_${version}_x64-setup.exe",
+            "$release/bundle/msi/UNICREW_${version}_x64_ja-JP.msi"
+          )) {
+            ./scripts/verify-windows-signature.ps1 -FilePath $file
+          }
+
       # リリース作成がアカウント課金状態で 403 になっても、ビルド済みの
       # インストーラを Actions Artifacts として取り出せるようにする
       # （Releases API を使わない＝支払い失敗状態でも DL 可能）。
@@ -205,3 +224,27 @@ jobs:
             src-tauri/target/universal-apple-darwin/release/bundle/**
           if-no-files-found: ignore
           retention-days: 7
+
+  # 並列の添付が終わってから、実際に利用者に届く状態で確かめる。公開は別の手順。
+  verify:
+    needs: [create-release, build]
+    if: ${{ !inputs.windows_only }}
+    runs-on: windows-latest
+    permissions:
+      # 下書きを一覧で読めるのは push 権限がある場合だけ。ここでは取得だけを行う。
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify installer, update URLs and signatures
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT_ID: ${{ needs.create-release.outputs.release_id }}
+        run: python -X utf8 scripts/verify_release_files.py "$env:DRAFT_ID" "$env:RUNNER_TEMP/verify-release"

@@ -8,7 +8,7 @@ import { useOfficeT } from "@/lib/office/i18n";
 import { isTauri, pickWorkspace } from "@/lib/tauri";
 import { readProjectRaw, subscribePreferences, type ProjectTarget } from "@/lib/project-preferences";
 import {
-  duplicate, maxRepositories, parseRepositories, probeRepository, repositoryCaption,
+  contextPaths, duplicate, maxRepositories, parseRepositories, probeRepository, repositoryCaption,
   repositoryListKey, saveRepositories, type ProjectRepository, type RelatedRepository,
 } from "@/lib/project-repositories";
 
@@ -30,6 +30,18 @@ export function ProjectRepositories({ target }: { target: ProjectTarget }) {
   useEffect(() => () => { request.current++; }, []);
   const save = (next: ProjectRepository[], repair = false) => {
     setNotice("projectPrefs." + saveRepositories(target, loadOffices(), raw, next, repair));
+  };
+  const sharing = list?.shareFrom === target.root;
+  const changeSharing = async () => {
+    const op = ++request.current;
+    const current = () => details.current?.open && request.current === op;
+    const paths = contextPaths(folders);
+    if (!sharing && !paths) return setNotice("repos.tooMany");
+    setChecking(true);
+    try {
+      if (!sharing && !await askUser(t("repos.confirmPaths", { folder:target.root }) + "\n\n" + paths!.join("\n"))) return;
+      if (current()) setNotice("projectPrefs." + saveRepositories(target,loadOffices(),raw,folders,false,!sharing));
+    } finally { if (current()) setChecking(false); }
   };
   const add = async () => {
     const n = ++request.current;
@@ -75,6 +87,13 @@ export function ProjectRepositories({ target }: { target: ProjectTarget }) {
             if (await askUser(t("repos.removeConfirm", { folder: folder.path }))) save(folders.filter((f) => f !== folder));
           }}>{t("repos.remove")}</button>
         </div>)}
+        {!!folders.length && <>
+          <label className="flex items-start gap-2 py-1">
+            <input type="checkbox" data-repository-paths="" checked={sharing} onChange={() => void changeSharing()} />
+            {t("repos.sharePaths")}
+          </label>
+          <p>{t("repos.shareHint")}</p>
+        </>}
         {folders.length >= maxRepositories ? <p>{t("repos.limit")}</p> :
           <button type="button" className={action} disabled={!isTauri()} onClick={() => void add()}>{t("repos.add")}{checking && "…"}</button>}
       </fieldset>}

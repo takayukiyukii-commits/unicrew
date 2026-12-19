@@ -54,5 +54,19 @@ export function CompactSettings({ settings, onChange }: { settings: AppSettings;
     </label>
     <p id="handoff-hint-help" className={help}>{t("usageSettings.handoffHelp")}
       {hint === "beforeExpiry" && <> {t("usageSettings.expiryHelp")}</>}</p>
+    <label className="flex flex-wrap items-center gap-2">
+      <span><AgentIcon provider="claude" />{t("settingsItem.idleCompaction")}</span>
+      <select data-testid="setting-idleCompaction" className={select} aria-describedby="idle-compact-help"
+        value={settings.idleCompaction === "onReturn" || settings.idleCompaction === "beforeCacheExpires" ? settings.idleCompaction : ""}
+        onChange={e => {
+          const value = e.target.value;
+          onChange({ ...settings, idleCompaction: value === "onReturn" || value === "beforeCacheExpires" ? value : undefined });
+        }}>
+        <option value="">{t("compact.idleOff")}</option>
+        <option value="onReturn">{t("compact.whenBack")}</option>
+        <option value="beforeCacheExpires">{t("compact.beforeExpiry")}</option>
+      </select>
+    </label>
+    <p id="idle-compact-help" className={help}>{t("compact.idleHelp")}</p>
   </section>;
 }

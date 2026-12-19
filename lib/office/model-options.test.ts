@@ -7,6 +7,77 @@ import {
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { parseStash, pushStash, stashChoice } from "./stash";
 
+it("手入力でも接続先の一覧と同じく不正な区切りや認証情報のような名前を除外", () => {
+  for (const id of ["a..b", "a//b", "sk-example", "vendor/ghp_example", "vendor:github_pat_example", "m" + "2".repeat(32)]) {
+    expect(isModelChoice({ model: `qwen:${id}` }, "qwen")).toBe(false);
+  }
+});
+
+it.each(["gemini", "cursor"] as const)("%s のモデル指定の保存、再読込、既定への復帰", (provider) => {
+  const base = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/demo", now: 1 });
+  const target = { ...base.staff[0], provider };
+  const chosen = setStaffChoice(target, { model: `${provider}:demo-1.0` });
+  expect(cliSelection(JSON.parse(JSON.stringify(chosen)))).toEqual({ model: "demo-1.0" });
+  expect(cliSelection(setStaffChoice(chosen, { model: `${provider}:` }))).toEqual({ model: "" });
+  expect(isModelChoice({ model: `${provider}:demo`, effort: "high" }, provider)).toBe(false);
+  for (const id of ["--foo", "two words", "../file", "a:b", "x".repeat(101)]) {
+    expect(isModelChoice({ model: `${provider}:${id}` }, provider)).toBe(false);
+  }
+});
+
+it.each(["goose", "kiro", "kimi", "qwen", "grok", "codex-acp", "antigravity", "opencode"] as const)(
+  "%s の指定は接続先と組にして保存し、別の AI に使い回さない", (provider) => {
+    const base = buildOffice({ template: OFFICE_TEMPLATES[0], name: "会話", workspace: "D:/demo", now: 1 });
+    const target = { ...base.staff[0], provider };
+    expect(cliSelection(target)).toEqual({ model: "" });
+    const chosen = setStaffChoice(target, { model: `${provider}:vendor/test:1` });
+    expect(cliSelection(chosen)).toEqual({ model: "uc-acp:vendor/test:1" });
+    expect(cliSelection(setStaffChoice(target, { model: `${provider}:vendor:` }))).toEqual({ model: "uc-acp:vendor:" });
+    expect(modelLabel(staffChoice(chosen)!)).toBe("vendor/test:1");
+    expect(() => cliSelection({ ...chosen, provider: "cursor" })).toThrow("MODEL_UNSUPPORTED");
+    expect(isModelChoice({ model: `${provider}:new`, effort: "high" }, provider)).toBe(["antigravity","codex-acp","goose"].includes(provider));
+    expect(cliSelection(setStaffChoice(chosen, { model: `${provider}:` }))).toEqual({ model: "" });
+  },
+);
+
+it.each(["goose","codex-acp"] as const)("%s の強さは選んだ接続のモデル以外に引き継がない",provider=>{
+  const base=buildOffice({template:OFFICE_TEMPLATES[0],name:"確認",workspace:"D:/fixture",now:1});
+  const target={...base.staff[0],provider};
+  const chosen=setStaffChoice(target,{model:`${provider}:qa/test`,effort:"high"});
+  expect(cliSelection(JSON.parse(JSON.stringify(chosen)))).toEqual({model:"uc-acp:qa/test",effort:"high"});
+  expect(isModelChoice(chosen.modelChoice,provider==="goose"?"codex-acp":"goose")).toBe(false);
+  for(const effort of ["off","none","persistent"]){
+    expect(isModelChoice({model:`${provider}:qa`,effort})).toBe(effort===(provider==="goose"?"off":"none"));
+    expect(isModelChoice({model:`${provider}:`,effort})).toBe(false);
+  }
+});
+
+it("Qwenの接続方式を保存して、同じ識別子のままCLIに渡す",()=>{
+  const base=buildOffice({template:OFFICE_TEMPLATES[0],name:"確認",workspace:"D:/fixture",now:1});
+  const target={...base.staff[0],provider:"qwen" as const};
+  for (const destination of ["qwen-oauth","openai","anthropic","gemini","vertex-ai"]) {
+    const id=`qa-demo(${destination})`;
+    const chosen=setStaffChoice(target,{model:`qwen:${id}`});
+    expect(cliSelection(JSON.parse(JSON.stringify(chosen)))).toEqual({model:"uc-acp:"+id});
+    expect(isModelChoice({model:`kimi:${id}`},"kimi")).toBe(false);
+  }
+  for (const id of ["(openai)","name(other)","x((openai))","x(openai)(openai)","x\n(openai)","sk-test(openai)","a".repeat(97)+"(gemini)"]) {
+    expect(isModelChoice({model:"qwen:"+id},"qwen")).toBe(false);
+  }
+});
+
+it("Antigravityの強さは選択したモデルと組で保存し、ほかのACPには渡さない", () => {
+  const base = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/demo", now: 1 });
+  const target = { ...base.staff[0], provider: "antigravity" as const };
+  for (const effort of ["none","low","medium","high","xhigh","max"] as const) {
+    const chosen = setStaffChoice(target,{model:"antigravity:demo-4", effort});
+    expect(cliSelection(JSON.parse(JSON.stringify(chosen)))).toEqual({model:"uc-acp:demo-4",effort});
+    expect(isModelChoice(chosen.modelChoice,"kiro")).toBe(false);
+    expect(isModelChoice({model:"antigravity:", effort})).toBe(false);
+  }
+  expect(isModelChoice({model:"antigravity:demo-4", effort:"ultra"})).toBe(false);
+});
+
 const astra = { model: "gpt-6.3-astra", effort: "persistent" } as const;
 const opus = { model: "claude-opus-5-5", effort: "max" } as const;
 const data = { version: "0.177.3", models: [
@@ -58,7 +129,7 @@ it("旧 Codex の記録にある別名を送らない。読み取れない固定
   expect(chosen.modelChoice).toEqual(astra);
   expect(cliSelection(chosen)).toEqual(astra);
   expect(setStaffChoice(chosen, { model: "codex-default" })).toEqual(codex);
-  expect(cliSelection({ ...chosen, provider: "gemini" })).toEqual({ model: "" });
+  expect(() => cliSelection({ ...chosen, provider: "gemini" })).toThrow("MODEL_UNSUPPORTED");
   const broken = { ...chosen, provider: "claude" as const };
   expect(staffChoice(broken)).toBeNull();
   expect(() => cliSelection(broken)).toThrow("MODEL_UNSUPPORTED");
@@ -72,4 +143,46 @@ it("退避した原稿には同じモデルでも異なる推論の強さを別�
   const list = pushStash(pushStash([], "下書き", 1, astra), "下書き", 2, other);
   const roundTrip = parseStash(JSON.stringify(pushStash(list, "下書き", 3, astra)));
   expect(roundTrip.map(stashChoice)).toEqual([astra, other]);
+});
+
+it("Claude 接続時に確認した別名だけ推論の強さを選べ、旧記録の別名とは混同しない", () => {
+  const office = buildOffice({ template: OFFICE_TEMPLATES[0], name:"試験", workspace:"D:/demo", now:1 });
+  const target = { ...office.staff[0], provider:"claude" as const };
+  const catalog = readCatalog("claude", { version:"2.1.400", models:[
+    { id:"live:opus", efforts:["high","other","ultra","low"] },
+    { id:"live:fable", efforts:["medium"] }, { id:"live:other", efforts:["low"] }] });
+  expect(catalog?.models.map(m=>[m.id, m.efforts])).toEqual([["live:opus",["low","high"]],["live:fable",["medium"]]]);
+  expect(modelTitle("live:opus")).toBe("Claude Opus");
+  const picked = setStaffChoice(target, { model:"live:fable", effort:"medium" });
+  expect(staffChoice(JSON.parse(JSON.stringify(picked)))).toEqual({ model:"live:fable", effort:"medium" });
+  expect(cliSelection(picked)).toEqual({ model:"live:fable", effort:"medium" });
+  expect(isModelChoice({ model:"live:opus" },"codex")).toBe(false);
+  expect(isModelChoice({ model:"live:unknown" },"claude")).toBe(false);
+  expect(isModelChoice({ model:"opus",effort:"high" },"claude")).toBe(false);
+});
+
+it("Pi では接続先・モデル・強さを一緒に照合し、他の AI には渡さない", () => {
+  const base = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/demo", now: 1 });
+  const target = { ...base.staff[0], provider: "pi" as const };
+  for (const effort of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+    const chosen = setStaffChoice(target, { model:"pi:localqa/qa-beta", effort });
+    expect(cliSelection(JSON.parse(JSON.stringify(chosen)))).toEqual({model:"uc-pi:localqa/qa-beta",effort});
+    expect(isModelChoice(chosen.modelChoice,"gemini")).toBe(false);
+    expect(cliSelection(setStaffChoice(chosen, { model: "pi:" }))).toEqual({model:""});
+  }
+  for (const model of ["pi:", "pi:name", "pi:a/", "pi://other", "pi:a/../x", "pi:a:b/c", "pi:test/sk-example", "pi:x/-q"]) {
+    expect(isModelChoice({model,effort:"low"},"pi")).toBe(false);
+  }
+  expect(isModelChoice({model:"pi:provider/model",effort:"ultra"},"pi")).toBe(false);
+  expect(isModelChoice({model:"gpt-6.3-astra",effort:"minimal"},"codex")).toBe(false);
+});
+
+it("Muse では指定した接続先と強さを同じ依頼にだけ適用する", () => {
+  const base=buildOffice({template:OFFICE_TEMPLATES[0],name:"試験",workspace:"D:/demo",now:1});
+  const target={...base.staff[0],provider:"muse" as const};
+  const chosen=setStaffChoice(target,{model:"muse:local/test",effort:"none"});
+  expect(cliSelection(chosen)).toEqual({model:"uc-muse:local/test",effort:"none"});
+  expect(isModelChoice({model:"muse:local/test",effort:"off"})).toBe(false);
+  expect(isModelChoice({model:"pi:local/test",effort:"none"})).toBe(false);
+  expect(isModelChoice({model:"muse:",effort:"high"})).toBe(false);
 });

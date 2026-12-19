@@ -1,0 +1,10 @@
+[package]
+name = "unicrew-release-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 本体の tauri-plugin-updater が使っている照合ライブラリと同じ版に固定する。
+[dependencies]
+base64 = "=0.22.1"
+minisign-verify = "=0.2.5"

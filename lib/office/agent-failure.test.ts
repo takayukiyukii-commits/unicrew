@@ -1,12 +1,20 @@
 import { expect, it } from "vitest";
 import { ALL_PROVIDERS } from "../provider-registry";
-import { agentFailure, failureKind } from "./agent-failure";
+import { agentFailure, failureKind, restartsAfterRefusal } from "./agent-failure";
 import { emptyRun, step } from "./engine";
 import { noticeUntil } from "./limit-wait";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { OfficeAgentEvent, OfficeRun } from "./types";
 
 const raw = (id: string, data: string) => `${id} ACP error: Error { code: InternalError, message: "Internal error", data: Some(String("${data}")) }`;
+
+it("接続時の診断本文を残さず、ログインと自動許可の問題を区別する", () => {
+  expect(agentFailure('kimi ACP error: "LOGIN_NEEDED"', "ja")).toContain("kimi login");
+  expect(agentFailure("OPENCODE_REVIEW_UNAVAILABLE", "ja")).toContain("OpenCode");
+  expect(agentFailure("OPENCODE_REVIEW_UNAVAILABLE", "en")).toContain("OpenCode");
+  expect(agentFailure("ACP_PERMISSION_UNAVAILABLE", "ja")).toContain("自動許可");
+  expect(agentFailure("ACP_PERMISSION_UNAVAILABLE", "en")).toContain("automatic approval");
+});
 
 it("ログインしていない AI は、名前と打つコマンドを案内する", () => {
   expect(agentFailure(raw("kimi", "LOGIN_NEEDED"), "ja")).toContain("ターミナルで「kimi login」を実行して");
@@ -20,6 +28,12 @@ it("ログインしていない AI は、名前と打つコマンドを案内す
   // コマンドを確かめていない AI でも、生の文は出さない
   expect(agentFailure(raw("goose", "LOGIN_NEEDED"), "ja")).toMatch(/^Goose.* にログインしていません。/);
   expect(agentFailure("ANTIGRAVITY_LOGIN_NEEDED", "ja")).toContain("設定の AI の欄");
+});
+
+it("断られて止まったあと起動からやり直すのは OpenCode だけ", () => {
+  expect(restartsAfterRefusal("opencode", "interrupted")).toBe(true);
+  expect(restartsAfterRefusal("opencode", "success")).toBe(false);
+  expect(restartsAfterRefusal("qwen", "interrupted")).toBe(false);
 });
 
 it("ほかの失敗や、AI の書いた文を、未ログインと言わない", () => {
@@ -86,8 +100,23 @@ it("ほかの AI の失敗も、分かる物だけ種類を付ける", () => {
   expect(failureKind(raw("kimi", "LOGIN_NEEDED"))).toBe("login");
   expect(failureKind("PI_LIMIT_FAILED")).toBe("limit");
   expect(failureKind(raw("opencode", "ACP_MODEL_MISMATCH"))).toBe("model");
+  expect(failureKind(raw("qwen", "ACP_SELECTION_UNAVAILABLE"))).toBe("model");
   expect(failureKind(raw("kimi", "ACP_NO_ANSWER"))).toBeUndefined();
   expect(failureKind("rate_limit の説明")).toBeUndefined();
+});
+
+it("PC の中の AI と交わした会話を、外の AI で始めなかった時は、送っていないことと続け方を案内する", () => {
+  for (const message of ["OPENCODE_STAYS_HERE", "session error: OPENCODE_STAYS_HERE"]) {
+    expect(agentFailure(message, "ja")).toContain("依頼を送りませんでした");
+    expect(agentFailure(message, "ja")).toContain("新しい会話を始めることもできます");
+    // 続けられるのは、UNICREW が自動でつないだ OpenCode だけ（第21回 監査 HIGH の直し）。設定を自分で決めた時も確かめられないと知らせる
+    expect(agentFailure(message, "ja")).toContain("UNICREW がこの PC の Ollama に自動でつないだ OpenCode だけです");
+    expect(agentFailure(message, "ja")).toContain("OpenCode の設定からモデルの指定を外してください");
+    expect(agentFailure(message, "en")).toContain("was not sent");
+    expect(agentFailure(message, "en")).toContain("connected to Ollama on this PC automatically");
+  }
+  // 次の一手のボタン（ログイン・モデル選び）は出さない
+  expect(failureKind("OPENCODE_STAYS_HERE")).toBeUndefined();
 });
 
 const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "確認", workspace: "D:/work", now: 1 });

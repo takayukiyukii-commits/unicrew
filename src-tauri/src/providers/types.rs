@@ -29,6 +29,8 @@ pub struct SpawnOpts {
     /// MCP の道具が返す画面の受け渡し（追補636）。Claude を SDK で動かすときだけ使う。
     pub(crate) apps: Option<std::sync::Arc<crate::mcp_apps::Bridge>>,
     pub(crate) tool_switches: crate::tool_switches::Switches,
+    /// 本人が次の一言の提案を有効にした、定額での手動依頼だけ。
+    pub(crate) prompt_suggestions: bool,
     pub(crate) claude_details: Option<crate::claude_details::Details>,
     /// 認証モード："subscription"（OAuth）または "apikey"
     pub auth_mode: AuthMode,
@@ -40,6 +42,9 @@ pub struct SpawnOpts {
     pub resume_cli_session_id: Option<String>,
     /// その番号が、この PC の中の AI で話した会話の物か（CliSessionId の on_this_pc）。取り込んだ会話では、その可能性がある物も true。
     pub resume_on_this_pc: bool,
+    /// アプリが文で渡す前の話（引き継ぎ・控えた結論）に、この PC の中の AI（OpenCode）と交わしたやり取りがあるか。
+    /// true の時、OpenCode は、答えるのが PC の中の AI だと確かめられなければ、依頼を受け取る前に終わる（続きの番号で渡す時の resume_on_this_pc と同じ考え）。
+    pub history_on_this_pc: bool,
     /// Shift+Tab で切替するパーミッションモード（フロントから受け取る）。
     /// AcceptEdits（既定）= 自動編集 / Plan = 読み取り・分析のみ。
     pub permission_mode: PermissionMode,
@@ -49,20 +54,28 @@ pub struct SpawnOpts {
 ///
 /// 各 provider への射影:
 /// - Claude: AcceptEdits → `--permission-mode acceptEdits`、Plan → `--permission-mode plan`
-/// - Codex : AcceptEdits → 既存の `--dangerously-bypass-approvals-and-sandbox`、
-///           Plan → `--sandbox read-only --ask-for-approval never`（書込・実行を拒否）
+/// - Codex : 新規と再開の両方で -c により sandbox_mode を指定。
+///           AcceptEdits は workspace-write、Plan は read-only。追加の許可は求めず断る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
     AcceptEdits,
     Plan,
+    /// 毎回聞く。CLI からの個別の問い合わせを利用者に届ける。
+    Ask,
 }
 
 impl PermissionMode {
     pub fn from_str(s: &str) -> Self {
         match s {
             "plan" => PermissionMode::Plan,
+            "ask" => PermissionMode::Ask,
             _ => PermissionMode::AcceptEdits,
         }
+    }
+    /// CLI の自動許可を使わず、操作のたびに UNICREW へ問い合わせさせるか。
+    /// 計画も含む。届いた問い合わせのうち、計画では読み取りだけを通す。
+    pub fn checks(&self) -> bool {
+        *self != PermissionMode::AcceptEdits
     }
 }
 
@@ -93,7 +106,23 @@ impl AuthMode {
 
 #[cfg(test)]
 mod tests {
-    use super::AuthMode;
+    use super::{AuthMode, PermissionMode};
+
+    #[test]
+    fn a_plan_never_inherits_automatic_approval() {
+        assert!(PermissionMode::from_str("plan").checks());
+        assert!(PermissionMode::from_str("ask").checks());
+        assert!(!PermissionMode::from_str("acceptEdits").checks());
+        // 「毎回聞く」だけを見て決めると、計画が自動許可のまま始まる。どの AI でも両方を見る。
+        for (name, code) in [
+            ("goose", include_str!("goose.rs")), ("grok", include_str!("grok.rs")), ("kimi", include_str!("kimi.rs")),
+            ("kiro", include_str!("kiro.rs")), ("qwen", include_str!("qwen.rs")), ("codex-acp", include_str!("codex_acp.rs")),
+            ("opencode", include_str!("opencode.rs")), ("antigravity", include_str!("antigravity.rs")),
+        ] {
+            assert!(code.contains("read_only") && code.contains("PermissionMode::Plan"), "{name}");
+            assert!(!code.contains("permission_mode == super::types::PermissionMode::Ask"), "{name}");
+        }
+    }
 
     #[test]
     fn the_saved_key_goes_to_claude_only() {
@@ -106,6 +135,15 @@ mod tests {
     }
 }
 
+/// プロセス内で進んでいる処理。説明やコマンド、ファイルの場所は含めない。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ProviderTask {
+    pub id: String,
+    pub run: Option<String>,
+    pub command: bool,
+    pub ambient: bool,
+}
+
 /// React 側に emit する統一イベント。
 ///
 /// 旧 `SidecarOut` と互換のあるシリアライズ形式（`tag = "kind"`）を維持し、
@@ -115,6 +153,27 @@ mod tests {
 pub enum NormalizedEvent {
     #[serde(rename = "ready")]
     Ready { session_id: String },
+
+    /// CLI が圧縮の完了を明示した。会話の本文は渡さない。
+    #[serde(rename = "context_compacted")]
+    ContextCompacted { session_id: String },
+
+    /// この接続に限った全件。空の配列はすべて終了したことを示す。
+    #[serde(rename = "provider_tasks")]
+    ProviderTasks { session_id: String, tasks: Vec<ProviderTask> },
+
+    /// 本文には含めず、一つ前の返答がまだ最新なら入力候補として表示する。
+    #[serde(rename = "prompt_suggestion")]
+    PromptSuggestion {
+        session_id: String,
+        turn: Option<String>,
+        text: Option<String>,
+        usage: Option<serde_json::Value>,
+    },
+
+    /// 追送先。依頼が終わると失効する。会話には保存しない。
+    #[serde(rename = "steer_ready")]
+    SteerReady { session_id: String, turn: String },
 
     /// CLI（Claude / Codex）が割り当てた本物のセッションID。
     /// フロント側で thread に保存しておくことで、将来 `--resume` / `exec resume` で

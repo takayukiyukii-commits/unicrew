@@ -1,6 +1,6 @@
 # 検査CI（2026-08-23 設計品質調査で新設）
 #   目的: Windowsローカルでは通るが Linux(Vercel) でだけ落ちる事故（import の大文字小文字など）を
-#         人力監査の前に機械で拾う。型チェックは必須。lint は既存負債がある間は「見えるが止めない」。
+#         人力監査の前に機械で拾う。型チェックと lint は必須。
 name: check
 on:
   push:
@@ -41,6 +41,8 @@ jobs:
       # public/whatsnew/<version>.md の一致。5版ぶん告知が止まっていた事故（2026-09-03）の再発防止
       - name: version sync (必須)
         run: python3 scripts/verify_version_sync.py --selftest && python3 scripts/verify_version_sync.py
+      - name: release destination (必須)
+        run: python3 scripts/release_draft.py --selftest
       # 配布境界（2026-09-04 ダブル監査・観点13）: 公開リポジトリに社内の絶対パス・個人名・
       # 社内限定の符丁・鍵・他社のロゴ画像が混ざっていないか。過去に2回、同じ型の混入事故がある
       - name: public repo boundary (必須)
@@ -50,9 +52,9 @@ jobs:
       # 配布用の静的ビルドを作って機械で検査する（配布ビルドでは scripts/build_tauri.js も同じ検査で止める）
       - name: old WebKit compat (必須)
         run: |
+          node scripts/verify_build_tauri.mjs
           node scripts/verify_webkit_compat.mjs --selftest
-          UNICREW_TAURI=1 npx next build
-          node scripts/verify_webkit_compat.mjs out
+          npm run build:tauri
 
   # Rust 側（src-tauri）。画面側の検査だけでは、Windows 以外でコンパイルが通らない変更に気づけない。
   # 配布物は作らない（署名・インストーラは release.yml だけ）。

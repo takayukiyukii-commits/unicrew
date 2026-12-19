@@ -2,6 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import type { AppSettings } from "../types";
 import type { Office } from "./types";
+import { knownAgent } from "./agents";
 import { validTitle } from "./thread-title";
 import { groupProjects } from "./projects";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
@@ -13,7 +14,7 @@ import { projectKey } from "../project-settings";
 
 export type ProjectProposal = {
   source: Office; members: Office[]; action: "create" | "rename" | "register" | "import" | "label" | "close" | "topic"; title: string;
-  beforeLabel?: string | null; beforeTopic?: Revision;
+  beforeLabel?: string | null; beforeTopic?: Revision; cloneUrl?: string;
 };
 export function projectEnabled(s: Pick<AppSettings, "projectTools" | "conversationTools">) {
   return s.conversationTools === true && s.projectTools === true;
@@ -92,7 +93,7 @@ export function prepareProjectChange(proposal: ProjectProposal, source: Office, 
       .some((path) => path && key(path) === key(workspace)))) return null;
   }
   const provider = source.staff.find((s) => s.lead)?.provider;
-  if (provider !== "claude" && provider !== "codex") return null;
+  if (!provider || !knownAgent(provider)) return null;
   const next = buildOffice({ name: title, workspace, provider, template: OFFICE_TEMPLATES[0], now });
   // 新規の会話は標準の構成。元の個別手順、履歴、権限、予約や接続は引き継がない。
   return { ...next, id: crypto.randomUUID().replaceAll("-", "").slice(0, 24), autoLevel: "ask" as const, autoMode: false };

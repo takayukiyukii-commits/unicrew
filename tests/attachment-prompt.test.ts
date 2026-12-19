@@ -35,7 +35,7 @@ const doc = (name: string, path: string): PromptAttachment => ({
 });
 
 describe("buildAttachmentPrompt", () => {
-  it("🚨 CLI 固有の道具名を本文に入れない（12プロバイダ中11には無い道具）", () => {
+  it("ほかの接続先では使えない CLI 固有の道具名を本文に入れない", () => {
     const out = buildAttachmentPrompt("これ何？", [
       img("s.png", "C:/a/s.png"),
       doc("spec.pdf", "C:/a/spec.pdf"),

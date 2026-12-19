@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, AppWindow, ExternalLink, Globe, MousePointer2, RotateCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, AppWindow, ExternalLink, Globe, History, MousePointer2, RotateCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { normalizeTextScale } from "@/lib/appearance";
 import { useTranslation } from "@/lib/i18n";
 import { useShortcuts } from "@/lib/use-shortcuts";
@@ -12,6 +12,9 @@ import type { AppSettings } from "@/lib/types";
 import { profileKey, profiles, resolveAddress, searchTemplate, webUrl, type BrowserProfile } from "@/lib/web-address";
 import { openFloatingPage, openSystemPage, type WebState } from "@/lib/web-view";
 import { BrowserSurface, type Page, type PageUpdate, type WebControls } from "./BrowserSurface";
+import { BrowserQuote, type QuoteTarget } from "./BrowserQuote";
+import PreviewPlaces from "./PreviewPlaces";
+import { rememberPage } from "@/lib/preview-places";
 import { BrowserRecording } from "./BrowserRecording";
 import { ChatButton } from "./office/ChatHint";
 import { PreviewControls, usePreviewSize } from "./PreviewWidth";
@@ -19,7 +22,9 @@ import { PreviewControls, usePreviewSize } from "./PreviewWidth";
 export interface WebVisit { url?: string; profile?: BrowserProfile }
 const empty: WebState = { url: null, back: false, forward: false };
 
-export function BrowserPane({ settings, visit, active, onClose, project = null }: {
+export function BrowserPane({ settings, visit, active, onClose, project = null, folder = project, quote }: {
+  quote?: QuoteTarget;
+  folder?: string | null;
   project?: string | null;
   settings: AppSettings; visit: WebVisit; active: boolean; onClose?: () => void;
 }) {
@@ -28,7 +33,8 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
   const address = useRef<HTMLInputElement>(null);
   const controls = useRef<WebControls>(null);
   const [owner, setOwner] = useState<string>();
-  const [page, setPage] = useState<Page>();
+  const [page, setPage] = useState<Page & { folder: string | null }>();
+  const [placesOpen, setPlacesOpen] = useState(false);
   const [state, setState] = useState(empty);
   const [phase, setPhase] = useState<"loading" | "ready" | "failed">("ready");
   const [problem, setProblem] = useState<string>();
@@ -69,20 +75,30 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
     setPhase(url ? "loading" : "ready");
     chooseProfile(selected);
     setSwitchTo(undefined);
-    setPage(url ? { url, profile: selected, key: crypto.randomUUID() } : undefined);
+    setPlacesOpen(false);
+    setPage(url ? { url, folder, profile: selected, key: crypto.randomUUID() } : undefined);
     if (!url) requestAnimationFrame(selectAddress);
-  }, [selectAddress]);
+  }, [folder, selectAddress]);
   const navigate = useCallback((url: string, selected: BrowserProfile) => {
     const dest = webUrl(url);
     if (!dest) { setProblem("web.invalidAddress"); return; }
-    if (!page || selected !== page.profile || phase !== "ready" || !controls.current) {
+    setPlacesOpen(false);
+    if (!page || folder !== page.folder || selected !== page.profile || phase !== "ready" || !controls.current) {
       start(dest.href, selected);
       return;
     }
     setDraft(undefined);
     setProblem(undefined);
     void controls.current.send({ action: "navigate", url: dest.href });
-  }, [page, phase, start]);
+  }, [page, phase, start, folder]);
+
+  useEffect(() => {
+    if (folder && page?.folder === folder && state.url && phase === "ready" && active && !switchTo)
+      rememberPage(folder, actual, state.url);
+  }, [page, state.url, phase, folder, actual, active, switchTo]);
+  const placesPanel = folder && actual !== "private" && active && !switchTo
+    ? <PreviewPlaces folder={folder} profile={actual} key={JSON.stringify([folder, actual, state.url])}
+        visit={(url) => navigate(url, actual)} /> : null;
 
   const lastVisit = useRef<WebVisit | undefined>(undefined);
   useEffect(() => {
@@ -161,7 +177,11 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
         <ChatButton label={t("web.find")} data-web-find="" disabled={!page || loading || failed} hint={hint("previewFind")}
           aria-keyshortcuts={ariaBinding(hint("previewFind"))} onClick={() => shortcut("previewFind")}>
           <Search size={15} aria-hidden /></ChatButton>
-        <ChatButton label={t("web.more")} aria-expanded={more} hint={zoomLabel(display.zoom)} onClick={() => setMore(!more)}>
+        {quote && owner && state.url && active && !switchTo && phase === "ready" &&
+          <BrowserQuote key={JSON.stringify([quote.key,owner,state.url])} id={owner} url={state.url} target={quote} />}
+        {page && placesPanel && <ChatButton label={t("web.places")} data-web-history="" aria-expanded={placesOpen}
+          onClick={() => setPlacesOpen(!placesOpen)}><History size={15} aria-hidden /></ChatButton>}
+        <ChatButton label={t("web.more")} data-web-more="" aria-expanded={more} hint={zoomLabel(display.zoom)} onClick={() => setMore(!more)}>
           <SlidersHorizontal size={15} aria-hidden /></ChatButton>
         <span role="status" aria-live="polite" data-web-zoom={display.zoom} className={display.zoom === 1 ? "sr-only" : "text-[11px] tabular-nums"}>
           {zoomLabel(display.zoom)}
@@ -210,6 +230,7 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
       <BrowserRecording owner={phase === "ready" && active && !switchTo ? owner : undefined}
         label={onClose ? "main" : "browser"} settings={settings} />
       </div>
+      {page && placesOpen && placesPanel}
       {(resolution?.kind === "search" || !page) && <div className="px-2 pt-1 text-[var(--color-secondary-text)]">
         {searchHost ? t("web.searchAt", { host: searchHost }) : t("web.noSearch")}
       </div>}
@@ -220,7 +241,7 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
         <div className="flex flex-wrap items-center justify-between gap-2 px-2">
           <label className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
             {t("settingsItem.browserProfile")}
-            <select className="min-w-0 max-w-full rounded-lg bg-[var(--color-surface)] p-1.5" value={actual}
+            <select data-web-profile="" className="min-w-0 max-w-full rounded-lg bg-[var(--color-surface)] p-1.5" value={actual}
               onChange={(e) => {
                 const next = profileKey(e.target.value);
                 if (page) setSwitchTo(next);
@@ -240,7 +261,7 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
         <span>{t("web.confirmProfile")}</span>
         <button type="button" className="rounded-md px-1 py-2 underline" onClick={() => setSwitchTo(undefined)}>{t("web.keep")}</button>
         <button type="button" className="rounded-md px-1 py-2 font-semibold underline"
-          onClick={() => start(undefined, switchTo)}>{t("web.switch")}</button>
+          data-web-switch="" onClick={() => start(undefined, switchTo)}>{t("web.switch")}</button>
       </div>}
       {problem && <div role="alert" className="flex items-center justify-between gap-2 px-2">
         {t(problem)}<ChatButton label={t("web.hide")} onClick={() => setProblem(undefined)}><X size={14} aria-hidden /></ChatButton>
@@ -249,12 +270,14 @@ export function BrowserPane({ settings, visit, active, onClose, project = null }
     {page && !failed ? <BrowserSurface key={page.key} page={page} active={active && !switchTo}
       keys={keys} onShortcut={(action) => { if (keys.some((item) => item.action === action)) shortcut(action, true); }}
       controls={controls} visible={setOwner} update={update} status={status} display={display} hostScale={hostScale} />
-      : <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto p-4 text-center">
-        <Globe size={26} strokeWidth={1.25} aria-hidden />
+      : <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-auto p-4 text-center">
+        <Globe className="mt-auto shrink-0" size={26} strokeWidth={1.25} aria-hidden />
         {failed && page ? <>
           <span role="alert">{t("web.failed")}</span>
           <button type="button" className="p-2 font-semibold underline" onClick={() => start(page.url, page.profile)}>{t("web.retry")}</button>
         </> : <button type="button" className="p-2 text-[var(--color-secondary-text)]" onClick={selectAddress}>{t("web.waiting")}</button>}
+        {!page && placesPanel}
+        <span className="mb-auto" />
       </div>}
   </section>;
 }

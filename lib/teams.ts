@@ -2,7 +2,7 @@
 
 import { t } from "./i18n";
 import { nanoid } from "nanoid";
-import type { AiTeam, ParticipantSlot } from "./types";
+import type { AiTeam, ModelId, ParticipantSlot } from "./types";
 import { SELECTABLE_PROVIDERS, normalizeModelId, type Provider } from "./types";
 
 // 監査（ファイルタブR1）: インポート/復元の入力上限。巨大JSONでのUIフリーズ・
@@ -178,6 +178,36 @@ export function cloneFromTemplateTeam(tmpl: AiTeam): AiTeam {
  * 取り込み後にユーザーが差し替える前提）。
  */
 export function exportTeamToJson(team: AiTeam): string {
+  return exportSanitized(team);
+}
+
+/**
+ * 会話の参加者の構成を、共有用のチーム JSON にする。会話の名前は入れない（第22回 監査 LOW）。
+ * 会話の名前には、利用者が書いた案件の中身や、前の版が引用から付けた名前が入っていることがあり、
+ * 受け取る人は構成だけを渡されたつもりで読む。チームの名前は、取り込んだ人が付ける。
+ */
+export function conversationTeamJson(
+  conversation: { conferenceMode: boolean; conferenceMaxRounds: number; model: ModelId },
+  slots: ParticipantSlot[],
+  untitled: string,
+): string {
+  return exportSanitized({
+    id: "tmp",
+    name: untitled,
+    description: "",
+    emoji: "",
+    defaultConference: conversation.conferenceMode,
+    defaultMaxRounds: conversation.conferenceMaxRounds,
+    participants: slots.filter((s) => s.role !== "moderator"),
+    moderator: slots.find((s) => s.role === "moderator"),
+    defaultModel: conversation.model,
+    isTemplate: false,
+    createdAt: 0,
+    updatedAt: 0,
+  });
+}
+
+function exportSanitized(team: AiTeam): string {
   const sanitized = {
     schema: "unicrew.team.v1",
     name: team.name,

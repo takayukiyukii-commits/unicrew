@@ -12,7 +12,7 @@ const calls = vi.hoisted(() => ({
 
 vi.mock("../tauri", () => ({
   isTauri: () => true,
-  getApiKey: async () => null,
+  getApiKeyState: async () => null,
   agentMcpNames: async () => ({ entries: {}, partial: false }),
   agentModelCatalog: async () => ({}),
   answerConversationTool: async () => {},
@@ -270,7 +270,13 @@ describe("runner：AI の起動し直しを待つ間に自動を切ると、自�
       expect(calls.sent, provider).toHaveLength(0);
       expect(s.run.approval, provider).not.toBeNull();
       const rules = (from: number) => calls.sent.slice(from).filter((c) => c.text.includes("新しいやり方で進める")).length;
+      const previous = calls.startGate;
       s.runner.dispatch({ t: "approve", ok: true, comment: "", at: 50 });
+      await s.flush();
+      // 許可範囲を変更したので、前の許可を持つ実行先は再利用しない。
+      expect(calls.startGate, provider).not.toBe(previous);
+      expect(calls.sent, provider).toHaveLength(0);
+      calls.startGate!.release();
       await s.flush();
       expect(calls.sent, provider).toHaveLength(1);
       expect(rules(0), provider).toBe(1);

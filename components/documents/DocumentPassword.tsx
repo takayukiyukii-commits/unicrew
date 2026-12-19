@@ -1,6 +1,7 @@
 "use client";
 
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
+import { registerLockedPdf } from "@/lib/private-document";
 import { useTranslation } from "@/lib/i18n";
 
 export type UnlockRequest = { wrong: boolean; submit: (value: string) => void };
@@ -9,7 +10,9 @@ export type UnlockRequest = { wrong: boolean; submit: (value: string) => void };
 export function DocumentPassword({ request, onCancel }: { request: UnlockRequest; onCancel: () => void }) {
   const { t } = useTranslation();
   const hint = useId();
-  return <form autoComplete="off" className="mx-auto max-h-full max-w-sm space-y-2 overflow-auto p-3 text-sm text-[var(--color-text)]"
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => registerLockedPdf(form.current!, request.submit), [request]);
+  return <form ref={form} autoComplete="off" className="mx-auto max-h-full max-w-sm space-y-2 overflow-auto p-3 text-sm text-[var(--color-text)]"
     onSubmit={(event) => {
       event.preventDefault();
       const field = event.currentTarget.querySelector("input")!;

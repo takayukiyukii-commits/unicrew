@@ -39,6 +39,12 @@ function compact(order: readonly SideTab[], hidden: ReadonlySet<SideTab>): AppSe
   };
 }
 
+/** 全項目が1つずつ含まれている場合だけ、表示の選択を保ったまま並べ替える。 */
+export function reorderSideTabs(value: AppSettings["sideTabs"], order: readonly SideTab[]) {
+  if (order.length !== SIDE_TABS.length || !SIDE_TABS.every(id => order.includes(id))) return value;
+  return compact(order, hiddenSideTabs(value));
+}
+
 /** 欄を1つ上（-1）か下（+1）へ。端では動かさない。 */
 export function moveSideTab(value: AppSettings["sideTabs"], id: SideTab, step: -1 | 1): AppSettings["sideTabs"] {
   const order = sideTabOrder(value);

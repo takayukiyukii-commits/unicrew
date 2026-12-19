@@ -113,6 +113,18 @@ describe("許可を断った後", () => {
     expect(sent).toEqual([expect.objectContaining({ staffId: w.lead.id, text: expect.stringContaining("次もお願い") })]);
   });
 
+  it("OpenCode は、断ったあとの依頼を起動からやり直す。ほかの AI はつないだまま続ける", () => {
+    for (const provider of ["opencode", "qwen"] as const) {
+      const w = world();
+      w.lead.provider = provider;
+      w.agent(w.lead.id, ask({ command: "npm test" }));
+      w.send({ t: "boss", text: "次もお願い", at: 11 });
+      w.deny();
+      const order = w.agent(w.lead.id, STOPPED).filter((e) => e.t === "stop" || e.t === "send").map((e) => e.t);
+      expect(order).toEqual(provider === "opencode" ? ["stop", "send"] : ["send"]);
+    }
+  });
+
   it("断られて止まった担当は、断られたことを報告に書く", () => {
     const w = world();
     w.handOver();
@@ -155,6 +167,19 @@ it("ネットの AI で動くというお知らせを、会話に出す", () => 
   expect([told(team.run.log), told(team.run.threads?.[team.member.id])]).toEqual([1, 1]);
 });
 
+it("会話を PC の外へ送る許しは、完全自動でも計画中でも本人に聞く", () => {
+  const leave: OfficeAgentEvent = { kind: "permission_request", request_id: "send-outside-perm-0", tool_name: "OPENCODE_ONLINE", input: {} };
+  for (const planning of [false, true]) {
+    const w = world("full");
+    if (planning) w.run.staff[w.lead.id].planning = true;
+    const effects = w.agent(w.lead.id, leave);
+    expect(effects.some((e) => e.t === "permission")).toBe(false);
+    expect(w.run.permissions).toEqual([expect.objectContaining({ complete: true, text: expect.stringContaining("PC の外へ送ってよいですか") })]);
+    expect(w.send({ t: "auto", at: 40 }).some((e) => e.t === "permission")).toBe(false);
+    expect(w.run.permissions).toHaveLength(1);
+  }
+});
+
 it("上限に達した失敗は待つことを、ほかの失敗は相手の文を案内する", () => {
   expect(failureKind("ACP_LIMIT_FAILED")).toBe("limit");
   expect(failureKind("acp_error:429 ACP_LIMIT_FAILED の説明")).toBeUndefined();
@@ -183,7 +208,11 @@ it("画面に出せない動きをさせない決まりは、その AI だけに
   const { o, lead, member } = world();
   const rules = (provider: string) => [leadSystemPrompt(o, { ...lead, provider } as typeof lead), memberSystemPrompt(o, { ...member, provider } as typeof member, lead)];
   const plain = rules("claude");
-  expect(rules("codex")).toEqual(plain);
+  const noPrompt = "版や設定によってファイル変更やコマンド実行の前に確認が出ない場合があります。";
+  for (const [i, text] of rules("codex").entries()) {
+    expect(text).toContain(noPrompt);
+    expect(text.replace(noPrompt, "")).toBe(plain[i]);
+  }
   for (const [provider, words] of [["kimi", "返事の文に書いて"], ["qwen", "裏で動かさず"]]) {
     for (const [i, text] of rules(provider).entries()) {
       expect(text).toContain(words);

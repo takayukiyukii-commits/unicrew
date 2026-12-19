@@ -2,6 +2,7 @@ import { parseProjectLabel } from "@/lib/project-label";
 import { closedProjects } from "@/lib/office/store";
 import { projectRoot } from "@/lib/project-preferences";
 import { ImportedHistory } from "./ImportedHistory";
+import { RepositoryStart } from "./RepositoryStart";
 import { IMPORT_LIMIT, importChat, type ImportedChat } from "@/lib/office/imported-chat";
 import type { Office } from "@/lib/office/types";
 import { useState } from "react";
@@ -115,7 +116,11 @@ export function ProjectReview({ offices, offer, ready, accept, cancel, closeProj
     {!ready && <p className="text-xs">{t("projectOffer.wait")}</p>}
     {error && <p role="alert">{error}</p>}
     <div className="mt-2 flex flex-wrap gap-3">
-      {register && <button type="button" className="underline disabled:opacity-50" disabled={picking || !ready}
+      {register && offer.cloneUrl && <div className="min-w-0 break-all">
+        <bdi dir="ltr">{offer.cloneUrl}</bdi>
+        {!folder && <RepositoryStart current={null} disabled={picking || !ready} initialUrl={offer.cloneUrl} onReady={setFolder} />}
+      </div>}
+      {register && !offer.cloneUrl && <button type="button" className="underline disabled:opacity-50" disabled={picking || !ready}
         onClick={choose}>{t("projectOffer.pick")}</button>}
       <button type="button" className="font-semibold underline disabled:opacity-50"
         disabled={picking || !ready || (register && !folder) || (importing && (!chat || duplicate))}

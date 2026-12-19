@@ -122,7 +122,7 @@ it("ログアウトは、確かな命令があって、入っている AI のカ
 it("残っている会話の欄は、探せて、入っている AI のカードにだけ閉じて出す", async () => {
   await open("open_local");
   const panels = [...host.querySelectorAll<HTMLDetailsElement>("[data-acp-sessions]")];
-  expect(panels.map((p) => p.dataset.acpSessions).sort()).toEqual(["codex-acp", "goose", "grok", "kiro", "opencode", "qwen"]);
+  expect(panels.map((p) => p.dataset.acpSessions).sort()).toEqual(["codex-acp", "fx", "goose", "grok", "kiro", "opencode", "qwen"]);
   expect(panels.every((p) => !p.open)).toBe(true);
   // 作業フォルダが無いときは押せず、理由を出す。
   expect(panels[0].querySelector<HTMLButtonElement>("[data-acp-find]")!.disabled).toBe(true);

@@ -48,6 +48,13 @@ pub(crate) async fn signed_in() -> Option<bool> {
     login_state(run_quietly(antigravity::command(&["login", "--status"]), STATUS_WAIT).await)
 }
 
+/// 手元の作業場所に依存しない照会専用。ログイン操作は行わない。
+pub(crate) async fn signed_in_at(dir: &std::path::Path) -> Option<bool> {
+    let mut cmd = antigravity::command(&["login", "--status"]);
+    cmd.current_dir(dir).env("BROWSER","none").env("DO_NOT_TRACK","1");
+    login_state(run_quietly(cmd, STATUS_WAIT).await)
+}
+
 #[derive(Serialize)]
 pub(crate) struct AntigravityStatus {
     installed: bool,
@@ -149,7 +156,10 @@ pub(crate) async fn provider_logout(state: State<'_, AgentState>, provider: Stri
     if in_use(&*state.sessions.lock().await, &provider) {
         return Err("BUSY".into());
     }
-    match run_quietly(cmd, LOGOUT_WAIT).await? {
+    if provider == "codex-acp" { crate::providers::codex::login_changed(); }
+    let result = run_quietly(cmd, LOGOUT_WAIT).await;
+    if provider == "codex-acp" { crate::providers::codex::login_changed(); }
+    match result? {
         Some(0) => Ok(()),
         _ => Err("FAILED".into()),
     }
@@ -171,6 +181,9 @@ mod tests {
 
     fn session(provider: &str, working: bool) -> HashMap<String, Arc<AgentSession>> {
         HashMap::from([("s".to_owned(), Arc::new(AgentSession {
+            profile_id: None,
+            may_compact: false,
+            asks: false,
             provider: provider.into(),
             local_tools: None,
             mcp_apps: None,

@@ -8,6 +8,10 @@ use std::path::Path;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::process::Command;
 
+#[cfg(test)]
+mod real;
+pub(crate) mod signin;
+
 pub(crate) const INVALID: &str = "MCP_INVALID";
 const TAKEN: &str = "MCP_NAME_TAKEN";
 const STOP: &str = "MCP_DECLINED";
@@ -119,8 +123,8 @@ pub(crate) fn validate(rows: &[Extra], denied: &[String]) -> Result<(), String> 
     if rows.is_empty() {
         return Ok(());
     }
-    // 公開文書の確認が済むまでは、追加した接続先を使えるのは開発版に限る。
-    if !cfg!(debug_assertions) {
+    // 追加先の検査と、起動ごとの本人確認は配布版でも同じように行う。
+    if !cfg!(desktop) {
         return Err("MCP_LOCAL_ONLY".into());
     }
     if rows.len() > 8
@@ -263,7 +267,7 @@ mod tests {
 
     #[test]
     fn limits_names_and_transports() {
-        if cfg!(debug_assertions) {
+        if cfg!(desktop) {
             validate(&[http(), file()], &[]).unwrap()
         } else {
             assert!(validate(&[http()], &[]).is_err())

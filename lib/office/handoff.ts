@@ -66,8 +66,8 @@ export function relocatedRun(run: OfficeRun, keep = false): OfficeRun {
   const staff: Record<string, StaffRuntime> = {};
   for (const [id, s] of Object.entries(run.staff)) {
     staff[id] = { ...s, started: false, status: "idle", task: null, bubble: null, draft: "", tools: {},
-      turnAt: null, turnIn: 0, turnOut: 0, context: undefined, latestInput: undefined,
-      ...(keep ? {} : { cliSessionId: null, sessionKey: undefined, cliPlace: undefined, before: undefined, forgot: s.forgot || !!s.cliSessionId || undefined }) };
+      turnAt: null, turnIn: 0, turnOut: 0, context: undefined, latestInput: undefined, contextSize: undefined,
+      ...(keep ? {} : { memories: undefined, cliSessionId: null, sessionKey: undefined, cliPlace: undefined, before: undefined, forgot: s.forgot || !!s.cliSessionId || undefined }) };
   }
   return beginFreshJob({ ...run, staff, briefed: false, reports: [] });
 }

@@ -3,20 +3,21 @@
 import type { AppSettings } from "../types";
 import type { Office, OfficeRun, Staff } from "./types";
 import { agentStamp } from "./agents";
-import { MAX_LOG, MAX_THREAD_LINES } from "./engine";
+import { MAX_LOG, recentThread } from "./engine";
 import { htmlSample } from "./html-sample";
 
 export interface ConversationCall {
   kind: "conversation_tool";
   session_id: string;
   request_id: string;
+  expires_at?: number;
   action: string;
   arguments: Record<string, unknown>;
 }
 export type Publication = { form: "progress" | "json" } | ({ form: "app" } & import("../mcp-apps/screen").AppRef) | { form: "html"; html: string; height: number };
 type Content = { text: string; publication: Publication };
 type ToolPrefs = Pick<AppSettings,"conversationJson" | "conversationTools">;
-export const SETTINGS_ACTIONS = ["settings_read", "settings_change"];
+export const SETTINGS_ACTIONS = ["settings_read", "settings_change", "environment_read", "environment_preferences_update", "theme_read", "theme_set"];
 export const shapeExample = '{"result":"string","count":"integer","checks":["boolean"]}';
 const plain = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const types = ["string","number","boolean","integer","null"];
@@ -65,9 +66,9 @@ export function settingsToolsOn(settings: Pick<AppSettings, "conversationJson" |
 }
 export function toolGuide(mode: string | undefined, settingsTools = false) {
   if (mode === undefined) return "";
-  return "\n\nUNICREW の会話の道具が使えます。途中経過は send_to_user。図は html_render、指定された JSON の結果は submit_output を tool_search で調べて tool_call で返します。表示した内容は繰り返さず、元の仕事の完了や報告は前の決まりに従ってください。" +
-    (mode ? "\nsubmit_output に渡す JSON の項目と型は次の通りです。配列の中は各要素の型です。\n" + mode : "") +
-    (settingsTools ? "\n利用者に頼まれたときだけ、settings_read で今の値と選べる値を確かめてから、settings_change で UNICREW の外観と動作の設定を変えられます。頼まれていない設定は変えないでください。" : "");
+  return "\n\nUNICREW の会話の道具が使えます。途中経過は send_to_user。図は html_render を tool_search で調べて tool_call で表示できます。表示した内容は繰り返さず、元の仕事の完了や報告は前の決まりに従ってください。" +
+    (mode ? "\n指定された JSON の結果は submit_output を探し、tool_call で返します。項目と型は次の通りです。配列の中は各要素の型です。\n" + mode : "") +
+    (settingsTools ? "\n利用者に頼まれたときだけ、settings_read で今の値と選べる値を確かめてから、settings_change で UNICREW の外観と動作の設定を変えられます。配色の追加は theme_read と theme_set、端末の混み具合は environment_read で本人が確認できます。頼まれていない設定は変えないでください。" : "");
 }
 
 const valueText = (s: unknown, max: number): s is string =>
@@ -110,5 +111,5 @@ export function publish(run: OfficeRun, office: Office, staff: Staff, content: C
   if (staff.lead) return { ...run, log: [...run.log, { ...row, kind:"lead" as const, staffId:staff.id }].slice(-MAX_LOG) };
   const threads = run.threads ?? {};
   return { ...run, threads: { ...threads,
-    [staff.id]: [...(threads[staff.id] ?? []), { ...row, role: "out" as const }].slice(-MAX_THREAD_LINES) } };
+    [staff.id]: recentThread([...(threads[staff.id] ?? []), { ...row, role: "out" }]) } };
 }

@@ -29,13 +29,18 @@ import { availableTerminalClis, terminalLaunchDef } from "@/lib/terminal-clis";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("ターミナルの AI の一覧（2026-12-06 Antigravity と Muse を追加）", () => {
-  it("Antigravity CLI は agy、Muse Code は muse で開き、Windows の Muse は WSL の中で開く", () => {
+  it("Windows の Muse は以前の WSL とこの PC を区別し、fx は WSL で開く", () => {
     expect(terminalLaunchDef("antigravity", true)).toEqual({ program: "agy", args: undefined });
     expect(terminalLaunchDef("muse", false)).toEqual({ program: "muse", args: undefined });
     expect(terminalLaunchDef("muse", true)).toEqual({ program: "wsl.exe", args: ["-e", "bash", "-lic", "muse"] });
     const win = availableTerminalClis(true).map((c) => c.label);
     expect(win).toContain("Antigravity CLI");
-    expect(win).toContain("Muse Code");
+    expect(win).toContain("Muse Code (WSL)");
+    expect(win).toContain("Muse Code (Windows)");
+    expect(terminalLaunchDef("muse-pc", true)).toEqual({ program:"muse", args:undefined });
+    expect(terminalLaunchDef("muse-pc", false)).toBeUndefined();
+    expect(terminalLaunchDef("fx", true)).toEqual({program:"wsl.exe",args:["-e","bash","-lic","fx"]});
+    expect(terminalLaunchDef("fx", false)).toEqual({program:"fx",args:undefined});
   });
 });
 

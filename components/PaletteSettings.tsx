@@ -1,6 +1,8 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
+import { CSS_LIMIT, paletteCss, parsePaletteCss } from "@/lib/palette-css";
+import { ThemeLibrary } from "./ThemeLibrary";
 import { askUser } from "@/lib/ask-user";
 import type { AppSettings } from "@/lib/types";
 import { APPEARANCE_PRESETS, presetVars, themeVars, type AppearanceSettings } from "@/lib/appearance";
@@ -40,6 +42,8 @@ function EditPalette({ initial, changed, themes, save, cancel }: {
   const [name, setName] = useState(initial.name);
   const [variants, setVariants] = useState(initial.variants);
   const [failed, setFailed] = useState(false);
+  const [css, setCss] = useState<string | null>(null);
+  const parsed = css === null ? null : parsePaletteCss(css, variants);
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -56,7 +60,7 @@ function EditPalette({ initial, changed, themes, save, cancel }: {
     className="m-auto max-h-[90dvh] w-[min(92vw,32rem)] overflow-auto rounded-2xl bg-[var(--color-panel)] p-5 text-[13px] text-[var(--color-text)] shadow-xl backdrop:bg-black/30">
     <form className="space-y-4 [overflow-wrap:anywhere]" onSubmit={(event) => {
       event.preventDefault();
-      if (!problem) setFailed(!save({ name: clean, variants }));
+      if (!problem && css === null) setFailed(!save({ name: clean, variants }));
     }}>
       <h3 className="text-base font-semibold" id="palette-title">{t(initial.id ? "palette.edit" : "palette.new")}</h3>
       <label className="block">{t("palette.name")}
@@ -66,9 +70,9 @@ function EditPalette({ initial, changed, themes, save, cancel }: {
       </label>
       {(["light", "dark"] as const).map((key) => {
         const v = themeVars(variants[key]);
-        return <fieldset key={key} data-variant={key} className="min-w-0 space-y-1">
+        return <fieldset key={key} disabled={css !== null} data-variant={key} className="min-w-0 space-y-1">
           <legend className="font-semibold">{t("palette." + key)}</legend>
-          <div className="flex min-w-0 items-center gap-2 rounded-lg px-3 py-2" style={{ backgroundColor: v.bg, color: v.text }}>
+          <div className="flex min-w-0 items-center gap-2 rounded-lg px-3 py-2" style={{ backgroundColor: v.bg, color: v.text, border: "1px solid " + v.border }}>
             <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: v.accent }} />
             <span className="shrink-0 rounded-lg px-2 py-1" style={{ backgroundColor: v.accentSoft }}>{t("palette.example")}</span>
             <bdi className="truncate">{clean}</bdi>
@@ -78,10 +82,29 @@ function EditPalette({ initial, changed, themes, save, cancel }: {
           }))} />
         </fieldset>;
       })}
+      <details className="space-y-2" data-css-editor="">
+        <summary>{t("paletteCss.title")}</summary>
+        <p className="text-xs leading-relaxed">{t("paletteCss.hint")}</p>
+        <textarea data-css-source="" className="w-full rounded-lg bg-[var(--color-surface)] p-2 font-mono text-xs"
+          rows={10} aria-label={t("paletteCss.title")} autoComplete="off" spellCheck={false}
+          autoCapitalize="none" value={css ?? paletteCss(variants)} aria-invalid={css !== null && !parsed}
+          onChange={event => setCss(event.target.value)} />
+        {css !== null && !parsed && <p role="alert">{t("paletteCss.invalid", { n: CSS_LIMIT })}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button data-css-apply="" type="button" className={control} disabled={!parsed}
+            onClick={() => { if (parsed) { setVariants(parsed); setCss(null); } }}>{t("paletteCss.preview")}</button>
+          <button data-css-undo="" type="button" className={control} disabled={css === null}
+            onClick={() => setCss(null)}>{t("paletteCss.undo")}</button>
+          <button type="button" className={control} disabled={css !== null}
+            onClick={() => setCss(paletteCss({ light: { canvas: variants.light.canvas, accent: variants.light.accent },
+              dark: { canvas: variants.dark.canvas, accent: variants.dark.accent } }))}>{t("paletteCss.reset")}</button>
+        </div>
+      </details>
+      {css !== null && <p role="status">{t("paletteCss.pending")}</p>}
       {(problem || failed) && <p role="alert" id="palette-error">{t(problem || "settings.saveFailed")}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={control} onClick={cancel}>{t("common.cancel")}</button>
-        <button type="submit" disabled={!!problem} className={strong}>{t("palette.use")}</button>
+        <button type="submit" disabled={!!problem || css !== null} className={strong}>{t("palette.use")}</button>
       </div>
     </form>
   </dialog>;
@@ -197,6 +220,7 @@ export function PaletteSettings({ settings, onSave }: Props) {
             }}>{t("common.delete")}</button>
           </>}
         </div>
+        <ThemeLibrary disabled={!!busy || full || !!draft} choose={start} />
         {busy === "read" && <p role="status">{t("palette.reading")}</p>}
         <p className="text-xs leading-relaxed text-[var(--color-muted)]">
           {full ? t("palette.limit") : item ? t("palette.fileHint") : t("palette.lifetime")}

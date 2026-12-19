@@ -1,7 +1,7 @@
 // T3 Code 64fe9a63 apps/server/src/mcp/toolkits/project/tools.ts の ProjectDeleteTool を参照。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import { activeProjectJobs } from "../project-jobs";
-import { STORAGE_KEY_V2 } from "../routines";
+import { storedRoutineRecords } from "../routines";
 import { finished, readWorkflows } from "../workflow";
 import { sameConversations } from "../worktree-cleanup";
 import { canSeparate, groupProjects } from "./projects";
@@ -43,8 +43,7 @@ export function idleProject(id: string, saved: Office[], current: OfficeRun, ope
   const ids = new Set(group.conversations.map((o) => o.id));
   try {
     // 「選択中の会話」宛の予定も、別の会話で実行されないよう解除前に止めてもらう。
-    const raw = localStorage.getItem(STORAGE_KEY_V2) ?? localStorage.getItem("unicrew.routines.v1") ?? "[]";
-    const routines: unknown = JSON.parse(raw);
+    const routines = storedRoutineRecords();
     if (!Array.isArray(routines) || routines.some((r) => !r || typeof r.enabled !== "boolean" ||
         (r.enabled && (typeof r.target?.id !== "string" || ids.has(r.target.id))))) return null;
     // 終わっていない手順（予約済みを含む）が宛先にしている会話も外さない。戻した後に予約が動き出すため。

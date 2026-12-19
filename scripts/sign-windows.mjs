@@ -15,7 +15,7 @@
  *
  * 認証は環境変数 AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET。
  * ★ 認証情報が無い環境（fork のローカルビルド等）では警告して exit 0（未署名ビルド継続）。
- *   CI（GitHub Actions）では 3 変数を Secrets から注入するので必ず署名される。
+ *   公式配布では設定不足・発行元違い・時刻を確認できない署名で停止する。
  *
  * ツールの所在（優先順）:
  *   1. %TRUSTED_SIGNING_DIR%（CI が NuGet で展開する場所を指定）
@@ -25,6 +25,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 const ENDPOINT = "https://jpe.codesigning.azure.net";
@@ -47,10 +48,14 @@ if (!fs.existsSync(target)) {
 }
 
 const missing = ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"].filter(
-  (k) => !process.env[k],
+  (k) => !process.env[k]?.trim(),
 );
 if (missing.length > 0) {
-  // 認証情報の無い環境では未署名で続行（ビルド自体は成立させる）。
+  if (process.env.UNICREW_REQUIRE_WINDOWS_SIGNATURE === "1" || process.env.GITHUB_ACTIONS === "true") {
+    console.error(`[sign] 配布に必要な署名設定が不足しています ${missing.join(", ")}`);
+    process.exit(1);
+  }
+  // 個人の手元で試すビルドでは、署名を省略できる。
   console.warn(
     `[sign] ⚠ 認証情報が無いため署名をスキップ: ${path.basename(target)}（missing: ${missing.join(", ")}）`,
   );
@@ -115,26 +120,22 @@ if (!fs.existsSync(meta)) {
   );
 }
 
-// 冪等: 既に「ZUBOLAND の署名」が付いている場合のみスキップ
-// （Tauri は同じバイナリに複数回 signCommand を呼ぶことがある）。
-// 🚨 監査指摘（2026-08-14 第1回 HIGH）: 旧実装は verify /pa が通るだけでスキップして
-// いたため、他発行者の有効な Authenticode 署名が付いたバイナリが混入した場合に
-// 再署名されないまま配布される恐れがあった。発行先サブジェクトまで確認する。
-const EXPECTED_SUBJECT = "ZUBOLAND";
+// 再度呼ばれても、署名と正確な発行先とタイムスタンプを確認できた物だけを再利用する。
+function verifySignature() {
+  execFileSync(signtool, ["verify", "/pa", target], { stdio: "pipe" });
+  execFileSync("pwsh.exe", [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+    fileURLToPath(new URL("./verify-windows-signature.ps1", import.meta.url)),
+    "-FilePath", path.resolve(target),
+  ], { stdio: "pipe" });
+}
 try {
-  const out = execFileSync(signtool, ["verify", "/pa", "/v", target], {
-    stdio: "pipe",
-  }).toString("utf8");
-  if (out.includes("Successfully verified") && out.includes(EXPECTED_SUBJECT)) {
-    console.log(`[sign] ZUBOLAND 署名済みのためスキップ: ${path.basename(target)}`);
-    process.exit(0);
-  }
-  // 有効だが他者の署名 → 我々の署名で置き換える（signtool sign は主署名を置換する）
-  console.warn(
-    `[sign] ⚠ 既存署名は ${EXPECTED_SUBJECT} ではないため再署名します: ${path.basename(target)}`,
-  );
-} catch {
-  /* 未署名 → 署名へ */
+  verifySignature();
+  console.log(`[sign] 署名済みのためスキップ ${path.basename(target)}`);
+  process.exit(0);
+} catch (error) {
+  if (error.code === "ENOENT") throw error;
+  console.log(`[sign] 有効な自社署名を確認できないため署名します ${path.basename(target)}`);
 }
 
 // 🚨 dlib(.NET8) の解決に DOTNET_ROOT が要る環境（開発機のユーザーローカル導入）に対応
@@ -167,5 +168,5 @@ execFileSync(
 );
 
 // 署名結果を必ず検証（signtool の終了コードだけを信用しない）
-execFileSync(signtool, ["verify", "/pa", target], { stdio: "inherit" });
+verifySignature();
 console.log(`[sign] ✔ 署名+検証 OK: ${path.basename(target)}`);

@@ -1,5 +1,8 @@
 "use client";
 
+import { StartChoices } from "./StartChoices";
+import type { Provider } from "@/lib/types";
+import type { ProviderCategory } from "@/lib/providerCategories";
 import { AgentIcon } from "./office/AgentIcon";
 import { ProviderOverview, type SetupStatus } from "@/components/ProviderOverview";
 import { BetaBadge } from "@/components/BetaBadge";
@@ -30,6 +33,7 @@ import {
 } from "@/lib/tauri";
 import { InstallFailedFallback } from "@/components/InstallFailedFallback";
 import { markWalkthroughDone } from "@/lib/walkthrough";
+import { showDevices } from "@/lib/office/owner-link";
 import { useTranslation } from "@/lib/i18n";
 
 interface Props {
@@ -39,9 +43,12 @@ interface Props {
   onOpenOffice: () => void;
   /** 最後の手順の「前のチャットで始める」 */
   onOpenChat?: () => void;
+  onConnect?: (category?: ProviderCategory) => void;
+  onStart?: (provider: Provider) => void;
+  onFree?: () => void;
 }
 
-type StepId = 1 | 2 | 3;
+type StepId = 0 | 1 | 2 | 3;
 
 type StatusSnapshot = SetupStatus;
 
@@ -53,23 +60,14 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 // ログインの状態は、この画面がいつも調べている。終わった後に読み直す物は無い。
 const nothingToRefresh = async () => {};
 
-/**
- * Welcome 後の 3 ステップ初期セットアップ。
- *
- * Step 1: Claude CLI のインストール / ログイン
- * Step 2: Codex CLI（任意。スキップ可）
- * Step 3: AIオフィスで最初の指示を出す
- *
- * Claude/Codex 状態は 1.5 秒間隔でポーリングして自動進行する。
- */
-export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) {
+/** 直接準備できる AI はここで選ぶ。ほかの AI は同じ設定画面から接続する。 */
+export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat, onConnect, onStart, onFree }: Props) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<StepId>(1);
+  const [step, setStep] = useState<StepId>(0);
   const [claude, setClaude] = useState<StatusSnapshot>(FRESH);
   const [codex, setCodex] = useState<StatusSnapshot>(FRESH);
   const [claudeBusy, setClaudeBusy] = useState<"none" | "installing">("none");
   const [codexBusy, setCodexBusy] = useState<"none" | "installing">("none");
-  const [skippedCodex, setSkippedCodex] = useState(false);
   // インストーラの出力（最終行）と失敗フラグ。
   // 🚨 2026-08-22 追加。従来この画面は claude_install:* / codex_install:* を購読して
   // おらず（購読していたのは SettingsModal だけ）、押しても進捗も失敗理由も出ないため
@@ -85,11 +83,10 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
   const claudeLogin = useProviderLogin({ provider: "claude", open, listen: listenLoginProgress, launch: startClaudeLogin, status: readClaude, refresh: nothingToRefresh });
   const codexLogin = useProviderLogin({ provider: "codex-acp", open, listen: listenCodexLoginProgress, launch: startCodexLogin, status: readCodex, refresh: nothingToRefresh });
 
-  // 閉じたら最初の段に戻す。開き直した人が、準備やログインの段に着けるように（済んだ段は、確かめ直してから自動で進む）。
+  // 開き直したときは、前回のログイン状態を引き継がず選択画面から始める。
   useEffect(() => {
     if (open) return;
-    setStep(1);
-    setSkippedCodex(false);
+    setStep(0);
     setClaude(FRESH);
     setCodex(FRESH);
   }, [open]);
@@ -191,22 +188,6 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
     return () => clearTimeout(id);
   }, [codexBusy]);
 
-  // 自動進行: Claude OK で Step2 へ
-  useEffect(() => {
-    if (!open) return;
-    if (step === 1 && claude.installed && claude.logged_in) {
-      setStep(2);
-    }
-  }, [open, step, claude.installed, claude.logged_in]);
-
-  // Step2 自動進行: Codex 完了 or skip → Step3
-  useEffect(() => {
-    if (!open) return;
-    if (step === 2 && (codex.logged_in || skippedCodex)) {
-      setStep(3);
-    }
-  }, [open, step, codex.logged_in, skippedCodex]);
-
   if (!open) return null;
 
   const finish = () => {
@@ -221,7 +202,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
     <div
       className="fixed inset-0 z-[55] flex items-center justify-center bg-black/45 p-4"
       role="dialog"
-      aria-label={t("walkthrough.dialogLabel")}
+      data-walkthrough={step} aria-modal="true" aria-label={t("walkthrough.dialogLabel")}
     >
       <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col max-h-[90vh]">
         {/* ヘッダー */}
@@ -238,6 +219,8 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
               </div>
             </div>
           </div>
+          <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-accent)] hover:bg-[var(--color-surface)]"
+            onClick={()=>void showDevices()}>{t("devices.entry")}</button>
           <button
             onClick={finish}
             className="p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]"
@@ -248,27 +231,20 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
           </button>
         </div>
 
-        {/* ステッパー */}
-        <div className="flex items-center gap-2 px-6 py-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
-          <StepBadge n={1} active={step === 1} done={claudeReady} label={t("walkthrough.step1Label")} />
-          <Connector />
-          <StepBadge
-            n={2}
-            active={step === 2}
-            done={codexReady || skippedCodex}
-            label={t("walkthrough.step2Label")}
-          />
-          <Connector />
-          <StepBadge n={3} active={step === 3} done={false} label={t("walkthrough.step3Label")} />
-        </div>
-
-        {/* 見つかった AI のまとめ（2026-12-13 段1）：すでに使える AI があれば、ここで分かる */}
-        <div className="px-6 pt-3">
-          <ProviderOverview read={readStatus} claude={claude} codex={codex} />
-        </div>
-
-        {/* ステップ本体 */}
-        <div className="px-6 py-5 flex-1 min-h-0 overflow-y-auto unicrew-scroll">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 unicrew-scroll">
+          {step !== 0 && <button className="mb-3 py-1.5 text-[13px] underline" type="button" data-start-back=""
+            disabled={claudeBusy === "installing" || codexBusy === "installing"} onClick={() => setStep(0)}>
+            {t("walkthrough.backToChoices")}
+          </button>}
+          {step === 0 && <ProviderOverview read={readStatus} claude={claude} codex={codex}
+            start={(list) => <StartChoices list={list}
+              free={onFree && (() => { finish(); onFree(); })}
+              choose={onStart && ((provider) => { finish(); onStart(provider); })}
+              prepare={(category) => {
+                if (category === "claude_family") setStep(1);
+                else if (category === "openai_family") setStep(2);
+                else if (onConnect) { finish(); onConnect(category); }
+              }} />} />}
           {step === 1 && (
             <ProviderStep
               icon={<AgentIcon provider="claude" size={18} />}
@@ -323,9 +299,14 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
               }}
               login={codexLogin}
               skipLabel={t("walkthrough.step2Skip")}
-              onSkip={() => setSkippedCodex(true)}
+              onSkip={() => setStep(3)}
             />
           )}
+          {((step === 1 && claudeReady) || (step === 2 && codexReady)) &&
+            <button type="button" data-prepared-start="" className="mt-4 w-full rounded-lg bg-[var(--color-accent)] px-3 py-2.5 text-[13px] font-semibold text-white"
+              onClick={() => { finish(); if (onStart) onStart(step === 1 ? "claude" : "codex"); else onOpenOffice(); }}>
+              {t(onStart ? "walkthrough.useFirst" : "walkthrough.openOffice")}
+            </button>}
           {step === 3 && (
             <div className="space-y-4">
               <h3 className="text-[15px] font-semibold flex items-center gap-2">
@@ -364,59 +345,17 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat }: Props) 
           <span>{t("walkthrough.footer")}</span>
           {step < 3 && (
             <button
-              onClick={() => setStep((s) => (Math.min(3, s + 1) as StepId))}
+              type="button" data-start-skip="" disabled={claudeBusy === "installing" || codexBusy === "installing"}
+              onClick={() => setStep(3)}
               className="text-[var(--color-accent)] hover:underline"
             >
-              {t("walkthrough.skipNext")}
+              {t(step === 0 ? "walkthrough.step3Label" : "walkthrough.skipNext")}
             </button>
           )}
         </div>
       </div>
     </div>
   );
-}
-
-function StepBadge({
-  n,
-  active,
-  done,
-  label,
-}: {
-  n: number;
-  active: boolean;
-  done: boolean;
-  label: string;
-}) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <div
-        className={clsx(
-          "w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-semibold",
-          done
-            ? "bg-emerald-500 text-white"
-            : active
-              ? "bg-[var(--color-accent)] text-white"
-              : "bg-white border border-[var(--color-border)] text-[var(--color-muted)]",
-        )}
-      >
-        {done ? <Check size={12} /> : n}
-      </div>
-      <span
-        className={clsx(
-          "text-[11.5px]",
-          active
-            ? "text-[var(--color-text)] font-medium"
-            : "text-[var(--color-muted)]",
-        )}
-      >
-        {label}
-      </span>
-    </div>
-  );
-}
-
-function Connector() {
-  return <div className="flex-1 h-px bg-[var(--color-border)]" />;
 }
 
 function ProviderStep({

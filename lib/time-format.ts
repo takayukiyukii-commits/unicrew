@@ -57,5 +57,12 @@ export function makeClock(locale: Locale, value?: TimeFormat, system = systemClo
     // 「毎日18時」は実行予定日を確定せず表示する。時差や夏時間を二度適用しない。
     return format(Date.UTC(2000, 0, 1, hour, minute), "time");
   }
-  return { system, date, scheduled, time: (at: Instant) => date(at, "time") };
+  function message(at: Instant, now = Date.now()) {
+    const instant = at instanceof Date ? at : new Date(at);
+    const day = new Date(now);
+    const year = instant.getFullYear() === day.getFullYear();
+    const today = year && instant.getMonth() === day.getMonth() && instant.getDate() === day.getDate();
+    return date(instant, today ? "time" : year ? "check" : "short");
+  }
+  return { system, date, scheduled, message, time: (at: Instant) => date(at, "time") };
 }

@@ -5,7 +5,7 @@ import { useTranslation } from "@/lib/i18n";
 import { priceFields, priceTargets, updateRate, type PriceField, type PriceTarget } from "@/lib/office/pricing";
 import { usePrices } from "@/lib/office/use-prices";
 
-const labels: Record<PriceTarget, string> = {
+export const priceLabels: Record<PriceTarget, string> = {
   "claude.opus": "Claude Opus", "claude.sonnet": "Claude Sonnet", "claude.haiku": "Claude Haiku", codex: "Codex", cursor: "Cursor",
   gemini: "Gemini", qwen: "Qwen",
 };
@@ -64,7 +64,7 @@ export function PriceSettings() {
       <label className="flex flex-wrap items-center gap-2">{t("price.model")}
         <select data-testid="setting-prices" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5" value={target}
           onChange={(e) => setTarget(e.target.value as PriceTarget)}>
-          {priceTargets.map((id) => <option key={id} value={id}>{labels[id]}</option>)}
+          {priceTargets.map((id) => <option key={id} value={id}>{priceLabels[id]}</option>)}
         </select>
       </label>
       {!prices ? <p role="alert">{t("price.storage")}</p> :

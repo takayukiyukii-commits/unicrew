@@ -5,12 +5,13 @@ import { Check, ChevronDown, EyeOff, Star, X } from "lucide-react";
 import { agentName, agentTitle } from "@/lib/office/agents";
 import { useOfficeT } from "@/lib/office/i18n";
 import {
-  effortLabels, isAlias, isExtraModel, isModelProvider, modelLabel, modelTitle, sameModel, selectable, staffChoice,
+  effortLabels, isAlias, isExtraModel, isModelProvider, keepsSessionModel, namedProvider, isModelChoice, modelLabel, modelTitle, restorablePick, sameModel, selectable, staffChoice,
   type Effort, type ModelChoice,
 } from "@/lib/office/model-options";
 import { claudeDetails } from "@/lib/office/claude-details";
 import { codexPlaceFor, placeBlock } from "@/lib/office/codex-place";
 import { turnChoice, turnPick } from "@/lib/office/turn-model";
+import { autoLevelOf } from "@/lib/office/engine";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
 import type { AppSettings, Provider } from "@/lib/types";
 import { askUser } from "@/lib/ask-user";
@@ -21,6 +22,8 @@ import { ChatHint } from "./ChatHint";
 import { AgentIcon } from "./AgentIcon";
 import { glyphHeight, resolveEffortGlyph, type EffortDisplay } from "@/lib/office/effort-display";
 import { useModelCatalog } from "./useModelCatalog";
+import { useNamedModels, useRemoteLevels } from "./useNamedModels";
+import { initialList, pickerModels } from "@/lib/office/model-preferences";
 
 // T3 Code の ComposerModelEffort.tsx の moveBetweenRows をモデル欄にも使える形に調整。
 // apps/web/src/components/chat/ComposerModelEffort.tsx @ 64fe9a63
@@ -56,13 +59,13 @@ export function useTurnModel(office: Office, run: OfficeRun, settings: AppSettin
   const pick = turnPick(choice ?? undefined, picked);
   const normal = staff ? staffChoice(staff) : null;
   const value = pick ?? picked ?? normal;
-  const enabled = !!staff && !!provider && isModelProvider(provider) && settings.authMode === "subscription";
-  const catalog = useModelCatalog(enabled ? provider : undefined, value);
+  const enabled = !!staff && !!provider && (isModelProvider(provider) || namedProvider(provider)) && (provider !== "claude" || settings.authMode === "subscription");
+  const catalog = useModelCatalog(enabled ? provider : undefined, value, false, false, true, staff?.cliProfile);
   const name = codexPlaceFor(provider, settings.codexWsl);
   // 固定したモデルを確かめられない理由が WSL にあるときは、モデルの選び直しを頼まない
   const unread = !!name && enabled && catalog.catalog === null && !catalog.ready;
   const place = { name, block: placeBlock(settings, provider, office) ?? (unread ? "unread" as const : null), retry: unread ? catalog.refresh : undefined };
-  const blocked = !!place.block || (!!picked && !choice) || (enabled && !catalog.ready);
+  const blocked = !!place.block || (!!picked && (!choice || !provider || !restorablePick(provider, autoLevelOf(office) === "ask", normal, picked))) || (enabled && !catalog.ready);
   return { choice, normal, pick, value, enabled, catalog, blocked, place };
 }
 
@@ -92,11 +95,24 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
   const [problem, setProblem] = useState("");
   const title = useId();
   const provider = "provider" in target ? target.provider : target.staff.provider;
+  const ask = !!office && autoLevelOf(office) === "ask";
   const agent = "provider" in target ? agentTitle(provider, t("staff.unset")) : agentName(target.office, target.staff, t("staff.unset"));
-  const { rows, loading, ready, place } = catalog;
+  const { rows: known, loading, ready, place } = catalog;
+  const found = useNamedModels(office, provider, "staff" in target ? target.staff.id : null, editing, place);
+  const connected = isModelProvider(provider) && found.status === "loaded";
+  const rows = connected ? pickerModels(found.ids, catalog.prefs ?? initialList(), value?.model) :
+    [...known, ...found.ids.filter(row => !known.some(old => old.id === row.id))];
+  const source = JSON.stringify([office?.id, office?.createdAt, office?.workspace, office?.folderVisit,
+    office?.worktree?.branch, office?.localBranch?.current, "staff" in target && target.staff.id, provider, place, "staff" in target && target.staff.cliProfile]);
+  const sourceRef = useRef(source);
+  useEffect(() => {
+    if (sourceRef.current !== source && dialog.current?.open) dialog.current.close();
+    sourceRef.current = source;
+  }, [source]);
   const waiting = t(place === undefined ? "model.loading" : "model.loadingWsl");
-  const active = rows.find((m) => m.id === draft?.model);
-  const valid = draft && (!draft.ultrathink || !!once) && selectable(rows, draft);
+  const remote = useRemoteLevels(provider, source, office?.workspace, draft, editing, "staff" in target ? target.staff.cliProfile : undefined);
+  const active = remote.row ?? rows.find((m) => m.id === draft?.model);
+  const valid = draft && remote.status !== "loading" && (!remote.row || !draft.effort || remote.row.efforts.includes(draft.effort)) && found.status !== "loading" && (!draft.ultrathink || !!once) && (namedProvider(provider) ? isModelChoice(draft, provider) : selectable(rows, draft));
   const name = value ? modelLabel(value) : t("model.invalid");
   const glyph = resolveEffortGlyph(effortDisplay, value, catalog.allRows);
   const annotation = once?.picked ? t("model.override") : fallback ? t("model.fallback") : "";
@@ -151,7 +167,8 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
       if (!await askUser(t("model.confirm", { name: office.name, model, agent }))) return;
       // 答えを待つ間に別の会話や別の担当へ移っていたら、そちらには保存しない。
       const now = latest.current;
-      const same = "office" in now.target && now.target.office.id === office.id && now.target.staff.id === staff.id;
+      const same = dialog.current?.open && sourceRef.current === source && "office" in now.target &&
+        now.target.office.id === office.id && now.target.staff.id === staff.id && now.target.staff.provider === staff.provider;
       const result = same && now.keep ? await now.keep(draft) : false;
       if (result !== true) {
         setProblem(t(result === "windows" ? "model.windows" : "model.notSaved"));
@@ -173,7 +190,7 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
       data-model-trigger="" aria-label={label} aria-keyshortcuts={disabled ? undefined : ariaBinding(key)} disabled={disabled}
       className="flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-[13px] font-medium hover:bg-black/5 disabled:opacity-65"
       onClick={open}>
-      <AgentIcon provider={provider} size={16} />
+      {!once && <AgentIcon provider={provider} size={16} />}
       {value && isExtraModel(value.model) && name.length > 30
         ? <span className="flex min-w-0 whitespace-nowrap" aria-hidden>
             <span className="overflow-hidden text-ellipsis">{name.slice(0, -10)}</span>
@@ -205,6 +222,24 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
           <button className="rounded-full p-1 hover:bg-black/5" type="button" aria-label={t("model.cancel")} data-model-cancel="" disabled={saving} onClick={close}><X size={16} /></button>
         </div>
         <div data-model-choices="" className="min-h-0 overflow-y-auto overscroll-contain">
+          {found.available && <div className="mb-2 space-y-1 px-1 text-xs leading-relaxed">
+            <button type="button" data-fetch-models="" disabled={saving || found.status === "loading"}
+              className="rounded-md border border-current px-2 py-1.5 font-medium hover:bg-black/5 disabled:opacity-50"
+              onClick={() => void found.read()}>{t(found.status === "loading" ? "model.loading" : "model.fetch")}</button>
+            {connected && <button type="button" className="ml-2 px-1 underline" disabled={saving} onClick={found.reset}>{t("model.localList")}</button>}
+            <p role="status" data-model-discovery={found.status} className="text-[var(--color-secondary-text,var(--color-text))]">
+              {found.status === "loaded" ? t("model.loaded", { count:found.ids.length }) :
+                found.status === "empty" ? t("model.empty") : found.status === "login" ? t("model.login") :
+                found.status === "failed" ? t("model.failed") : t(isModelProvider(provider) ? "model.updateHint" : "model.fetchHint")}
+            </p>
+          </div>}
+          {namedProvider(provider) && <label className="block p-1 text-xs">
+            {t(provider === "pi" || provider === "muse" || provider === "fx" ? "model.piID" : "model.id")}
+            <input data-model-name="" className="mt-1 block w-full rounded border bg-transparent px-2 py-2 text-sm"
+              autoComplete="off" spellCheck={false} maxLength={100} disabled={saving}
+              aria-invalid={!valid} value={draft && draft.model.startsWith(provider + ":") ? draft.model.slice(provider.length + 1) : ""}
+              onChange={(event) => { setProblem(""); setDraft({ model: `${provider}:${event.target.value}` }); }} />
+          </label>}
           <div className="grid grid-cols-[minmax(0,1.6fr)_minmax(6.5rem,1fr)] gap-2">
             <div role="group" aria-label={t("staff.model")} className="max-h-64 min-w-0 overflow-y-auto overscroll-contain" onKeyDown={moveBetweenRows}>
               {rows.map((m) => <button type="button" key={m.id} className={row} data-model-id={m.id}
@@ -222,6 +257,15 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
             </div>
             <div className="min-w-0">
               <h4 className="px-2 pb-1 text-xs font-semibold text-[var(--color-secondary-text,var(--color-text))]">{t("model.effort")}</h4>
+              {remote.enabled && <button type="button" data-named-levels="" className="px-2 py-1 text-left text-xs underline"
+                onClick={remote.read} disabled={saving || remote.status === "loading"}>
+                {t(remote.status === "loading" ? "model.loading" : "model.piLevels")}
+              </button>}
+              {remote.status === "failed" && <p role="alert" className="p-2 text-xs">{t("model.piFail")}</p>}
+              {remote.enabled && !remote.row?.efforts.length && draft?.effort && <button type="button" className={row}
+                disabled={saving || remote.status === "loading"} onClick={() => setDraft({ model: draft.model })}>
+                {t("model.default")}
+              </button>}
               {active && active.efforts.length ? <div role="group" aria-label={t("model.effort")} onKeyDown={moveBetweenRows}>
                 {([undefined, ...active.efforts] as (Effort | undefined)[]).map((effort) =>
                   <button type="button" className={row} key={effort ?? "default"} data-effort={effort ?? "default"}
@@ -237,7 +281,7 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
                   <span className="min-w-0 [overflow-wrap:anywhere]">Ultrathink</span>
                   {draft?.ultrathink && <Check size={14} className="shrink-0" aria-hidden />}
                 </button>}
-              </div> : <p className="px-2 py-1 text-xs leading-relaxed text-[var(--color-secondary-text,var(--color-text))]">
+              </div> : remote.enabled && remote.status !== "empty" ? null : <p className="px-2 py-1 text-xs leading-relaxed text-[var(--color-secondary-text,var(--color-text))]">
                 {draft && isAlias(draft.model) ? t("model.alias") : t("model.noEffort")}
               </p>}
             </div>
@@ -285,7 +329,7 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
           )}
           <div className="mt-2 px-1 text-xs leading-relaxed text-[var(--color-secondary-text,var(--color-text))]" role="status">
             {value && catalog.prefs?.hidden.includes(value.model) && <p>{t("model.hidden")}</p>}
-            {loading ? waiting : !catalog.catalog?.models.length ? <>
+            {connected ? t("model.entitlement") : keepsSessionModel(provider, ask) ? t("model.acpHint") : namedProvider(provider) ? t("model.namedHint") : loading ? waiting : !catalog.catalog?.models.length ? <>
               {t(place !== undefined && !catalog.catalog ? "codexPlace.unread" : "model.noCatalog")} <button type="button" className="underline" onClick={catalog.refresh}>{t("model.retry")}</button>
             </> : <>{catalog.catalog.version + " · " + t("model.entitlement")}
               {place !== undefined && <> <button type="button" className="underline" onClick={catalog.refresh}>{t("model.retry")}</button></>}</>}
@@ -297,12 +341,12 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
             onClick={() => { once.setPicked(null); close(); }}>{t("model.reset")}</button>}
           {once?.onKeepModel && <button type="button" className={secondary} data-save-model=""
             disabled={saving || !valid || !!draft?.ultrathink || sameModel(draft, normal)} onClick={() => void keep()}>{t("model.save")}</button>}
-          <button type="button" className={action + " bg-[var(--color-text)] text-[var(--color-surface)] hover:underline"} data-pick-model=""
+          {(!once || restorablePick(provider, ask, normal, draft)) && <button type="button" className={action + " bg-[var(--color-text)] text-[var(--color-surface)] hover:underline"} data-pick-model=""
             disabled={!valid || saving} onClick={() => {
               if (!draft || !valid) return;
               if (once) once.setPicked(draft); else onSelect?.(draft);
               close();
-            }}>{once ? t("model.once") : t("model.select")}</button>
+            }}>{once ? t("model.once") : t("model.select")}</button>}
         </div>
       </>}
     </dialog>

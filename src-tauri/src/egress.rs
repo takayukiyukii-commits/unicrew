@@ -407,7 +407,7 @@ pub fn tag_from_headers(headers: &[(String, String)]) -> String {
                     let s = String::from_utf8_lossy(&bytes);
                     let name = s.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
                     // 名札は決まった名前だけ。ほかの値（秘密かもしれない）は記録に残さない
-                    if KNOWN_TAGS.contains(&name.as_str()) {
+                    if known_tag(&name) {
                         return name;
                     }
                 }
@@ -788,8 +788,7 @@ pub fn proxy_url(port: u16, tag: &str) -> String {
 pub fn tag_for_program(program: &str) -> String {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     let base = base.trim_end_matches(".exe").trim_end_matches(".cmd").trim_end_matches(".ps1").trim_end_matches(".bat");
-    let known = &KNOWN_TAGS[..AI_TAGS];
-    if let Some(k) = known.iter().find(|k| base == **k || base.starts_with(&format!("{k}-"))) {
+    if let Some(k) = AI_PROGRAMS.iter().find(|k| base == **k || base.starts_with(&format!("{k}-"))) {
         return k.to_string();
     }
     match base {
@@ -802,7 +801,7 @@ pub fn tag_for_program(program: &str) -> String {
 pub fn ai_proxy(program: &str) -> Option<String> {
     let st = state().filter(|s| s.disabled_reason.is_none() && s.port != 0)?;
     let tag = tag_for_program(program);
-    KNOWN_TAGS[..AI_TAGS].contains(&tag.as_str()).then(|| proxy_url(st.port, &tag))
+    AI_PROGRAMS.contains(&tag.as_str()).then(|| proxy_url(st.port, &tag))
 }
 
 /// UNICREW より長く動くアプリ（外部のエディタなど）には中継を引き継がせない。
@@ -842,11 +841,15 @@ const OVERWRITTEN: &[&str] = &["NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"];
 type Before = Vec<(&'static str, std::ffi::OsString)>;
 static BEFORE: OnceLock<Before> = OnceLock::new();
 
-/// 名札として記録に残してよい名前（先頭 AI_TAGS 個は AI の道具。tag_for_program もこの順で使う）。
-pub const KNOWN_TAGS: &[&str] = &[
-    "claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "ollama", "agy", "terminal", "selftest",
+/// AI の起動時に中継を渡すプログラム。登録数は別に持たない。
+const AI_PROGRAMS: &[&str] = &[
+    "claude", "codex", "gemini", "cursor-agent", "goose", "opencode", "qwen", "kimi", "kiro", "grok", "pi", "muse", "fx", "ollama", "agy",
 ];
-const AI_TAGS: usize = 12;
+
+/// 端末と自己試験も記録できるが、AI として中継を渡す対象にはしない。
+fn known_tag(tag: &str) -> bool {
+    matches!(tag, "terminal" | "selftest") || AI_PROGRAMS.contains(&tag)
+}
 
 pub const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
 /// すでに中継があるかを見る変数（ALL_PROXY だけで会社の中継を指している PC もある）。
@@ -900,7 +903,7 @@ fn is_own_proxy_value(v: &str) -> bool {
 fn own_proxy_port(v: &str) -> Option<u16> {
     let rest = v.trim().strip_prefix("http://")?;
     let (tag, rest) = rest.split_once(":x@127.0.0.1:")?;
-    if !(tag == "other" || KNOWN_TAGS.contains(&tag)) {
+    if !(tag == "other" || known_tag(tag)) {
         return None;
     }
     let port = rest.trim_end_matches('/').parse::<u16>().ok()?;
@@ -1455,7 +1458,24 @@ mod tests {
     }
 
     #[test]
-    fn 中継が無いときは_AI_の起動にも何も足さない() {
+    fn ai_programs_and_record_only_tags_stay_separate() {
+        for (program, expected) in [
+            ("fx.exe", "fx"), ("ollama", "ollama"), ("AGY.CMD", "agy"),
+            ("kiro-cli", "kiro"), ("codex-acp", "codex"), ("cursor-agent.cmd", "cursor-agent"),
+            ("pi", "pi"), ("muse", "muse"),
+        ] {
+            assert_eq!(tag_for_program(program), expected);
+            assert!(AI_PROGRAMS.contains(&expected) && known_tag(expected));
+        }
+        for name in ["terminal", "selftest"] {
+            assert!(known_tag(name) && !AI_PROGRAMS.contains(&name));
+            assert_eq!(tag_for_program(name), "other");
+        }
+        assert!(!known_tag("unknown"));
+    }
+
+    #[test]
+    fn no_ai_proxy_when_the_relay_is_not_running() {
         assert!(tag_for_program("agy") == "agy" && tag_for_program("C:/x/claude.cmd") == "claude");
         assert_eq!(tag_for_program("node"), "other");
         assert!(state().is_some_and(|s| s.port != 0) || ai_proxy("claude").is_none());

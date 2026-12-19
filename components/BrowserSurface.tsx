@@ -9,7 +9,7 @@ import type { PreviewKey } from "@/lib/preview-keys";
 import type { PageDisplay } from "@/lib/preview-display";
 import { onPageUpdate, operate, type Operation, type WebState } from "@/lib/web-view";
 
-export type Page = { url: string; profile: BrowserProfile; key: string };
+export type Page = { url: string; profile: BrowserProfile; key: string; assisted?: boolean };
 export type WebControls = { send: (op: Operation) => Promise<WebState | undefined> };
 export type PageUpdate = "loading" | "ready" | "blocked" | "failed" | "problem" | "findFailed" | "keysFailed";
 
@@ -73,7 +73,7 @@ export function BrowserSurface({ page, active, display, hostScale, controls, upd
 
   useLayoutEffect(() => {
     // 開き直すごとに新しい印を使い、古い窓の応答・終了を新しい枠へ渡さない。
-    const id = crypto.randomUUID();
+    const id = (page.assisted ? "ucp-" : "") + crypto.randomUUID();
     let live = true;
     let started = false;
     let ready = false;

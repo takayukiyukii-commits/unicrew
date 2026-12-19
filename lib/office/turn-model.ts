@@ -1,7 +1,7 @@
 import type { AppSettings, ModelId } from "../types";
 import { agentAddress } from "./agents";
 import { fullUntil } from "./limit-wait";
-import { claudeAliases, isAlias, isModelProvider, setStaffChoice, staffChoice, type ModelChoice } from "./model-options";
+import { claudeAliases, isAlias, isModelProvider, namedProvider, setStaffChoice, staffChoice, type ModelChoice } from "./model-options";
 import { canSeparate } from "./projects";
 import type { Office, OfficeRun, Staff } from "./types";
 
@@ -12,14 +12,14 @@ export const validTurnModel = isAlias;
 // 返答を待つ間の追記や予約を、別モデルの一通に変更しない。
 export function turnChoice(office: Office, run: OfficeRun, settings: AppSettings, now: number, staffId?: string) {
   const staff = office.staff.find((s) => staffId === undefined ? s.lead : s.id === staffId);
-  if (!office.workspace || run.officeId !== office.id || !staff || !isModelProvider(staff.provider) ||
-      settings.authMode !== "subscription" || !canSeparate(run) || !run.staff[staff.id] ||
+  if (!office.workspace || run.officeId !== office.id || !staff || (!isModelProvider(staff.provider) && !namedProvider(staff.provider)) ||
+      (staff.provider === "claude" && settings.authMode !== "subscription") || !canSeparate(run) || !run.staff[staff.id] ||
       (run.limitWait && !run.limitWait.claimedAt)) return;
   const normal = staffChoice(staff);
   const alternate = settings.limitFallbackModel;
   const common = { normal, usual: normal?.model, address: agentAddress(staff) };
   if (staff.lead && staff.provider === "claude" && normal && isAlias(alternate) && alternate !== normal.model) {
-    const until = fullUntil(run.limits, now, "claude");
+    const until = fullUntil(run.limits, now, "claude", staff.cliProfile);
     if (until) return { ...common, suggested: alternate, until };
   }
   return { ...common, suggested: normal?.model, until: 0 };

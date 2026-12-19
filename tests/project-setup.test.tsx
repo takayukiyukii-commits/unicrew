@@ -13,7 +13,7 @@ import { nameProject } from "@/lib/project-catalog";
 import type { Office } from "@/lib/office/types";
 
 const pc = vi.hoisted(() => ({ calls: [] as [string, Record<string, string>][], taken: 0, fail: "", pick: null as string | null, here: true, gone: false, asked: [] as string[], yes: true }));
-vi.mock("@/lib/tauri", async (original) => ({ ...await original<object>(), isTauri: () => true, agentModelCatalog: async () => null, getApiKey: async () => null,
+vi.mock("@/lib/tauri", async (original) => ({ ...await original<object>(), isTauri: () => true, agentModelCatalog: async () => null, getApiKeyState: async () => null,
   claudeStatus: async () => ({ installed: true, logged_in: true, version: "9", hint: "", has_api_key_env: false }),
   pickWorkspace: async () => pc.pick, recentWorkspaces: async () => ({ folders: [{ path: "D:/recent", claude: true, codex: false }], partial: false }), recentWorkspaceAvailable: async () => pc.here, workspaceMissing: async () => pc.gone }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async (name: string, args: Record<string, string>) => {

@@ -2,7 +2,7 @@
 
 - 配布: GitHub Releases（タグpush→release.ymlで3OS CI・Ed25519署名付き自動更新）
 - 構成: Tauri v2 / Next.js / Rust（src-tauri）
-- 位置づけ: 完全無料・Apache-2.0 のデスクトップアプリ（課金・アカウント登録なしで全機能が使える）
+- 位置づけ: 本体は無料・Apache-2.0 のデスクトップアプリ。手元の機能には自社アカウント不要。外部 AI・API の契約は利用者ごと。端末の接続に UNIHUB を使う
 
 ## この製品特有の地雷・決定事項（事故実績ベース）
 - Cargo.lockは必ずコミット（gitignore禁止。CIがフレッシュ解決して上流非互換を掴む）
@@ -15,7 +15,7 @@
 - 🚨 公開リポジトリの境目: `python scripts/verify_public_repo.py` が ERROR 0（社内の場所・個人の連絡先・鍵・他社のロゴ画像。`--untracked` でまだ足していないファイルも見る）。check.yml でも走る
 - 🚨 出荷前ゲート: タグを打つ前に、公開READMEの記述が実物と合っているかを機械照合する（署名の記述・対応OS・プロバイダ数）。**ERROR 0 を確認してからタグを打つ**。2026-08-28に「未署名」「9プロバイダ」の古い記述が、前日に更新したREADMEに残っていた（実際は Windows 署名済み・11プロバイダ）
 - 🚨 他社CLIの引数を触ったら `python scripts/verify_codex_route.py` を通す（6項目・全組み合わせを実際に起動する）。**自社コードを1文字も変えていなくても、相手がフラグを整理した瞬間に壊れる**。2026-09-01 実測＝`codex exec --ask-for-approval` が消えており、**Planモード×Codexは新規・再開の両方で exit code 2 の起動即死**だった（UIからは「応答が来ない」としか見えない）。`codex exec` と `codex exec resume` で使えるフラグが違う（`-C` `-s/--sandbox` は resume に無い／`-c` `-i/--image` は両方にある）
-- 🚨 AI へ渡す本文に **CLI 固有の道具名（`Read` 等）を書かない**。UNICREW は11プロバイダを載せていて `Read` を持つのは Claude Code だけ。※「だから他経路では必ず失敗する」は**誤り**（2026-09-01 実測で否定＝codex 0.150.1 は誤った道具名を無視して正答した）。書かない理由は「壊れるから」ではなく「モデルの気の利きに寄りかからないため」
+- 🚨 AI へ渡す本文に **CLI 固有の道具名（`Read` 等）を書かない**。UNICREW は複数のプロバイダを載せていて、使える道具の名前は接続ごとに違う。※「だから他経路では必ず失敗する」は**誤り**（2026-09-01 実測で否定＝codex 0.150.1 は誤った道具名を無視して正答した）。書かない理由は「壊れるから」ではなく「モデルの気の利きに寄りかからないため」
 - 🚨 `npm run build:tauri` は前処理で実行中の unicrew.exe を強制終了する（stopDevServers）。アプリを使用中にビルドしないこと（実際に作業中のアプリを落とした事故あり）
 - 🚨 前のチャットの会話は `lib/storage.ts` がアプリ専用フォルダの `threads/<id>.json` へ保存・書き戻す。旧localStorageはこのフォルダへ移し、全部移せて控えも取れたあとで元を消す。同じIDで異なる内容は別の会話として残す。削除は利用者が確認した会話だけで、作業フォルダ・チェックポイント・ほかの会話は残す。チャット（会話画面）の会話とプロジェクト・その「いま」は `lib/office/store.ts` がlocalStorageへ保存する（`unicrew.projects.*`）。**開発版と配布版は同じidentifierで保存先を共有するため、保存・削除の検証には使い捨て環境を使う**
 - 🚨 **v0.9.3 までの会話と設定を失わない**。前の版の保存（`threads/`・`unicrew.threads.v2`・`unicrew.offices.v1`・`unicrew.office.run.v1.<id>`）は、読む側を残し、空や新しい形で上書きしない。`unicrew.routines.v1` だけは例外で、正本は `unicrew.routines.v2`。v1 には保存のたびに「毎日・宛先なし」の予定だけを前の版向けに書く（無ければ空になるので、復旧元には使えない）
@@ -28,7 +28,7 @@
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
 - `lib/office/runner.ts` は会話の中の AI 1つにつきセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
 - `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。RUNnerの仕事はサイドバーの「RUNner」（`components/RunnerView.tsx`）に流し、そこからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ。横の相談は書かない）。承認はUNIHUBで行う
-- 定期実行の指示は `boss-bus.ts` を通して選択中のプロジェクトのメインの会話へ届ける
+- 定期実行では `lib/routine-delivery.ts`、`lib/routine-target.ts` と `app/page.tsx` で宛先を確かめる。固定した会話と、実行時の選択に従う予定を区別する。裏での実行は別の作業場所を利用者が選んだ場合に限る
 
 ## AIの守り（AI専用の部屋と通信の記録・2026-12-05）
 

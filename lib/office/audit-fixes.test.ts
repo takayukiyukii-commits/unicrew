@@ -79,12 +79,13 @@ describe("指示の受け付け", () => {
     expect(w.sends()[w.sends().length - 1].text).toBe("【利用者から】\n議事録を作って");
   });
 
-  it("止めたら、預かっていた指示も捨てる", () => {
+  it("止めたら、預かっていた指示を自動送信の列から外して未送信のまま残す", () => {
     const w = world();
     w.send({ t: "boss", text: "指示1", at: 1 });
     w.send({ t: "boss", text: "指示2", at: 2 });
     w.send({ t: "stop", at: 3 });
     expect(w.run.pending).toEqual([]);
+    expect(w.run.pausedRequests?.map(item => item.text)).toEqual(["指示2"]);
     expect(w.run.busy).toBe(false);
   });
 });

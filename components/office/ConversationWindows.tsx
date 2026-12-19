@@ -2,6 +2,7 @@
 
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { draftLimit } from "@/lib/office/prompt-link";
 import { ArrowLeftToLine, Search } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { isTauri } from "@/lib/tauri";
@@ -90,7 +91,7 @@ function Parked({ office, member, draft, edit }: {
     <footer className="unicrew-chat-footer">
       <textarea aria-label={t("pop.draft")} placeholder={t("pop.draft")} value={draft} rows={2}
         className="block w-full resize-none rounded-xl bg-[var(--crew-panel)] p-3 text-sm"
-        onChange={(e) => edit(e.target.value)} maxLength={member.lead ? undefined : 4000} />
+        onChange={(e) => edit(e.target.value)} maxLength={member.lead ? undefined : draftLimit(draft.length)} />
     </footer>
   </section>;
 }

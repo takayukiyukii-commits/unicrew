@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import { useEffect, useState } from "react";
 import { fetchGithubAvatar } from "@/lib/tauri";
 import { resolveGithubUserForItem } from "@/lib/marketplace-owners";
 
@@ -68,24 +69,23 @@ export function PluginAvatar({
   author,
   size = 32,
 }: Props) {
-  const [src, setSrc] = useState<string | null>(null);
-  const mounted = useRef(true);
+  const user = resolveGithubUserForItem({ namespace, author });
+  const [avatar, setAvatar] = useState<{ user: string; src: string | null } | null>(null);
   useEffect(() => {
-    mounted.current = true;
-    const user = resolveGithubUserForItem({ namespace, author });
     if (!user) return;
-    void getCachedAvatar(user).then((url) => {
-      if (mounted.current) setSrc(url);
+    let active = true;
+    void getCachedAvatar(user).then((src) => {
+      if (active) setAvatar({ user, src });
     });
     return () => {
-      mounted.current = false;
+      active = false;
     };
-  }, [namespace, author]);
+  }, [user]);
 
-  if (src) {
+  if (avatar?.src && avatar.user === user) {
     return (
-      <img
-        src={src}
+      <Image unoptimized width={size} height={size}
+        src={avatar.src}
         alt=""
         className="rounded-lg shrink-0 object-cover border border-[var(--color-border)] bg-white"
         style={{ width: size, height: size }}

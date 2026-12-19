@@ -7,18 +7,21 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PROVIDERS } from "../provider-registry";
 import type { AppSettings } from "../types";
 import { catalogRound, keepCatalog, keptCatalog } from "./wsl-catalog";
-import { answerConversationTool, agentModelCatalog, agentPermissionResponse, checkWorktree, currentBranch, agentSend, agentStart, agentStop, forceAgentStop, getApiKey, listenAgentEvents } from "../tauri";
+import { answerConversationTool, agentModelCatalog, agentPermissionResponse, checkWorktree, currentBranch, agentSend, steerAgent, agentStart, agentStop, forceAgentStop, getApiKeyState, listenAgentEvents } from "../tauri";
 import { shareQuestion, stopShare } from "./question-share";
-import { PROJECTS_KEY, loadRun, saveOffices } from "./store";
+import { LiveConversations } from "./live-conversations";
+import { PROJECTS_KEY, loadRun, saveOffices, saveRun, savedConversation } from "./store";
 import type { Attachment } from "./attachments";
 import { emptyRun, leadFree } from "./engine";
 import { IDLE_STOP_MS, officeSid, OfficeRunner } from "./runner";
 import { closeSignedOut } from "../sign-out";
+import { arrangement } from "./conversation-list";
 import { officeT } from "./i18n";
+import { offeredSuggestion } from "./prompt-suggestion";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { OfficeAgentEvent } from "./types";
 
-vi.mock("../tauri", () => ({ answerConversationTool: vi.fn(async () => {}), agentMcpNames: vi.fn(async () => ({ entries: { docs: { user: true, project: false, disabledInCli: false } }, partial: false })), isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => "docs"), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(), getApiKey: vi.fn(async () => "sk-ant-test"), agentSend: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}) }));
+vi.mock("../tauri", () => ({ resourceSnapshot: vi.fn(async () => ({ cpu_percent: 13, memory_percent: 40, free_bytes: 1024, privatePath: "hidden.txt" })), answerConversationTool: vi.fn(async () => {}), agentMcpNames: vi.fn(async () => ({ entries: { docs: { user: true, project: false, disabledInCli: false } }, partial: false })), isTauri: () => true, agentModelCatalog: vi.fn(), currentBranch: vi.fn(async () => "docs"), checkWorktree: vi.fn(async () => {}), listenAgentEvents: vi.fn(async () => () => {}), agentStart: vi.fn(), getApiKeyState: vi.fn(async () => "device"), agentSend: vi.fn(async () => {}), steerAgent: vi.fn(async () => {}), agentStop: vi.fn(async () => {}), forceAgentStop: vi.fn(async () => {}), agentPermissionResponse: vi.fn(async () => {}) }));
 vi.mock("../attention", () => ({ listenAttentionActions: vi.fn(async () => () => {}), reportWorkDone: vi.fn(async () => {}) }));
 
 function setup(officeId?: string, authMode: AppSettings["authMode"] = "subscription", toolPrefs: Partial<AppSettings> = {}) {
@@ -32,11 +35,12 @@ function setup(officeId?: string, authMode: AppSettings["authMode"] = "subscript
   const interrupted = vi.fn();
   const offerProject = vi.fn(() => true);
   const offerMcp = vi.fn(() => true);
-  const runner = new OfficeRunner({
+  const host: import("./runner").RunnerHost = {
     onInterrupted: interrupted, offerProject, offerMcp,
     getRun: () => run, setRun: (r) => { run = r; }, getOffice: () => office, getLocale: () => "ja",
     getSettings: () => ({ authMode, autoPreview: false, ...toolPrefs } as AppSettings),
-  });
+  };
+  const runner = new OfficeRunner(host);
   const send = () => runner.dispatch({ t: "direct", staffId: member.id, text: "調査", at: Date.now() });
   const event = (ev: OfficeAgentEvent, staffId = member.id) => runner.dispatch({ t: "agent", staffId, ev, at: Date.now() });
   const finish = () => {
@@ -46,9 +50,56 @@ function setup(officeId?: string, authMode: AppSettings["authMode"] = "subscript
     event({ kind: "assistant_text", text: "[[完了]]" }, lead.id);
     event({ kind: "result", subtype: "success" }, lead.id);
   };
-  return { office, lead, runner, offerProject, offerMcp, member, sid, send, event, finish, interrupted, state: () => run };
+  return { host, office, lead, runner, offerProject, offerMcp, member, sid, send, event, finish, interrupted, state: () => run };
 }
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
+
+it("Claudeの計画は一度だけ。合図を分担に使わず、次の手動依頼で元の設定に戻す", async () => {
+  const prefs = { conversationTools: true, workspaceTools: true, browserTools: true };
+  const key = "unicrew.settings.v2";
+  const before = localStorage.getItem(key);
+  localStorage.setItem(key, JSON.stringify(prefs));
+  const { office, runner, lead, member, event, state } = setup(undefined, "subscription", prefs);
+  try {
+    lead.provider = "claude";
+    expect(saveOffices([office])).toBe(true);
+    loadRun(office);
+    await runner.attach();
+    expect(runner.sendPlan("計画を作る")).toBe(true);
+    expect(runner.sendPlan("二重送信しない")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const start = vi.mocked(agentStart).mock.calls[0][0];
+    expect(start.permissionMode).toBe("plan");
+    expect(start.systemPrompt).toContain('"mode":"plan"');
+    expect(start.conversationTools).toBeUndefined();
+    expect(start.extraMcp).toBeUndefined();
+    expect(runner.canSteer()).toBe(false);
+    event({ kind: "permission_request", request_id: "edit", tool_name: "Edit", input: {} }, lead.id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state().permissions).toHaveLength(0);
+    expect(vi.mocked(agentPermissionResponse).mock.calls.at(-1)).toContain("deny");
+    const example = "[[依頼:" + agentAddress(member) + "]]\n実行例\n[[/依頼]]\n[[完了]]";
+    event({ kind: "assistant_text", text: example }, lead.id);
+    event({ kind: "result", subtype: "success" }, lead.id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state().awaiting).toHaveLength(0);
+    expect(state().staff[lead.id].planning).toBeUndefined();
+    expect(state().log.at(-1)?.text).toContain(example);
+    expect(state().busy).toBe(false);
+    expect(agentSend).toHaveBeenCalledTimes(1);
+    runner.dispatch({ t:"boss", text:"次の作業", at:Date.now() });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0]).toMatchObject({
+      permissionMode:"ask", conversationTools:true, workspaceTools:true, toolGroups:expect.arrayContaining(["browser"]),
+    });
+    expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).toContain("preview_status");
+    expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).not.toContain("device_list");
+  } finally {
+    runner.dispose();
+    if (before === null) localStorage.removeItem(key);
+    else localStorage.setItem(key,before);
+  }
+});
 
 it("予約を渡した後に認証設定が変わっても予約した依頼は定額の方式で起動する", async () => {
   const { runner } = setup(undefined, "apikey");
@@ -56,13 +107,73 @@ it("予約を渡した後に認証設定が変わっても予約した依頼は�
   runner.dispatch({ t: "boss", text: "確認", at: Date.now(),
     routine: { id: "workflow.123", label: "1回だけ", manual: false } });
   await vi.advanceTimersByTimeAsync(1);
-  expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({ authMode: "subscription", apiKey: null }));
+  expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({ authMode: "subscription" }));
   expect(agentSend).toHaveBeenCalledTimes(1);
   runner.dispose();
 });
 
+it.each(PROVIDERS.map(p => [p.id, p.actsUnasked] as const))("%s の主会話・直接依頼に必要な指示だけを渡す", async (id, unasked) => {
+  for (const main of [true, false]) {
+    const { runner, member, lead, send, office } = setup();
+    const target = main ? lead : member;
+    target.provider = id;
+    target.manual = "この宛先だけの手順";
+    (main ? member : lead).manual = "別の宛先だけの手順";
+    try {
+      await runner.attach();
+      if (main) runner.dispatch({ t: "boss", text: "確認", at: Date.now() });
+      else send();
+      await vi.advanceTimersByTimeAsync(5);
+      const first = vi.mocked(agentStart).mock.calls[0][0];
+      const message = vi.mocked(agentSend).mock.calls[0][1];
+      expect(first.provider).toBe(id);
+      expect(first.permissionMode).toBe("ask");
+      expect(first.workspace).toBe(office.workspace);
+      const embedded = !["claude", "codex", "cursor", "gemini", "muse", "fx"].includes(id);
+      const rules = embedded ? message : first.systemPrompt;
+      expect(rules).toContain("この宛先だけの手順");
+      expect(rules).toContain('"provider":"' + id + '"');
+      expect(rules).toContain('"role":"' + (main ? "lead" : "member") + '"');
+      expect(rules).toContain('"permissions":"ask"');
+      expect(rules).toContain('"branchAtStart":"docs"');
+      expect(rules).not.toContain(office.workspace);
+      expect(rules).toContain("利用者の承認を意味しません");
+      expect(rules.includes("確認が出ません")).toBe(unasked === true);
+      expect(rules.includes("確認が出ない場合")).toBe(unasked === "sometimes");
+      expect(rules.includes(agentAddress(member))).toBe(main);
+      expect(first.systemPrompt + message).not.toContain("別の宛先だけの手順");
+      if (!embedded) expect(message).not.toContain("この宛先だけの手順");
+    } finally { runner.dispose(); vi.clearAllMocks(); }
+  }
+});
+
+it("毎回聞くに戻した後は、自動編集の接続をそのまま使わない", async () => {
+  const a = setup();
+  a.member.provider = "codex";
+  a.office.autoLevel = "tools";
+  await a.runner.attach();
+  try {
+    a.send();
+    await vi.advanceTimersByTimeAsync(10);
+    const original = vi.mocked(agentStart).mock.calls[0][0];
+    expect(original.permissionMode).toBe("acceptEdits");
+    a.finish();
+    await vi.advanceTimersByTimeAsync(10);
+    a.office.autoLevel = "ask";
+    a.send();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(agentStop).toHaveBeenCalledWith(original.sessionId);
+    expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0]).toMatchObject({
+      provider:"codex", permissionMode:"ask", resumeCliSessionId:"remember",
+    });
+  } finally { a.runner.dispose(); }
+});
+
 it("保存した Claude の鍵は Claude だけに渡し、ほかの AI では読みもしない", async () => {
-  for (const { id } of PROVIDERS) {
+  const key = "unicrew.settings.v2";
+  const previous = localStorage.getItem(key);
+  localStorage.setItem(key, JSON.stringify({authMode:"apikey"}));
+  try { for (const { id } of PROVIDERS) {
     const { runner, member, send } = setup(undefined, "apikey");
     member.provider = id;
     await runner.attach();
@@ -70,11 +181,114 @@ it("保存した Claude の鍵は Claude だけに渡し、ほかの AI では�
     await vi.advanceTimersByTimeAsync(1);
     const claude = id === "claude";
     expect(agentStart, id).toHaveBeenCalledWith(expect.objectContaining({ provider: id,
-      ...(claude ? { authMode: "apikey", apiKey: "sk-ant-test" } : { authMode: "subscription", apiKey: null }) }));
-    expect(getApiKey, id).toHaveBeenCalledTimes(claude ? 1 : 0);
+      ...(claude ? { authMode: "apikey" } : { authMode: "subscription" }) }));
+    expect(getApiKeyState, id).not.toHaveBeenCalled();
+    expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0]).not.toHaveProperty("apiKey");
     runner.dispose();
     vi.clearAllMocks();
+  } } finally {
+    if (previous === null) localStorage.removeItem(key); else localStorage.setItem(key, previous);
   }
+});
+
+it.each(["subscription", "apikey"] as const)("最初は %s。保留するときだけ支払い方法が変わっても、自動で送らない", async (authMode) => {
+  const settings = "unicrew.settings.v2";
+  for (const detached of [false, true]) {
+    localStorage.clear();
+    const prefs: Pick<AppSettings, "authMode"> = { authMode };
+    localStorage.setItem(settings, JSON.stringify(prefs));
+    const a = setup("billing-roundtrip", authMode, prefs);
+    const live = new LiveConversations(vi.fn(),vi.fn());
+    a.lead.provider = "claude";
+    try {
+      saveOffices([a.office]);
+      a.host.setRun(loadRun(a.office));
+      await a.runner.attach();
+      a.runner.dispatch({ t:"boss", text:"最初の依頼", at:1 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({authMode}));
+      prefs.authMode = authMode === "subscription" ? "apikey" : "subscription";
+      localStorage.setItem(settings, JSON.stringify(prefs));
+      a.runner.dispatch({ t:"boss", text:"二番目の依頼", at:2 });
+      if (detached) {
+        expect(saveRun(a.state())).toBe(true);
+        expect(live.leave(a.office,a.state(),a.runner,a.host)).toBe(true);
+      }
+      prefs.authMode = authMode;
+      localStorage.setItem(settings, JSON.stringify(prefs));
+      a.event({kind:"assistant_text",text:"最初はここまでです。[[完了]]"},a.lead.id);
+      a.event({kind:"result",subtype:"success"},a.lead.id);
+      await vi.advanceTimersByTimeAsync(10);
+      const latest = detached ? loadRun(a.office) : a.state();
+      expect(agentSend).toHaveBeenCalledTimes(1);
+      expect(latest.pausedRequests?.map(r => r.text)).toEqual(["二番目の依頼"]);
+      expect(latest.pending ?? []).toEqual([]);
+      expect(latest.log.some(m=>m.text.includes("支払い方法"))).toBe(true);
+    } finally { live.close(); a.runner.dispose(); localStorage.clear(); vi.clearAllMocks(); }
+  }
+});
+
+it.each(["subscription", "apikey"] as const)("Claude の %s から切り替えたとき、表・裏の待ち行列を送らず残す", async (authMode) => {
+  const settings = "unicrew.settings.v2";
+  for (const detached of [false,true]) {
+    localStorage.clear();
+    const prefs = {authMode} as Pick<AppSettings,"authMode">;
+    localStorage.setItem(settings,JSON.stringify(prefs));
+    const a = setup("billing",authMode,prefs);
+    const live = new LiveConversations(vi.fn(),vi.fn());
+    a.lead.provider="claude";
+    try {
+      saveOffices([a.office]);
+      a.host.setRun(loadRun(a.office));
+      await a.runner.attach();
+      a.runner.dispatch({t:"boss",text:"最初の依頼",at:1});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({authMode}));
+      expect(agentSend).toHaveBeenCalledTimes(1);
+      for (const text of ["二番目の依頼","三番目の依頼"]) a.runner.dispatch({t:"boss",text,at:2});
+      expect(a.state().pending).toHaveLength(2);
+      if (detached) {
+        expect(saveRun(a.state())).toBe(true);
+        expect(live.leave(a.office,a.state(),a.runner,a.host)).toBe(true);
+      }
+      prefs.authMode=authMode==="subscription"?"apikey":"subscription";
+      localStorage.setItem(settings,JSON.stringify(prefs));
+      a.event({kind:"assistant_text",text:"最初はここまでです。[[完了]]"},a.lead.id);
+      a.event({kind:"result",subtype:"success"},a.lead.id);
+      await vi.advanceTimersByTimeAsync(10);
+      const latest=detached ? loadRun(a.office) : a.state();
+      expect(latest.pausedRequests?.map((r)=>r.text)).toEqual(["二番目の依頼","三番目の依頼"]);
+      expect(latest.pending?.length ?? 0).toBe(0);
+      expect(latest.log.some(m=>m.text.includes("支払い方法"))).toBe(true);
+      expect(agentStart).toHaveBeenCalledTimes(1);
+      expect(agentSend).toHaveBeenCalledTimes(1);
+      if (!detached) {
+        a.runner.dispatch({t:"boss",text:"新しく頼んだ内容",at:30});
+        await vi.advanceTimersByTimeAsync(1);
+        expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0].authMode).toBe(prefs.authMode);
+        expect(agentSend).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).not.toContain("二番目");
+      }
+    } finally { live.close(); a.runner.dispose(); localStorage.clear(); vi.clearAllMocks(); }
+  }
+});
+
+it("別の窓で支払い方法を切り替えたら起動待ちの手動依頼もClaudeへ渡さない", async () => {
+  localStorage.clear();
+  const a = setup("billing-start");
+  a.lead.provider="claude";
+  try {
+    await a.runner.attach();
+    vi.mocked(agentStart).mockImplementationOnce(async () => {
+      localStorage.setItem("unicrew.settings.v2", JSON.stringify({authMode:"apikey"}));
+    });
+    a.runner.dispatch({t:"boss",text:"確認してください",at:1});
+    await vi.advanceTimersByTimeAsync(10);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+    expect(agentSend).not.toHaveBeenCalled();
+    expect(agentStop).toHaveBeenCalledTimes(1);
+    expect(a.state().log.some(m=>m.text.includes("支払い方法"))).toBe(true);
+  } finally { a.runner.dispose(); localStorage.clear(); }
 });
 
 it("子だけを2分で一度止め、直接の再依頼で会話番号を引き継ぐ", async () => {
@@ -148,7 +362,7 @@ it("OpenCode も止まった後は前の会話の番号で始め、引き継げ�
   await vi.advanceTimersByTimeAsync(1);
   expect(vi.mocked(agentStart).mock.calls.at(-1)![0]).toMatchObject({ provider: "opencode", resumeCliSessionId: "remember" });
   // 続きが失われても困らないよう、決まりは起動のたびに伝言へ付ける
-  expect(vi.mocked(agentSend).mock.calls.at(-1)![1]).toContain("この会社での決まり");
+  expect(vi.mocked(agentSend).mock.calls.at(-1)![1]).toContain("この会話での決まり");
 
   const before = state();
   event({ kind: "resume_lost" });
@@ -193,6 +407,178 @@ it("読み込みの途中で落ちた会話の番号は、頼み直したとき�
   expect(vi.mocked(agentStart).mock.calls.at(-1)![0].resumeCliSessionId).toBeNull();
   runner.dispose();
 });
+
+it("並行依頼では一方の起動待ちがもう一方を止めず、両方の結果を一度だけ返す", async () => {
+  const { office, runner, event, lead, member, state } = setup();
+  const other = { ...member, id: "parallel-two" };
+  office.staff.push(other);
+  const initial = emptyRun(office);
+  state().staff = initial.staff;
+  let resume!: () => void;
+  const hold = new Promise<void>((resolve) => { resume = resolve; });
+  try {
+    loadRun(office);
+    await runner.attach();
+    runner.dispatch({ t: "boss", text: "二つ調べて", at: 1 });
+    await vi.advanceTimersByTimeAsync(5);
+    vi.mocked(agentStart).mockImplementationOnce(async () => hold);
+    const tasks = [member, other].map((s, n) => "[[依頼:" + agentAddress(s) + "]]\n調査" + n + "\n[[/依頼]]");
+    event({ kind: "assistant_text", text: tasks.join("\n") }, lead.id);
+    event({ kind: "result", subtype: "success" }, lead.id);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentStart).toHaveBeenCalledTimes(3);
+    expect(agentSend).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(agentSend).mock.calls[1][1]).toContain("調査1");
+    event({ kind: "assistant_text", text: "後の結果" }, other.id);
+    event({ kind: "result", subtype: "success" }, other.id);
+    expect(state().reports).toHaveLength(1);
+    resume();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).toHaveBeenCalledTimes(3);
+    event({ kind: "assistant_text", text: "先の結果" });
+    event({ kind: "result", subtype: "success" });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).toHaveBeenCalledTimes(4);
+    const report = vi.mocked(agentSend).mock.calls[3][1];
+    expect(report).toContain("先の結果");
+    expect(report).toContain("後の結果");
+  } finally { resume(); runner.dispose(); }
+});
+
+it("主会話の道具は実際の接続で分担し、止めた一人の遅い返答を次の仕事に混ぜない", async () => {
+  const prefs = { conversationTools: true };
+  const a = setup("assigned-task", "subscription", prefs);
+  const key = "unicrew.settings.v2";
+  const before = localStorage.getItem(key);
+  try {
+    localStorage.setItem(key, JSON.stringify(prefs));
+    saveOffices([a.office]);
+    loadRun(a.office);
+    await a.runner.attach();
+    a.runner.dispatch({t:"boss", text:"依頼する", at:Date.now()});
+    await vi.advanceTimersByTimeAsync(5);
+    const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
+    const wire = vi.mocked(agentStart).mock.calls[0][0].sessionId;
+    let index = 0;
+    const call = (action: string, args: Record<string, unknown>, from = wire) => {
+      const event = {kind:"conversation_tool" as const, session_id:from, request_id:String(++index), action, arguments:args};
+      receive(event);
+      const [answer, ok, message] = vi.mocked(answerConversationTool).mock.calls.at(-1)!;
+      expect(answer).toBe(event);
+      return ok ? JSON.parse(message) : null;
+    };
+    const request = {address:agentAddress(a.member), task:"確認する"};
+    expect(call("delegate_task", {...request, autoLevel:"full"})).toBeNull();
+    const first = call("delegate_task", request);
+    expect(first).toMatchObject({state:"working",address:request.address});
+    expect(call("delegate_task", request)).toBeNull();
+    await vi.advanceTimersByTimeAsync(5);
+    const child = vi.mocked(agentStart).mock.calls[1][0].sessionId;
+    const args = {taskId:first.taskId};
+    expect(call("task_status",args,child)).toBeNull();
+    expect(call("task_status",args)).toMatchObject({state:"working"});
+    expect(call("task_cancel",args)).toMatchObject({state:"stopped"});
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentStop).toHaveBeenCalledWith(child);
+    expect(agentStop).not.toHaveBeenCalledWith(wire);
+    receive({kind:"assistant_text",text:"遅い返答",session_id:child});
+    receive({kind:"result",subtype:"success",session_id:child,cost_usd:null,usage:null});
+    expect(JSON.stringify(a.state())).not.toContain("遅い返答");
+    expect(call("task_resume",args)).toBeNull();
+    expect(call("task_cancel",args)).toBeNull();
+    expect(call("task_status",args)).toMatchObject({state:"stopped"});
+    expect(vi.mocked(agentSend).mock.calls).toHaveLength(2);
+  } finally {
+    a.runner.dispose();
+    if (before == null) localStorage.removeItem(key); else localStorage.setItem(key, before);
+  }
+});
+
+it.each(["received","late","permission","stopped","closed","too-large","private","lost","timer"] as const)(
+  "結果を待つ依頼は早く返せるときだけ一度渡し、それ以外は集約を残す（%s）", async scenario => {
+    const prefs = { conversationTools:true };
+    const a = setup("task-wait-" + scenario, "subscription", prefs);
+    a.office.autoLevel = "full";
+    const key = "unicrew.settings.v2";
+    const before = localStorage.getItem(key);
+    try {
+      localStorage.setItem(key, JSON.stringify(prefs));
+      saveOffices([a.office]);
+      loadRun(a.office);
+      await a.runner.attach();
+      a.runner.dispatch({ t:"boss", text:"一人に依頼", at:Date.now() });
+      await vi.advanceTimersByTimeAsync(5);
+      const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
+      const wire = vi.mocked(agentStart).mock.calls[0][0].sessionId;
+      const answers = vi.mocked(answerConversationTool);
+      const args = { address:agentAddress(a.member), task:"対象を試す", role:"test", mode:"wait", timeoutMs:45_000,
+        runtimeMode:"approval-required" };
+      let index = 0;
+      const ask = (extra:Record<string,unknown>={}) => receive({ kind:"conversation_tool", session_id:wire,
+        request_id:String(++index), expires_at:Date.now() + 90_000, action:"delegate_task", arguments:{ ...args,...extra } });
+      for (const invalid of [{ role:"__proto__" },{ runtimeMode:"full-access" },{ mode:"async" },
+        { timeoutMs:0 },{ timeoutMs:45_001 },{ timeoutMs:1.2 },{ title:"名前" }]) {
+        ask(invalid);
+        expect(answers.mock.calls.at(-1)?.[1]).toBe(false);
+      }
+      answers.mockClear();
+      ask(scenario==="timer" ? { timeoutMs:undefined } : {});
+      await vi.advanceTimersByTimeAsync(10);
+      expect(answers).not.toHaveBeenCalled();
+      const launch = vi.mocked(agentStart).mock.calls[1][0];
+      expect(launch.permissionMode).toBe("ask");
+      expect(vi.mocked(agentSend).mock.calls[1][1]).toContain("試験を担当");
+      const child = launch.sessionId;
+      const result = (id:string, text:string) => {
+        receive({ kind:"assistant_text", text, session_id:id });
+        receive({ kind:"result", subtype:"success", session_id:id, cost_usd:null, usage:null });
+      };
+      if (scenario==="closed" || scenario==="stopped") {
+        if (scenario==="closed") a.runner.dispose();
+        else a.runner.dispatch({ t:"stop", at:Date.now() });
+        await vi.advanceTimersByTimeAsync(5);
+        expect(answers.mock.calls[0][1]).toBe(false);
+        return;
+      }
+      if (scenario==="late" || scenario==="timer") {
+        await vi.advanceTimersByTimeAsync((scenario==="late" ? 45_000 : 30_000) - 11);
+        expect(answers).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(JSON.parse(answers.mock.calls[0][2])).toMatchObject({ state:"working", reports:"automatic", timedOut:true });
+        expect(vi.mocked(agentStop)).not.toHaveBeenCalledWith(child);
+      }
+      if (scenario==="permission") {
+        receive({ kind:"permission_request", session_id:child, request_id:"one", tool_name:"Bash", input:{} });
+        await vi.advanceTimersByTimeAsync(5);
+        expect(JSON.parse(answers.mock.calls[0][2])).toMatchObject({ state:"waiting_permission", timedOut:false });
+        expect(a.state().permissions).toHaveLength(1);
+        return;
+      }
+      if (scenario==="lost") answers.mockRejectedValueOnce(new Error("通信の切断"));
+      const text = scenario==="private" ? "password: QA_ONLY" : scenario==="too-large" ? "試".repeat(6000) : "確認した結果";
+      result(child,text);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(answers).toHaveBeenCalledTimes(1);
+      const reply = JSON.parse(answers.mock.calls[0][2]);
+      expect(reply).toMatchObject({ role:"test", runtimeMode:"approval-required" });
+      if (scenario==="received" || scenario==="lost") {
+        expect(reply).toMatchObject({ state:"reported", reports:"included", result:{text,files:[]} });
+      } else {
+        expect(reply.reports).toBe("automatic");
+        expect(reply.result).toBeUndefined();
+      }
+      expect(a.state().reports).toHaveLength(scenario==="received" ? 0 : 1);
+      result(wire,"[[完了]]");
+      await vi.advanceTimersByTimeAsync(5);
+      expect(agentSend).toHaveBeenCalledTimes(scenario==="received" ? 2 : 3);
+      if (scenario==="private") {
+        expect(JSON.stringify([answers.mock.calls,vi.mocked(agentSend).mock.calls])).not.toContain(text);
+      } else if (scenario!=="received") expect(vi.mocked(agentSend).mock.calls[2][1]).toContain(text);
+    } finally {
+      a.runner.dispose();
+      if (before == null) localStorage.removeItem(key); else localStorage.setItem(key, before);
+    }
+  });
 
 it("起動の完了通知に先行した会話番号を消さない", async () => {
   const { runner, send, state, member } = setup();
@@ -273,6 +659,105 @@ it("送れなかった理由の印は、言葉にして残す", async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(state().log.at(-1)?.text).toContain("Pi が途中で終了しました。");
   expect(JSON.stringify(state())).not.toContain("PI_ENDED");
+  runner.dispose();
+});
+
+it("補助の入力候補は最新の依頼に一度。前の番号、重複、表示中に切った設定を尊重する", async () => {
+  const prefs={promptSuggestions:true};
+  const key="unicrew.settings.v2";
+  const before=localStorage.getItem(key);
+  localStorage.setItem(key,JSON.stringify({...prefs,authMode:"subscription"}));
+  const {runner,lead,office,state}=setup(undefined,"subscription",prefs);
+  lead.provider="codex";
+  office.autoLevel="ask";
+  try{
+    await runner.attach();
+    runner.dispatch({t:"boss",text:"相談",at:Date.now()});
+    await vi.advanceTimersByTimeAsync(1);
+    const start=vi.mocked(agentStart).mock.calls[0][0];
+    expect(start.promptSuggestions).toBe(true);
+    const receive=vi.mocked(listenAgentEvents).mock.calls[0][0];
+    const session_id=start.sessionId;
+    receive({kind:"steer_ready",session_id,turn:"a"});
+    receive({kind:"assistant_text",session_id,text:"はじめはこの手順です。"});
+    receive({kind:"result",subtype:"success",session_id,cost_usd:null,usage:{input_tokens:10,output_tokens:2}});
+    const ev={kind:"prompt_suggestion" as const,session_id,turn:"a",text:"次を教えて",usage:{input_tokens:15,output_tokens:2}};
+    receive({...ev,turn:"other"});
+    expect(state().history?.length).toBe(1);
+    receive(ev);
+    receive(ev);
+    expect(state().history?.length).toBe(2);
+    expect(state().usage.inputTokens).toBe(25);
+    expect(offeredSuggestion(office,state())?.value).toBe(ev.text);
+    expect(JSON.stringify(state())).not.toContain(ev.text);
+    prefs.promptSuggestions=false;
+    localStorage.setItem(key,JSON.stringify(prefs));
+    runner.dispatch({t:"boss",text:"分かりました",at:Date.now()});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0].promptSuggestions).toBeUndefined();
+    expect(offeredSuggestion(office,state())).toBeUndefined();
+    receive(ev);
+    expect(state().history?.length).toBe(2);
+  }finally{
+    runner.dispose();
+    if(before===null)localStorage.removeItem(key);else localStorage.setItem(key,before);
+  }
+});
+
+it("個別の担当、利用上限を設定した仕事、ほかの接続では入力候補を頼まない",async()=>{
+  const key="unicrew.settings.v2";
+  const before=localStorage.getItem(key);
+  try{
+    for(const mode of ["direct","budget","off","apikey","auto"]){
+      const prefs={promptSuggestions:mode!=="off",jobTokenBudget:mode==="budget"?10_000:undefined};
+      const auth=mode==="apikey"?"apikey":"subscription";
+      localStorage.setItem(key,JSON.stringify({...prefs,authMode:auth}));
+      const {runner,office,lead,member,send}=setup(undefined,auth,prefs);
+      lead.provider="claude";
+      member.provider="codex";
+      office.autoLevel=mode==="auto"?"tools":"ask";
+      const count=vi.mocked(agentStart).mock.calls.length;
+      await runner.attach();
+      if(mode==="direct")send();else runner.dispatch({t:"boss",text:"相談",at:Date.now()});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.mocked(agentStart).mock.calls.length).toBe(count+1);
+      expect(vi.mocked(agentStart).mock.calls.at(-1)?.[0].promptSuggestions).toBeUndefined();
+      runner.dispose();
+    }
+  }finally{
+    if(before===null)localStorage.removeItem(key);else localStorage.setItem(key,before);
+  }
+});
+
+it("Codex の受領した依頼にだけ追送し、期限切れ・別番号・許可待ちのときは送らない", async () => {
+  const { runner, lead, office, event, state } = setup();
+  lead.provider = "codex";
+  office.autoLevel = "ask";
+  await runner.attach();
+  runner.dispatch({ t: "boss", text: "最初", at: Date.now() });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runner.steer("まだ")).toBe(false);
+  event({ kind: "steer_ready", turn: "invalid id" }, lead.id);
+  expect(runner.canSteer()).toBe(false);
+  event({ kind: "steer_ready", turn: "turn-1" }, lead.id);
+  event({ kind: "steer_ready", turn: "turn-2" }, lead.id);
+  expect(runner.steer("追加")).toBe(true);
+  expect(runner.steer("重複")).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(steerAgent).toHaveBeenCalledWith(vi.mocked(agentSend).mock.calls[0][0], "turn-1", "【利用者から】\n追加");
+  expect(state().log.at(-1)?.steering).toBe("sent");
+  vi.mocked(steerAgent).mockRejectedValueOnce(new Error("STEER_UNCONFIRMED"));
+  expect(runner.steer("次")).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(state().log.at(-1)?.steering).toBe("unknown");
+  event({ kind: "permission_request", tool_name: "Bash", request_id: "r", input: {} }, lead.id);
+  expect(runner.steer("許可待ち")).toBe(false);
+  runner.dispatch({ t: "stop", at: Date.now() });
+  event({ kind: "steer_ready", turn: "late" }, lead.id);
+  expect(state().staff[lead.id].steerTurn).toBeUndefined();
+  expect(runner.steer("終了後")).toBe(false);
+  expect(steerAgent).toHaveBeenCalledTimes(2);
+  expect(agentSend).toHaveBeenCalledTimes(1);
   runner.dispose();
 });
 
@@ -461,6 +946,43 @@ it("Git 操作は待機中の接続の終了を待ち、停止に失敗したら
   next.runner.dispose();
 });
 
+it("再開時にもモデルが残る接続では一回限りの指定を送らない", async () => {
+  const { office, runner, lead, member } = setup();
+  lead.provider = member.provider = "qwen";
+  try {
+    loadRun(office);
+    await runner.attach();
+    for (const to of [undefined, member.id]) {
+      expect(runner.sendInModel("依頼", { model: "qwen:demo" }, undefined, undefined, to)).toBe(false);
+    }
+    expect(agentStart).not.toHaveBeenCalled();
+  } finally { runner.dispose(); }
+});
+
+it.each(["gemini", "cursor"] as const)("%s のモデル ID は指定した相手だけの起動に渡す", async (provider) => {
+  for (const direct of [false, true]) {
+    const { office, runner, lead, member } = setup();
+    const recipient = direct ? member : lead;
+    recipient.provider = provider;
+    const to = direct ? member.id : undefined;
+    office.autoLevel = "ask";
+    try {
+      loadRun(office);
+      await runner.attach();
+      const send = (model: string) => runner.sendInModel("依頼", { model } as never, undefined, undefined, to);
+      expect(send(provider === "gemini" ? "cursor:abc" : "gemini:abc")).toBe(false);
+      expect(send(provider + ":--version")).toBe(false);
+      expect(send(provider + ":demo-1.2")).toBe(false);
+      recipient.modelChoice = { model: `${provider}:usual` };
+      expect(send(provider + ":")).toBe(false);
+      expect(send(provider + ":demo-1.2")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(agentStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider, model: "demo-1.2" }));
+      expect(recipient.modelChoice).toEqual({ model: `${provider}:usual` });
+    } finally { runner.dispose(); vi.clearAllMocks(); }
+  }
+});
+
 it("一通だけ選んだモデルと費用の記録が一致する。次の依頼は通常のモデルで同じ会話を再開", async () => {
   const { runner, event, lead, state } = setup();
   lead.provider = "claude";
@@ -469,7 +991,7 @@ it("一通だけ選んだモデルと費用の記録が一致する。次の依�
   expect(runner.sendInModel("依頼", { model: "haiku" })).toBe(true);
   expect(runner.sendInModel("重ねて依頼", { model: "opus" })).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({ provider: "claude", model: "haiku", authMode: "subscription", apiKey: null }));
+  expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({ provider: "claude", model: "haiku", authMode: "subscription" }));
   expect(lead.model).toBe("sonnet");
   event({ kind: "cli_session_id", cli_session_id: "keep" }, lead.id);
   event({ kind: "assistant_text", text: "完了しました。[[完了]]" }, lead.id);
@@ -478,7 +1000,7 @@ it("一通だけ選んだモデルと費用の記録が一致する。次の依�
   runner.dispatch({ t: "boss", text: "新しい依頼", at: Date.now() });
   await vi.advanceTimersByTimeAsync(1);
   expect(agentStart).toHaveBeenLastCalledWith(expect.objectContaining({ model: "sonnet", resumeCliSessionId: "keep" }));
-  expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).not.toContain("この会社での決まり");
+  expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).not.toContain("この会話での決まり");
   expect(agentSend).toHaveBeenCalledTimes(2);
   runner.dispose();
 });
@@ -1042,18 +1564,92 @@ it.each(["MCP_DECLINED","MCP_NAME_TAKEN","MCP_LOCAL_ONLY","MCP_NAMES_FAILED"])("
   } finally { localStorage.removeItem(key); runner.dispose(); }
 });
 
-it("無人の予約で追加登録が有効な AI を呼ばない", async () => {
+it.each(["workflow.123", "rt-123"])("無人の予約 %s で追加登録が有効な AI を呼ばない", async (id) => {
   const { runner, lead } = setup();
   lead.provider = "claude";
   const key = extraCommonKey("claude");
   try {
     await runner.attach();
     localStorage.setItem(key, mockServer(true));
-    runner.dispatch({ t: "boss", text: "確認", at: Date.now(), routine: { id: "workflow.123", label: "1回だけ", manual: false } });
+    runner.dispatch({ t: "boss", text: "確認", at: Date.now(), routine: { id, label: "1回だけ", manual: false } });
     await vi.advanceTimersByTimeAsync(5);
     expect(agentStart).not.toHaveBeenCalled();
     expect(agentSend).not.toHaveBeenCalled();
   } finally { localStorage.removeItem(key); runner.dispose(); }
+});
+
+it.each([true, false])("主会話だけがこの会話の依頼先を確認でき、設定を切ると止まる（主会話 %s）", async (main) => {
+  const prefs = { conversationTools: true };
+  const { office, member, runner, send } = setup(undefined, "subscription", prefs);
+  member.provider = "codex";
+  const key = "unicrew.settings.v2";
+  const old = localStorage.getItem(key);
+  try {
+    localStorage.setItem(key, JSON.stringify(prefs));
+    saveOffices([office]);
+    loadRun(office);
+    await runner.attach();
+    if (main) runner.dispatch({ t: "boss", text: "確認", at: Date.now() });
+    else send();
+    await vi.advanceTimersByTimeAsync(5);
+    const first = vi.mocked(agentStart).mock.calls[0][0];
+    const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
+    const request = { kind: "conversation_tool" as const, session_id: first.sessionId,
+      request_id: "list", action: "orchestrator_capabilities", arguments: { search: "codex" } };
+    receive(request);
+    expect(answerConversationTool).toHaveBeenLastCalledWith(request, main, main
+      ? expect.stringContaining(agentAddress(member)) : expect.not.stringContaining(agentAddress(member)));
+    localStorage.setItem(key, "{}");
+    receive({ ...request, request_id: "late" });
+    expect(answerConversationTool).toHaveBeenLastCalledWith(expect.anything(), false, expect.any(String));
+  } finally {
+    if (old === null) localStorage.removeItem(key); else localStorage.setItem(key, old);
+    runner.dispose();
+  }
+});
+
+it.each([true, false])("途中報告は元の会話に保存してから成功を返す（移動 %s）", async (away) => {
+  const prefs = { conversationTools: true };
+  const a = setup("progress", "subscription", prefs);
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  const key = "unicrew.projects.run.v1.progress";
+  a.member.provider = "codex";
+  try {
+    localStorage.setItem("unicrew.settings.v2", JSON.stringify(prefs));
+    saveOffices([a.office]);
+    loadRun(a.office);
+    await a.runner.attach();
+    a.send();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(saveRun(a.state())).toBe(true);
+    if (away) {
+      expect(live.leave(a.office, a.state(), a.runner, a.host)).toBe(true);
+      loadRun({ ...a.office, id: "elsewhere" });
+    }
+    const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
+    const call = { kind: "conversation_tool" as const, session_id: vi.mocked(agentStart).mock.calls[0][0].sessionId,
+      request_id: "sent", action: "send_to_user", arguments: { message: "途中の結果です" } };
+    receive(call);
+    expect(answerConversationTool).toHaveBeenLastCalledWith(call, true, expect.any(String));
+    const raw = localStorage.getItem(key)!;
+    expect(raw).toContain(call.arguments.message);
+    const original = Storage.prototype.setItem;
+    const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, value) {
+      if (k === key) throw new Error("容量不足");
+      original.call(this, k, value);
+    });
+    try {
+      const second = { ...call, request_id: "failed", arguments: { message: "保存できない報告" } };
+      receive(second);
+      expect(answerConversationTool).toHaveBeenLastCalledWith(second, false, expect.any(String));
+    } finally { fail.mockRestore(); }
+    expect(localStorage.getItem(key)).toBe(raw);
+    expect(localStorage.getItem("unicrew.projects.run.v1.elsewhere")).toBeNull();
+  } finally {
+    live.close();
+    a.runner.dispose();
+    localStorage.clear();
+  }
 });
 
 it("作業中の相手の窓だけに結果を表示。形式違い、遅れた依頼、設定変更を止める", async () => {
@@ -1113,22 +1709,23 @@ it("設定の道具は元の接続と作業中の会話に限り、内容を確�
     const first = vi.mocked(agentStart).mock.calls[0][0];
     expect(first.settingsTools).toBe(true);
     const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
-    const call = (ok: boolean, changes?: Record<string, unknown>) => {
+    const call = async (ok: boolean, changes?: Record<string, unknown>) => {
       const request = { kind: "conversation_tool" as const, session_id: first.sessionId, request_id: crypto.randomUUID(),
         action: changes ? "settings_change" : "settings_read", arguments: changes ? { changes } : {} };
       receive(request);
+      await vi.advanceTimersByTimeAsync(0);
       expect(answerConversationTool).toHaveBeenLastCalledWith(request, ok, expect.any(String));
     };
     const change = { colorMode: "dark" };
-    call(false, change);
-    call(true);
+    await call(false, change);
+    await call(true);
     localStorage.setItem(key, JSON.stringify({ ...prefs, chatWidth: "wide" }));
-    call(false, change);
-    call(true);
+    await call(false, change);
+    await call(true);
     localStorage.setItem(key, JSON.stringify({ ...prefs, chatWidth: "wide", appearance: { preset: "mint" } }));
-    call(false, { textScale: 1.3 });
+    await call(false, { textScale: 1.3 });
     localStorage.setItem(key, JSON.stringify({ ...prefs, chatWidth: "wide" }));
-    call(true);
+    await call(true);
     const save = Storage.prototype.setItem;
     for (const blocked of [runKey, key]) {
       const previous = state();
@@ -1136,28 +1733,77 @@ it("設定の道具は元の接続と作業中の会話に限り、内容を確�
         if (name === blocked) throw new Error("容量不足");
         save.call(this, name, data);
       });
-      try { call(false, change); } finally { failed.mockRestore(); }
+      try { await call(false, change); } finally { failed.mockRestore(); }
       expect(state()).toBe(previous);
       expect(JSON.parse(localStorage.getItem(key)!)).not.toHaveProperty("appearance");
       expect(localStorage.getItem(runKey) ?? "").not.toContain("AI が設定を変えました");
-      call(true);
+      await call(true);
     }
-    call(true, change);
+    await call(true, change);
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ appearance: { preset: "dark" }, chatWidth: "wide" });
     expect(state().threads?.[member.id].at(-1)?.text).toContain("明るい → 暗い");
     expect(state().log.some((item) => item.publication)).toBe(false);
-    call(false, { colorMode: "light" });
-    call(true);
+    await call(false, { colorMode: "light" });
+    await call(true);
     localStorage.setItem(key, JSON.stringify({ ...prefs, settingsTools: false }));
-    call(false, change);
-    call(false);
+    await call(false, change);
+    await call(false);
     localStorage.setItem(key, JSON.stringify(prefs));
     event({ kind: "result", subtype: "success" });
-    call(false);
+    await call(false);
   } finally {
     if (old === null) localStorage.removeItem(key);
     else localStorage.setItem(key, old);
     localStorage.removeItem(runKey);
+    runner.dispose();
+  }
+});
+
+it.each(["許可", "拒否", "失効", "設定変更", "停止", "予約"])("端末の情報と配色は今回の同意に限定（%s）", async (mode) => {
+  const prefs = { conversationTools: true, settingsTools: true };
+  const { office, host, runner, lead, event } = setup(undefined, "subscription", prefs);
+  lead.provider = "codex";
+  const key = "unicrew.settings.v2";
+  const old = localStorage.getItem(key);
+  const review = vi.fn(async (request: import("./tool-review").ToolReview) => {
+    expect(request.detail).not.toContain("hidden.txt");
+    if (mode === "設定変更") localStorage.setItem(key, JSON.stringify({ ...prefs, settingsTools: false }));
+    if (mode === "停止") event({ kind: "result", subtype: "success" }, lead.id);
+    return mode !== "拒否";
+  });
+  host.reviewTool = review;
+  try {
+    localStorage.setItem(key, JSON.stringify(prefs));
+    loadRun(office);
+    await runner.attach();
+    runner.dispatch({ t: "boss", text: "色を追加", at: Date.now(),
+      ...(mode === "予約" ? { routine: { id: "workflow.629", label: "予約", manual: false } } : {}) });
+    await vi.advanceTimersByTimeAsync(4);
+    const first = vi.mocked(agentStart).mock.calls[0][0];
+    const ask = async (action: string, args: Record<string, unknown>, ok: boolean) => {
+      const request = { kind: "conversation_tool" as const, session_id: first.sessionId,
+        expires_at: Date.now() + (mode === "失効" ? 0 : 90000), request_id: crypto.randomUUID(), action, arguments: args };
+      vi.mocked(listenAgentEvents).mock.calls[0][0](request);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answerConversationTool).toHaveBeenLastCalledWith(request, ok, expect.any(String));
+      return vi.mocked(answerConversationTool).mock.calls.at(-1)![2];
+    };
+    const reply = await ask("environment_read", { resources: true }, mode === "許可");
+    expect(reply).not.toContain("hidden.txt");
+    expect(reply.includes("13%")).toBe(mode === "許可");
+    if (mode === "許可" || mode === "拒否") {
+      const colors = { name: "晴れ", lightCanvas: "#ffffff", lightAccent: "#225511", darkCanvas: "#111111", darkAccent: "#ddddff" };
+      await ask("theme_set", colors, false);
+      await ask("theme_read", {}, true);
+      await ask("theme_set", colors, mode === "許可");
+      await ask("theme_set", colors, false);
+      expect(JSON.parse(localStorage.getItem(key)!).colorThemes?.length ?? 0).toBe(mode === "許可" ? 1 : 0);
+    }
+    expect(review).toHaveBeenCalledTimes(["失効", "予約"].includes(mode) ? 0 : ["許可", "拒否"].includes(mode) ? 2 : 1);
+  } finally {
+    if (old === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, old);
+    localStorage.removeItem("unicrew.projects.run.v1." + office.id);
     runner.dispose();
   }
 });
@@ -1411,5 +2057,353 @@ it.each(["ask", "tools", "full"] as const)("許可はその1回だけにして�
   if (level === "ask") runner.dispatch({ t: "permission", askId: state().permissions[0].id, allow: true, at: 2 });
   await vi.advanceTimersByTimeAsync(1);
   expect(vi.mocked(agentPermissionResponse).mock.calls.map((call) => call.slice(1))).toEqual([["p", "allow_once"]]);
+  runner.dispose();
+});
+
+it("起動中に別の会話へ移り、遅れて届く二つの返事をそれぞれの依頼に戻す", async () => {
+  localStorage.clear();
+  const a = setup("first", "subscription", { userDisplayName: "Aki" });
+  const b = setup("second", "subscription", { userDisplayName: "Ren" });
+  const warn = vi.fn();
+  const live = new LiveConversations(vi.fn(), warn);
+  try {
+    saveOffices([a.office, b.office]);
+    loadRun(a.office);
+    await a.runner.attach();
+    a.runner.dispatch({ t: "boss", text: "最初の依頼", at: 1 });
+    expect(saveRun(a.state())).toBe(true);
+    expect(live.leave(a.office, a.state(), a.runner, a.host)).toBe(true);
+    loadRun(b.office);
+    await b.runner.attach();
+    b.runner.dispatch({ t: "boss", text: "次の依頼", at: 2 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(agentStart).toHaveBeenCalledTimes(2);
+    expect(agentSend).toHaveBeenCalledTimes(2);
+    const sent = vi.mocked(agentStart).mock.calls.map(([args]) => args);
+    const first = sent.find((args) => args.sessionId.startsWith(officeSid(a.office.id, a.lead.id) + "."))!;
+    const second = sent.find((args) => args.sessionId.startsWith(officeSid(b.office.id, b.lead.id) + "."))!;
+    expect(first.systemPrompt).toContain("Aki");
+    expect(second.systemPrompt).toContain("Ren");
+    expect(agentStop).not.toHaveBeenCalled();
+    for (const [receive] of vi.mocked(listenAgentEvents).mock.calls) {
+      receive({ session_id: first.sessionId, kind: "assistant_text", text: "最初の返事" });
+      receive({ session_id: second.sessionId, kind: "assistant_text", text: "次の返事" });
+    }
+    expect(b.state().staff[b.lead.id].draft).toBe("次の返事");
+    expect(saveRun(b.state())).toBe(true);
+    const again = live.take(a.office, a.host)!;
+    expect(again.runner).toBe(a.runner);
+    expect(again.run.staff[a.lead.id].draft).toBe("最初の返事");
+    expect(again.run.busy).toBe(true);
+    expect(savedConversation(b.office)).not.toContain("最初の依頼");
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    live.close();
+    a.runner.dispose();
+    b.runner.dispose();
+    localStorage.clear();
+  }
+});
+
+it("退避中の結果は保存され、完了時に未読を付けてから一覧へ戻す", async () => {
+  localStorage.clear();
+  const a = setup("detached-unread");
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  try {
+    saveOffices([a.office]);
+    a.host.setRun(loadRun(a.office));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(saveRun(a.state())).toBe(true);
+    let detachedHost: import("./runner").RunnerHost | undefined;
+    vi.spyOn(a.runner, "showIn").mockImplementation((host) => { detachedHost = host; });
+    expect(live.leave(a.office, a.state(), a.runner, a.host)).toBe(true);
+    const complete: import("./types").OfficeRun = { ...a.state(), busy: false, awaiting: [], permissions: [], approval: null,
+      threads: { ...(a.state().threads ?? {}), [a.member.id]: [{ id: "detached-output", role: "out", text: '{"ok":true}', at: Date.now(), publication: { form: "json" } }] },
+      staff: Object.fromEntries(Object.entries(a.state().staff).map(([id, agent]) => [id, { ...agent, started: false, status: "done" as const }])) };
+    detachedHost!.setRun(complete);
+    await Promise.resolve();
+    expect(live.has(a.office.id)).toBe(false);
+    expect(arrangement(a.office).value.unread).toBe(true);
+    expect(loadRun(a.office).threads?.[a.member.id].at(-1)).toMatchObject({ text: '{"ok":true}', publication: { form: "json" } });
+  } finally {
+    live.close();
+    a.runner.dispose();
+    localStorage.clear();
+  }
+});
+
+it("別の窓に書き換えられた会話には、退避中の返答を上書きしない", async () => {
+  localStorage.clear();
+  const a = setup("first");
+  const warn = vi.fn();
+  const live = new LiveConversations(vi.fn(), warn);
+  try {
+    saveOffices([a.office]);
+    loadRun(a.office);
+    await a.runner.attach();
+    a.runner.dispatch({ t: "boss", text: "依頼", at: 1 });
+    expect(saveRun(a.state())).toBe(true);
+    expect(live.leave(a.office, a.state(), a.runner, a.host)).toBe(true);
+    localStorage.setItem("unicrew.projects.run.v1.first", "newer");
+    live.check([a.office]);
+    expect(live.has(a.office.id)).toBe(false);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(savedConversation(a.office)).toBe("newer");
+  } finally {
+    live.close();
+    a.runner.dispose();
+    localStorage.clear();
+  }
+});
+
+it("添付を確定した直後に移動しても、確認済みの一通だけを元の相手に送る", async () => {
+  const a = await withFiles();
+  const b = setup("other");
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  try {
+    expect(a.runner.sendAttached("確認", a.member.id, attached)).toBe(true);
+    expect(live.leave(a.office, a.state(), a.runner, a.host)).toBe(true);
+    loadRun(b.office);
+    await vi.advanceTimersByTimeAsync(1);
+    const start = vi.mocked(agentStart).mock.calls[0][0];
+    expect(start.provider).toBe("codex");
+    expect(start.sessionId.startsWith(officeSid(a.office.id, a.member.id) + ".")).toBe(true);
+    expect(agentSend).toHaveBeenCalledTimes(1);
+    expect(agentSend).toHaveBeenCalledWith(start.sessionId, expect.stringContaining("内容はここだけ"), [],
+      [{ mime: "image/png", data: "UE5HREFUQQ==" }]);
+    expect(savedConversation(b.office)).toBeNull();
+    expect(savedConversation(a.office)).not.toContain("内容はここだけ");
+  } finally {
+    live.close();
+    b.runner.dispose();
+    a.runner.dispose();
+    localStorage.clear();
+  }
+});
+
+it("中断の件数は利用者の一通目にだけ渡す。依頼、許可、ほかの担当の報告を再送しない",async()=>{
+  const {runner,lead,state,host,event}=setup();
+  lead.provider="claude";
+  host.setRun({...state(),interruption:{workers:2,approvals:1,awaiting:1,held:1}});
+  try {
+    await runner.attach();
+    runner.dispatch({t:"boss",text:"確認",at:Date.now()});
+    await vi.advanceTimersByTimeAsync(5);
+    const first=vi.mocked(agentSend).mock.calls[0][1];
+    expect(first).toContain('"workers":2');
+    expect(first).toContain("未回答の許可");
+    expect(state().interruption).toBeUndefined();
+    event({kind:"assistant_text",text:"確認しました。[[完了]]"},lead.id);
+    event({kind:"result",subtype:"success"},lead.id);
+    runner.dispatch({t:"boss",text:"もう一度",at:Date.now()});
+    await vi.advanceTimersByTimeAsync(5);
+    expect(vi.mocked(agentSend).mock.calls[1][1]).not.toContain("未回答の許可");
+  } finally { runner.dispose(); }
+});
+
+it("別の会話へ送るとき、元の履歴を変えずに1回だけ保存し、取り出した後の停止依頼は退ける", async () => {
+  localStorage.clear();
+  const a = setup("home"), b = setup("recipient");
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  try {
+    expect(saveOffices([a.office,b.office])).toBe(true);
+    loadRun(a.office);
+    expect(live.start(b.office,null,"確認用の依頼",[],a.host,()=>b.runner)).toBe(true);
+    live.check([a.office,b.office]);
+    await vi.advanceTimersByTimeAsync(1);
+    const pending = live.observe(b.office)!;
+    expect(pending.run.busy).toBe(true);
+    expect(live.start(b.office,null,"重複",[],a.host,()=>b.runner)).toBe(false);
+    expect(savedConversation(a.office)).toBeNull();
+    expect(savedConversation(b.office)).toContain("確認用の依頼");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).toHaveBeenCalledTimes(1);
+    expect(live.take(b.office,b.host)?.runner).toBe(b.runner);
+    expect(pending.interrupt()).toBe(false);
+    expect(agentStop).not.toHaveBeenCalled();
+  } finally {
+    live.close(); a.runner.dispose(); b.runner.dispose(); localStorage.clear();
+  }
+});
+
+it("停止を確認中に次の依頼が始まったら、古い確認では止めない。受信中の文字が増えただけなら止める", async () => {
+  localStorage.clear();
+  const a = setup("still-running");
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  try {
+    expect(saveOffices([a.office])).toBe(true);
+    a.host.setRun(loadRun(a.office));
+    await a.runner.attach();
+    a.runner.dispatch({t:"boss",text:"最初",at:1});
+    await vi.advanceTimersByTimeAsync(1);
+    a.runner.dispatch({t:"boss",text:"その次",at:2});
+    expect(saveRun(a.state())).toBe(true);
+    expect(live.leave(a.office,a.state(),a.runner,a.host)).toBe(true);
+    const first=live.observe(a.office)!;
+    a.event({kind:"assistant_text",text:"完了しました。[[完了]]"},a.lead.id);
+    a.event({kind:"result",subtype:"success"},a.lead.id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(agentSend).toHaveBeenCalledTimes(2);
+    expect(first.interrupt()).toBe(false);
+    const second=live.observe(a.office)!;
+    a.event({kind:"assistant_text",text:"途中です"},a.lead.id);
+    expect(second.interrupt()).toBe(true);
+    expect(second.interrupt()).toBe(false);
+  } finally { live.close(); a.runner.dispose(); localStorage.clear(); }
+});
+
+it("別の会話を準備中に担当の指示が変われば送らない", async () => {
+  localStorage.clear();
+  const a = setup("source"), b = setup("awaiting");
+  const live = new LiveConversations(vi.fn(), vi.fn());
+  try {
+    saveOffices([a.office,b.office]);
+    loadRun(a.office);
+    expect(live.start(b.office,null,"依頼",[],a.host,()=>b.runner)).toBe(true);
+    saveOffices([a.office,{...b.office,staff:b.office.staff.map((s)=>({...s,manual:"差し替え"}))}]);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).not.toHaveBeenCalled();
+  } finally {
+    live.close(); a.runner.dispose(); b.runner.dispose(); localStorage.clear();
+  }
+});
+
+it("作業中に確認した添付は、先の依頼と後の依頼の間でこの一通にだけ付ける", async () => {
+  const {runner,state,event,lead}=await withFiles();
+  const send=(text:string)=>runner.dispatch({t:"boss",text,at:Date.now()});
+  const finish=async()=>{
+    event({kind:"assistant_text",text:"完了しました。[[完了]]"},lead.id);
+    event({kind:"result",subtype:"success"},lead.id);
+    await vi.advanceTimersByTimeAsync(2);
+  };
+  send("開始する");
+  await vi.advanceTimersByTimeAsync(2);
+  send("前の指示");
+  expect(runner.queueAttached("この資料だけ",lead.id,attached)).toBe(true);
+  expect(runner.queueAttached("重複させない",lead.id,attached)).toBe(false);
+  send("次の指示");
+  expect(state().waitingFiles).toMatchObject({state:"queued",count:2,before:1});
+  expect(JSON.stringify([state(),localStorage])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
+  expect(agentSend).toHaveBeenCalledTimes(1);
+  await finish();
+  expect(agentSend).toHaveBeenCalledTimes(2);
+  expect(agentSend).toHaveBeenLastCalledWith(expect.any(String),expect.stringContaining("前の指示"));
+  expect(vi.mocked(agentSend).mock.calls[1][1]).not.toContain("次の指示");
+  expect(state().waitingFiles?.before).toBe(0);
+  await finish();
+  expect(agentSend).toHaveBeenCalledTimes(3);
+  expect(agentSend).toHaveBeenLastCalledWith(expect.any(String),expect.stringContaining("内容はここだけ"),[],
+    [{mime:"image/png",data:"UE5HREFUQQ=="}]);
+  expect(vi.mocked(agentSend).mock.calls[2][1]).not.toMatch(/前の指示|次の指示/);
+  expect(state().waitingFiles).toBeUndefined();
+  expect(JSON.stringify([state(),localStorage])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
+  await finish();
+  expect(agentSend).toHaveBeenCalledTimes(4);
+  expect(agentSend).toHaveBeenLastCalledWith(expect.any(String),expect.stringContaining("次の指示"));
+  expect(JSON.stringify(vi.mocked(agentSend).mock.calls[3])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
+  runner.dispose();
+});
+
+it.each(["確認","停止","別窓","担当変更","失敗","取消","質問","宛先変更"])("%s のあと、待っていた添付は本人の選び直しなしに使わない",async(reason)=>{
+  const {office,runner,state,event,lead}=await withFiles();
+  runner.dispatch({t:"boss",text:"仕事",at:Date.now()});
+  await vi.advanceTimersByTimeAsync(2);
+  expect(runner.queueAttached("選び直す文",lead.id,attached)).toBe(true);
+  const waiting=state().waitingFiles!;
+  if(reason==="確認")event({kind:"permission_request",request_id:"qa",tool_name:"Read",input:{file_path:"note.md"}},lead.id);
+  if(reason==="停止")runner.dispatch({t:"stop",at:Date.now()});
+  if(reason==="別窓")localStorage.setItem("unicrew.projects.run.v1."+office.id,"別の窓");
+  if(reason==="担当変更")lead.manual="変更後の指示";
+  if(reason==="宛先変更")saveOffices([{...office,workspace:"D:/new"}]);
+  if(reason==="取消")expect(runner.cancelFiles(waiting)).toBe(true);
+  if(reason==="失敗")event({kind:"error",message:"停止しました"},lead.id);
+  if(reason==="質問")event({kind:"assistant_text",text:"[[質問]]期限は？[[/質問]]"},lead.id);
+  else event({kind:"assistant_text",text:"報告しました。[[完了]]"},lead.id);
+  event({kind:"result",subtype:"success"},lead.id);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(agentSend).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify([state(),localStorage])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
+  if(reason==="取消")expect(state().waitingFiles).toBeUndefined();
+  else expect(state().waitingFiles?.state).toBe("reselect");
+  runner.dispose();
+});
+
+it("通常の質問には添付して答えられる。待っている別の文や許可の返事とは混ぜない",async()=>{
+  const {runner,state,event,lead}=await withFiles();
+  runner.dispatch({t:"boss",text:"日取りを決めて",at:Date.now()});
+  await vi.advanceTimersByTimeAsync(2);
+  runner.dispatch({t:"boss",text:"あとの指示",at:Date.now()});
+  event({kind:"assistant_text",text:"[[質問]]候補日は？[[/質問]]"},lead.id);
+  event({kind:"result",subtype:"success"},lead.id);
+  expect(state().log.some(m=>m.kind==="question"&&!m.answered)).toBe(true);
+  expect(runner.sendAttached("この日程から選ぶ",lead.id,attached)).toBe(true);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(agentSend).toHaveBeenCalledTimes(2);
+  const body=vi.mocked(agentSend).mock.calls[1][1];
+  expect(body).toContain("この日程から選ぶ");
+  expect(body).toContain("内容はここだけ");
+  expect(body).not.toContain("あとの指示");
+  expect(state().pending).toHaveLength(1);
+  expect(state().log.some(m=>m.kind==="question"&&!m.answered)).toBe(false);
+  event({kind:"permission_request",request_id:"ask2",tool_name:"Edit",input:{}},lead.id);
+  expect(runner.sendAttached("許可しない",lead.id,attached)).toBe(false);
+  expect(runner.queueAttached("許可しない",lead.id,attached)).toBe(false);
+  runner.dispatch({t:"permission", askId:state().permissions[0].id, allow:false, at:Date.now()});
+  expect(state().staff[lead.id].denied).toBe(true);
+  expect(runner.queueAttached("許可を断った直後",lead.id,attached)).toBe(false);
+  runner.dispose();
+});
+
+for (const provider of ["claude","codex"] as const) {
+  it(provider + " は断った操作だけに代案を返す。許可への変更・別の依頼への再送なし", async () => {
+    const { runner, lead, office, event, state } = setup();
+    lead.provider = provider;
+    office.autoLevel = "ask";
+    await runner.attach();
+    runner.dispatch({t:"boss",text:"最初",at:Date.now()});
+    await vi.advanceTimersByTimeAsync(1);
+    const wire = vi.mocked(agentSend).mock.calls[0][0];
+    if (provider==="codex") event({kind:"steer_ready",turn:"one"},lead.id);
+    const request = provider + ".r";
+    event({kind:"permission_request",tool_name:"Bash",request_id:request,input:{}},lead.id);
+    const id=state().permissions[0].id;
+    const answer={ t:"permission" as const, askId:id,allow:false,at:Date.now(),note:"代わりに説明" };
+    runner.dispatch({...answer,allow:true});
+    runner.dispatch({...answer,note:"API_KEY=stub"});
+    runner.dispatch({...answer,askId:id+"-old"});
+    expect(state().permissions).toHaveLength(1);
+    expect(agentPermissionResponse).not.toHaveBeenCalled();
+    runner.dispatch(answer);
+    runner.dispatch(answer);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state().permissions).toHaveLength(0);
+    expect(agentPermissionResponse).toHaveBeenCalledTimes(1);
+    expect(agentPermissionResponse).toHaveBeenCalledWith(wire,request,provider==="claude"?"deny_with_note:代わりに説明":"deny");
+    if (provider==="codex") {
+      expect(steerAgent).toHaveBeenCalledWith(wire,"one","【利用者から】\n代わりに説明");
+      expect(steerAgent).toHaveBeenCalledTimes(1);
+    } else expect(steerAgent).not.toHaveBeenCalled();
+    expect(agentSend).toHaveBeenCalledTimes(1);
+    expect(state().log.at(-1)).toMatchObject({steering:"sent",staffId:lead.id});
+    runner.dispose();
+  });
+}
+it("Codex の拒否中に終了した指示は次の依頼へ送らない", async () => {
+  const {runner,lead,office,event,state}=setup();
+  lead.provider="codex";
+  office.autoLevel="ask";
+  await runner.attach();
+  runner.dispatch({t:"boss",text:"最初",at:Date.now()});
+  await vi.advanceTimersByTimeAsync(1);
+  event({kind:"steer_ready",turn:"one"},lead.id);
+  event({kind:"permission_request",tool_name:"Bash",request_id:"codex.test",input:{}},lead.id);
+  let settle!:()=>void;
+  vi.mocked(agentPermissionResponse).mockImplementationOnce(()=>new Promise<void>(resolve=>{settle=resolve;}));
+  runner.dispatch({t:"permission",askId:state().permissions[0].id,allow:false,note:"代わりに説明",at:Date.now()});
+  runner.dispatch({t:"stop",at:Date.now()});
+  settle();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(steerAgent).not.toHaveBeenCalled();
+  expect(state().log.find(m=>m.text==="代わりに説明")?.steering).toBe("unknown");
   runner.dispose();
 });

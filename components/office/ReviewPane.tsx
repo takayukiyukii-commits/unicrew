@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Maximize2, Minimize2, PencilLine, RefreshCw } from "lucide-react";
 import { useOfficeT, type OfficeKey } from "@/lib/office/i18n";
-import { compareLines, displayRows, lineDraft, reviewLines, reviewOptions,
+import { compareLines, displayRows, lineDraft, reviewLines, reviewOptions, reviewRange,
   type ReviewLine, type ReviewRequest, type ReviewRow } from "@/lib/office/line-review";
 import { readReview, type FileDiff } from "@/lib/tauri";
 import type { AppSettings } from "@/lib/types";
@@ -29,7 +29,7 @@ import { editKey, getEdit } from "@/lib/office/file-edits";
 
 const PAGE = 80;
 const control = "rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium hover:bg-indigo-50 disabled:opacity-50";
-type Picked = { side: "before" | "after"; line: ReviewLine };
+type Picked = { side: "before" | "after"; line: ReviewLine; lines?: ReviewLine[] };
 
 export type ReviewMemo = { request: ReviewRequest; picked: Picked; note: string };
 
@@ -44,7 +44,9 @@ function errorKey(error: unknown): OfficeKey {
 
 type ReviewProps = {
   memo?: ReviewMemo; onMemo: (value?: ReviewMemo) => void;
-  request: ReviewRequest; settings: AppSettings; onBack: () => void; onDraft: (text: string) => boolean;
+  request: ReviewRequest; settings: AppSettings; onBack: () => void; onDraft: (text: string, keepReview?:boolean) => boolean;
+  sequence?:import("@/lib/office/change-review").ChangeSequence;
+  onMove?:(index:number)=>void;
   /** AI が作業中の作業場所。編集は止めずに知らせる。 */
   working?: string | null;
 };
@@ -57,7 +59,7 @@ export function ReviewPane(props: ReviewProps) {
   return <LineReview {...props} />;
 }
 
-function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working }: ReviewProps) {
+function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working, sequence, onMove }: ReviewProps) {
   const { t, locale } = useOfficeT();
   const { t: common } = useTranslation();
   const documentOnly = request.comparison === "document";
@@ -169,7 +171,14 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
     else back.current?.focus();
   };
   const pick = (side: Picked["side"], line: ReviewLine, target: HTMLButtonElement) => {
-    if (picked) { field.current?.focus(); return; }
+    if (picked) {
+      const selection=side===picked.side&&reviewRange(rows.slice(page*PAGE,(page+1)*PAGE),side,picked.line.number,line.number,split);
+      if(!selection){showToast(t("review.sameSide"),"error");return;}
+      const next={...picked,lines:selection};
+      setPicked(next);
+      onMemo({request,picked:next,note});
+      return;
+    }
     source.current = target;
     setPicked({ side, line });
     setNote(t("review.ask"));
@@ -185,7 +194,8 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
     const tone = same ? "bg-white text-slate-800" : reviewStyle(options.colors, before);
     return (
       <button type="button" data-review-line={side + "-" + item.number}
-        className={"flex min-w-0 w-full items-start gap-1 border-b border-black/5 py-1 pr-2 text-left hover:underline focus-visible:outline-offset-[-2px] " + tone}
+        aria-pressed={!!picked&&side===picked.side&&(picked.lines??[picked.line]).some(x=>x.number===item.number)}
+        className={"flex min-w-0 w-full items-start gap-1 border-b border-black/5 py-1 pr-2 text-left hover:underline focus-visible:outline-offset-[-2px] aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-indigo-500 " + tone}
         onClick={(event) => pick(side, item, event.currentTarget)}>
         <span className="sr-only">{t(documentOnly ? "review.file" : before ? "review.before" : "review.after")}</span>
         <span className="min-w-[4ch] shrink-0 select-none text-right tabular-nums">{item.number}</span>
@@ -199,7 +209,8 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
       </button>
     );
   };
-  const draft = picked ? lineDraft(request, picked.side, picked.line, note, locale) : null;
+  const selected=picked?.lines??(picked?[picked.line]:[]);
+  const draft = picked ? lineDraft(request, picked.side, picked.line, note, locale, selected) : null;
 
   return (
     <section className="unicrew-review flex min-h-0 min-w-0 flex-1 flex-col bg-white text-xs text-slate-900"
@@ -217,6 +228,13 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
           <button type="button" ref={back} className={control} onClick={onBack} disabled={!!picked}>
             <ArrowLeft className="mr-1 inline" size={13} />{t("review.back")}
           </button>
+          {editing===null && sequence && onMove && sequence.items.length>1 && <div data-change-nav="" className="flex flex-wrap items-center gap-1">
+            <button type="button" data-prev-file="" className={control} disabled={!!picked || !sequence.index}
+              onClick={()=>onMove(sequence.index-1)}>{t("review.prevFile")}</button>
+            <span role="status">{sequence.index+1} / {sequence.items.length}</span>
+            <button type="button" data-next-file="" className={control} disabled={!!picked || sequence.index+1>=sequence.items.length}
+              onClick={()=>onMove(sequence.index+1)}>{t("review.nextFile")}</button>
+          </div>}
           {editing === null && <button type="button" className={control} disabled={!!picked || (!content && !failed)} onClick={reread}>
             <RefreshCw className="mr-1 inline" size={12} />{t("review.again")}
           </button>}
@@ -324,7 +342,8 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
         <button className={control} type="button" disabled={page + 1 >= pages || !!picked} onClick={() => go(page + 1)}>{t("review.next")}</button>
       </div>}
       {picked && <div className="max-h-[55%] space-y-2 overflow-auto border-t bg-slate-50 p-2">
-        <p className="whitespace-pre-wrap break-all"><strong>{t(documentOnly ? "review.file" : picked.side === "before" ? "review.before" : "review.after")} {picked.line.number}</strong>{" · "}<bdi>{picked.line.text}</bdi></p>
+        <p data-picked-lines="" className="max-h-28 overflow-auto whitespace-pre-wrap break-all"><strong>{t(documentOnly ? "review.file" : picked.side === "before" ? "review.before" : "review.after")} {selected[0].number}
+          {selected.length>1&&"–"+selected.at(-1)!.number}</strong>{" · "}<bdi>{selected.map(x=>x.text).join("\n")}</bdi></p>
         <label className="block">{t("review.note")}
           <textarea ref={field} className="mt-1 block w-full resize-y rounded border bg-white p-2" rows={2}
             value={note} onChange={(e) => {
@@ -334,11 +353,10 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working 
         </label>
         <p role="status">{t(draft ? "review.confirm" : "review.invalid")}</p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded-md bg-indigo-600 px-3 py-2 font-bold text-white disabled:opacity-50"
+          <button type="button" data-add-review="" className="rounded-md bg-indigo-600 px-3 py-2 font-bold text-white disabled:opacity-50"
             disabled={!draft} onClick={() => {
-              if (!draft || !onDraft(draft)) { showToast(t("review.lost"), "error"); return; }
-              onMemo();
-              onBack();
+              if (!draft || !onDraft(draft,!documentOnly)) { showToast(t("review.lost"), "error"); return; }
+              if(documentOnly){onMemo();onBack();}else dismiss();
             }}>{t("review.add")}</button>
           <button type="button" className={control} onClick={dismiss}>{t("review.cancel")}</button>
         </div>

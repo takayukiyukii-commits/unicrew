@@ -12,8 +12,9 @@ export type AndroidRequest =
   | { op: "list" }
   | { op: "open"; name: string }
   | { op: "check"; session: string }
+  | { op: "capture" | "close"; session: string; version: number }
   | { op: "apply"; session: string; version: number; action: AndroidAction };
-export type AndroidReply = { devices: string[]; current: AndroidTarget | null };
+export type AndroidReply = { devices: string[]; current: AndroidTarget | null; picture?: string };
 
 const validName = (name: unknown): name is string => typeof name === "string"
   && /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(name) && !name.includes("..");
@@ -26,6 +27,11 @@ export function readReply(data: AndroidReply, request: AndroidRequest) {
     || !Number.isSafeInteger(t.version) || t.version < 0)) throw new Error("ANDROID_FAILED");
   if (request.op === "open" && (!t || t.name !== request.name || t.version !== 0))
     throw new Error("ANDROID_CHANGED");
+  if (request.op === "close" && t !== null) throw new Error("ANDROID_CHANGED");
+  if (request.op === "capture" && (!t || t.version !== request.version || t.session !== request.session ||
+      typeof data.picture !== "string" || data.picture.length > 4_000_000 || !data.picture.startsWith("/9j/") ||
+      !/^[a-z0-9+/]+=*$/i.test(data.picture))) throw new Error("ANDROID_CHANGED");
+  if (request.op !== "capture" && data.picture !== undefined) throw new Error("ANDROID_CHANGED");
   if ((request.op === "check" || request.op === "apply") && (!t || t.session !== request.session
     || (request.op === "apply" && t.version !== request.version + 1))) throw new Error("ANDROID_CHANGED");
   return data;

@@ -7,6 +7,11 @@ import { isExtraModel, isModelChoice, type ChatModel, type ModelChoice, type Mod
 // 外部のサイトやOSを経由しない。本文の長さはUNICREWの主会話・直接依頼の上限に合わせる。
 export const promptPrefix = "unicrew://prompt/v1#";
 export const promptLimit = 4000;
+/** 入力欄に入る字数。AIを替えたときの引用（最大64,000バイト）が入っている間は、その後ろにも書けるようにする。 */
+export const draftLimit = (current: number) => current > promptLimit ? 64_000 + promptLimit : promptLimit;
+/** 上限で切る。2つで1文字になる字（「𠮷」や絵文字）の途中では切らない。 */
+export const cutDraft = (text: string, limit: number) =>
+  text.slice(0, text.length > limit && /[\uD800-\uDBFF]/.test(text[limit - 1]) ? limit - 1 : limit);
 export const linkLimit = 52000;
 const owner = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const name = /^[A-Za-z0-9._-]{1,100}$/;

@@ -17,6 +17,9 @@
 use crate::providers::types::NormalizedEvent;
 use serde_json::Value;
 
+mod ledger;
+mod tasks;
+
 /// 1行の stream-json を 0..n 個の NormalizedEvent に変換する。
 pub fn parse_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
     let line = line.trim();
@@ -28,7 +31,7 @@ pub fn parse_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
         Err(e) => {
             return vec![NormalizedEvent::Error {
                 session_id: session_id.to_string(),
-                message: format!("stream-json parse error: {} line={}", e, line),
+                message: format!("stream-json parse error at {}:{}", e.line(), e.column()),
             }];
         }
     };
@@ -39,6 +42,8 @@ pub fn parse_line(session_id: &str, line: &str) -> Vec<NormalizedEvent> {
 /// 返事が終わるまで、行をまたいで覚えておくこと。
 #[derive(Default)]
 pub struct ClaudeReply {
+    /// 同じ会話の使用量が累計へ繰り越されている可能性がある。
+    previous: bool,
     /// result まで覚えておく失敗の種類。
     problem: Option<String>,
     /// いま書いている文の番号。
@@ -47,12 +52,18 @@ pub struct ClaudeReply {
     streamed: Option<String>,
 }
 
+impl ClaudeReply {
+    pub fn new(resume: bool) -> Self {
+        Self { previous: resume, ..Self::default() }
+    }
+}
+
 /// Claude の1行を読む。返事の失敗（ログイン切れ・利用枠・通信など）は、英語の1行が AI の文として届いてから
 /// result で終わる。その文は返事に混ぜず、result に「claude_error:種類:HTTP の番号:元の文」として付ける
 /// （言葉にするのは lib/office/agent-failure.ts）。
 /// 書いている途中の文は stream_event で少しずつ届き、書き終わると同じ番号の assistant でもう一度まとめて届く。
 pub fn parse_claude_line(session_id: &str, line: &str, reply: &mut ClaudeReply) -> Vec<NormalizedEvent> {
-    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+    let Ok(mut v) = serde_json::from_str::<Value>(line.trim()) else {
         return parse_line(session_id, line);
     };
     let mine = v["parent_tool_use_id"].is_null();
@@ -83,6 +94,10 @@ pub fn parse_claude_line(session_id: &str, line: &str, reply: &mut ClaudeReply) 
         _ => false,
     };
     let reason = (v["type"] == "result").then(|| claude_error(&v, reply.problem.take())).flatten();
+    if v["type"] == "result" {
+        ledger::mark(&mut v, !reply.previous);
+        reply.previous = true;
+    }
     let mut events = parse_record(session_id, v);
     if drop_text {
         events.retain(|e| !matches!(e, NormalizedEvent::AssistantText { .. }));
@@ -116,6 +131,11 @@ pub(super) fn parse_record(session_id: &str, v: Value) -> Vec<NormalizedEvent> {
         "user" => parse_user(session_id, &v),
         "stream_event" => parse_stream_event(session_id, &v),
         "result" => parse_result(session_id, &v),
+        "prompt_suggestion" => v["suggestion"].as_str().filter(|s| s.len() <= 1024 && v["parent_tool_use_id"].is_null())
+            .map(|text| NormalizedEvent::PromptSuggestion {
+                session_id: session_id.to_owned(), turn: None,
+                text: Some(text.to_owned()), usage: None,
+            }).into_iter().collect(),
         // CLI が通知した枠の数字だけを渡す。載っていない率は 0 とみなさない。
         "rate_limit_event" => ["five_hour", "seven_day"]
             .into_iter()
@@ -144,8 +164,10 @@ pub(super) fn parse_record(session_id: &str, v: Value) -> Vec<NormalizedEvent> {
             Some(ask) => vec![NormalizedEvent::PermissionRequest {
                 session_id: session_id.to_string(),
                 request_id: ask.request_id,
+                input: if ask.tool_name == "AskUserQuestion" && !super::questions::plain(&ask.input) {
+                    Value::Null
+                } else { ask.input },
                 tool_name: ask.tool_name,
-                input: ask.input,
             }],
             None => vec![],
         },
@@ -167,6 +189,7 @@ pub(super) fn parse_record(session_id: &str, v: Value) -> Vec<NormalizedEvent> {
 /// `suggestions` は「次回から聞かないでいい」を CLI 自身に覚えさせるための材料。
 /// UNICREW が設定ファイルを書くわけではなく、そのまま返すと CLI が書く。
 pub struct PermissionAsk {
+    pub mcp_form: bool,
     pub request_id: String,
     pub tool_name: String,
     pub input: Value,
@@ -179,6 +202,12 @@ pub fn extract_permission_request(v: &Value) -> Option<PermissionAsk> {
     }
     let request_id = v.get("request_id").and_then(|x| x.as_str())?.to_string();
     let req = v.get("request")?;
+    if req["subtype"] == "elicitation" {
+        return Some(PermissionAsk {
+            request_id, mcp_form:true, tool_name:"AskUserQuestion".into(),
+            input:super::mcp_form::claude(req), suggestions:Value::Null,
+        });
+    }
     if req.get("subtype").and_then(|x| x.as_str()) != Some("can_use_tool") {
         return None;
     }
@@ -189,6 +218,7 @@ pub fn extract_permission_request(v: &Value) -> Option<PermissionAsk> {
         .unwrap_or("permission")
         .to_string();
     Some(PermissionAsk {
+        mcp_form: false,
         request_id,
         tool_name,
         input: req.get("input").cloned().unwrap_or(Value::Null),
@@ -200,6 +230,12 @@ pub fn extract_permission_request(v: &Value) -> Option<PermissionAsk> {
 }
 
 fn parse_system(session_id: &str, v: &Value) -> Vec<NormalizedEvent> {
+    if v["subtype"] == "background_tasks_changed" {
+        return tasks::snapshot(session_id, v).into_iter().collect();
+    }
+    if v["subtype"] == "compact_boundary" {
+        return vec![NormalizedEvent::ContextCompacted {session_id:session_id.to_owned()}];
+    }
     // init イベントは UI 側で特別扱いせず、Ready で代替。
     // ただし `system.init` 内に CLI 側の本物 session_id があれば、
     // 永続化用に CliSessionId イベントも一緒に送る。
@@ -419,6 +455,20 @@ mod tests {
                 assert_eq!(*cost_usd, Some(0.0023));
             }
             _ => panic!("expected Result"),
+        }
+    }
+
+    #[test]
+    fn only_first_result_without_resume_starts_from_zero() {
+        for resumed in [true, false] {
+            let mut state = ClaudeReply::new(resumed);
+            for first in [true, false] {
+                let lines = parse_claude_line("s", r#"{"type":"result","subtype":"success"}"#, &mut state);
+                assert!(matches!(&lines[..], [NormalizedEvent::Result { usage:Some(u), .. }]
+                    if u["claudeTotals"]["fresh"] == (first && !resumed)));
+            }
+            let errors = parse_claude_line("s", "private contents", &mut state);
+            assert!(matches!(&errors[..], [NormalizedEvent::Error { message, .. }] if !message.contains("private")));
         }
     }
 

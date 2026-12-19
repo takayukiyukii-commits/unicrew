@@ -4,11 +4,13 @@ import { useState, useSyncExternalStore } from "react";
 import { askUser } from "@/lib/ask-user";
 import { agentMcpNames } from "@/lib/tauri";
 import { mcpCommonKey, mcpSection, parseMcpRules, resolveMcp, saveMcpRules, validServer,
-  type McpScope, type McpRules, type McpNames, type McpProvider } from "@/lib/agent-mcp";
+  type McpRules, type McpNames, type McpProvider } from "@/lib/agent-mcp";
 import { useTranslation } from "@/lib/i18n";
 import { agentTitle } from "@/lib/office/agents";
 import { loadOffices } from "@/lib/office/store";
-import { readProjectRaw, sameProjectTarget, sectionPreferenceKey, subscribePreferences, type ProjectTarget } from "@/lib/project-preferences";
+import { activeExtra, extraCommonKey, extraSection } from "@/lib/agent-servers";
+import { chatPreferenceKey, type ToolScope, readProjectRaw, sameProjectTarget, sectionPreferenceKey, subscribePreferences, type ProjectTarget } from "@/lib/project-preferences";
+import { McpServices } from "./McpAccess";
 import { McpAdditions } from "./McpAdditions";
 import { AgentIcon } from "./office/AgentIcon";
 
@@ -33,7 +35,7 @@ export function McpSettings({ target }: { target?: ProjectTarget }) {
 
 function McpList({ provider, target }: { provider: McpProvider; target?: ProjectTarget }) {
   const { t } = useTranslation();
-  const [scope, setScope] = useState<McpScope>("shared");
+  const [scope, setScope] = useState<ToolScope>("shared");
   const [data, setData] = useState<McpNames>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -43,14 +45,21 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
   const shared = useSyncExternalStore(subscribePreferences, () => readProjectRaw(mcpCommonKey(provider)), () => null);
   const project = useSyncExternalStore(subscribePreferences,
     () => readProjectRaw(sectionPreferenceKey(target?.root, mcpSection(provider))), () => null);
-  const before = { shared, project };
+  const chat = useSyncExternalStore(subscribePreferences,
+    () => readProjectRaw(chatPreferenceKey(target,mcpSection(provider))), () => null);
+  const extra = useSyncExternalStore(subscribePreferences, () => readProjectRaw(extraCommonKey(provider)), () => null);
+  const local = useSyncExternalStore(subscribePreferences,
+    () => readProjectRaw(sectionPreferenceKey(target?.root,extraSection(provider))), () => null);
+  const additions = scope === "chat" ? activeExtra({ shared:extra, project:local })?.map(r=>r.name) ?? [] : [];
+  const before = { shared, project, chat };
   const common = parseMcpRules(provider, shared, "shared");
   const rules = parseMcpRules(provider, before[scope], scope);
-  const disabled = resolveMcp(provider, before);
+  const disabled = resolveMcp(provider, scope === "chat" ? before : { shared,project });
+  const parent = scope === "chat" ? { ...common, ...parseMcpRules(provider,project) } : common;
   const agent = agentTitle(provider);
-  const names = [...new Set([...Object.keys(data?.entries ?? {}), ...Object.keys(rules ?? {}), ...Object.keys(common ?? {})])]
+  const names = [...new Set([...Object.keys(data?.entries ?? {}), ...Object.keys(rules ?? {}), ...Object.keys(parent ?? {}), ...additions])]
     .filter((name) => validServer(provider, name) && name.toLowerCase().includes(filter.trim().toLowerCase())).sort();
-  const folder = scope === "project" ? target?.root : undefined;
+  const folder = scope === "chat" ? t("skillSettings.chat") : scope === "project" ? target?.root : undefined;
   const valid = () => !target || sameProjectTarget(target, loadOffices());
   const load = async () => {
     if (loading) return;
@@ -69,6 +78,8 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
     } finally { setLoading(false); }
   };
   const save = (next: McpRules, repair = false) => {
+    if (scope === "chat" && (extra !== readProjectRaw(extraCommonKey(provider)) ||
+      local !== readProjectRaw(sectionPreferenceKey(target?.root,extraSection(provider))))) return setNotice("projectPrefs.conflict");
     const result = saveMcpRules(provider, scope, target, loadOffices(), before, next, repair);
     setNotice(result === "limit" ? "mcpSettings.limit" : "projectPrefs." + result);
   };
@@ -77,8 +88,8 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
     const next = { ...rules };
     if (value === "inherit") delete next[name];
     else next[name] = value === "off";
-    const wasOff = Object.hasOwn(rules, name) ? rules[name] : common?.[name] === true;
-    const nowOff = Object.hasOwn(next, name) ? next[name] : scope === "project" && common?.[name] === true;
+    const wasOff = Object.hasOwn(rules, name) ? rules[name] : parent?.[name] === true;
+    const nowOff = Object.hasOwn(next, name) ? next[name] : scope !== "shared" && parent?.[name] === true;
     if (wasOff && !nowOff && !await askUser(t("mcpSettings.enable", { agent, server: name }))) return;
     save(next);
   }
@@ -86,12 +97,13 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
     <p>{t("mcpSettings.use")}</p>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <select data-mcp-scope="" aria-label={t("skillSettings.scope")} className={field} value={scope}
-        onChange={(e) => { setScope(e.target.value === "project" ? "project" : "shared"); setNotice(""); }}>
+        onChange={(e) => { setScope(e.target.value as ToolScope); setNotice(""); }}>
         <option value="shared">{t("skillSettings.shared")}</option>
         {target && <option value="project">{t("skillSettings.project")}</option>}
+        {target && <option value="chat">{t("skillSettings.chat")}</option>}
       </select>
       {folder && <bdi className="min-w-0">{folder}</bdi>}
-      {disabled && <span>{t("mcpSettings.count", { n: scope === "project" ? disabled.length : Object.keys(common ?? {}).length })}</span>}
+      {disabled && <span>{t("mcpSettings.count", { n: scope !== "shared" ? disabled.length : Object.keys(common ?? {}).length })}</span>}
     </div>
     {!target && <p>{t("projectPrefs.empty")}</p>}
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -103,8 +115,9 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
     {notice && <p role={notice === "projectPrefs.saved" ? "status" : "alert"}>{t(notice)}</p>}
     {data?.partial && <p>{t("mcpSettings.partial")}</p>}
     {!disabled && <p role="alert">{t(!rules || !common || !parseMcpRules(provider, project) ? "projectPrefs.invalid" : "mcpSettings.limit")}</p>}
-    <McpAdditions key={scope} provider={provider} scope={scope} target={target} data={data}
-      disabled={scope === "shared" && common ? Object.keys(common) : disabled} />
+    {scope === "shared" && data?.canAdd && !data.partial && <McpServices provider={provider} data={data}/>}
+    {scope === "chat" ? <p>{t("skillSettings.chatHint")}</p> : <McpAdditions key={scope} provider={provider} scope={scope} target={target} data={data}
+      disabled={scope === "shared" && common ? Object.keys(common) : disabled} />}
     {(data || names.length || filter) ? <input type="search" className={field + " border border-[var(--color-border)]"}
       placeholder={t("mcpSettings.filter")} aria-label={t("mcpSettings.filter")} value={filter}
       onChange={(e) => { setFilter(e.target.value); setCount(12); }} /> : null}
@@ -112,16 +125,16 @@ function McpList({ provider, target }: { provider: McpProvider; target?: Project
     {rules && names.slice(0, count).map((name) => {
       const row = data && Object.hasOwn(data.entries, name) ? data.entries[name] : undefined;
       const has = Object.hasOwn(rules, name);
-      const inherited = scope === "shared" ? "mcpSettings.cli" : common?.[name] === true ? "mcpSettings.off" : "mcpSettings.cli";
+      const inherited = scope === "shared" ? "mcpSettings.cli" : parent?.[name] === true ? "mcpSettings.off" : additions.includes(name) ? "projectPrefs.on" : "mcpSettings.cli";
       return <label key={name} className="flex min-w-0 flex-wrap items-center justify-between gap-1">
-        <span className="min-w-0"><bdi className="font-medium">{name}</bdi> · {t(!row ? "mcpSettings.unknown"
+        <span className="min-w-0"><bdi className="font-medium">{name}</bdi> · {t(additions.includes(name) ? "mcpSettings.added" : !row ? "mcpSettings.unknown"
           : row.user && row.project ? "mcpSettings.both" : row.user ? "mcpSettings.user" : "mcpSettings.file")}
           {row?.disabledInCli && <> · {t("mcpSettings.configOff")}</>}
         </span>
         <select data-mcp-name={name} className={field} value={!has ? "inherit" : rules[name] ? "off" : "cli"}
           onChange={(e) => change(name, e.target.value)}>
-          <option value="inherit">{scope === "shared" ? t(inherited) : t("projectPrefs.use", { value: t(inherited) })}</option>
-          {scope === "project" && <option value="cli">{t("mcpSettings.cli")}</option>}
+          <option value="inherit">{scope === "shared" ? t(inherited) : t(scope === "chat" ? "skillSettings.inherit" : "projectPrefs.use", { value: t(inherited) })}</option>
+          {scope !== "shared" && !additions.includes(name) && <option value="cli">{t("mcpSettings.cli")}</option>}
           <option value="off">{t("mcpSettings.off")}</option>
         </select>
       </label>;

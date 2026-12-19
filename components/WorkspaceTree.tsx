@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Folder,
   FileText,
+  MessageSquarePlus,
   FolderOpen,
   FilePlus2,
   FolderPlus,
@@ -35,6 +36,7 @@ interface MenuState {
   entry: DirEntry;
   /** ワークスペースルート直下を対象にした空白部分の右クリック */
   isRoot: boolean;
+  onAddToChat?: (path: string) => void;
 }
 
 type DialogMode = "newFile" | "newFolder" | "rename" | "delete";
@@ -164,15 +166,19 @@ function TreeNode({
 interface Props {
   workspace: string | null;
   onSelectFile: (path: string) => void;
+  onAddToChat?: (path: string) => void;
+  refreshVersion?: number;
   /** true なら書込み系操作（新規作成・名前変更・削除）を出さない */
   restricted?: boolean;
 }
 
-export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: Props) {
+export function WorkspaceTree({ workspace, onSelectFile, onAddToChat, refreshVersion = 0, restricted = false }: Props) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<DirEntry[] | null>(null);
   const [openPaths, setOpenPaths] = useState<Set<string>>(new Set());
-  const [version, setVersion] = useState(0);
+  const [changed, setVersion] = useState(0);
+  const version = refreshVersion + changed;
+  const [readError, setReadError] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [dialogName, setDialogName] = useState("");
@@ -194,9 +200,17 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
       setEntries(null);
       return;
     }
-    listDirectory(workspace)
-      .then(setEntries)
-      .catch(() => setEntries([]));
+    let current = true;
+    setReadError(false);
+    listDirectory(workspace).then(rows => {
+      if (current) setEntries(rows);
+    }).catch(error => {
+      if (!current) return;
+      console.warn("ファイル一覧を取得できませんでした", error instanceof Error ? error.name : "read");
+      setReadError(true);
+      setEntries([]);
+    });
+    return () => { current = false; };
   }, [workspace, version]);
 
   // メニューは外側クリック / Esc / スクロールで閉じる
@@ -250,8 +264,8 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
     e.preventDefault();
     e.stopPropagation();
     opener.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
-    setMenu({ x: e.clientX, y: e.clientY, entry, isRoot: false });
-  }, []);
+    setMenu({ x: e.clientX, y: e.clientY, entry, isRoot: false, onAddToChat });
+  }, [onAddToChat]);
 
   const onRootContext = useCallback(
     (e: React.MouseEvent) => {
@@ -346,7 +360,7 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
       )}
       {entries?.length === 0 && (
         <div className="px-2 py-1 text-[11px] text-[var(--color-muted)]">
-          {t("workspace.empty")}
+          {t(readError ? "explorer.failed" : "workspace.empty")}
         </div>
       )}
       {entries?.map((e) => (
@@ -387,6 +401,14 @@ export function WorkspaceTree({ workspace, onSelectFile, restricted = false }: P
             >
               <FileText size={13} className="text-[var(--color-muted)]" />
               {t("explorer.ctx.open")}
+            </button>
+          )}
+          {!menu.entry.is_dir && !restricted && menu.onAddToChat && onAddToChat && (
+            <button type="button" className={menuItemCls} data-file-to-chat="" onClick={() => {
+              setMenu(null);
+              menu.onAddToChat?.(menu.entry.path);
+            }}>
+              <MessageSquarePlus size={13} aria-hidden /> {t("explorer.ctx.addToChat")}
             </button>
           )}
           {!restricted && (

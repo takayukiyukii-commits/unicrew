@@ -1,3 +1,4 @@
+import { canQuote, canQuoteLine, containsManual } from "./shareable";
 import { agentSessionKey } from "./agents";
 import { findHiddenChars, stripHiddenChars } from "../hidden-chars";
 import type { Locale } from "../i18n";
@@ -12,7 +13,7 @@ export function beforeFirstRequest(run: Pick<OfficeRun, "busy" | "log">) {
   if (run.busy) return false;
   for (let i = run.log.length - 1; i >= 0; i--) {
     const entry = run.log[i];
-    if (entry.kind === "system" && entry.handoffDraft) return true;
+    if (entry.kind === "system" && entry.handoffDraft && !entry.mergedReply) return true;
     if (entry.kind === "boss" || entry.kind === "lead") return false;
   }
   return true;
@@ -79,30 +80,33 @@ export function forkConversation(source: Office, run: OfficeRun, replyId: string
       run.log.some((m, index) => m.id === replyId && index !== end)) return null;
 
   const { office, name } = copyOffice(source, id, at, locale, saved);
+  office.sideOrigin = { id:source.id, createdAt:source.createdAt, folderVisit:source.folderVisit, fork:true };
   const state = emptyRun(office);
   const log: BossMessage[] = [];
   for (const m of run.log.slice(0, end + 1)) {
     // 旧版の boss には、取り消した待機列や承認の表示文も含まれる。意図を推測しない。
-    if (m.workOnly || (m.kind === "boss" && m.instruction !== true)) continue;
+    if (m.workOnly || (m.kind === "boss" && (m.instruction !== true || m.manualAttachment || m.steering))) continue;
     if (m.kind !== "boss" && m.kind !== "lead" && m.kind !== "question") continue;
     log.push({ kind: m.kind, agent: m.agent, staffId: m.staffId, text: m.text, at: m.at,
+      ...(m.privateQuote || containsManual(source,m.text) ? {privateQuote:true as const} : {}),
       ...(m.kind === "boss" ? { instruction: true } : {}),
       // 道具の画面は、分けた会話でも見られる（操作は元の会話からだけ）。
       ...(m.publication?.form === "app" ? { publication: { ...m.publication, other: true as const } } : {}),
       ...(m.stopped ? { stopped: true as const } : {}),
       id: id + "." + log.length, ...(m.kind === "question" ? { answered: true } : {}) });
   }
-  const draft = [
+  const draft = !canQuoteLine(source,reply) ? "" : [
     officeT("fork.heading", locale),
     officeT("fork.reply", locale), quote(reply.text, 2000),
   ].join("\n");
-  if (!canCopyInstruction(draft)) return null;
+  if (draft && !canCopyInstruction(draft)) return null;
   state.log = log.slice(1 - MAX_LOG);
   // 札が履歴から流れた後でも、この会話を消すときに画面の保存を消せるよう番号を控える。
   const screens = log.flatMap((m) => m.publication?.form === "app" ? [{ id: m.publication.id }] : []).slice(-100);
   if (screens.length) state.screens = screens;
   state.log.push({ id: id + ".origin", kind: "system", staffId: null, at,
-    text: officeT("fork.origin", locale, { name }), handoffDraft: draft });
+    text: officeT("fork.origin", locale, { name }),
+    ...(!run.importedChat ? { forkHistory:true as const } : {}), handoffDraft: draft || undefined });
   return { office, state, draft };
 }
 
@@ -121,7 +125,8 @@ export function shortDraft(office: Office, run: OfficeRun, locale: Locale) {
     if (!ask || !reply || !ask.id || !reply.id || ask.id !== pair.question || reply.id !== pair.reply ||
         ask.kind !== "boss" || ask.instruction !== true || ask.steering ||
         reply.kind !== "lead" || reply.staffId !== lead.id || reply.workOnly ||
-        typeof ask.text !== "string" || typeof reply.text !== "string" || !ask.text.trim() || !reply.text.trim()) return null;
+        ask.privateQuote || reply.privateQuote || typeof ask.text !== "string" || typeof reply.text !== "string" ||
+        !canQuote(office,stripHiddenChars(ask.text)) || !canQuote(office,stripHiddenChars(reply.text))) return null;
     parts.push(officeT("short.request", locale), quote(ask.text, 280),
       officeT("short.response", locale), quote(reply.text, 850));
   }

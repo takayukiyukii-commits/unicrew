@@ -191,6 +191,22 @@ async fn missing_selected_folder_and_nonlocal_targets_are_not_selectable() {
 }
 
 #[tokio::test]
+async fn worktree_places_from_a_subfolder_returns_the_right_worktree_without_its_path() {
+    let repo = Repo::new(false).await;
+    let other = repo.dir.join("second checkout");
+    repo.git(&["worktree", "add", "-q", other.to_str().unwrap(), "docs"]).await;
+    for (location, selected) in [(&repo.sub, 0), (&other, 1)] {
+        let rows = super::places::worktree_places(location.to_string_lossy().into_owned()).await.unwrap();
+        let data = serde_json::to_value(rows).unwrap();
+        assert_eq!(data.as_array().unwrap().len(), 2);
+        assert_eq!(data[selected]["current"], true);
+        assert_eq!(data[1-selected]["current"], false);
+        assert_eq!(data[1]["branch"], "docs");
+        assert!(!data.to_string().contains("second checkout"));
+    }
+}
+
+#[tokio::test]
 async fn target_claimed_by_another_worktree_after_preview_is_left_alone() {
     let repo = Repo::new(false).await;
     let plan = repo.switch_plan().await;

@@ -3,7 +3,9 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { agentTitle } from "@/lib/office/agents";
-import { cancelShortText, shortText, validPrompt, writerLabel, type ShortTask, type ShortWriter } from "@/lib/short-text";
+import { cancelShortText, shortApi, shortText, validPrompt, writerLabel, type ShortTask, type ShortWriter } from "@/lib/short-text";
+import { apiIssue, cancelReviewed, serviceLabel, WRITING, type WriterRoute } from "@/lib/reviewed-api";
+import { ApiRegistration } from "./VoiceDestinations";
 import { AgentIcon } from "./office/AgentIcon";
 
 type Props = {
@@ -28,7 +30,8 @@ const errorKeys: Record<string, string> = {
 };
 const field = "block w-full min-w-0 rounded-lg bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text)]";
 const button = "rounded-lg px-3 py-2 font-medium hover:underline disabled:opacity-50 disabled:no-underline";
-type Request = { id: string; controller: AbortController };
+type Request = { id: string; controller: AbortController; paid: WriterRoute | "" };
+const cancelRequest = (req: Request) => (req.paid ? cancelReviewed : cancelShortText)(req.id);
 
 // 候補の取得と採用は別々。応答が届いても、確認前に保存・操作を進めない。
 export function ShortTextDialog({ purpose, root, current, initial, prompt, writer, normalize, unchanged, verify, detail, accept, close }: Props) {
@@ -40,6 +43,7 @@ export function ShortTextDialog({ purpose, root, current, initial, prompt, write
   useLayoutEffect(() => { latestCheck.current = unchanged; }, [unchanged]);
   const [value, setValue] = useState(initial);
   const [text, setText] = useState(prompt);
+  const [paid, setPaid] = useState<WriterRoute | "">("");
   const [phase, setPhase] = useState<"idle" | "waiting" | "stopping">("idle");
   const [notice, setNotice] = useState("");
   const [unrecorded, setUnrecorded] = useState(false);
@@ -56,15 +60,15 @@ export function ShortTextDialog({ purpose, root, current, initial, prompt, write
       active.current = null;
       if (req) {
         req.controller.abort();
-        void cancelShortText(req.id).catch(() => console.warn("短文作成の停止を確認できませんでした"));
+        void cancelRequest(req).catch(() => console.warn("短文作成の停止を確認できませんでした"));
       }
     };
   }, []);
 
   const ask = async () => {
-    if (active.current || !writer || !prompt || !canSend) return;
+    if (active.current || (!writer && !paid) || !prompt || !canSend) return;
     if (!unchanged()) { setNotice("writer.changed"); return; }
-    const req = { id: crypto.randomUUID(), controller: new AbortController() };
+    const req = { id: crypto.randomUUID(), controller: new AbortController(), paid };
     active.current = req;
     setPhase("waiting");
     setNotice("");
@@ -73,17 +77,20 @@ export function ShortTextDialog({ purpose, root, current, initial, prompt, write
         if (active.current === req) setNotice(req.controller.signal.aborted ? "writer.stopped" : "commit.changed");
         return;
       }
-      const answer = await shortText(req.id, writer, text, purpose, req.controller.signal, root, () => latestCheck.current());
+      if (active.current !== req || req.controller.signal.aborted) return;
+      const answer = req.paid
+        ? await shortApi(req.id, req.paid, text, () => !req.controller.signal.aborted && latestCheck.current())
+        : await shortText(req.id, writer!, text, purpose, req.controller.signal, root, () => latestCheck.current());
       if (active.current !== req) return;
       if (!answer.recorded) setUnrecorded(true);
-      if (req.controller.signal.aborted) { setNotice("writer.stopped"); return; }
+      if (req.controller.signal.aborted) { setNotice(req.paid ? "paid.uncertain" : "writer.stopped"); return; }
       if (!latestCheck.current()) { setNotice("writer.changed"); return; }
       const next = normalize(answer.text);
       if (next) setValue(next);
       setNotice(next ? "writer.result" : "writer.invalid");
     } catch (error) {
       const key = error instanceof Error ? error.message : String(error);
-      if (active.current === req) setNotice(Object.hasOwn(errorKeys, key) ? errorKeys[key] : "writer.failed");
+      if (active.current === req) setNotice(req.paid ? apiIssue(error) : Object.hasOwn(errorKeys, key) ? errorKeys[key] : "writer.failed");
     } finally {
       if (active.current === req) { active.current = null; setPhase("idle"); }
     }
@@ -93,7 +100,7 @@ export function ShortTextDialog({ purpose, root, current, initial, prompt, write
     if (!req || req.controller.signal.aborted) return;
     req.controller.abort();
     setPhase("stopping");
-    void cancelShortText(req.id).catch(() => {
+    void cancelRequest(req).catch(() => {
       if (active.current === req) setNotice("writer.stopFailed");
     });
   };
@@ -116,24 +123,34 @@ export function ShortTextDialog({ purpose, root, current, initial, prompt, write
         onChange={(e) => { setValue(e.target.value); setNotice(""); }} />
     </label>
     {value && !candidate && <p role="alert" className="text-xs">{t(purpose + ".invalid")}</p>}
+    {prompt && <label className="block space-y-1 text-xs">
+      <span>{t("paid.writer")}</span>
+      <select data-api-writer="" className={field} value={paid} disabled={busy}
+        onChange={e => { setPaid(e.target.value as WriterRoute | ""); setNotice(""); }}>
+        <option value="">{t(writer ? "paid.configured" : "paid.manual")}</option>
+        {(Object.keys(WRITING) as WriterRoute[]).map(key =>
+          <option key={key} value={key}>{serviceLabel(key)} · API</option>)}
+      </select>
+    </label>}
     {!prompt ? <p className="text-xs">{t(purpose + ".noText")}</p>
-      : !writer ? <p className="text-xs">{t("writer.offHint")}</p>
+      : !writer && !paid ? <p className="text-xs">{t("writer.offHint")}</p>
       : <>
-        <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
-          <AgentIcon provider={writer.provider} size={16} />{agentTitle(writer.provider)} · {writerLabel(writer)}
-        </p>
+        {paid ? <ApiRegistration key={WRITING[paid].slot} slot={WRITING[paid].slot} disabled={busy}/>
+          : writer && <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
+            <AgentIcon provider={writer.provider} size={16} />{agentTitle(writer.provider)} · {writerLabel(writer)}
+          </p>}
         <label className="block space-y-1">
           <span className="text-xs">{t("writer.preview")}</span>
           <textarea data-short-preview className={field + " resize-y text-xs"} rows={6}
             value={text} onChange={(e) => setText(e.target.value)} disabled={busy} aria-invalid={!canSend} />
         </label>
         {!canSend && <p role="alert" className="text-xs">{t("writer.promptBad")}</p>}
-        <p className="text-xs">{t(purpose + ".only")} {t("writer.cost")}</p>
+        <p className="text-xs">{t(purpose + ".only")} {t(paid ? "paid.writing" : "writer.cost")}</p>
         {busy ? <div className="flex flex-wrap items-center gap-2">
           <span role="status">{t(phase === "stopping" ? "writer.stopping" : "writer.running")}</span>
           <button type="button" data-short-stop className={button} onClick={stop} disabled={phase === "stopping"}>{t("writer.stop")}</button>
         </div> : <button type="button" data-suggest className={button + " bg-[var(--color-surface)]"}
-          onClick={() => void ask()} disabled={!canSend}>{t("writer.ask")}</button>}
+          onClick={() => void ask()} disabled={!canSend}>{t(paid ? "paid.ask" : "writer.ask")}</button>}
       </>}
     {notice && <p role="status" className="text-xs">{t(notice)}</p>}
     {unrecorded && <p role="alert" className="text-xs">{t("writer.unrecorded")}</p>}

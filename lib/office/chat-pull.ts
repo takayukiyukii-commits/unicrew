@@ -15,7 +15,7 @@ export interface ChatPull extends PullStatus {
   searchBranch: string;
 }
 
-function context(office: Office) {
+export function pullContext(office: Office) {
   return JSON.stringify([office.id, office.createdAt, office.workspace, office.folderVisit, office.worktree?.branch, office.localBranch?.current]);
 }
 
@@ -29,7 +29,7 @@ export function validPull(pull: ChatPull) {
 }
 
 export function pullHere(office: Office, pull?: ChatPull): ChatPull | undefined {
-  return pull && validPull(pull) && context(office) === pull.context ? pull : undefined;
+  return pull && validPull(pull) && pullContext(office) === pull.context ? pull : undefined;
 }
 
 export function pullMatches(pull: ChatPull, office: Office, source: GitHubSource, project: GitHubProject) {
@@ -39,7 +39,7 @@ export function pullMatches(pull: ChatPull, office: Office, source: GitHubSource
 
 export function connectPull(office: Office, source: GitHubSource, project: GitHubProject, item: GitHubItem) {
   const expected = office.worktree?.branch ?? office.localBranch?.current;
-  const pull: ChatPull = { number: item.number, context: context(office), branch: source.branch, repo: project.repo,
+  const pull: ChatPull = { number: item.number, context: pullContext(office), branch: source.branch, repo: project.repo,
     searchBranch: project.searchBranch, head: source.head, state: "open", mergedAt: null };
   if (!office.workspace || source.workspace !== office.workspace || (expected && expected !== source.branch) ||
     (item.state !== "open" && item.state !== "draft") || item.head !== source.head ||

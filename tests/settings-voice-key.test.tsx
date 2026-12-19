@@ -32,13 +32,12 @@ vi.mock("@/components/ClaudeConnectionSettings", () => ({ ClaudeConnectionSettin
 vi.mock("@/components/ShortcutSettings", () => ({ ShortcutSettings: () => null }));
 vi.mock("@/components/ConversationAutomation", () => ({ ConversationAutomation: () => null }));
 vi.mock("@/components/DisplayNameSettings", () => ({ DisplayNameSettings: () => null }));
-vi.mock("@/components/SettingsNav", () => ({ SettingsNav: () => null }));
 vi.mock("@/components/ProviderOverview", () => ({ ProviderSummary: () => null }));
 vi.mock("@/components/BackgroundSettings", () => ({ BackgroundSettings: () => null }));
 vi.mock("@/components/WorktreeSettings", () => ({ WorktreeSettings: () => null }));
 vi.mock("@/components/Diagnostics", () => ({ Diagnostics: () => null }));
 vi.mock("@/components/AndroidPreview", () => ({ androidAvailable: () => false, AndroidSettings: () => null }));
-const keys = vi.hoisted(() => ({ getApiKey: vi.fn(), getOpenAiApiKey: vi.fn(), setApiKey: vi.fn(), setOpenAiApiKey: vi.fn() }));
+const keys = vi.hoisted(() => ({ getApiKeyState: vi.fn(), getOpenAiApiKeyState: vi.fn(), setApiKey: vi.fn(), setOpenAiApiKey: vi.fn() }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()), isTauri: () => false, ...keys }));
 
 import { SettingsModal } from "@/components/SettingsModal";
@@ -67,8 +66,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   setLocale("ja");
-  keys.getApiKey.mockResolvedValue(null);
-  keys.getOpenAiApiKey.mockResolvedValue("before");
+  keys.getApiKeyState.mockResolvedValue(null);
+  keys.getOpenAiApiKeyState.mockResolvedValue("device");
   keys.setOpenAiApiKey.mockResolvedValue(undefined);
   host = document.createElement("div");
   document.body.append(host);
@@ -83,7 +82,8 @@ afterEach(async () => {
 
 it("押して話すの鍵は、打ち直したときだけ保存し、もう一方の鍵には触らない", async () => {
   await open();
-  expect(find<HTMLInputElement>("voiceKey").value).toBe("before");
+  expect(find<HTMLInputElement>("voiceKey").value).toBe("");
+  expect(find<HTMLInputElement>("voiceKey").dataset.registration).toBe("device");
   await blur();
   expect(keys.setOpenAiApiKey).not.toHaveBeenCalled();
   await type("after");
@@ -93,7 +93,7 @@ it("押して話すの鍵は、打ち直したときだけ保存し、もう一�
 });
 
 it("鍵を読めなかったとき、空の欄で上書きしない", async () => {
-  keys.getOpenAiApiKey.mockRejectedValue(new Error("locked"));
+  keys.getOpenAiApiKeyState.mockRejectedValue(new Error("locked"));
   await open();
   await type("x");
   await type("");
@@ -138,4 +138,23 @@ it("新しい版の知らせから開くと、更新の欄へ移って入れる�
   await act(async () => root.render(<SettingsModal open showUpdate appUpdate={found} settings={settings} onClose={() => {}} onSave={save} />));
   expect(document.activeElement).toBe(find("selfUpdate"));
   expect(find("selfUpdate").closest("section")!.textContent).toContain("9.9.9");
+});
+
+
+it("各ページだけを表示し、ページ移動で書きかけの設定や入力先を失わない", async () => {
+  await open();
+  const sections = Array.from(host.querySelectorAll<HTMLElement>("[data-settings-sec]"));
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>(".settings-page-links button"));
+  expect(sections.length).toBe(buttons.length);
+  expect(sections.length).toBeGreaterThan(15);
+  const key = find<HTMLInputElement>("voiceKey");
+  await type("draft");
+  for (const [i, button] of buttons.entries()) {
+    await act(async () => button.click());
+    expect(sections.filter((s) => !s.hidden)).toEqual([sections[i]]);
+    expect(button.getAttribute("aria-current")).toBe("true");
+  }
+  expect(find("voiceKey")).toBe(key);
+  expect(key.value).toBe("draft");
+  expect(host.querySelector(".settings-body")!.parentElement!.parentElement!.className).toContain("max-w-[80rem]");
 });

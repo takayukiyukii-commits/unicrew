@@ -114,20 +114,20 @@ it.each(["ja", "en"] as const)("「毎回聞く」のときだけ、許可を求
   const messages = lang === "ja" ? ja : en;
   const target = { id: "a", name: "Notes", workspace: "D:/samples", level: "ask" as const, change: () => true,
     staff: [{ provider: "claude" }, { provider: "codex" }, { provider: "kiro" }] };
-  const note = messages["auto.unasked"].replace("{names}", unaskedNames(target.staff).join(lang === "ja" ? "・" : ", "));
+  const note = messages["auto.unaskedSometimes"].replace("{names}", unaskedNames(target.staff).join(lang === "ja" ? "・" : ", "));
   const show = (next: typeof target | (Omit<typeof target, "level"> & { level: "full" })) =>
     act(async () => root.render(<ConversationAutomation target={next} />));
   await show(target);
   expect(host.textContent).toContain(note);
   const [always, sometimes] = [messages["auto.unasked"], messages["auto.unaskedSometimes"]].map((text) => text.split("{names}")[1]);
-  expect(host.textContent).not.toContain(sometimes);
+  expect(host.textContent).not.toContain(always);
   await show({ ...target, staff: [{ provider: "kimi" }] });
   expect(host.textContent).toContain("Kimi" + sometimes);
   expect(host.textContent).not.toContain(always);
-  // 両方いれば、それぞれの AI に合う文を出す
+  // OpenCode の通常の編集は確認を求める。独自の拡張などを含めて無条件とは表示しない。
   await show({ ...target, staff: [{ provider: "kimi" }, { provider: "opencode" }] });
-  expect(host.textContent).toContain("OpenCode" + always);
-  expect(host.textContent).toContain("Kimi" + sometimes);
+  expect(host.textContent).toContain(["OpenCode","Kimi"].join(lang === "ja" ? "・" : ", ") + sometimes);
+  expect(host.textContent).not.toContain(always);
   await show({ ...target, staff: [{ provider: "claude" }, { provider: "gemini" }] });
   expect(host.textContent).not.toContain(always);
   expect(host.textContent).not.toContain(sometimes);

@@ -3,6 +3,7 @@
 import { FolderOpen, Lock, RefreshCw, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceTree } from "./WorkspaceTree";
+import { FileNameSearch } from "./FileNamePicker";
 import { useTranslation } from "@/lib/i18n";
 
 /** 一覧を横に置いて入力欄の幅が足りなくなるときは、会話を残して手前に重ねる。 */
@@ -25,6 +26,7 @@ interface Props {
   onPickWorkspace: () => void;
   onClose: () => void;
   onSelectFile: (path: string) => void;
+  onAddToChat?: (path: string) => void;
   /** true なら制限モード（書込み抑止）を視覚的に示す */
   restricted?: boolean;
 }
@@ -42,10 +44,11 @@ export function ExplorerPanel({
   onPickWorkspace,
   onClose,
   onSelectFile,
+  onAddToChat,
   restricted = false,
 }: Props) {
   const { t } = useTranslation();
-  // 再描画キーを増やすことで WorkspaceTree の useEffect を再走させる
+  // 作業場所を替えたときだけ木を作り直す。更新・絞り込みでは開いた枝を保つ。
   const [refreshKey, setRefreshKey] = useState(0);
   const close = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -115,14 +118,10 @@ export function ExplorerPanel({
           <span>{t("explorer.restricted")}</span>
         </div>
       )}
-      <div className="flex-1 min-h-0 overflow-y-auto unicrew-scroll">
-        <WorkspaceTree
-          key={`${workspace ?? "none"}::${refreshKey}`}
-          workspace={workspace}
-          onSelectFile={onSelectFile}
-          restricted={restricted}
-        />
-      </div>
+      {workspace ? <FileNameSearch key={workspace} folder={workspace} refresh={refreshKey} onOpen={onSelectFile}>
+        <WorkspaceTree workspace={workspace} onSelectFile={onSelectFile} onAddToChat={onAddToChat}
+          refreshVersion={refreshKey} restricted={restricted} />
+      </FileNameSearch> : <WorkspaceTree workspace={null} onSelectFile={onSelectFile} restricted={restricted} />}
 
       <div className="border-t border-[var(--color-border)] px-3 py-1.5 text-[10.5px] text-[var(--color-muted)] leading-snug">
         {t("explorer.footerLine1")}

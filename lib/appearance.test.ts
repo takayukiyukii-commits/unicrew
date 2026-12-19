@@ -2,6 +2,21 @@ import { describe, expect, it } from "vitest";
 import { APPEARANCE_PRESETS, applyAppearance, contrastRatio, normalizeTextScale, presetVars, resolveVars, TEXT_SCALES } from "./appearance";
 
 describe("外観の色を決める", () => {
+  it("白黒表示は明示したときだけ。配色自体は変えず、解除と初期化で元に戻る", () => {
+    const root = document.documentElement;
+    const previous = { preset: "warm", accent: "#2655ad" };
+    try {
+      applyAppearance(previous);
+      expect(root.dataset.grayscale).toBe("false");
+      applyAppearance({ ...previous, grayscale: true });
+      expect(root.dataset.grayscale).toBe("true");
+      expect(root.style.getPropertyValue("--color-accent")).toBe(previous.accent);
+      applyAppearance({ ...previous, grayscale: false });
+      expect(root.dataset.grayscale).toBe("false");
+    } finally {
+      applyAppearance(undefined);
+    }
+  });
   it("選択行、説明、確定ボタンは暗い画面や明暗を入れ替えた背景でも読み取れる", () => {
     const get = (key: string) => document.documentElement.style.getPropertyValue("--color-" + key);
     try {

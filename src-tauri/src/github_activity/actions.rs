@@ -8,15 +8,15 @@ use std::time::Duration;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::{oneshot, Mutex};
 
-mod graph;
+pub(super) mod graph;
 #[cfg(test)]
 mod tests;
 
-// 公開文書の確認が済むまでは、配布用の実行ファイルから書き込めない。
-pub(super) const AVAILABLE: bool = cfg!(debug_assertions);
+// 配布版でも変更内容と対象をメイン画面で確認してから書き込む。
+pub(crate) const AVAILABLE: bool = cfg!(desktop);
 const INVALID: &str = "GITHUB_OPERATION";
 const UNCERTAIN: &str = "GITHUB_UNCERTAIN";
-static ACTIVE: Mutex<()> = Mutex::const_new(());
+pub(crate) static ACTIVE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -47,20 +47,20 @@ fn visible(value: &str, multiline: bool) -> bool {
     })
 }
 
-fn name_ok(name: &str, limit: usize) -> bool {
+pub(super) fn name_ok(name: &str, limit: usize) -> bool {
     !name.trim().is_empty()
         && name.trim() == name
         && name.encode_utf16().count() <= limit
         && visible(name, false)
 }
-fn user_ok(name: &str) -> bool {
+pub(super) fn user_ok(name: &str) -> bool {
     name_ok(name, 100)
         && !name.starts_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
-fn body_ok(body: &str) -> bool {
+pub(super) fn body_ok(body: &str) -> bool {
     !body.trim().is_empty() && body.encode_utf16().count() <= 1200 && visible(body, true)
 }
 fn reaction(value: &str, english: bool) -> Option<&'static str> {
@@ -264,6 +264,20 @@ pub(crate) struct Change {
     target: Target,
     revision: String,
     choice: Choice,
+    #[serde(default)]
+    expires: Option<u64>,
+}
+
+// 会話側の一度きりの依頼は、確認画面を開いたまま期限を過ぎても後から送らない。
+pub(super) fn check_deadline(expires: u64) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| INVALID)?
+        .as_millis();
+    if u128::from(expires) <= now || u128::from(expires) > now + 90_000 {
+        return Err(CHANGED.into());
+    }
+    Ok(())
 }
 impl Change {
     async fn verified(&self, english: bool, ticket: &str) -> Result<Plan, String> {
@@ -283,10 +297,10 @@ impl Change {
     }
 }
 
-async fn confirm(
+pub(super) async fn confirm(
     window: &tauri::WebviewWindow,
     english: bool,
-    plan: &Plan,
+    message: &str,
 ) -> Result<bool, String> {
     let (title, ok, cancel) = if english {
         ("Send to GitHub?", "Send to GitHub", "Cancel")
@@ -296,7 +310,7 @@ async fn confirm(
     let (tx, rx) = oneshot::channel();
     window
         .dialog()
-        .message(plan.message.clone())
+        .message(message.to_owned())
         .parent(window)
         .title(title)
         .kind(MessageDialogKind::Warning)
@@ -316,8 +330,11 @@ pub(crate) async fn github_review_change(
     change: Change,
     english: bool,
 ) -> Result<bool, String> {
-    if !AVAILABLE {
+    if !AVAILABLE || window.label() != "main" {
         return Err("GITHUB_LOCAL_ONLY".into());
+    }
+    if let Some(expires) = change.expires {
+        check_deadline(expires)?;
     }
     let _guard = ACTIVE.try_lock().map_err(|_| "GITHUB_BUSY")?;
     let ticket = format!(
@@ -330,8 +347,11 @@ pub(crate) async fn github_review_change(
     let before = tokio::time::timeout(Duration::from_secs(45), change.verified(english, &ticket))
         .await
         .map_err(|_| "GITHUB_TIMEOUT")??;
-    if !confirm(&window, english, &before).await? {
+    if !confirm(&window, english, &before.message).await? {
         return Ok(false);
+    }
+    if let Some(expires) = change.expires {
+        check_deadline(expires)?;
     }
     let after = tokio::time::timeout(Duration::from_secs(45), change.verified(english, &ticket))
         .await
@@ -347,6 +367,9 @@ pub(crate) async fn github_review_change(
         return Err(CHANGED.into());
     }
     // 送信後に結果が分からないときは自動で繰り返さず、画面から再取得を促す。
+    if let Some(expires) = change.expires {
+        check_deadline(expires)?;
+    }
     tokio::time::timeout(Duration::from_secs(30), graph::apply(&after))
         .await
         .map_err(|_| UNCERTAIN)??;

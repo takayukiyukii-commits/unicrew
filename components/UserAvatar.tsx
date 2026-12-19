@@ -44,13 +44,17 @@ export function ChatProfile({ settings, children }: { settings: AppSettings; chi
   return <Profile.Provider value={{
     avatarPath: settings.userAvatarPath, src, emoji: settings.userEmoji, accentColor: settings.userAccentColor,
     title: settings.userDisplayName?.trim() || undefined,
+    fallbackText: Array.from(settings.userDisplayName?.trim() || "")[0],
   }}>{children}</Profile.Provider>;
 }
 
 export function UserMessage({ children, quotable }: { children: ReactNode; quotable?: boolean }) {
   const profile = useContext(Profile);
   return <div className="unicrew-user-line">
-    <div data-user-card="" data-quote-text={quotable ? "" : undefined}>{children}</div>
+    <div className="unicrew-user-content">
+      {profile.title && <bdi className="block truncate text-right text-xs font-medium opacity-75">{profile.title}</bdi>}
+      <div data-user-card="" data-quote-text={quotable ? "" : undefined}>{children}</div>
+    </div>
     <div data-user-avatar="" className="select-none"><Badge {...profile} size={26} /></div>
   </div>;
 }

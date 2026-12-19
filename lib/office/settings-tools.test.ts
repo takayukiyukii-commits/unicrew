@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppSettings } from "../types";
-import { applyChange, changeText, planChange, readForAgent, SETTINGS_FIELDS } from "./settings-tools";
+import { applyChange, changeText, planChange, planTheme, readForAgent, SETTINGS_FIELDS, settingsSnapshot, themeReport } from "./settings-tools";
 import { settingsToolsOn, toolGuide } from "./conversation-tools";
 import { diffSettings } from "../settings-store";
 import { APP_SETTINGS_KEYS, SETTINGS } from "../settings-registry";
@@ -60,6 +60,40 @@ describe("AI が設定を読む・変える道具（追補630）", () => {
     expect(read.settings).toMatchObject({ colorMode: "light", textScale: 1.1, sendKey: "enter", chatWidth: "comfortable" });
     expect(read.allowed.colorMode).toEqual(["light", "dark", "system"]);
     expect(Object.keys(read.settings)).toEqual(Object.keys(SETTINGS_FIELDS));
+  });
+
+  it("既存の配色を保ったまま新規登録し、AI に名前や識別子を返さない", () => {
+    const colors = { name: "非公開の設定名", lightCanvas: "#ffffff", lightAccent: "#226688",
+      darkCanvas: "#111122", darkAccent: "#99ccff", mode: "dark" };
+    const change = planTheme(base, colors, "private-id");
+    if (typeof change === "string") throw new Error(change);
+    const saved = applyChange(base, change);
+    expect(themeReport(saved)).toMatchObject({ mode: "dark", dark: { canvas: colors.darkCanvas }, light: { canvas: colors.lightCanvas } });
+    expect(JSON.stringify(themeReport(saved))).not.toMatch(/private-id|非公開/);
+    expect(typeof planTheme(saved, colors, "other")).toBe("string");
+    expect(typeof planTheme(saved, { ...colors, name: "別名" }, "private-id")).toBe("string");
+    expect(settingsSnapshot(saved)).not.toBe(settingsSnapshot({ ...saved, colorThemes: [] }));
+    for (const patch of [{ mode: "auto" }, { name: "a\nb" }, { darkAccent: "#eee" }, { authMode: "claude" }]) {
+      expect(typeof planTheme(base, { ...colors, ...patch }, "new")).toBe("string");
+    }
+  });
+
+  it("選べる表示設定は保存と復元の両方に対応し、手順の許可を変更できない", () => {
+    for (const [key, field] of Object.entries(SETTINGS_FIELDS)) {
+      const first = JSON.parse(readForAgent(base)).settings[key];
+      const value = field.values.find((v) => v !== first);
+      const change = planChange(base, { changes: { [key]: value } });
+      if (typeof change === "string") throw new Error(change);
+      const saved = applyChange(base, change);
+      expect(JSON.parse(readForAgent(saved)).settings[key]).toBe(value);
+      for (const locale of ["ja", "en"] as const) expect(changeText(change, locale)).not.toContain("aiSettings.");
+      const back = planChange(saved, { changes: { [key]: first } });
+      if (typeof back === "string") throw new Error(back);
+      expect(JSON.parse(readForAgent(applyChange(saved, back))).settings[key]).toBe(first);
+    }
+    for (const key of ["projectTools", "mcpTools", "reviewAuto", "prWriting", "autoUpdateDefault", "workflows"]) {
+      expect(typeof planChange(base, { changes: { [key]: true } })).toBe("string");
+    }
   });
 
   it("知らない名前・選べない値・形の違いは1つでもあれば何も変えない", () => {

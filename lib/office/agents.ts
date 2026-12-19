@@ -58,12 +58,12 @@ export function agentAddress(s: Staff): string {
 }
 
 export function rosterKey(office: Office): string {
-  return JSON.stringify(office.staff.map((s) => [agentAddress(s), s.lead]));
+  return JSON.stringify(office.staff.map((s) => [agentAddress(s), s.lead, ...(s.cliProfile !== undefined ? [s.cliProfile] : [])]));
 }
 
 // 旧版の接続は人格指示や廃止した宛先を含み得る。履歴と接続番号は別に扱う。
 export function agentSessionKey(office: Office, s: Staff): string {
-  return JSON.stringify(["agents-v1", office.workspace, agentAddress(s), rosterKey(office)]);
+  return JSON.stringify(["agents-v1", office.workspace, agentAddress(s), rosterKey(office), ...(s.cliProfile !== undefined ? [s.cliProfile] : [])]);
 }
 
 /**
@@ -77,7 +77,8 @@ export function sameSession(saved: string | undefined, key: string): boolean {
     try {
       const parts: unknown = JSON.parse(text ?? "");
       return Array.isArray(parts) && parts[0] === "agents-v1" && typeof parts[2] === "string"
-        ? JSON.stringify([parts[1], parts[2].replace(/\.\d+$/, "")]) : null;
+        && (parts.length === 4 || (parts.length === 5 && typeof parts[4] === "string" && /^[0-9a-f]{64}$/.test(parts[4])))
+        ? JSON.stringify([parts[1], parts[2].replace(/\.\d+$/, ""), parts[4]]) : null;
     } catch { return null; }
   };
   const now = place(key);

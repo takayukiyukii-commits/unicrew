@@ -15,7 +15,7 @@ describe("下書きの退避", () => {
     expect(pushStash(next, "B", 5, null).map((s) => s.model)).toEqual([undefined, "opus", "sonnet"]);
   });
 
-  it("新しいものが先・空は置かない・同じ文は先頭へ寄せる・上限で古いものから落ちる", () => {
+  it("新しいものが先・空は置かない・同じ文は先頭へ寄せる・上限で古いものを捨てない", () => {
     let list = pushStash([], "  ", 1);
     expect(list).toEqual([]);
     list = pushStash(list, "A", 1);
@@ -24,9 +24,20 @@ describe("下書きの退避", () => {
     expect(list.map((x) => x.text)).toEqual(["A", "B"]);
     for (let i = 0; i < 10; i++) list = pushStash(list, `x${i}`, 10 + i);
     expect(list).toHaveLength(MAX_STASH);
-    expect(list[0].text).toBe("x9");
-    expect(pushStash([], "あ".repeat(MAX_STASH_TEXT + 9), 1)[0].text).toHaveLength(MAX_STASH_TEXT);
-    expect(removeStash(list, list[0].id).map((x) => x.text)[0]).toBe("x8");
+    expect(list.map(v=>v.text)).toEqual(["x2","x1","x0","A","B"]);
+    expect(pushStash(list,"6件目",42)).toBe(list);
+    expect(pushStash(list,"B",43)[0].text).toBe("B");
+    expect(pushStash([], "あ".repeat(MAX_STASH_TEXT + 9), 1)).toEqual([]);
+    expect(pushStash([], "token: 送らない", 1)).toEqual([]);
+    expect(removeStash(list, list[0].id).map((x) => x.text)[0]).toBe("x1");
+  });
+  it("別窓で置いた文があるときは古い一覧で上書きしない",()=>{
+    const s=memory();
+    const saved=pushStash([],"保留中",123);
+    expect(saveStash("a",saved,s,[])).toBe(true);
+    expect(saveStash("a",pushStash([],"新規",456),s,[])).toBe(false);
+    expect(loadStash("a",s)).toEqual(saved);
+    expect(saveStash("a",[],s,saved)).toBe(true);
   });
 
   it("会社ごとに保存して読み戻す。壊れた保存は空として読む。空にしたら保存先から消す", () => {

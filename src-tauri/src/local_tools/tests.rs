@@ -13,6 +13,9 @@ fn fixture_with(settings: bool) -> (Bridge, mpsc::UnboundedReceiver<Invocation>)
     let (tx, rx) = mpsc::unbounded_channel();
     let bridge = Bridge::from_context(Context {
         settings,
+        workspace: false,
+        outside: None,
+        groups: vec![ToolGroup::Delegation, ToolGroup::Project, ToolGroup::Mcp, ToolGroup::Question, ToolGroup::Output],
         owner: "main".into(),
         session: "test-conversation".into(),
         active: Arc::new(AtomicBool::new(true)),
@@ -116,6 +119,29 @@ async fn stdio_process_scoped_to_one_window_and_active_conversation() {
         assert_eq!(results[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(results[1]["result"]["tools"].as_array().unwrap().len(), 3);
         assert_eq!(results[2]["result"]["content"][0]["text"], "Shown");
+        // 別プロセスの標準入出力で、検索前・検索後・不正な引数の3経路を通す。
+        let lookup = json!({"name":"task_status","arguments":{"taskId":"t-ab-1"}});
+        writer.write_all(&write(vec![
+            call(10, "tool_call", lookup.clone()),
+            call(11, "tool_search", json!({"query":"t3_task_status"})),
+            call(12, "tool_call", lookup),
+            call(13, "tool_call", json!({"name":"task_status","arguments":{"taskId":false}})),
+            call(14, "tool_search", json!({"query":false})),
+        ])).await.unwrap();
+        let query = events.recv().await.unwrap();
+        assert_eq!(query.session_id, "test-conversation");
+        assert_eq!(query.action, "task_status");
+        assert_eq!(query.arguments, json!({"taskId":"t-ab-1"}));
+        bridge.answer("main", &query.request_id, true, "QA reported".into()).await.unwrap();
+        for id in 10..=14 {
+            let row: Value = serde_json::from_str(&reader.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(row["id"], id);
+            assert_eq!(row["result"]["isError"], id == 10 || id >= 13);
+            let data = row["result"]["content"][0]["text"].as_str().unwrap();
+            if id == 11 { assert!(data.contains("task_status") && data.contains("taskId")); }
+            if id == 12 { assert_eq!(data, "QA reported"); }
+        }
+        assert!(events.try_recv().is_err());
         bridge.context.active.store(false, Ordering::Release);
         writer
             .write_all(&write(vec![call(
@@ -258,6 +284,53 @@ async fn settings_tools_appear_only_when_allowed() {
 }
 
 #[tokio::test]
+async fn task_tools_send_only_current_assignment_arguments() {
+    let (bridge, mut events) = fixture();
+    let mut requests = vec![init(), ready(), call(2, "tool_search", json!({"query":"task"}))];
+    let names = ["delegate_task", "task_status", "task_cancel", "task_resume"];
+    for (i, name) in names.iter().enumerate() {
+        let args = if i == 0 { json!({"address":"codex.1","task":"read the document"}) }
+            else { json!({"taskId":"t-ab-1"}) };
+        requests.push(call(3 + i as u64, "tool_call", json!({"name":name,"arguments":args})));
+    }
+    let assign = |id, options: Value| {
+        let mut args = json!({"address":"codex.1","task":"check"});
+        args.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+        call(id, "tool_call", json!({"name":"delegate_task","arguments":args}))
+    };
+    requests.push(assign(7, json!({"role":"review","runtimeMode":"approval-required","mode":"wait","timeoutMs":45000})));
+    for (i, invalid) in [
+        json!({"permissions":"other"}), json!({"role":"owner"}), json!({"runtimeMode":"full-access"}),
+        json!({"mode":"async","timeoutMs":1}), json!({"timeoutMs":1}), json!({"mode":"wait","timeoutMs":0}),
+        json!({"mode":"wait","timeoutMs":45001}), json!({"mode":"wait","timeoutMs":1.5}),
+    ].into_iter().enumerate() {
+        requests.push(assign(10 + i as u64, invalid));
+    }
+    requests.push(call(8, "tool_call", json!({"name":"task_resume","arguments":{"taskId":"t-ab-1","by":"user"}})));
+    requests.push(call(9, "tool_call", json!({"name":"task_cancel","arguments":{"taskId":null}})));
+    let input = requests.iter().map(|r| r.to_string() + "\n").collect::<String>();
+    let mut out = Vec::new();
+    let mut reader = BufReader::new(input.as_bytes());
+    let ack = async {
+        for name in names.into_iter().chain(["delegate_task"]) {
+            let msg = events.recv().await.unwrap();
+            assert_eq!(msg.action, name);
+            bridge.answer("main", &msg.request_id, true, "ok".into()).await.unwrap();
+        }
+    };
+    let (served, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(catalog::serve(&mut reader, &mut out, &bridge.context), ack)
+    }).await.unwrap();
+    served.unwrap();
+    let rows: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!(rows.len(), 17);
+    for (i, row) in rows.iter().enumerate().skip(2) {
+        assert_eq!(row["result"]["isError"], i >= 7);
+    }
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn question_and_project_tools_reject_extra_fields() {
     let (bridge, mut events) = fixture();
     let requests = [
@@ -354,4 +427,64 @@ async fn checks_join_and_read_limits() {
         Some(b"xyz".to_vec())
     );
     assert!(transport::line(&mut read, 4).await.is_err());
+}
+
+#[tokio::test]
+async fn modern_stdio_checks_each_request_and_keeps_legacy_state_separate() {
+    let (bridge, mut events) = fixture();
+    let request = |id, method| json!({"jsonrpc":"2.0","id":id,"method":method,"params":{"_meta":{
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}}}});
+    let mut missing = request(3, "tools/list");
+    missing["params"]["_meta"].as_object_mut().unwrap().remove("io.modelcontextprotocol/clientCapabilities");
+    let mut unknown = request(4, "server/discover");
+    unknown["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2099-01-01");
+    let mut direct = request(2, "tools/call");
+    direct["params"]["name"] = json!("tool_call");
+    direct["params"]["arguments"] = json!({"name":"task_status","arguments":{"taskId":"mysub"}});
+    let mut forbidden = direct.clone();
+    forbidden["params"]["arguments"]["name"] = json!("settings_read");
+    forbidden["params"]["arguments"]["arguments"] = json!({});
+    let messages = [
+        request(1,"tools/list"), direct, missing, unknown, request(5,"server/discover"),
+        forbidden, call(7, "task_status", json!({})), init(), ready(),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/list"}),
+    ];
+    let text = messages.iter().map(|r| r.to_string() + "\n").collect::<String>();
+    let mut out = Vec::new();
+    let mut reader = BufReader::new(text.as_bytes());
+    let ack = async {
+        let ev = events.recv().await.unwrap();
+        assert_eq!(ev.action, "task_status");
+        bridge.answer("main", &ev.request_id, true, "checked".into()).await.unwrap();
+    };
+    let (result, _) = timeout(Duration::from_secs(3), async {
+        tokio::join!(catalog::serve(&mut reader, &mut out, &bridge.context), ack)
+    }).await.unwrap();
+    result.unwrap();
+    let rows: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    for i in [0, 1, 4, 5] {
+        assert_eq!(rows[i]["result"]["resultType"], "complete");
+        assert_eq!(rows[i]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], SERVER);
+    }
+    for i in [0, 4] {
+        assert_eq!(rows[i]["result"]["ttlMs"], 0);
+        assert_eq!(rows[i]["result"]["cacheScope"], "private");
+    }
+    for i in [1, 5, 7, 8] {
+        assert!(rows[i]["result"].get("ttlMs").is_none());
+        assert!(rows[i]["result"].get("cacheScope").is_none());
+    }
+    assert_eq!(rows[1]["result"]["content"][0]["text"], "checked");
+    assert_eq!(rows[2]["error"]["code"], -32602);
+    assert_eq!(rows[3]["error"]["code"], -32022);
+    assert_eq!(rows[3]["error"]["data"]["requested"], "2099-01-01");
+    assert_eq!(rows[3]["error"]["data"]["supported"], rows[4]["result"]["supportedVersions"]);
+    assert_eq!(rows[4]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(rows[5]["result"]["isError"], true);
+    assert_eq!(rows[6]["error"]["code"], -32602);
+    assert_eq!(rows[7]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(rows[8]["result"]["tools"], rows[0]["result"]["tools"]);
+    assert!(rows[8]["result"].get("resultType").is_none());
+    assert!(events.try_recv().is_err());
 }

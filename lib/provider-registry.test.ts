@@ -39,7 +39,7 @@ it("残っている会話を探せる AI は、Rust が起動できる AI と同
   const rs = readFileSync(join(__dirname, "../src-tauri/src/providers/acp_transport/launch.rs"), "utf8");
   const fromRust = [...rs.matchAll(/^\s*"([a-z-]+)" => \("/gm)].map((m) => m[1]);
   expect(fromRust.sort()).toEqual(ALL_PROVIDERS.filter((p) => p.savedSessions).map((p) => p.id).sort());
-  expect(fromRust).toHaveLength(7);
+  expect(fromRust).toHaveLength(8);
 });
 
 describe("parseVersion", () => {
@@ -58,6 +58,12 @@ describe("assessProvider", () => {
     expect(a.state).toBe("ready");
     expect(a.outdatedFeatures).toEqual([{ minVersion: "2.1.246", reasonKey: "providers.minReason.claudePermission" }]);
     expect(needsAttention(a)).toBe(true);
+  });
+  it("旧Kimiは会話を止めずに選択式の質問の制限を案内する", () => {
+    const older=assessProvider("kimi",{installed:true,version:"1.44.0"});
+    expect(older.state).toBe("installed");
+    expect(older.outdatedFeatures?.[0].reasonKey).toBe("providers.minReason.kimiQuestions");
+    expect(assessProvider("kimi",{installed:true,version:"2.10.1"}).outdatedFeatures).toBeUndefined();
   });
   it("下限ちょうどは不足なし", () => {
     const a = assessProvider("claude", { installed: true, loggedIn: true, version: "2.1.246" });
@@ -116,8 +122,8 @@ it("許可を求めずに動く AI の名前を、重ねずに返す", () => {
   expect(unaskedNames([])).toEqual([]);
   expect(unaskedNames([{ provider: "claude" }, { provider: "unknown" }])).toEqual([]);
   const staff = ["codex", "claude", "kiro", "codex", "cursor", "goose", "opencode", "kimi", "codex-acp", "gemini", "grok"].map((provider) => ({ provider }));
-  const always = ["codex", "kiro", "cursor", "goose", "opencode"].map(label);
-  const sometimes = ["kimi", "codex-acp"].map(label);
+  const always: string[] = [];
+  const sometimes = ["kiro", "cursor", "goose", "codex", "kimi", "codex-acp", "opencode"].map(label);
   expect(unaskedNames(staff, true).sort()).toEqual(always.sort());
   expect(unaskedNames(staff, "sometimes").sort()).toEqual(sometimes.sort());
   // 種類を渡さなければ、動くことがある AI も漏らさない（裏で動かすかどうかの判断に使う）

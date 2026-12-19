@@ -25,9 +25,9 @@ UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（
 
 | 層 | 方式 | 通信プロトコル | 適用条件 | 例 |
 |---|---|---|---|---|
-| **L1** 外部 CLI subprocess | ユーザーが別途 install、UNICREW は spawn のみ | 各社独自 stream-json | 商用 SDK 禁止対象 / OAuth 絡み | Claude / Codex / Gemini |
+| **L1** 外部 CLI subprocess | 公式 CLI または対応するプログラムを起動 | 各 CLI の標準入出力。Claude の既存のつなぎ役は絶対ルール1に従う | 商用 SDK 禁止対象 / OAuth 絡みなど | Claude / Codex / Gemini / Cursor / Pi / Muse Code |
 | **L2** 自動インストール | 利用者が画面で頼んだときに UNICREW が `npm i -g` 等を実行、以後は subprocess 方式 | 各社独自 stream-json | OSS だが ACP 未対応 | 今は該当なし |
-| **L3** **業界標準 ACP プロトコル経由** | `<agent> acp` を spawn（自動 install は OpenCode・Codex-acp・Qwen Code・Grok だけ。Goose・Kiro・Kimi は利用者が入れる）、`agent-client-protocol` crate で型付き JSON-RPC over stdio | **Zed 主導の業界標準 ACP** | **ACP 対応エージェント全般** | **Goose / OpenCode / Codex-acp / Kiro / Qwen Code（`qwen --acp`） / Kimi（`kimi acp`） / Grok / Antigravity（`agy acp`）** |
+| **L3** **業界標準 ACP プロトコル経由** | ACP 対応コマンドを起動。導入経路は `resolve_acp_install_command` を確認 | `agent-client-protocol` で JSON-RPC over stdio | **ACP 対応エージェント** | Goose / OpenCode / Codex-ACP / Kiro / Qwen / Kimi / Grok / Antigravity / fx。Gemini・Cursor の毎回確認にも使用 |
 
 > **Kimi は L3 の手動導入**：`kimi acp` で接続する（`src-tauri/src/providers/kimi.rs`）。導入は公式のスクリプト（Python は不要。Windows は Git for Windows が要る）で、自動では入れず、設定で「手動のみ」と案内する。ログインは Kimi CLI 側が持つ。
 
@@ -45,8 +45,8 @@ UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（
 
 1. **業界標準採用** — Zed エディタと同じプロトコル、ベンダーロックイン無し
 2. **型付き JSON-RPC** — stdout 文字列パースのバグ温床ゼロ
-3. **permission gate がプロトコル組込み** — UNICREW の `permission_mode` に対応する（Kiro は `--trust-all-tools` で起動するため、許可の求めが来ない）
-4. **複数エージェント1パスで対応** — Goose / OpenCode / Codex-acp / Kiro / Qwen Code / Kimi / Grok が同じコードで動く
+3. **許可の受け渡し**　CLI が送る許可の要求と選択肢に対応する。Kiro は全操作を事前許可する引数を渡さない
+4. **共通の通信処理**　ACP の接続は `src-tauri/src/providers/acp_transport/` に集め、候補や権限の違いを確認する
 5. **将来の拡張性** — 新しい ACP 対応 agent が出てきたら provider ファイル1つ追加するだけ
 
 ## やっていいこと

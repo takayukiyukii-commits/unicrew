@@ -38,7 +38,7 @@ app/page.tsx
 
 - 公式CLI・OSSエージェントをsubprocessとして起動する。例外は Claude の会話で、既定は Agent SDK のつなぎ役（本人が入れた claude を起動）、設定1つで CLI に戻せる。ほかの商用AI SDKはimportしない
 - 商用サービスのOAuthトークンを読み取り・保管・中継しない。ログインはCLIの機能を呼ぶ
-- APIキーモードはCLIにキーを渡す。SDK でもログインは本人の claude の機能を使い、OAuth のトークンは扱わない
+- 会話の API キーは必要な CLI にだけ渡す。音声処理や短文の直接接続は `reviewed_api.rs` で利用者が見た依頼を1回だけ送る。SDK でもログインは本人の claude の機能を使い、OAuth のトークンは扱わない
 - 公式ロゴ画像を同梱しない。識別はカテゴリ色・lucideアイコン・テキストを使う
 - 「Official Claude app」「Powered by Anthropic」など提携を示唆する表現は禁止。Aboutには各社と無関係の独立アプリである旨を表示する
 - 利用案内は「公式CLIのログイン状態を使う」と記述する
@@ -62,7 +62,7 @@ app/page.tsx
 通知・記録・attentionの文は `lib/office/i18n.ts` で日本語と英語を出し分ける。
 AIの返答・利用者の入力・保存済みの記録は翻訳し直さない。
 
-`OfficeRunner` がeffectsを実行する。AI 1つに1セッションを割り当て、IDは `office.<会話ID>.<AIのID>`。
+会話の実行中の状態は `lib/office/live-conversations.ts` に保持する。別の会話を開いたときは、先に開いた会話の仕事を続けられる。別の窓が使用している会話はロックで守り、停止・再開・引き継ぎを区別する。`OfficeRunner` が各担当の起動と応答を管理する。
 同じ AI への起動と送信は順番に処理する。起動時にメインの AI・足した AI それぞれのシステムプロンプトを渡し、保存済みCLIセッションIDがあれば再開に使う。
 足した AI は、手が空いて（作業中でも確認待ちでも許可待ちでもない）2分（`IDLE_STOP_MS`）たったら止めてメモリを空ける。CLIセッションIDは残すので、次に仕事を渡すと続きから起動し直す。その AI が出した道具の画面を開いている間は止めない。止める前に頼まれた仕事があれば止めずに先に通す。メインの AI は止めない。
 AI ごとの会話は `OfficeRun.threads`（渡された仕事 `in`・使った道具の一覧 `tool`・返事 `out`・止まった知らせ `system`・利用者が直接送った文 `direct`）に残す。
@@ -83,7 +83,7 @@ AI ごとの会話は `OfficeRun.threads`（渡された仕事 `in`・使った�
 
 足した AI の報告がそろったらメインの AI へまとめて渡す。途中の失敗も報告として返す。
 確認の「OKを出す」「差し戻す」はメインの AI への伝言になる。CLIの道具実行許可は別のpermission応答で扱う。
-会話ごとに「自動で進める度合い」を持つ（`Office.autoLevel`＝`ask` 毎回聞く／`tools` ほぼ全自動／`full` 完全自動。既定は `ask`。古い保存の `autoMode: true` は `full` として読む＝`autoLevelOf`）。`tools` と `full` のときは、道具の許可を聞かずに通し、通した操作を `OfficeRun.autoLog` に残す（200件まで。1件は道具に渡す中身2000字まで、切り替えた瞬間に通した物は札の文そのまま4000字まで。切ったときは切った字数を書く。アプリは操作の中身で止めない）。
+会話ごとに「自動で進める度合い」を持つ（`Office.autoLevel` の `ask` 毎回聞く、`tools` ほぼ全自動、`full` 完全自動）。初期値は `ask`。古い保存の `autoMode: true` は `full` として読む。毎回聞く場合、対応する CLI に確認を求める方式で接続する。自動で通した操作は `OfficeRun.autoLog` に最大200件残す。本人の判断を要する操作、委任時の上限、組織が定めた上限は別に確認する。接続先から届く選択式の質問は、本人に代わって回答しない。どの段階でも画面で回答を待ち、会話での質問に対する自動応答の回数に含めない。
 許可・確認の通知にはボタンを付ける（Windows だけ。`src-tauri/src/attention.rs` の `notify_with_actions`）。通知に入りきらない長い操作には「許可する」を出さず、開いて全部読んでもらう。
 許可の札に出す文は `lib/office/ask-text.ts` が作る（道具に渡す項目を全部出す・見えない文字や大量の空行は印に置き換える・4000字で切ったら切ったと書く）。
 できた物は `lib/turn-artifacts.ts` で道具の実行結果から集め、完了時には設定に応じてプレビューを開く。
@@ -91,13 +91,15 @@ AI ごとの会話は `OfficeRun.threads`（渡された仕事 `in`・使った�
 ## 4. CLIプロバイダ
 
 `src-tauri/src/providers/mod.rs` の `CliProvider` / `SessionHandle` がプロバイダ差異を吸収する。
-`build_provider` と `lib/types.ts` の `Provider` は12種類。このうち Antigravity は実物で確かめるまで画面に出さない（`lib/types.ts` の `HIDDEN_PROVIDERS`。外すと会話・設定・検索の全部に出る）。ターミナルで開ける CLI の一覧は別にある（`lib/terminal-clis.ts`。Muse Code はターミナルだけ）。
+`build_provider` と `lib/types.ts` の `Provider` は15種類。`PROVIDER_LABELS` と `HIDDEN_PROVIDERS` から選択できる接続を決める。ターミナル用の一覧は `lib/terminal-clis.ts` に持つ。
 
 | 通信経路 | プロバイダ |
 |---|---|
 | Agent SDK のつなぎ役（既定）または CLI の JSON 出力 | Claude |
-| CLIのJSON出力 | Codex / Cursor / Gemini |
-| ACP（JSON-RPC over stdio） | Goose / OpenCode / Codex-ACP / Kiro / Qwen / Kimi / Grok / Antigravity |
+| 公式 CLI の app-server（毎回確認）または exec | Codex |
+| 毎回確認は ACP、それ以外は CLI の JSON 出力 | Gemini / Cursor |
+| ACP（JSON-RPC over stdio） | Goose / OpenCode / Codex-ACP / Kiro / Qwen / Kimi / Grok / Antigravity / fx |
+| 専用の標準入出力 | Pi（RPC） / Muse Code（MSP） |
 
 OpenCode は、Ollama が動いていてモデルが入っていればそこへつなぐ（`opencode_local.rs`。利用者が OpenCode の設定でモデルを選んでいれば、その設定に従う）。ネットの無料 AI に回るときは、最初の依頼を送る前に会話の中で知らせる。
 イベント型は `src-tauri/src/providers/types.rs` の `NormalizedEvent`。フロントは `lib/tauri.ts` を経由して購読し、チャットの進行役へ渡す。
@@ -129,6 +131,8 @@ CLI引数の具体は各provider実装を正本にする。Codexの新規・再�
 
 入口は「ファイル」→「スマホから操作（公式リモコン）…」（`RemoteControlModal.tsx`）。Claude・Codex の公式の Remote Control を始めるだけで、UNICREW は中継しない。Codex のサーバーは UNICREW を閉じても動き続けるので、画面に「サーバーを停止」を置く。Codex の Remote Control は Windows 未対応（Codex 公式の制約）。
 
+本人の PC 間や UNIHUB からの接続は別経路。`owned_link.rs` が接続を管理し、`lib/office/owner-link.ts` で許可を確かめる。取り出す会話や表示は `owner-view.ts`、引き継ぎは `device-move.ts` と `device_changes.rs` が担当する。招待客の経路は選択した報告とコメントに限る。本人の PC の操作権限と分け、切断後の返事を適用しない。同じ PC の外部アプリとの連携は `local_tools/outside.rs` で扱う。
+
 ### RUNner
 
 `run-link.ts` の `RunWatcher` はローカルの実行記録を読み、作業中・返事待ち・完了を知らせる。
@@ -137,9 +141,9 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 
 ### 定期実行
 
-`lib/routines.ts` は毎日・平日・曜日・何時間ごと（1〜24時間）に対応し、見本3つを持つ。前の版の保存（毎日だけ）はそのまま読む。`app/page.tsx` が起動中に約60秒ごとに確認する。
-時刻を決める型（毎日・平日・曜日）は、同日未実行なら予定時刻を過ぎても対象になる。何時間ごとは、最後に動かした時刻（初回は作った時刻）から間隔を数える。メインの AI が受け取った場合だけ実行済みにする（その日と時刻を記録）。新しい型は `unicrew.routines.v2` に保存し、前の版が読む `unicrew.routines.v1` には毎日の予定だけを書く（前の版は型を見ずに全部を毎日として動かすため）。
-送り先は選んだプロジェクトの会話で、前のチャットの会話には追記しない。
+`lib/routines.ts` は1回・毎日・平日・曜日・何時間ごと（1〜24時間）に対応する。前の版の保存（毎日だけ）も読む。`lib/routine-clock.ts` が起動中に次の分の境目を知らせる。
+時刻を決める型（毎日・平日・曜日）は、同日未実行なら予定時刻を過ぎても対象になる。何時間ごとは、最後に動かした時刻（初回は作った時刻）から間隔を数える。メインの AI が受け取った場合だけ実行済みにする（その日と時刻を記録）。日付を指定した一度限りの予定と、担当・接続先を再照合する予定は `unicrew.routines.guarded.v1` に保管する。0.10.0でほかの予定を編集しても消えず、古い確認方法で実行されることもない。通常の繰り返しは `unicrew.routines.v2` に保存し、さらに前の版が読む `unicrew.routines.v1` には送り先を固定していない毎日の予定だけを書く（前の版は型を見ずに全部を毎日として動かすため）。
+送り先は指定した会話。固定していない予定は実行時に選択中の会話を使う。前のチャットの会話には追記しない。AI が提案して本人が承認した予定は、実行前に担当や権限を再確認する。
 
 ## 6. 保存と前のチャットの会話
 
@@ -150,12 +154,12 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 | 選択中の会話 | localStorage `unicrew.projects.active.v1` |
 | 会話の「いま」 | localStorage `unicrew.projects.run.v1.<会話ID>` |
 | 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したときだけ、その会話の前の版の記録と一覧の行も消す。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
-| アプリ設定 / 定期実行 / 言語 | localStorage `unicrew.settings.v2` / `unicrew.routines.v2`（前の版用に毎日の予定だけ `unicrew.routines.v1` にも書く。`unicrew.routines.v1.copy` は最後に見た v1 の控えで、前の版に戻して変えた分を見分ける） / `unicrew.locale` |
+| アプリ設定 / 定期実行 / 言語 | localStorage `unicrew.settings.v2` / `unicrew.routines.guarded.v1` / `unicrew.routines.v2`（前の版用に毎日の予定だけ `unicrew.routines.v1` にも書く。`unicrew.routines.v1.copy` は最後に見た v1 の控えで、前の版に戻して変えた分を見分ける） / `unicrew.locale` |
 | 前のチャットの会話 | アプリ専用フォルダ `threads/<id>.json` と旧localStorage `unicrew.threads.v2` |
 | AI の通信の記録 | アプリ専用フォルダ `ai-traffic/`（14日） |
 | 成果物 | 会話で選んだ作業フォルダ |
 
-`lib/office/store.ts` は書きかけの返事を保存しない。使った道具は1回の返事につき30件までの短い行で残す。ただし、許可の札の説明（`permissions[].text`）と自動で通した操作の記録（`autoLog`）には、道具に渡す中身（コマンドなど）が入る。
+`lib/office/store.ts` の `serializeRun` は応答途中の一時データや CLI の裏の仕事を保存しない。普通の許可の説明（`permissions[].text`）や自動で通した操作（`autoLog`）にはコマンドなどが入ることがある。MCP の許可の引数や質問の選択肢は実行時の画面だけに出す。
 記録は200件・通知60件・納品100件・相談30件・AI ごとの会話は1つ100行（1行4,000字まで。超えた分は切って「…」を付ける）に制限する。開き直すと実行中だった仕事を停止状態に戻し、続きの指示を待つ。
 
 `lib/storage.ts` は前のチャットの会話をアプリ専用フォルダの `threads/<id>.json` へ保存し、会話が変わるたびに書き戻す。起動時に旧localStorageの会話をこのフォルダへ移し、全部移せて控え（threads-backup/）も取れたあとで元を消す（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。

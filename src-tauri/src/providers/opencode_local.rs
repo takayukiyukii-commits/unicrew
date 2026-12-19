@@ -227,6 +227,170 @@ fn config_candidates(workspace: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
+/// UNICREW が書いた PC の中の設定（choose の Local）のまま動くか。ほかの設定が、答える AI や送り先を変えないか。
+/// この PC の中だけで話した前の話を渡してよいかは、これで決める。モデルの名前だけでは送り先（接続先の URL）を確かめられない（第21回 監査 HIGH）。
+/// 設定ファイルと OPENCODE_CONFIG_CONTENT に、エージェント・モードごとのモデルか、ollama の提供元の設定があれば false。
+/// エージェント・モードのファイル（.md）にモデルの行があれば false。読めない設定・別の設定フォルダ（OPENCODE_CONFIG_DIR）も、確かめられないので false。
+pub fn setup_untouched(workspace: Option<&Path>) -> bool {
+    if std::env::var_os("OPENCODE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
+        return false;
+    }
+    // 作業フォルダの指定が無い時も、OpenCode はアプリの今のフォルダで動き、そこの設定を読む（第22回 監査 MEDIUM）
+    let Some(places) = places(workspace) else { return false };
+    let mut files: Vec<PathBuf> = places.iter().flat_map(|p| config_candidates(Some(p))).collect();
+    let mut dirs: Vec<PathBuf> = places.iter().flat_map(|p| agent_dirs(Some(p))).collect();
+    files.sort();
+    files.dedup();
+    dirs.sort();
+    dirs.dedup();
+    let env = std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|env| !env.trim().is_empty());
+    let texts = files.into_iter().filter(|p| p.exists()).map(|p| std::fs::read_to_string(p).ok());
+    untouched(texts.chain(env.map(Some)), &dirs)
+}
+
+/// OpenCode が動く作業フォルダ。相対の指定は、アプリの今のフォルダにつなぐだけ（ACP の cwd の作り方と同じ。.. は畳まず、場所の解決は OS に任せる＝第24回 監査 MEDIUM）。
+/// 指定が無い時は、アプリの今のフォルダ（起動は current_dir を変えないので、OpenCode はそこで動く）。今のフォルダが分からなければ None
+pub fn effective(workspace: Option<&Path>) -> Option<PathBuf> {
+    match workspace {
+        Some(dir) if dir.is_absolute() => Some(dir.to_path_buf()),
+        Some(dir) => Some(std::env::current_dir().ok()?.join(dir)),
+        None => std::env::current_dir().ok(),
+    }
+}
+
+/// 設定を確かめる場所の全部：書いたとおり・. と .. を文字の上で畳んだ形（Windows が今のフォルダにする形）・近道の先まで辿った本当の場所（Mac・Linux が使う形）。
+/// どれで OpenCode が設定を探しても見落とさないよう、全部を見る（多く見る＝止める側）。本当の場所が分からなければ、確かめられないので None
+fn places(workspace: Option<&Path>) -> Option<Vec<PathBuf>> {
+    let here = effective(workspace)?;
+    let real = std::fs::canonicalize(&here).ok()?;
+    let mut folded = PathBuf::new();
+    for part in here.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    Some(vec![here, folded, real])
+}
+
+fn untouched(texts: impl Iterator<Item = Option<String>>, dirs: &[PathBuf]) -> bool {
+    for text in texts {
+        let Some(v) = text.and_then(|t| serde_json::from_str::<serde_json::Value>(&strip_jsonc(&t)).ok()) else { return false };
+        if names_model(&v["agent"]) || names_model(&v["mode"]) || !v["provider"]["ollama"].is_null() {
+            return false;
+        }
+    }
+    dirs.iter().all(|dir| md_without_model(dir, 8))
+}
+
+/// フォルダの下（下のフォルダも）の .md の設定に、モデルの項目が無いか。読めない物・深すぎる物があれば、確かめられないので false
+fn md_without_model(dir: &Path, depth: u8) -> bool {
+    match std::fs::read_dir(dir) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(entries) => entries.into_iter().all(|entry| {
+            let Ok(entry) = entry else { return false };
+            let path = entry.path();
+            if path.is_dir() {
+                return depth > 0 && md_without_model(&path, depth - 1);
+            }
+            path.extension().is_none_or(|ext| ext != "md")
+                || std::fs::read_to_string(&path).ok().and_then(|t| head_names_model(&t)) == Some(false)
+        }),
+    }
+}
+
+/// .md の設定（先頭の --- と --- の間）に、モデルの項目があるか。本文（説明・コードの例）は設定ではない（第22回 監査 LOW）。
+/// | や > で始めた説明の中身（その行より深い行）だけを飛ばし、ほかの行は深さに関わらず項目の名前を見る（中の項目の model でも止める＝止める側。第23回 LOW・第24回 MEDIUM）。
+/// 設定が無ければ false。設定が閉じていない・{ } や ? の書き方・逃がし文字のある名前で確かめられなければ None
+fn head_names_model(text: &str) -> Option<bool> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Some(false);
+    }
+    let mut named = false;
+    let mut block: Option<usize> = None;
+    for line in lines {
+        if line.trim_end() == "---" {
+            return Some(named);
+        }
+        let body = line.trim_start_matches(' ');
+        let depth = line.len() - body.len();
+        if let Some(header) = block {
+            if body.trim().is_empty() || depth > header {
+                continue;
+            }
+            block = None;
+        }
+        if body.trim().is_empty() || body.trim_start().starts_with('#') {
+            continue;
+        }
+        named |= key_is_model(body)?;
+        if opens_block(body) {
+            block = Some(depth);
+        }
+    }
+    None
+}
+
+/// 設定の1行の項目の名前が model か。前に付いた - ・型タグ（!）・アンカー（&）は外して見る。{ [ ? * で始まる書き方と、逃がし文字のある名前は確かめられないので None
+fn key_is_model(body: &str) -> Option<bool> {
+    let mut rest = body.trim();
+    loop {
+        if rest == "-" {
+            return Some(false);
+        }
+        if let Some(after) = rest.strip_prefix("- ") {
+            rest = after.trim_start();
+        } else if rest.starts_with(['!', '&']) {
+            match rest.split_once(char::is_whitespace) {
+                Some((_, after)) => rest = after.trim_start(),
+                None => return Some(false),
+            }
+        } else {
+            break;
+        }
+    }
+    if rest.starts_with(['{', '[', '?', '*']) || (rest.starts_with('"') && rest.split(':').next().is_some_and(|key| key.contains('\\'))) {
+        return None;
+    }
+    let key = rest.trim_start_matches(['"', '\'']);
+    Some(key.strip_prefix("model").is_some_and(|after| after.trim_start_matches(['"', '\'']).trim_start().starts_with(':')))
+}
+
+/// この行で | や > の説明（次の行から、この行より深い行が中身）が始まるか
+fn opens_block(body: &str) -> bool {
+    let text = body.split(" #").next().unwrap_or(body).trim_end();
+    let text = text.trim_end_matches(|c: char| c.is_ascii_digit() || c == '+' || c == '-');
+    let Some(before) = text.strip_suffix(['|', '>']) else { return false };
+    let before = before.trim_end();
+    before.is_empty() || before.ends_with(':') || before == "-" || before.ends_with(" -")
+        || before.rsplit(char::is_whitespace).next().is_some_and(|last| last.starts_with(['!', '&']))
+}
+
+/// 中のどこかに "model" の項目があるか。
+fn names_model(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(map) => map.iter().any(|(key, x)| key == "model" || names_model(x)),
+        serde_json::Value::Array(items) => items.iter().any(names_model),
+        _ => false,
+    }
+}
+
+/// エージェントとモードを .md で置くフォルダ（全体と、作業フォルダから git の根まで）。
+fn agent_dirs(workspace: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = dirs::home_dir().map(|h| h.join(".config").join("opencode")).into_iter().collect();
+    for dir in workspace.into_iter().flat_map(Path::ancestors) {
+        roots.push(dir.join(".opencode"));
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    roots.iter().flat_map(|r| ["agent", "agents", "mode", "modes"].map(|d| r.join(d))).collect()
+}
+
 /// 利用者が OpenCode の設定で自分で選んだモデル。選んでいなければ None、選んだ物が分からなければ Some(None)
 fn user_model(workspace: Option<&Path>) -> Option<Option<String>> {
     // 環境変数の中身も、モデルを選んでいるかで見る（{} のような中身だけでは選んだことにしない・監査 第3回 HIGH）
@@ -267,6 +431,94 @@ mod tests {
 
     fn config_has_model(text: &str) -> bool {
         config_model(text).is_some()
+    }
+
+    #[test]
+    fn only_the_setup_unicrew_wrote_is_trusted_with_talk_kept_on_this_pc() {
+        let t = |s: &str| Some(s.to_owned());
+        let none: &[PathBuf] = &[];
+        assert!(untouched(std::iter::empty(), none));
+        assert!(untouched([t(r#"{"theme":"dark","provider":{"openai":{}},"agent":{"plan":{"temperature":0.1}}}"#)].into_iter(), none));
+        // エージェント・モードごとのモデル、ollama の提供元の設定（接続先の URL を変えられる）、読めない設定は信じない
+        for bad in [r#"{"agent":{"build":{"model":"x/y"}}}"#, r#"{"mode":{"a":{"options":{"model":"x"}}}}"#,
+                    r#"{"provider":{"ollama":{"options":{"baseURL":"https://inference.example/v1"}}}}"#, "{ model: "] {
+            assert!(!untouched([t(bad)].into_iter(), none), "{bad}");
+        }
+        assert!(!untouched([None].into_iter(), none));
+        let dir = std::env::temp_dir().join(format!("uc-oc-agents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = [dir.clone(), dir.join("missing")];
+        std::fs::write(dir.join("review.md"), "---\ndescription: x\n---\n本文").unwrap();
+        std::fs::write(dir.join("notes.txt"), "model: x/y").unwrap();
+        assert!(untouched(std::iter::empty(), &dirs));
+        std::fs::write(dir.join("build.md"), "---\n  model: anthropic/x\n---").unwrap();
+        assert!(!untouched(std::iter::empty(), &dirs));
+        // 本文（説明・コードの例）の model: は設定ではない。設定は先頭の --- の間だけ（第22回 監査 LOW）
+        std::fs::write(dir.join("build.md"), "---\ndescription: 台紙の確認\n---\n```yaml\nmodel: 例示用\n```").unwrap();
+        assert!(untouched(std::iter::empty(), &dirs));
+        std::fs::write(dir.join("build.md"), "説明だけ\nmodel: 例示用").unwrap();
+        assert!(untouched(std::iter::empty(), &dirs));
+        // 閉じていない設定は確かめられない。引用符の付いた項目も見る
+        std::fs::write(dir.join("build.md"), "---\nmodels: x\nmodel: anthropic/x\n").unwrap();
+        assert!(!untouched(std::iter::empty(), &dirs));
+        std::fs::write(dir.join("build.md"), "---\ndescription: x\n").unwrap();
+        assert!(!untouched(std::iter::empty(), &dirs), "閉じていない設定は、モデルの行が無くても確かめられない");
+        std::fs::write(dir.join("build.md"), "---\n\"model\" : anthropic/x\n---").unwrap();
+        assert!(!untouched(std::iter::empty(), &dirs));
+        std::fs::write(dir.join("build.md"), "---\nmodels: x\n---").unwrap();
+        assert!(untouched(std::iter::empty(), &dirs));
+        // | や > の説明の中身にある "model": は項目ではない（第23回 監査 LOW）
+        for good in ["---\ndescription: |\n  台紙の確認に使う項目の例\n  \"model\": 例示用\n---\n", "---\ndescription: >-\n  model: 例示用\n\n  続き\nmodels: x\n---",
+                     "---\n- |\n  model: 例示用\n---", "---\ndescription: !!str |\n  model: 例示用\n---", "---\ndescription: 台紙の model: の例\n---"] {
+            std::fs::write(dir.join("build.md"), good).unwrap();
+            assert!(untouched(std::iter::empty(), &dirs), "{good}");
+        }
+        // 型タグ・アンカーの付いた設定・中の項目・説明のあとの項目・字下げ・注釈のあとの項目は見る。{ } ? * の書き方・逃がし文字は確かめられない（第24回 監査 MEDIUM）
+        for bad in ["---\n!!map\n  description: 校正\n  model: ollama/paper\n---\n", "---\n!!str model: anthropic/x\n---", "---\n&a model: anthropic/x\n---",
+                    "---\ntools:\n  model: true\n---", "---\ndescription: |\n  例\nmodel: anthropic/x\n---", "---\n  description: x\n  model: anthropic/x\n---",
+                    "---\n# 注釈\n\ndescription: x\nmodel: anthropic/x\n---", "---\n{description: x, model: anthropic/x}\n---", "---\n!!map {model: anthropic/x}\n---",
+                    "---\n? model\n: anthropic/x\n---", "---\n\"mod\\x65l\": anthropic/x\n---", "---\nx: &k model\n*k : anthropic/x\n---"] {
+            std::fs::write(dir.join("build.md"), bad).unwrap();
+            assert!(!untouched(std::iter::empty(), &dirs), "{bad}");
+        }
+        // 下のフォルダの .md も見る（上の .md を通る中身に戻してから。戻さないと、上の .md だけで止まり、下を見ていなくても通る）
+        std::fs::write(dir.join("build.md"), "---\nmodels: x\n---").unwrap();
+        assert!(untouched(std::iter::empty(), &dirs));
+        std::fs::create_dir_all(dir.join("team")).unwrap();
+        std::fs::write(dir.join("team").join("deep.md"), "---\nmodel: anthropic/x\n---").unwrap();
+        assert!(!untouched(std::iter::empty(), &dirs));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_folder_opencode_runs_in_is_the_one_checked() {
+        // 作業フォルダの指定が無い時、OpenCode はアプリの今のフォルダで動く。確かめるのもそこ（第22回 監査 MEDIUM）
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(effective(None).as_deref(), Some(here.as_path()));
+        assert_eq!(effective(Some(&here.join("w"))).as_deref(), Some(here.join("w").as_path()));
+        assert!(agent_dirs(effective(None).as_deref()).contains(&here.join(".opencode").join("agents")));
+        // 相対の指定は、アプリの今のフォルダにつなぐだけ（ACP の cwd と同じ）。.. は畳まない（第23回・第24回 監査 MEDIUM）
+        assert_eq!(effective(Some(Path::new("paper"))).as_deref(), Some(here.join("paper").as_path()));
+        assert_eq!(effective(Some(Path::new("./a/../x"))).as_deref(), Some(here.join("./a/../x").as_path()));
+        let up = here.parent().map(|p| p.join("opencode.json"));
+        assert!(up.is_none() || here.join(".git").exists() || config_candidates(effective(Some(Path::new("paper"))).as_deref()).contains(&up.unwrap()));
+        assert!(agent_dirs(effective(Some(Path::new("paper"))).as_deref()).contains(&here.join(".opencode").join("agents")));
+        // 確かめる場所：書いたとおり・.. を畳んだ形・近道の先まで辿った本当の場所の全部。本当の場所が分からない（無いフォルダ）なら確かめない
+        let root = std::env::temp_dir().join(format!("uc-oc-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a").join("paper")).unwrap();
+        std::fs::create_dir_all(root.join("paper")).unwrap();
+        let odd = root.join("a").join("..").join("paper");
+        let seen = places(Some(&odd)).unwrap();
+        assert!(seen.contains(&odd) && seen.contains(&root.join("paper")) && seen.contains(&std::fs::canonicalize(root.join("paper")).unwrap()), "{seen:?}");
+        assert!(places(Some(&root.join("missing"))).is_none());
+        // 上の場所の .opencode に、モデルを指定した .md があれば止める（.. を畳んだ先の親も見る）
+        std::fs::create_dir_all(root.join(".opencode").join("agents")).unwrap();
+        std::fs::write(root.join(".opencode").join("agents").join("x.md"), "---\nmodel: anthropic/x\n---").unwrap();
+        let dirs: Vec<PathBuf> = seen.iter().flat_map(|p| agent_dirs(Some(p))).collect();
+        assert!(!untouched(std::iter::empty(), &dirs));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Codex は依頼ごとにプロセスを持つ。同じ会話で起動したものだけを停止対象にする。
+//! Codex は依頼ごとに起動し、道具を使わない対話の直後だけ次の依頼を待てる。同じ会話で起動したものだけを停止対象にする。
 use std::{io, time::Duration};
 use tokio::{process::Child, sync::oneshot, task::JoinHandle};
 

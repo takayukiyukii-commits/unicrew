@@ -12,7 +12,7 @@ const removed = new Set([
   "formaction", "autofocus", "tabindex", "contenteditable", "target", "nonce", "is",
 ]);
 
-// 画面とは別の、閲覧先を持たない文書で処理する。結果は sandbox="" の枠でだけ使う。
+// 会話での表示は sandbox=""。寸法の計測に限り親から読める枠を使い、どちらもスクリプトは許可しない。
 export function htmlSample(source: string): string | null {
   if (!source.trim() || source.length > 512 * 1024) return null;
   // 文書全体を解析し、html に付いた言語・書字方向・テーマも残す。

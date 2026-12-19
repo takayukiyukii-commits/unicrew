@@ -43,7 +43,7 @@ export const FileLinks = createContext<{ workspace: string; open: (file: string)
 const DOUBLE_CLICK = 300;
 
 // button にすると会話内検索の文字から外れるので、文字のまま押せるようにする。
-function FileLink({ path, as: Tag, children }: { path: string; as: "code" | "span"; children: ReactNode }) {
+export function FileLink({ path, as: Tag, children }: { path: string; as: "code" | "span"; children: ReactNode }) {
   const files = useContext(FileLinks);
   const { t: tr } = useOfficeT();
   const waiting = useRef<ReturnType<typeof setTimeout>>(undefined);

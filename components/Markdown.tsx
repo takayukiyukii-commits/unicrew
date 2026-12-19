@@ -2,6 +2,7 @@
 
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options, type UrlTransform } from "react-markdown";
+import { replyDirectives } from "@/lib/office/reply-actions";
 import { useRemarkPlugins } from "@/lib/remark-plugins";
 import { closedFence, mathDisplay, mayContainMath, type MarkdownSettings } from "@/lib/markdown-formats";
 import { MarkdownTable } from "./DocumentTable";
@@ -83,15 +84,19 @@ const keepDrive: UrlTransform = (url, key, node) => {
 
 // 返事が1文字ずつ届く間も親は描き直す。渡す物が同じなら、済んだ返事を解析し直さない（会話が長いほど効く）。
 // remark-gfm を直接 import しないこと（理由は lib/remark-plugins.ts）。
-export const Markdown = memo(function Markdown({ format, copyCode = true, openFiles = false, ...props }: Omit<Options, "remarkPlugins"> & {
+export const Markdown = memo(function Markdown({ format, copyCode = true, openFiles = false, actions = false, ...props }: Omit<Options, "remarkPlugins"> & {
   format?: MarkdownSettings;
   /** 書きかけの返事では、途中までのコードを写させない。 */
   copyCode?: boolean;
   /** 確定した返事だけ。囲まれたファイル名を押して開けるようにする。 */
   openFiles?: boolean;
+  /** 依頼文やファイルの候補は、操作先の入力欄がある確定済みの返事だけ。 */
+  actions?: boolean;
 }) {
-  const plugins = useRemarkPlugins();
+  const defaults = useRemarkPlugins();
   const source = props.children ?? "";
+  const plugins = actions && /:(?:artifact-template|codex-followup|codex-file-citation)/.test(source)
+    ? [...defaults, replyDirectives] : defaults;
   const math = format?.mathRendering === true && mayContainMath(source);
   const diagrams = !!format && format.renderDiagrams !== false && /(?:`{3,}|~{3,})[ \t]*(?:mermaid|mmd)\b/.test(source);
   const [mathPlugin, setMathPlugin] = useState<MathPlugin>();

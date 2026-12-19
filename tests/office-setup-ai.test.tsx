@@ -17,7 +17,7 @@ vi.mock("@/lib/tauri", async (original) => {
     if (state === "error") throw new Error("調べられない");
     return { installed: state !== "none", logged_in: state === "ready", version: "9.9.9", hint: "", has_api_key_env: false };
   };
-  return { ...await original<object>(), isTauri: () => true, agentModelCatalog: async () => null, getApiKey: async () => pc.key,
+  return { ...await original<object>(), isTauri: () => true, agentModelCatalog: async () => null, getApiKeyState: async () => pc.key,
     claudeStatus: () => status("claude"), codexStatus: () => status("codex"), geminiStatus: () => status("gemini"),
     antigravityStatus: () => status("antigravity"), acpCliStatus: (id: string) => status(id) };
 });

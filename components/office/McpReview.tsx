@@ -22,7 +22,7 @@ export function McpReview({ offer, save, cancel }: {
   const [stale, setStale] = useState(false);
   const label = t("mcpOffer.title");
   const plain = (use: "off" | "cli") => t(use === "off" ? "mcpOffer.off" : "mcpOffer.cli");
-  const value = (use: McpUse) => use === "default" ? tr("projectPrefs.use", { value: plain(offer.shared) }) : plain(use);
+  const value = (use: McpUse) => use === "default" ? tr(offer.scope === "chat" ? "skillSettings.inherit" : "projectPrefs.use", { value: plain(offer.shared) }) : plain(use);
   const here = (off: boolean) => t(off ? "mcpOffer.hereOff" : "mcpOffer.hereOn");
   // 止める案は確認なしで保存できる。使わせる方向になりうる案は、作業内容が届きうることを確かめてから。
   const opening = offer.opening;
@@ -32,7 +32,7 @@ export function McpReview({ offer, save, cancel }: {
       <dt>{t("mcpOffer.agent")}</dt><dd>{agentTitle(offer.provider)}</dd>
       <dt>{t("mcpOffer.server")}</dt><dd><bdi className="font-medium">{offer.name}</bdi></dd>
       <dt>{t("mcpOffer.scope")}</dt>
-      <dd>{offer.scope === "project" && offer.target ? <bdi>{offer.target.root}</bdi> : tr("skillSettings.shared")}</dd>
+      <dd>{offer.scope === "chat" ? tr("skillSettings.chat") : offer.scope === "project" && offer.target ? <bdi>{offer.target.root}</bdi> : tr("skillSettings.shared")}</dd>
       <dt>{t("mcpOffer.change")}</dt><dd><span>{value(offer.from)}</span> → <strong>{value(offer.use)}</strong></dd>
       <dt>{t("mcpOffer.here")}</dt><dd><span>{here(offer.offNow)}</span> → <strong>{here(offer.offAfter)}</strong></dd>
     </dl>

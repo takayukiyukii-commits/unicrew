@@ -3,17 +3,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { arrangement, revise } from "@/lib/office/conversation-list";
 import type { ChatJump } from "@/lib/office/chat-choices";
-import { emptyRun } from "@/lib/office/engine";
-import { __resetStoreForTest, loadOffices, PROJECTS_KEY, saveActiveOfficeId, saveOffices } from "@/lib/office/store";
+import { __resetStoreForTest, loadOffices, saveRun, saveActiveOfficeId, saveOffices } from "@/lib/office/store";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
-import type { Office, OfficeInput, OfficeRun } from "@/lib/office/types";
+import type { Office, OfficeRun } from "@/lib/office/types";
 import { loadSettings } from "@/lib/storage";
 import { setLocale } from "@/lib/i18n";
 
 const seen = vi.hoisted(() => ({
   host: null as null | import("@/lib/office/runner").RunnerHost,
   desk: null as null | { text: string; setText: (text: string) => void },
-  sent: [] as import("@/lib/office/types").OfficeInput[],
+  suspended: [] as string[],
   background: null as null | ((value: { id: string; label: string; name: string; waiting: boolean } | null) => void),
 }));
 vi.mock("@/components/office/OfficePanels", async (original) => ({
@@ -28,7 +27,7 @@ vi.mock("@/lib/office/runner", async (original) => {
   const real = await original<typeof import("@/lib/office/runner")>();
   return { ...real, OfficeRunner: class extends real.OfficeRunner {
     constructor(...args: ConstructorParameters<typeof real.OfficeRunner>) { super(...args); seen.host = args[0]; }
-    dispatch(...args: Parameters<InstanceType<typeof real.OfficeRunner>["dispatch"]>) { seen.sent.push(args[0] as OfficeInput); return super.dispatch(...args); }
+    dispatch(...args: Parameters<InstanceType<typeof real.OfficeRunner>["dispatch"]>) { if (args[0].t === "suspend") seen.suspended.push(seen.host!.getOffice()!.id); return super.dispatch(...args); }
   } };
 });
 vi.mock("@/lib/office/routine-worker", async (original) => {
@@ -58,7 +57,7 @@ beforeEach(async () => {
   localStorage.clear();
   __resetStoreForTest();
   setLocale("ja");
-  seen.sent = [];
+  seen.suspended = [];
   vi.mocked(showToast).mockClear();
   vi.mocked(askUser).mockReset().mockImplementation(() => new Promise((done) => { answer = done; }));
   expect(saveOffices([a, b, c])).toBe(true);
@@ -94,53 +93,81 @@ const viaBackground = async (office: Office) => {
   await act(async () => seen.background!({ id: office.id, label: "定期の仕事", name: office.name, waiting: false }));
   await act(async () => ([...host.querySelectorAll("button")].find((el) => el.textContent === "仕事を開く") as HTMLElement).click());
 };
-const reply = (yes: boolean) => act(async () => { answer(yes); });
-const stops = () => seen.sent.filter((input) => input.t === "suspend");
 
-describe("作業中に別の会話を開くと、止まることを確かめてから移る", () => {
-  it.each([["行", viaRow], ["選択欄", viaSelect], ["Ctrl+K", viaPalette], ["裏の仕事の帯", viaBackground]])("%s：「このまま待つ」なら止めず、「止めて移る」で移る", async (_, go) => {
+const stops = () => seen.suspended;
+
+const keyA = "unicrew.projects.run.v1.a";
+async function restart() {
+  await act(async () => root.unmount());
+  __resetStoreForTest();
+  root = createRoot(host);
+  await draw();
+}
+
+it.each(["closed", "open", "unknown", "changed"])("再起動時、別窓が使っていない会話だけ復旧する %s", async (owner) => {
+  await work();
+  await viaRow(b);
+  const raw = localStorage.getItem(keyA)!;
+  expect(JSON.parse(raw).busy).toBe(true);
+  if (owner !== "unknown") {
+    const locks = {
+      query: async () => ({ held: [] }),
+      request: async (name: string, opts: LockOptions | (() => unknown), cb: (lock: unknown) => unknown) => {
+        if (typeof opts === "function") return opts();
+        if (name === "unicrew.open-conversation.a" && owner === "changed" && opts.mode === "exclusive") {
+          localStorage.setItem(keyA, JSON.stringify({ ...JSON.parse(raw), busy: false, briefed: true }));
+        }
+        if (name === "unicrew.open-conversation.a" && owner === "open" && opts.mode === "exclusive" && opts.ifAvailable) return cb(null);
+        return cb({ name });
+      },
+    };
+    vi.stubGlobal("navigator", { platform: navigator.platform, userAgent: navigator.userAgent, locks });
+  }
+  await restart();
+  expect(opened()).toBe("b");
+  const saved = localStorage.getItem(keyA)!;
+  if (owner === "closed") expect(JSON.parse(saved).busy).toBe(false);
+  else if (owner === "changed") expect(saved).toBe(JSON.stringify({ ...JSON.parse(raw), busy: false, briefed: true }));
+  else expect(saved).toBe(raw);
+  expect(saveRun({ ...run() })).toBe(true);
+});
+
+it("復旧中の読み直しで別窓の完了を取り込み、続けて保存できる", async () => {
+  const done = JSON.stringify(run());
+  localStorage.setItem(keyA, JSON.stringify({ ...run(), busy: true }));
+  await restart();
+  localStorage.setItem(keyA, done);
+  const button = [...host.querySelectorAll("button")].find((el) => el.textContent === "会話を読み直す")!;
+  seen.suspended = [];
+  await act(async () => button.click());
+  expect(stops()).toEqual([]);
+  expect(localStorage.getItem(keyA)).toBe(done);
+  expect(host.textContent).not.toContain("会話を読み直す");
+  expect(saveRun({ ...run() })).toBe(true);
+});
+
+describe("作業中に別の会話を開いても、元の仕事はその会話で続く", () => {
+  it.each([["行", viaRow], ["選択欄", viaSelect], ["Ctrl+K", viaPalette], ["裏の仕事の帯", viaBackground]])("%s で移り、同じ状態に戻れる", async (_, go) => {
     revise(arrangement(b), { unread: true });
-    await work();
-    await go(b);
-    expect(askUser).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(askUser).mock.calls[0]).toEqual([
-      "いまの会話の AI が作業中です。別の会話に移ると、作業はここで止まります。ここまでに作ったファイルは残ります。",
-      { ok: "止めて移る", cancel: "このまま待つ" },
-    ]);
-    // 答えるまで、止めず、移らず、既読にもしない。重ねて聞かない。
-    expect(opened()).toBe("a");
-    await go(c);
-    await go(b);
-    expect(askUser).toHaveBeenCalledTimes(1);
-    await reply(false);
-    expect(stops()).toEqual([]);
-    expect(run().busy).toBe(true);
-    expect(opened()).toBe("a");
-    expect(host.querySelector<HTMLSelectElement>(".crew-select select")!.value).toBe("a");
-    expect(arrangement(b).value.unread).toBe(true);
-
-    await go(b);
-    await reply(true);
-    expect(stops()).toMatchObject([{ moved: true }]);
-    expect(opened()).toBe("b");
-    expect(arrangement(b).value.unread).toBeUndefined();
-    expect(askUser).toHaveBeenCalledTimes(2);
-  });
-
-  it("待っている指示の件数を伝える", async () => {
     await work({ pending: ["続きも", "もう1つ"] });
-    await viaRow(b);
-    expect(vi.mocked(askUser).mock.calls[0][0]).toContain("\n\nまだ渡していない指示が2件あります。戻ってから、もう一度送ってください。");
+    const original = run();
+    await go(b);
+    expect(opened()).toBe("b");
+    expect(run().busy).toBe(false);
+    expect(arrangement(b).value.unread).toBeUndefined();
+    await viaRow(a);
+    expect(run()).toBe(original);
+    expect(run().pending).toEqual(["続きも", "もう1つ"]);
+    expect(askUser).not.toHaveBeenCalled();
+    expect(stops()).not.toContain("a");
   });
 
-  it("返事を待って止まっている会話に指示だけ残るときは、作業中とは言わず、止めた行も残さない", async () => {
+  it("確認と未送信の指示をまとめて保持する", async () => {
     await change(() => ({ pending: ["続きも"], approval: { id: "x", staffId: a.staff[0].id, title: "案", body: "", file: null, at: now } }));
     await viaRow(b);
-    expect(vi.mocked(askUser).mock.calls[0]).toEqual([
-      "まだ渡していない指示が1件あります。戻ってから、もう一度送ってください。", { ok: "移る", cancel: "このまま待つ" }]);
-    await reply(true);
-    expect(opened()).toBe("b");
-    expect(stops().some((input) => "moved" in input)).toBe(false);
+    await viaRow(a);
+    expect(run().approval?.title).toBe("案");
+    expect(run().pending).toEqual(["続きも"]);
   });
 
   it.each<[string, (r: OfficeRun) => Partial<OfficeRun>]>([
@@ -149,47 +176,58 @@ describe("作業中に別の会話を開くと、止まることを確かめて�
     ["質問待ちだけのとき", () => ({ log: [{ id: "q", kind: "question", staffId: a.staff[0].id, text: "どちら？", at: now, answered: false }] })],
   ])("%sは聞かずに移り、止めた印も付けない", async (_, patch) => {
     await change(patch);
+    const previous = run();
     await viaRow(b);
     expect(askUser).not.toHaveBeenCalled();
     expect(opened()).toBe("b");
-    expect(stops().some((input) => "moved" in input)).toBe(false);
+    await viaRow(a);
+    expect(run().approval).toEqual(previous.approval);
+    expect(run().log).toEqual(previous.log);
   });
 
-  it("道具の許可を待っているだけでも、移ると AI が止まるので聞く", async () => {
+  it("許可待ちと作業中の会話を同時に保持する", async () => {
     await change(() => ({ permissions: [{ id: "p", staffId: a.staff[0].id, requestId: "r", toolName: "Bash", text: "実行", at: now }] }));
     await viaRow(b);
-    expect(askUser).toHaveBeenCalledTimes(1);
+    await work();
+    await viaRow(c);
+    expect(run().busy).toBe(false);
+    await viaRow(a);
+    expect(run().permissions[0].requestId).toBe("r");
+    await viaRow(b);
+    expect(run().busy).toBe(true);
+    expect(run().permissions).toEqual([]);
+    expect(stops()).not.toContain("a");
+    expect(stops()).not.toContain("b");
   });
 
-  it("確かめている間に仕事が終わっても移る。止めた印は付けない", async () => {
+  it("別窓で行き先が消えたら現在の仕事を止めない", async () => {
     await work();
-    await viaRow(b);
-    await change(() => ({ ...emptyRun(a) }));
-    await reply(true);
-    expect(opened()).toBe("b");
-    expect(stops().some((input) => "moved" in input)).toBe(false);
-  });
-
-  it("確かめている間に行き先が消えたら、移らずに知らせる", async () => {
-    await work();
-    await viaRow(b);
     expect(saveOffices([a, c])).toBe(true);
-    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: PROJECTS_KEY, newValue: localStorage.getItem(PROJECTS_KEY) })); });
-    await reply(true);
+    await viaRow(b);
     expect(opened()).toBe("a");
     expect(run().busy).toBe(true);
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("移動を止めました"), "error");
     expect(loadOffices().map((o) => o.id)).toEqual(["a", "c"]);
   });
 
-  it("確かめている間に別の会話が開いていたら、そこからは移らない", async () => {
+  it("別の会話を右クリックして、指定した会話だけを確認後に削除する", async () => {
     await work();
-    await viaRow(c);
-    expect(saveOffices([b, c])).toBe(true);
-    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: PROJECTS_KEY, newValue: localStorage.getItem(PROJECTS_KEY) })); });
-    expect(opened()).toBe("b");
-    await reply(true);
-    expect(opened()).toBe("b");
+    const original = run();
+    const ask = async () => {
+      await act(async () => { row(b).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+      const button = [...document.querySelectorAll<HTMLButtonElement>("[data-thread-menu] button")].find((el) => el.textContent === "会話を削除")!;
+      await act(async () => button.click());
+      expect(askUser).toHaveBeenCalledWith(expect.stringContaining(b.name), expect.anything());
+    };
+    await ask();
+    expect(loadOffices()).toHaveLength(3);
+    await act(async () => answer(false));
+    expect(loadOffices()).toHaveLength(3);
+    await ask();
+    await act(async () => answer(true));
+    expect(loadOffices().map((o) => o.id)).toEqual(["a", "c"]);
+    expect(run()).toBe(original);
+    expect(stops()).not.toContain("a");
   });
 });
 
@@ -222,15 +260,14 @@ describe("文章の入力欄にいるまま、キーで移る", () => {
     expect(opened()).toBe("a");
     expect(seen.desk!.text).toBe("書きかけ");
   });
-  it("変換中は効かない。作業中は、行を押したときと同じく確かめてから移る", async () => {
+  it("変換中は効かない。作業中は行を押したときと同じく止めずに移る", async () => {
     const at = { key: String([...host.querySelectorAll(".crew-project strong")].findIndex((el) => el.textContent === b.name) + 1) };
     await press({ ...at, isComposing: true });
     expect(opened()).toBe("a");
     await work();
     await press(at);
-    expect(askUser).toHaveBeenCalledTimes(1);
-    expect(opened()).toBe("a");
-    await reply(true);
+    expect(askUser).not.toHaveBeenCalled();
+    expect(stops()).not.toContain("a");
     expect(opened()).toBe("b");
   });
   it("ほかの窓を開いている間は、作業中でも効かない", async () => {

@@ -166,6 +166,26 @@
 .crew-select:has(select:disabled) { opacity: .6; pointer-events: none; }
 .crew-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .crew-list-item { position: relative; min-width: 0; }
+.crew-quick {
+  position: absolute; inset-inline-end: 32px; top: 50%; transform: translateY(-50%);
+  display: flex; border-radius: 6px; background: var(--crew-rail); opacity: 0; pointer-events: none;
+}
+.crew-list-item:is(:hover, :focus-within) .crew-quick { opacity: 1; pointer-events: auto; }
+.crew-list-item:has(> [aria-current=page]) .crew-quick { background: var(--crew-selected); }
+.crew-bulk {
+  display: flex; flex-wrap: wrap; position: sticky; top: 0; z-index: 2;
+  padding: 4px 6px; border-radius: 8px; background: var(--crew-panel); font-size: .75rem;
+  box-shadow: 0 1px 4px rgb(0 0 0 / .08);
+}
+.crew-list-item[data-selecting] { display: flex; align-items: center; gap: 4px; }
+.crew-bulk-check { margin-inline-start: 6px; width: 16px; height: 16px; flex: none; }
+.crew-shell .crew-list-item[data-selecting] .crew-project { padding-inline-end: 5px; }
+.crew-list-item[data-selecting] .crew-project:disabled { opacity: .55; }
+.crew-list-item:has(.crew-bulk-check:checked) { border-radius: 7px; background: var(--crew-selected); }
+@media (hover: none) {
+  .crew-quick { opacity: 1; pointer-events: auto; }
+  .crew-shell .crew-list-item:has(> .crew-quick) .crew-project { padding-inline-end: 121px; }
+}
 .crew-list-item > .crew-hint { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); }
 .crew-shell .crew-list-item .crew-arrange { width: 28px; height: 30px; color: var(--crew-muted); }
 .crew-return {
@@ -175,15 +195,22 @@
 }
 .crew-list-item > .crew-return { width: 100%; padding-inline-end: 35px; }
 .crew-project {
-  display: block; width: 100%; min-width: 0;
+  display: flex; flex-direction: column; width: 100%; min-width: 0;
   text-align: start;
-  border-radius: 10px;
-  padding: 8px 11px;
+  border-radius: 7px;
+  padding: 5px 9px;
   padding-inline-end: 35px;
   color: var(--crew-ink);
 }
-.crew-project > span { gap: 6px; font-size: .75rem; color: var(--crew-muted); line-height: 18px; }
-.crew-project > strong { font-size: .875rem; font-weight: 600; line-height: 22px; margin-block: 2px; }
+.crew-project > span { display: flex; min-width: 0; align-items: center; gap: 5px; font-size: .71875rem; color: var(--crew-muted); line-height: 16px; }
+.crew-project > .crew-thread-title { color: var(--crew-ink); }
+.crew-project strong { font-size: .84375rem; font-weight: 500; line-height: 21px; }
+.crew-project[aria-current] strong { font-weight: 650; }
+.crew-project [data-attention] { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--crew-focus); }
+.crew-project [data-attention=waiting] { background: #b45309; }
+[data-thread-menu] button { display: flex; align-items: center; gap: 8px; width: 100%; border-radius: 6px; text-align: start; padding: 7px 9px; }
+[data-thread-menu] button:is(:hover,:focus-visible) { background: var(--color-picked); }
+[data-thread-menu] button:disabled { opacity: .52; }
 .crew-project > span > svg, .crew-crumb-folder > svg, .crew-place svg { flex: none; }
 .crew-project:hover, .crew-agent-row:hover { background: var(--crew-hover); }
 .crew-project[aria-current=page] { background: var(--crew-selected); }
@@ -320,6 +347,7 @@
 @media (any-pointer: coarse) {
   .crew-shell .crew-list-top .crew-icon-button { height: 40px; }
   .crew-shell .crew-list-item .crew-arrange { width: 38px; height: 40px; }
+  .crew-quick { inset-inline-end: 42px; }
   .crew-list-item .crew-project, .crew-list-item > .crew-return { padding-inline-end: 44px; }
   .crew-shell .crew-project-actions .crew-icon-button, .crew-shell .crew-side-tabs .crew-icon-button { min-width: 32px; height: 38px; }
   .crew-app-menu details > button { min-height: 40px; }
@@ -560,4 +588,9 @@
 }
 @media (pointer: coarse) {
   .project-search-option, .project-search-line { min-height: 40px; }
+}
+
+[data-user-card][data-current-request] {
+  outline: 2px solid var(--crew-focus, var(--color-accent));
+  outline-offset: 2px;
 }

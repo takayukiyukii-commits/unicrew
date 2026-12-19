@@ -1,4 +1,4 @@
-export const composerCommands = ["model", "side", "btw", "clear"] as const;
+export const composerCommands = ["model", "side", "btw", "clear", "compact", "goal"] as const;
 export type ComposerCommand = (typeof composerCommands)[number];
 
 // 文頭だけで受け付ける。絶対パスや本文中の例は対象外。部分一致は名前を入力中だけ。

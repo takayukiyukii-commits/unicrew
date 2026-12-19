@@ -6,6 +6,7 @@
  *   （窓を前に出した＝見た、で消える）
  * 実体は Rust 側の src-tauri/src/attention.rs。
  */
+import { workNotice, type WorkTarget } from "./work-jump";
 import { isTauri } from "./tauri";
 import { nativeRisks, type NativeQuitRisk } from "./quit-shortcut";
 
@@ -62,12 +63,13 @@ export async function listenAttentionActions(onAction: (a: AttentionAction) => v
 }
 
 export async function reportWorkDone(
-  opts: { title: string; body: string; notify: boolean; ask?: AttentionAsk },
+  opts: { title: string; body: string; notify: boolean; ask?: AttentionAsk; target?: WorkTarget },
 ): Promise<void> {
   try {
     if (opts.notify) {
       // ボタン付きの通知（いまは Windows だけ。ほかの OS は Rust 側でふつうの通知になる）
-      if (opts.ask) await invoke("notify_with_actions", { title: opts.title, body: opts.body, tag: opts.ask.tag, actions: opts.ask.actions });
+      const ask = opts.target ? workNotice(opts.target, opts.title, isLooking(), opts.ask) : opts.ask;
+      if (ask) await invoke("notify_with_actions", { title: opts.title, body: opts.body, tag: ask.tag, actions: ask.actions });
       else await invoke("notify_work_done", { title: opts.title, body: opts.body });
     }
     if (!isLooking()) {

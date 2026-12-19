@@ -37,6 +37,10 @@ impl Control {
         *self.state.borrow() != State::Active
     }
 
+    pub(super) fn owned_by(&self, label: &str) -> bool {
+        self.owner == label
+    }
+
     pub(super) async fn operation(&self) -> Result<Operation<'_>, String> {
         if self.closing() {
             return Err(CLOSED.into());
@@ -80,6 +84,20 @@ impl Control {
 }
 
 impl Operation<'_> {
+    /// 受領の応答待ちでは接続の鍵を離す。停止・本人確認をふさがない。
+    pub(super) fn steer(mut self, turn: &str, text: &str) -> Result<tokio::sync::oneshot::Receiver<bool>, String> {
+        self.guard.as_mut().ok_or(CLOSED)?.steer(turn, text).map_err(Into::into)
+    }
+
+    pub(super) async fn compact(&mut self) -> Result<(), String> {
+        let handle = self.guard.as_mut().ok_or(CLOSED)?;
+        tokio::select! {
+            biased;
+            _ = self.stop.wait_for(|value| *value == State::Force) => Err(CLOSED.into()),
+            result = handle.compact_context() => result.map_err(Into::into),
+        }
+    }
+
     pub(super) async fn message(
         &mut self,
         text: &str,

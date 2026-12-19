@@ -12,6 +12,10 @@
  * 生きている CLI は毎ターン、送信から 1 秒以内に `system init` を出し、考え中も
  * `system thinking_tokens` を出し続ける（2026-09-20 実測。Rust 側はこれを `ready` /
  * `cli_session_id` として流す）。本当に黙り込んだプロセスだけが、何も出さない。
+ *
+ * 接続を起動した時の最初の `ready` は、Rust 側が CLI の出力を待たずに出す。これは「届いた」に数えない
+ * （呼ぶ側の ClassicChat が除く。数えると、続きから起動して黙り込んだ CLI を見つけられない）。
+ * Codex は、CLI が `thread.started`・`turn.started` を出した時に `ready` を流す（providers/codex.rs）。
  */
 
 /** 何も届かない状態がこれだけ続いたら「黙り込んだ」とみなす。 */
