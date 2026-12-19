@@ -166,7 +166,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.create-release.outputs.tag }}
           DRAFT_ID: ${{ needs.create-release.outputs.release_id }}
-        run: python scripts/release_draft.py --verify "$DRAFT_ID"
+        run: python -X utf8 scripts/release_draft.py --verify "$DRAFT_ID"
 
       - name: Build & release
         uses: tauri-apps/tauri-action@v0
