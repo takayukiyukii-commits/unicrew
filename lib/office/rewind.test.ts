@@ -203,11 +203,13 @@ it("やり直しで消す欄は、ここに並べた物だけ", () => {
     importedChat: { key: "f".repeat(64), messages: [] }, screens: [{ id: "a".repeat(32) }], autoAnswers: 3, autoApprovals: 2,
     rewind: rewindRun(office, run, "2", 40, "ja").rewind!, pending: [], routineResults: [], autoLog: [],
     history: run.history!, limits: run.limits!, threads: run.threads!,
+    // 戻す前の返事で送っていなかった依頼の知らせは、戻した先には持ち込まない
+    unsentNote: "送っていない依頼", unsentAsked: true,
     // 確認待ち・利用枠待ち・送信待ち・別のPCへの移動中や移動後は、やり直しを押せない
     reviewRoster: undefined as never, limitWait: undefined as never, deviceMove: undefined as never };
   const next = rewindRun(office, full, "2", 45, "ja");
   const gone = (Object.keys(full) as (keyof OfficeRun)[]).filter((key) => next[key] === undefined);
-  expect(gone.sort()).toEqual(["checkingRecipient", "continuation", "deviceMove", "interruption", "limitWait", "localGoal", "pending", "pendingTarget", "reviewRoster"]);
+  expect(gone.sort()).toEqual(["checkingRecipient", "continuation", "deviceMove", "interruption", "limitWait", "localGoal", "pending", "pendingTarget", "reviewRoster", "unsentAsked", "unsentNote"]);
   expect(next.pausedRequests).toEqual(full.pausedRequests);
   expect(next.waitingFiles).toEqual(full.waitingFiles);
   expect(()=>rewindRun(office,{...run,deviceMove:{state:"received",at:44,receipt:crypto.randomUUID(),peer:"PC"}},"2",46,"ja")).toThrow("CHECKPOINT_BUSY");

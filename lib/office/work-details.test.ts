@@ -45,7 +45,8 @@ describe("仕事の内訳は報告・引用・共有と別に表示する",()=>{
     ("鍵・操作の合図・非公開の文を除く (%#)",text=>{
       expect(explanation(text)).toBeUndefined();
       expect(failureDetail(text)).toBeUndefined();
-      const row=finish(text,"ENOENT "+"あ".repeat(4200)+"\n"+text).log.at(-1)!.work!.details!;
+      // 道具の前の依頼の合図は送らず「送っていません」の知らせが後に付くので、取りまとめ役の行を見る
+      const row=finish(text,"ENOENT "+"あ".repeat(4200)+"\n"+text).log.findLast(m=>m.kind==="lead")!.work!.details!;
       expect(row.notes).toEqual([]);
       expect(failureMessage(row.failures[0])).toBeUndefined();
     });

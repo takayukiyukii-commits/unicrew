@@ -328,6 +328,10 @@ export interface OfficeRun {
   usage: JobUsage;
   /** 取りまとめ役が返事を待っている社員（報告がそろったらまとめて渡す） */
   awaiting: string[];
+  /** 道具の前に書かれ、送っていない依頼の知らせ。次に取りまとめ役へ送る文の頭に付ける。 */
+  unsentNote?: string;
+  /** 利用者の次の発言まで、送っていない依頼を取りまとめ役に聞き直さない。 */
+  unsentAsked?: true;
   /** そろうまで預かっている報告 */
   reports: { staffId: string; text: string; files: string[]; failed: boolean; questionTo?: string; directAttachment?: boolean }[];
   /** 仕事が進行中か（社長の番でない） */

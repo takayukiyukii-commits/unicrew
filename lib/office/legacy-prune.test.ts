@@ -75,6 +75,11 @@ describe("前の版の記録の片付け", () => {
     ["相談", (r: OfficeRun) => ({ ...r, inbox: [...r.inbox, { id: "q9", text: "前の版の相談" } as never] })],
     ["成果物", (r: OfficeRun) => ({ ...r, deliveries: [...r.deliveries, { id: "d9", artifact: { target: "b.md" } } as never] })],
     ["下書き", (r: OfficeRun) => ({ ...r, staff: { ...r.staff, [member(a)]: { ...r.staff[member(a)], draft: "送っていない下書き" } } })],
+    // 新しい側の本人の発言に同じ語があっても、下書きが写った証拠にはしない
+    ["下書き（同じ語が新しい側の発言にある）", (r: OfficeRun) => ({ ...r, staff: { ...r.staff, [member(a)]: { ...r.staff[member(a)], draft: "依頼" } } })],
+    ["確認の依頼", (r: OfficeRun) => ({ ...r, approval: { id: "a7", staffId: member(a), title: "公開前チェック", body: "公開日は1月15日でよいですか？", file: null, at: 9 } })],
+    ["相談への返事（同じ番号で返事だけ後から付いた）", (r: OfficeRun) => ({ ...r, inbox: [{ id: "q1", text: "相談", reply: "公表は1月15日です", replyAt: 9 } as never] })],
+    ["預かっている指示", (r: OfficeRun) => ({ ...r, pending: ["【利用者から】\n前の版で預けた指示"] })],
   ])("取り込んだ後に前の版で進めた分（%s）があれば残す", (_name, grow) => {
     put(OFFICES_KEY, [a]);
     put(RUN_PREFIX + "a", grow(older(a)));
@@ -84,13 +89,32 @@ describe("前の版の記録の片付け", () => {
     expect(localStorage.getItem(RUN_PREFIX + "a")).not.toBeNull();
   });
 
-  it("前の版が開いただけで足した知らせは数えない。巻き戻しの控えにある分は写っているとみなす", () => {
+  it("前の版が開いただけで足した知らせは数えない。読み戻せる巻き戻しの控えにある分は写っているとみなす", () => {
     put(OFFICES_KEY, [a]);
     const base = older(a);
     put(RUN_PREFIX + "a", { ...base, log: [...base.log, { id: "s1", kind: "system", staffId: null, text: "開き直しました", at: 5 }] });
     expect(saveOffices([a])).toBe(true);
-    put(PROJECT_RUN + "a", { ...base, log: base.log.slice(0, 1), rewind: { before: { log: base.log } } });
+    put(PROJECT_RUN + "a", { ...base, log: base.log.slice(0, 1), rewind: { at: 6, files: "unchanged", before: { log: base.log } } });
     expect(pruneLegacyRecords()?.removed).toEqual(["a"]);
+  });
+
+  it("読み戻せない巻き戻しの控え（時刻やファイルの状態が無い）を根拠にしない", () => {
+    put(OFFICES_KEY, [a]);
+    const base = older(a);
+    put(RUN_PREFIX + "a", base);
+    expect(saveOffices([a])).toBe(true);
+    put(PROJECT_RUN + "a", { ...base, log: base.log.slice(0, 1), rewind: { before: { log: base.log } } });
+    expect(pruneLegacyRecords()?.removed).toEqual([]);
+    expect(localStorage.getItem(RUN_PREFIX + "a")).not.toBeNull();
+  });
+
+  it("同じ番号でも発言の中身が違えば残す", () => {
+    put(OFFICES_KEY, [a]);
+    const base = older(a);
+    put(RUN_PREFIX + "a", { ...base, log: [base.log[0], { ...base.log[1], text: "前の版で書き換わった返事" }] });
+    expect(saveOffices([a])).toBe(true);
+    put(PROJECT_RUN + "a", base);
+    expect(pruneLegacyRecords()?.removed).toEqual([]);
   });
 
   it("前の版の一覧に無い記録は残す", () => {

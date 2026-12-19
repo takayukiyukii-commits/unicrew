@@ -61,7 +61,11 @@ describe("指示の受け付け", () => {
     expect(w.sends().some((e) => e.staffId === w.lead.id && e.text.includes("A の報告"))).toBe(true);
     expect(w.run.pending).toEqual(["【利用者から】\n追加の指示"]);
     w.say(w.lead.id, "まとめました。");
-    expect(w.sends()[w.sends().length - 1].text).toBe("【利用者から】\n追加の指示");
+    // 預かった指示を渡すときは、ほかの AI への依頼の状態（アプリの記録）を添える
+    const last = w.sends()[w.sends().length - 1].text;
+    expect(last.startsWith("【利用者から】\n追加の指示\n\n【アプリの記録")).toBe(true);
+    expect(last).toContain("報告済み");
+    expect(last).toContain("いま作業中の依頼はありません。");
     void b;
   });
 

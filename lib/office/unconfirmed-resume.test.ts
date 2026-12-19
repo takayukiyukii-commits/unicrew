@@ -78,6 +78,7 @@ it.each([false, true])("担当が接続エラーで止まったあとの頼み�
     expect(ok).toBe(!unconfirmed);
     if (unconfirmed) {
       expect(body).toContain("may still be running");
+      expect(body).toContain("from the screen");
       expect(vi.mocked(agentSend).mock.calls.length).toBe(before);
     } else {
       expect(vi.mocked(agentSend).mock.calls.length).toBe(before + 1);

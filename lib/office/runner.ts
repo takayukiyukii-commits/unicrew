@@ -604,7 +604,7 @@ export class OfficeRunner {
       if (call.action === "task_status") return [true, JSON.stringify(snapshot)];
       // 前の接続の終了を確かめられていない。生きていれば同じ仕事が二重に動くので、AI の判断では頼み直さない。
       if (call.action === "task_resume" && unconfirmedStops.has(office.id))
-        return [false, "The earlier connection's stop could not be confirmed, so it may still be running. Do not resume or resend this task. Tell the user what happened and ask them to check before trying again."];
+        return [false, "In this conversation, an earlier AI connection could not be confirmed as stopped, so work may still be running there. The app will not resend tasks for you until the user checks. Do not resend this task; tell the user and ask them to resume it from the screen if it is still needed."];
       input = { t: call.action === "task_cancel" ? "task_stop" : "task_resume", taskId: args.taskId, by: "lead", at };
     }
     if (!this.advance(office, run, input, false)) return denied;

@@ -993,14 +993,21 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
     let list: unknown = null;
     try { list = rawList === null ? null : JSON.parse(rawList); } catch { list = null; }
     const listed = new Set(Array.isArray(list) ? list.filter(isRecord).map((o) => o.id).filter((id): id is string => typeof id === "string") : []);
-    const ids = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord).map((x) => x.id) : []);
-    const contentOf = (run: Record<string, unknown>) => {
-      const threads = isRecord(run.threads) ? Object.values(run.threads).flatMap(ids) : [];
-      const log = Array.isArray(run.log) ? run.log.filter((m) => isRecord(m) && m.kind !== "system").map((m) => (m as Record<string, unknown>).id) : [];
-      const drafts = [run.draft, ...(isRecord(run.staff) ? Object.values(run.staff).map((s) => isRecord(s) ? s.draft : null) : [])]
-        .filter((d): d is string => typeof d === "string" && !!d.trim());
-      return { ids: [...log, ...ids(run.inbox), ...ids(run.deliveries), ...ids(run.autoLog), ...threads], drafts };
+    // 中身の印：番号だけでなく、発言・返事・成果物の場所まで比べる（同じ番号で返事だけ後から付いた相談を見落とさない）
+    const sig = (x: Record<string, unknown>, field: string) => JSON.stringify([field, x.id, x.kind ?? x.role ?? null, x.text ?? null,
+      x.reply ?? null, x.at ?? null, isRecord(x.artifact) ? x.artifact.target ?? x.artifact.name ?? null : null]);
+    const sigs = (v: unknown, field: string, skipSystem = false) => (Array.isArray(v) ? v.filter(isRecord)
+      .filter((x) => !(skipSystem && x.kind === "system")).map((x) => sig(x, field)) : []);
+    const contentOf = (run: Record<string, unknown> | object | undefined) => {
+      const r = (run ?? {}) as Record<string, unknown>;
+      const threads = isRecord(r.threads) ? Object.entries(r.threads).flatMap(([who, lines]) => sigs(lines, "thread:" + who)) : [];
+      return [...sigs(r.log, "log", true), ...sigs(r.inbox, "inbox"), ...sigs(r.deliveries, "deliveries"), ...sigs(r.autoLog, "autoLog"), ...threads];
     };
+    const sameApproval = (a: unknown, b: unknown) => !isRecord(a) ||
+      (isRecord(b) && a.id === b.id && a.title === b.title && a.body === b.body);
+    // 新しい保存は担当ごとの書きかけを持たないので、前の版に書きかけが残っていたら確かめられない＝残す
+    const hasStaffDraft = (run: Record<string, unknown>) => isRecord(run.staff) &&
+      Object.values(run.staff).some((s) => isRecord(s) && typeof s.draft === "string" && !!s.draft.trim());
     const removable = (id: string) => {
       const office = conversations.get(id);
       if (!office || !listed.has(id) || broken.includes(PROJECT_RUN + id + ".broken") || guarded.has(PROJECT_RUN + id)) return false;
@@ -1009,13 +1016,16 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
       if (ownRaw === null || oldRaw === null) return false;
       const own: unknown = JSON.parse(ownRaw);
       const old: unknown = JSON.parse(oldRaw);
-      if (!isRecord(own) || !isRecord(old) || old.officeId !== id || !repairRun(own, office)) return false;
-      const before = contentOf(old);
-      const after = contentOf(own);
-      const rewound = isRecord(own.rewind) && isRecord(own.rewind.before) ? contentOf(own.rewind.before).ids : [];
-      const have = new Set([...after.ids, ...rewound].filter((x) => x !== undefined));
-      if (before.ids.some((x) => x === undefined || !have.has(x))) return false;
-      return before.drafts.every((d) => ownRaw.includes(JSON.stringify(d).slice(1, -1)));
+      if (!isRecord(own) || !isRecord(old) || old.officeId !== id) return false;
+      // 読み戻した後に残る物とだけ比べる（読み戻しで捨てられる控えを根拠にしない）
+      const mine = repairRun(own, office);
+      if (!mine) return false;
+      if (hasStaffDraft(old) || (typeof old.draft === "string" && old.draft.trim() && old.draft !== own.draft)) return false;
+      if (!sameApproval(old.approval, mine.approval)) return false;
+      const pending = Array.isArray(old.pending) ? old.pending : [];
+      if (pending.some((p) => !(mine.pending ?? []).includes(p as string))) return false;
+      const have = new Set([...contentOf(mine), ...contentOf(mine.rewind?.before)]);
+      return contentOf(old).every((x) => have.has(x));
     };
     const removed: string[] = [];
     let kept = 0;

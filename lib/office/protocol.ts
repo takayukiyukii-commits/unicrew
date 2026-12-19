@@ -16,6 +16,7 @@ import { splitRecipient } from "./job-name";
  *   [[完了]]                               … この仕事は終わり
  */
 import type { Office, Staff } from "./types";
+import type { TaskState } from "./delegated-task";
 
 export interface Delegation {
   /** 合図に書かれた宛先ID（| より前をそのまま） */
@@ -235,6 +236,8 @@ export function leadSystemPrompt(office: Office, lead: Staff): string {
     "",
     "- 小さな依頼は直接進めます。独立した仕事は同じ返事に複数の依頼を書き、同じファイルへの変更や前の結果が必要な作業は順番に進めてください。",
     "- 依頼には成功条件と確認方法を含めてください。結果は自動で届きます。待つための操作や同じ依頼の再送は不要です。",
+    "- 依頼の合図は返事の最後（最後に道具を使ったあと）に書いてください。道具より前に書いた合図は送られません。",
+    "- ほかの AI が作業中かどうかは、アプリの記録（【アプリの記録】）と task_status で確かめた範囲だけを書いてください。確かめていないことを「いま作業中」と書かず、「確認できていない」と書いてください。",
     "- 報告がそろったら実際の成果物と成功条件を照合し、不足分だけを直してください。同じ失敗が続いたら原因と必要な判断を伝えてください。",
     "- 利用者が決めること（方針・好み・お金・外に出すこと）は、勝手に決めずに質問か確認を出してください。",
     "- 合図の外に書いた文は、そのまま利用者に届きます。短く、何がどうなったかを書いてください。",
@@ -290,6 +293,38 @@ export function reportsMessage(
 
 export function unknownStaffMessage(office: Office): string {
   return `宛先IDを確認できないため、その依頼は送っていません。別の宛先を推測せず、必要なら利用者に確認してください。現在の依頼先:\n${destinations(office) || "（なし）"}`;
+}
+
+/** 道具を使う前に書かれ、送っていない依頼を取りまとめ役に知らせる文。 */
+export function unsentDelegationMessage(items: { name: string; text: string }[]): string {
+  const list = items.map((x) => `- 宛先 ${x.name}：「${x.text.replace(/\s+/g, " ").trim().slice(0, 60)}${x.text.trim().length > 60 ? "…" : ""}」`);
+  return "【アプリから】あなたが道具を使う前に書いた次の依頼は、誰にも送っていません。" +
+    "送るのは、返事の最後（最後に道具を使ったあと）に書いた依頼の合図だけです。\n" + list.join("\n") + "\n" +
+    "まだ頼むなら、返事の最後にもう一度 [[依頼:宛先ID]] … [[/依頼]] を書いてください。頼まないなら、送らなかったことを利用者に伝えてください。" +
+    "前の返事で「頼んだ」「いま作業中」と書いていたら、送っていなかったと訂正してください。";
+}
+
+const STATE_WORDS: Record<TaskState, string> = {
+  working: "作業中（報告を待っています）",
+  reported: "報告済み",
+  question: "質問を返して止まっています",
+  failed: "失敗で止まりました",
+  interrupted: "途中で止まりました",
+  stopped: "止めました",
+  denied: "許可を断られて止まりました",
+  withheld: "報告を渡せませんでした",
+};
+
+/** 利用者の発言に添える、ほかの AI への依頼の状態（アプリの記録）。依頼が1件も無ければ空。 */
+export function delegationStateNote(items: { name: string; state: TaskState }[]): string {
+  if (items.length === 0) return "";
+  const working = items.filter((x) => x.state === "working").length;
+  return [
+    "【アプリの記録：ほかの AI への最後の依頼の状態（新しい順）】",
+    ...items.map((x) => `- ${x.name}：${STATE_WORDS[x.state]}`),
+    working ? `いま作業中の依頼は${working}件です。` : "いま作業中の依頼はありません。",
+    "ほかの AI が動いているかを書くときは、この記録と task_status で確かめた範囲だけを書き、確かめられないことは「確認できていない」と書いてください。",
+  ].join("\n");
 }
 
 /** お客さんからの相談を、依頼を受ける AIに渡す文。 */
