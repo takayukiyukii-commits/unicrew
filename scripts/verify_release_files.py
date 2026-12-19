@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 from release_draft import ROOT, api, check_tag, require, target
 
@@ -86,11 +87,13 @@ def verify(directory, version, repo, assets, pubkey):
                     ROOT / "scripts/release-check/Cargo.toml", "--", pubkey,
                     *(directory / f for f in signed)], check=True, env=env)
     require(sys.platform == "win32", "発行元の確認には Windows が必要です")
-    for name in signed:
-        if name.endswith((".exe", ".msi")):
-            subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
-                            ROOT / "scripts/verify-windows-signature.ps1", "-FilePath", directory / name],
-                           check=True, env=env)
+    # インストーラー2つと、その中の本体（MSI と NSIS の両方）を確かめる。取り出す先は確認対象の外に置く。
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
+                        ROOT / "scripts/verify-windows-installers.ps1",
+                        "-Msi", directory / f"UNICREW_{version}_x64_ja-JP.msi",
+                        "-Setup", directory / f"UNICREW_{version}_x64-setup.exe", "-WorkDir", work],
+                       check=True, env=env)
 
 
 def main():
@@ -127,7 +130,7 @@ def main():
     config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_bytes())
     verify(directory, version, repo, assets, config["plugins"]["updater"]["pubkey"])
     require(assets == current(), "確認中に配布物が変わりました")
-    print("OK", tag, commit, "14点、更新先11件、更新用署名6件、Windowsの発行元と時刻2件")
+    print("OK", tag, commit, "14点、更新先11件、更新用署名6件、Windowsのインストーラー2件と中の本体2件の発行元と時刻")
 
 
 if __name__ == "__main__":

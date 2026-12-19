@@ -206,21 +206,12 @@ jobs:
         run: |
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $release = 'src-tauri/target/release'
-          $msi = "$release/bundle/msi/UNICREW_${version}_x64_ja-JP.msi"
           # target/release の unicrew.exe は配らない（束ねた後に書き換わり、署名が外れていることがある）。
-          # 利用者に届く本体は、MSI から取り出して確かめる。
-          $inside = Join-Path $env:RUNNER_TEMP 'unicrew-msi'
-          $extract = Start-Process msiexec -ArgumentList '/a', (Resolve-Path $msi).Path, '/qn', "TARGETDIR=$inside" -Wait -PassThru
-          if ($extract.ExitCode -ne 0) { throw "MSI を展開できません $($extract.ExitCode)" }
-          $app = @(Get-ChildItem -Recurse -LiteralPath $inside -Filter unicrew.exe)
-          if ($app.Count -ne 1) { throw "MSI の中の本体が1つに決まりません $($app.Count)" }
-          foreach ($file in @(
-            $app[0].FullName,
-            "$release/bundle/nsis/UNICREW_${version}_x64-setup.exe",
-            $msi
-          )) {
-            ./scripts/verify-windows-signature.ps1 -FilePath $file
-          }
+          # 利用者に届くインストーラー2つを先に確かめ、その中の本体を MSI と NSIS の両方から取り出して確かめる。
+          ./scripts/verify-windows-installers.ps1 `
+            -Msi "$release/bundle/msi/UNICREW_${version}_x64_ja-JP.msi" `
+            -Setup "$release/bundle/nsis/UNICREW_${version}_x64-setup.exe" `
+            -WorkDir $env:RUNNER_TEMP
 
       # リリース作成がアカウント課金状態で 403 になっても、ビルド済みの
       # インストーラを Actions Artifacts として取り出せるようにする
@@ -236,7 +227,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 並列の添付が終わってから、実際に利用者に届く状態で確かめる。公開は別の手順。
+  # 3 OS の添付が終わってから、実際に利用者に届く状態で確かめる。公開は別の手順。
   verify:
     needs: [create-release, build]
     if: ${{ !inputs.windows_only }}
