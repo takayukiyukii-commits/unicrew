@@ -91,11 +91,18 @@ describe("道具の前に書いた依頼", () => {
   });
 
   it("失敗で終わった返事・止めた返事では、道具の前の依頼も届けない", () => {
-    for (const end of ["failed", "stop"] as const) {
+    for (const end of ["failed", "stop", "denied"] as const) {
       const w = world();
       w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "頼み") }, ...tool("t1"));
       if (end === "failed") w.say({ kind: "result", subtype: "error_during_execution" });
-      else w.send({ t: "stop", at: 30 });
+      else if (end === "stop") w.send({ t: "stop", at: 30 });
+      else {
+        // 許可を断られて、そこで返事を終えた
+        w.say({ kind: "permission_request", request_id: "r", tool_name: "Bash", input: { command: "rm -rf old" } });
+        w.send({ t: "permission", askId: w.run.permissions[0].id, allow: false, at: 20 });
+        w.say({ kind: "result", subtype: "interrupted" });
+      }
+      expect(w.run.staff[w.lead.id].carried, end).toBeUndefined();
       expect(w.sentTo(w.a.id)).toHaveLength(0);
       expect(w.run.awaiting).toEqual([]);
       // 次の返事に持ち越さない

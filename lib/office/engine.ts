@@ -1455,7 +1455,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           if (stopped) run = { ...run, permissions: run.permissions.filter((p) => p.staffId !== who.id) };
           // どの AI で動くかは起動のときに決まる。外へ送るのを断ったあと、Ollama を起動して頼み直せるように、次は起動から始める。
           if (stopped && restartsAfterRefusal(who.provider, ev.subtype)) effects.push({ t: "stop", staffId: who.id });
-          run = setStaff(run, who.id, { before: undefined, ...(stopped ? { draft: unfinishedPlain(rt.draft) } : {}) });
+          // 道具の前に預けた依頼も同じく届けない
+          run = setStaff(run, who.id, { before: undefined, ...(stopped ? { draft: unfinishedPlain(rt.draft), carried: undefined } : {}) });
           const before = run.log;
           run = finishTurn(run, office, who, input.at, effects, locale, inTok+outTok+(detail.unsplit??0)>0 && ev.subtype==="success");
           if (who.lead) {
