@@ -78,6 +78,9 @@ jobs:
       contents: write
     strategy:
       fail-fast: false
+      # 3 OS が同時に latest.json を消して上げ直すと、遅れた側が「Not Found」で落ち、残った一覧に一部の OS しか載らない
+      # （v0.10.1 の run 50470942779 で macOS が落ち、latest.json は Linux だけになった）。1本ずつ順に添付する。
+      max-parallel: 1
       matrix:
         # 手動実行で windows_only を選んだときは Windows だけ。タグの配布では3 OSすべての成功が必要。
         # 🚨 Windows だけで出すと latest.json に macOS・Linux が載らない＝その版ではそれらの自動更新は来ない。
@@ -203,10 +206,18 @@ jobs:
         run: |
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $release = 'src-tauri/target/release'
+          $msi = "$release/bundle/msi/UNICREW_${version}_x64_ja-JP.msi"
+          # target/release の unicrew.exe は配らない（束ねた後に書き換わり、署名が外れていることがある）。
+          # 利用者に届く本体は、MSI から取り出して確かめる。
+          $inside = Join-Path $env:RUNNER_TEMP 'unicrew-msi'
+          $extract = Start-Process msiexec -ArgumentList '/a', (Resolve-Path $msi).Path, '/qn', "TARGETDIR=$inside" -Wait -PassThru
+          if ($extract.ExitCode -ne 0) { throw "MSI を展開できません $($extract.ExitCode)" }
+          $app = @(Get-ChildItem -Recurse -LiteralPath $inside -Filter unicrew.exe)
+          if ($app.Count -ne 1) { throw "MSI の中の本体が1つに決まりません $($app.Count)" }
           foreach ($file in @(
-            "$release/unicrew.exe",
+            $app[0].FullName,
             "$release/bundle/nsis/UNICREW_${version}_x64-setup.exe",
-            "$release/bundle/msi/UNICREW_${version}_x64_ja-JP.msi"
+            $msi
           )) {
             ./scripts/verify-windows-signature.ps1 -FilePath $file
           }
