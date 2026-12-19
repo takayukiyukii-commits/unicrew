@@ -2744,7 +2744,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
               </ChatButton>}/>
           </main> : <>
           <main data-key-region="office" className="crew-main flex min-w-0 flex-1 flex-col" inert={leftOpen || sideOpen}>
-            <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} navigation={navigation} left={layout.left}
+            <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} run={run} navigation={navigation} left={layout.left}
               right={!showingWeb && layout.right} toggleLeft={toggleLeft} sideRef={sideToggleRef} leftRef={leftOpener} slot={setHeaderSlot}
               toggleSide={() => {
                 sideOpener.current = null;

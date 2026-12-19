@@ -10,7 +10,7 @@ export type PreviewAction = typeof previewActions[number];
 export function isPreviewAction(action: string): action is PreviewAction {
   return previewActions.some((item) => item === action);
 }
-export const shortcutActions = [...previewActions, ...chatActions, "modelPicker", "palette", "file", "preferred", "settings", "sidebar", "explorer", "terminal", "office", "new", "routines", "addons", "classic", "runner", "focus", "dictation", "capture", "regenerateTitle", "threadFind", "projectFind"] as const;
+export const shortcutActions = [...previewActions, ...chatActions, "modelPicker", "palette", "file", "preferred", "settings", "sidebar", "explorer", "terminal", "office", "new", "routines", "addons", "runner", "focus", "dictation", "capture", "regenerateTitle", "threadFind", "projectFind"] as const;
 export type ShortcutAction = typeof shortcutActions[number];
 export function isChatAction(action: ShortcutAction): action is ChatAction {
   return chatActions.some((value) => value === action);
@@ -26,10 +26,10 @@ export function officeShortcut(action: ShortcutAction) {
 }
 
 export type ShortcutPlace = typeof shortcutPlaces[number];
-export type ShortcutView = "preview" | "office" | "terminal" | "past" | "addons" | "classic" | "runner";
+export type ShortcutView = "preview" | "office" | "terminal" | "past" | "addons" | "runner";
 export type ShortcutSystem = "mac" | "pc";
 export type Binding = { action: ShortcutAction; key: string; when: ShortcutPlace };
-const VIEWS: ShortcutView[] = ["preview", "office", "terminal", "past", "addons", "classic", "runner"];
+const VIEWS: ShortcutView[] = ["preview", "office", "terminal", "past", "addons", "runner"];
 export const SHORTCUT_CHANGED = "unicrew:shortcuts-changed";
 
 export function shortcutSystem(): ShortcutSystem {
@@ -125,10 +125,15 @@ export function checkBindings(data: unknown, system: ShortcutSystem): KeyProblem
   return null;
 }
 
+const RETIRED_ACTIONS: ReadonlySet<unknown> = new Set(["classic"]);
+
 export function bindingsFrom(raw: string | null, system: ShortcutSystem) {
   if (raw === null) return null;
   try {
-    const data: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    // 外した画面（前のチャット）を開くキーだけを落とし、本人が決めたほかのキーは残す
+    const data = Array.isArray(parsed) ? parsed.filter((b: unknown) =>
+      !(b && typeof b === "object" && RETIRED_ACTIONS.has((b as { action?: unknown }).action))) : parsed;
     if (!checkBindings(data, system)) return data as Binding[];
   } catch {
     // 復元対象は無効な行が1件でもあれば一覧全体。壊れた内容は上書きしない。

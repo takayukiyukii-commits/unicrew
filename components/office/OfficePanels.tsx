@@ -71,6 +71,7 @@ import { IdleCompact } from "./IdleCompact";
 import { failedRequest } from "@/lib/office/failed-request";
 import { useOfficeT } from "@/lib/office/i18n";
 import { agentName, stampedName, knownAgent } from "@/lib/office/agents";
+import { staffDisplayName } from "@/lib/office/job-name";
 import type { OfficeTheme } from "@/lib/office/themes";
 import { ConversationCopy } from "../ConversationCopy";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
@@ -709,13 +710,13 @@ export function BossDesk({
         {sharingStatus}
         {run.permissions.map((p) => {
           const who = office.staff.find((s) => s.id === p.staffId);
-          if (p.questions) return <ProviderQuestionCard key={p.id} name={agentName(office,who)} questions={p.questions}
+          if (p.questions) return <ProviderQuestionCard key={p.id} name={staffDisplayName(office, run, who, locale)} questions={p.questions}
             onAnswer={picks=>onAnswerProvider?.(p.id,picks)} stopping={stopping||!onAnswerProvider} onStop={onStop} />;
           return (
-            <div key={p.id} className="crew-decision" data-decision="permission" role="group" aria-label={t("perm.title", { name: agentName(office, who) })}>
-              <div className="text-[12.5px] font-bold"><AgentIcon provider={who?.provider} />{t("perm.title", { name: agentName(office, who) })}</div>
+            <div key={p.id} className="crew-decision" data-decision="permission" role="group" aria-label={t("perm.title", { name: staffDisplayName(office, run, who, locale) })}>
+              <div className="text-[12.5px] font-bold"><AgentIcon provider={who?.provider} />{t("perm.title", { name: staffDisplayName(office, run, who, locale) })}</div>
               <p className="unipilot-scroll mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px]">{p.text}</p>
-              <DeclineNote disabled={!!stopping} name={agentName(office, who)} onStop={onStop}
+              <DeclineNote disabled={!!stopping} name={staffDisplayName(office, run, who, locale)} onStop={onStop}
                 available={!!who && !!run.staff[who.id]?.started && !run.staff[who.id]?.planning &&
                   !run.staff[who.id]?.compaction && (who.provider === "claude" ||
                     (who.provider === "codex" && !!run.staff[who.id]?.steerTurn && p.requestId.startsWith("codex.")))}
@@ -729,9 +730,9 @@ export function BossDesk({
               const ap = run.approval;
               const who = office.staff.find((s) => s.id === ap.staffId);
               return (
-                <div className="crew-decision" data-decision="approval" role="group" aria-label={t("approval.from", { name: agentName(office, who) })}>
+                <div className="crew-decision" data-decision="approval" role="group" aria-label={t("approval.from", { name: staffDisplayName(office, run, who, locale) })}>
                   <div className="flex items-center gap-2 text-[12px] text-[var(--crew-muted)]">
-                    <span className="flex-1"><AgentIcon provider={who?.provider} />{t("approval.from", { name: agentName(office, who) })}</span>
+                    <span className="flex-1"><AgentIcon provider={who?.provider} />{t("approval.from", { name: staffDisplayName(office, run, who, locale) })}</span>
                     <span>{clock.message(ap.at)}</span>
                   </div>
                   <div className="mt-1.5 text-[15px] font-extrabold">{ap.title}</div>

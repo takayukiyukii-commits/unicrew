@@ -18,30 +18,11 @@ vi.mock("@/components/TrustPromptModal", () => ({ TrustPromptModal: () => null }
 vi.mock("@/components/UniMcpModal", () => ({ UniMcpModal: () => null }));
 vi.mock("@/components/RoutinesModal", () => ({ RoutinesModal: () => null }));
 vi.mock("@/components/RemoteControlModal", () => ({ RemoteControlModal: () => null }));
-vi.mock("@/components/TaskQueuePanel", () => ({ TaskQueuePanel: () => null }));
 vi.mock("@/components/FeedbackCard", () => ({ FeedbackCard: () => null }));
-vi.mock("@/components/RightPane", () => ({ RightPane: () => null }));
-vi.mock("@/components/CharacterPickerModal", () => ({ CharacterPickerModal: () => null }));
-vi.mock("@/components/CharacterEditModal", () => ({ CharacterEditModal: () => null }));
-vi.mock("@/components/PermissionPromptModal", () => ({ PermissionPromptModal: ({ pending }: { pending: { requestId: string } | null }) => pending ? <div data-testid="permission">{pending.requestId}</div> : null }));
 vi.mock("@/components/PushToTalk", () => ({ PushToTalk: () => <div data-testid="push-to-talk" /> }));
 vi.mock("@/components/AiGuardModal", () => ({ AiGuardModal: () => null }));
-vi.mock("@/components/RestoreCheckpointModal", () => ({ RestoreCheckpointModal: () => null }));
-vi.mock("@/components/ConversationSearchModal", () => ({ ConversationSearchModal: () => null }));
-vi.mock("@/components/PaneResizer", () => ({ PaneResizer: () => null }));
 vi.mock("@/components/TerminalPanes", () => ({ TerminalPanes: () => <div data-testid="terminal" /> }));
 vi.mock("@/components/RunnerView", () => ({ default: () => <div data-testid="runner" /> }));
-vi.mock("@/components/WelcomeLanding", () => ({ WelcomeLanding: () => <div data-testid="chat-welcome" /> }));
-vi.mock("@/components/ChatPane", () => ({
-  ChatPane: ({ thread, isStreaming, onSend, onAbort }: {
-    thread: import("@/lib/types").Thread | null; isStreaming: boolean; onSend: (text: string) => void; onAbort: () => void;
-  }) => <div data-testid="chat-thread" data-streaming={isStreaming}>
-    <h2>{thread?.title}</h2>
-    {thread?.messages.map((message) => <p key={message.id} data-role={message.role} data-failed={message.failed}>{message.content}</p>)}
-    <button type="button" onClick={() => onSend("お願いします")}>送る</button>
-    <button type="button" onClick={onAbort}>止める</button>
-  </div>,
-}));
 vi.mock("@/lib/telemetry", () => ({ sendLaunchPing: vi.fn() }));
 vi.mock("@/lib/app-version", () => ({ useAppVersion: () => "test" }));
 vi.mock("@/lib/walkthrough", () => ({ isWalkthroughDone: () => true, resetWalkthrough: vi.fn() }));

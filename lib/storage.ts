@@ -5,7 +5,6 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { DEFAULT_TERMINAL_FONT_SIZE, loadTerminalFontSize, mirrorTerminalFontSize } from "./terminal-prefs";
 import { normalizeModelId, type AppSettings, type Message, type Thread } from "./types";
-import { DEFAULT_CHARACTER_ID, getCharacter } from "./characters";
 
 const THREADS_KEY = "unicrew.threads.v2";
 export const SETTINGS_KEY = "unicrew.settings.v2";
@@ -618,14 +617,13 @@ export function createThread(opts: {
   conferenceMode?: boolean;
   conferenceMaxRounds?: number;
 }): Thread {
-  const charId = opts.characterId || DEFAULT_CHARACTER_ID;
-  const character = getCharacter(charId);
+  // 前の版の会話と同じ形で作る（試験と取り込み用）。キャラクター・人格は使わない。
   return {
     id: nanoid(10),
     title: "新しい会話",
-    characterId: charId,
+    characterId: opts.characterId || "tmpl-claude-normal",
     splitCharacterIds: opts.splitCharacterIds,
-    model: normalizeModelId(character?.defaultModel),
+    model: normalizeModelId(undefined),
     workspace: opts.workspace ?? null,
     messages: [],
     createdAt: Date.now(),
@@ -675,7 +673,7 @@ const DEFAULTS: AppSettings = {
 };
 
 // 以前の設定を一括で書き換えず、読み書きの境界で AI の人物設定だけを除く。
-// defaultCharacterId は「前のチャット」がいまも使うので残す。
+// 前のチャットの defaultCharacterId は使わないが、本人の保存は消さない。
 function activeSettings(value: AppSettings): AppSettings {
   const active = { ...value } as AppSettings & Record<string, unknown>;
   for (const key of ["characterId", "characters", "splitCharacterIds", "personality",
@@ -693,8 +691,6 @@ export function loadSettings(): AppSettings {
       const old = loadTerminalFontSize();
       if (old !== DEFAULT_TERMINAL_FONT_SIZE) merged.terminalSize = old;
     }
-    // 旧デフォルト（秘書）のままの人は、いまの既定に揃える（「前のチャット」で使う）。
-    if (merged.defaultCharacterId === "tmpl-secretary") merged.defaultCharacterId = DEFAULT_CHARACTER_ID;
     return activeSettings(merged);
   } catch {
     return DEFAULTS;

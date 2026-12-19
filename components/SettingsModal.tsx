@@ -164,8 +164,6 @@ interface Props {
    * 末尾の［保存］は開いたときの値を base に渡す（別の所で変えた値を古い値で戻さない）
    */
   onSave: (s: AppSettings, base?: AppSettings) => boolean;
-  /** 「前のチャット」のキャラクターを作った・直した・消したとき */
-  onCharactersChanged?: () => void;
   /** AI に残っていた会話を、会話の一覧に足す */
   onAddSession?: AddSession;
   /** AI の守りの画面を開く */
@@ -932,7 +930,7 @@ export function SettingsModal({
 
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 data-testid="setting-addonAutoCheck" checked={settings.autoCheckAddonUpdates ?? true}
                 onChange={(e) =>
                   saveNow({
@@ -954,7 +952,7 @@ export function SettingsModal({
 
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 data-testid="setting-addonAutoApply" checked={settings.autoApplyAddonUpdates ?? false}
                 disabled={!(settings.autoCheckAddonUpdates ?? true)}
                 onChange={(e) =>
@@ -984,7 +982,7 @@ export function SettingsModal({
             <h4 className="font-semibold text-[13px]">{tr("settings.work.heading")}</h4>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 checked={settings.autoPreview ?? true}
                 onChange={(e) => saveNow({ ...settings, autoPreview: e.target.checked })}
                 className="w-4 h-4 mt-0.5"
@@ -999,7 +997,7 @@ export function SettingsModal({
             </label>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 checked={settings.notifyOnDone ?? true}
                 onChange={(e) => saveNow({ ...settings, notifyOnDone: e.target.checked })}
                 className="w-4 h-4 mt-0.5"
@@ -1014,7 +1012,7 @@ export function SettingsModal({
             </label>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 checked={settings.trayResident ?? true}
                 onChange={(e) => saveNow({ ...settings, trayResident: e.target.checked })}
                 className="w-4 h-4 mt-0.5"
@@ -1045,7 +1043,7 @@ export function SettingsModal({
               ] as const).map(([field, onValue, offValue, label, hint]) => (
                 <label key={field} className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
                   <input
-                    type="checkbox"
+                    type="checkbox" role="switch"
                     className="mt-0.5"
                     data-palette-option={field}
                     checked={appearance[field] === onValue}
@@ -1129,13 +1127,13 @@ export function SettingsModal({
 
           <section className="space-y-2 break-words text-[13px]">
             <label className="flex items-center gap-2">
-              <input data-testid="setting-mathRendering" type="checkbox" aria-describedby="math-help"
+              <input data-testid="setting-mathRendering" type="checkbox" role="switch" aria-describedby="math-help"
                 checked={settings.mathRendering === true} onChange={(event) => saveNow({ ...settings, mathRendering: event.target.checked || undefined })} />
               {tr("settingsItem.mathRendering")}
             </label>
             <p className="text-xs leading-relaxed" id="math-help">{tr("format.mathHelp")}</p>
             <label className="flex items-center gap-2">
-              <input data-testid="setting-renderDiagrams" type="checkbox" aria-describedby="diagram-help"
+              <input data-testid="setting-renderDiagrams" type="checkbox" role="switch" aria-describedby="diagram-help"
                 checked={settings.renderDiagrams !== false} onChange={(event) => saveNow({ ...settings, renderDiagrams: event.target.checked ? undefined : false })} />
               {tr("settingsItem.renderDiagrams")}
             </label>
@@ -1153,7 +1151,7 @@ export function SettingsModal({
             </label>
             <p className="text-xs leading-relaxed" id="reader-detail">{tr("reader.help")}</p>
             <label className="flex items-center gap-2">
-              <input data-testid="setting-readerTitle" type="checkbox" aria-describedby="reader-title-help"
+              <input data-testid="setting-readerTitle" type="checkbox" role="switch" aria-describedby="reader-title-help"
                 checked={settings.readerTitle === true} onChange={(event) => saveNow({ ...settings, readerTitle: event.target.checked || undefined })} />
               {tr("settingsItem.readerTitle")}
             </label>
@@ -1195,19 +1193,19 @@ export function SettingsModal({
                 {tr("settingsItem.promptSuggestions")}
                 <span className="mt-0.5 block text-xs opacity-75">{tr("nextSuggestion.help")}</span>
               </span>
-              <input type="checkbox" data-testid="setting-promptSuggestions" className="shrink-0"
+              <input type="checkbox" role="switch" data-testid="setting-promptSuggestions" className="shrink-0"
                 checked={settings.promptSuggestions === true}
                 onChange={(e)=>saveNow({...settings,promptSuggestions:e.target.checked||undefined})} />
             </label>
             <label className="flex items-center justify-between gap-3">
               {tr("settingsItem.showSkillsInSlashMenu")}
-              <input data-testid="setting-showSkillsInSlashMenu" type="checkbox" className="shrink-0"
+              <input data-testid="setting-showSkillsInSlashMenu" type="checkbox" role="switch" className="shrink-0"
                 checked={settings.showSkillsInSlashMenu !== false}
                 onChange={(e) => saveNow({ ...settings, showSkillsInSlashMenu: e.target.checked ? undefined : false })} />
             </label>
             <label className="flex items-center justify-between gap-2">
               {tr("settingsItem.keepWorkspaceVisible")}
-              <input data-testid="setting-keepWorkspaceVisible" type="checkbox"
+              <input data-testid="setting-keepWorkspaceVisible" type="checkbox" role="switch"
                 className="h-4 w-4 shrink-0 accent-indigo-600"
                 checked={settings.keepWorkspaceVisible === true}
                 onChange={(e) => saveNow({ ...settings, keepWorkspaceVisible: e.target.checked || undefined })} />
@@ -1244,26 +1242,6 @@ export function SettingsModal({
             <p id="side-view-hint" className="text-xs text-[var(--color-muted)]">{tr("conversationView.hint")}</p>
           </section>
 
-          {/* 「前のチャット」の画面だけに効く設定 */}
-          <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <h4 className="font-semibold">{tr("settings.oldChat.heading")}</h4>
-            <label className="flex cursor-pointer select-none items-start gap-2 text-[12.5px]">
-              {/* 値は手元に写さず、いま保存されている設定から読む。読み込む前の既定の値を写すと、別の項目の保存で本人の選択を消してしまう */}
-              <input
-                type="checkbox"
-                data-testid="setting-beginnerMode"
-                checked={settings.beginnerMode ?? true}
-                onChange={(e) => saveNow({ ...settings, beginnerMode: e.target.checked, showActivity: !e.target.checked })}
-                className="mt-0.5 h-4 w-4"
-              />
-              <span className="flex-1">
-                <span className="font-medium">{tr("settings.display.beginnerTitle")}</span>
-                <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--color-muted)]">
-                  {tr("settings.display.beginnerBody1")}<strong>{tr("settings.display.beginnerBodyStrong")}</strong>{tr("settings.display.beginnerBody2")}
-                </span>
-              </span>
-            </label>
-          </section>
 
           </div>
           <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" hidden={activeSec !== "shortcuts"} className="space-y-5">
@@ -1292,7 +1270,7 @@ export function SettingsModal({
             </label>
             <p className="text-[12px] text-[var(--color-muted)]">{tr("providerOverview.intervalHint")}</p>
             <label className="flex items-center gap-2 text-[13px] font-medium">
-              <input type="checkbox" data-testid="setting-cliUpdateNotices" aria-describedby="cli-notices-info"
+              <input type="checkbox" role="switch" data-testid="setting-cliUpdateNotices" aria-describedby="cli-notices-info"
                 checked={settings.cliUpdateNotices === true} onChange={(e) => saveNow({...settings,cliUpdateNotices:e.target.checked})} />
               {tr("settingsItem.cliUpdateNotices")}
             </label>
@@ -2051,7 +2029,7 @@ export function SettingsModal({
             <ConversationAutomation key={automation?.id} target={automation} />
             <NewChatSettings part="permission" target={automation?.project} projectRef={projectPermission} />
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-androidProposals" aria-describedby="android-allow-help"
+              <input type="checkbox" role="switch" data-testid="setting-androidProposals" aria-describedby="android-allow-help"
                 checked={settings.androidProposals === true} disabled={!androidAvailable() && !settings.androidProposals}
                 onChange={(event) => saveNow({ ...settings, androidProposals: event.target.checked || undefined })} />
               {tr("settingsItem.androidProposals")}
@@ -2063,14 +2041,14 @@ export function SettingsModal({
             {settings.conversationTools !== true && <button type="button" className="block text-xs underline"
               onClick={() => jumpTo("tools", "conversationTools")}>{tr("settingsItem.conversationTools")}</button>}
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-projectTools" aria-describedby="project-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-projectTools" aria-describedby="project-tools-help"
                 checked={settings.projectTools === true} disabled={settings.conversationTools !== true && !settings.projectTools}
                 onChange={(event) => saveNow({ ...settings, projectTools: event.target.checked || undefined })} />
               {tr("settingsItem.projectTools")}
             </label>
             <p id="project-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "projectTools.help" : "settingsTools.needsTools")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-workspaceTools" aria-describedby="workspace-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-workspaceTools" aria-describedby="workspace-tools-help"
                 checked={settings.workspaceTools === true} disabled={settings.conversationTools !== true && !settings.workspaceTools}
                 onChange={(event) => saveNow({ ...settings, workspaceTools: event.target.checked || undefined,
                   ...(!event.target.checked && {browserTools:undefined,githubTools:undefined,privateTools:undefined,linkTools:undefined,feedbackTools:undefined}) })} />
@@ -2078,56 +2056,56 @@ export function SettingsModal({
             </label>
             <p id="workspace-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "workspaceTools.help" : "settingsTools.needsTools")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-browserTools" aria-describedby="browser-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-browserTools" aria-describedby="browser-tools-help"
                 checked={settings.browserTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.browserTools}
                 onChange={(event) => saveNow({ ...settings, browserTools:event.target.checked || undefined })}/>
               {tr("settingsItem.browserTools")}
             </label>
             <p id="browser-tools-help" className="text-xs">{tr("browserTools.help")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-githubTools" aria-describedby="github-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-githubTools" aria-describedby="github-tools-help"
                 checked={settings.githubTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.githubTools}
                 onChange={(event) => saveNow({ ...settings, githubTools:event.target.checked || undefined })}/>
               {tr("settingsItem.githubTools")}
             </label>
             <p id="github-tools-help" className="text-xs">{tr("githubTools.help")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-feedbackTools" aria-describedby="feedback-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-feedbackTools" aria-describedby="feedback-tools-help"
                 checked={settings.feedbackTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.feedbackTools}
                 onChange={(event) => saveNow({ ...settings, feedbackTools:event.target.checked || undefined })}/>
               {tr("settingsItem.feedbackTools")}
             </label>
             <p id="feedback-tools-help" className="text-xs">{tr("feedbackTools.help")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-linkTools" aria-describedby="link-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-linkTools" aria-describedby="link-tools-help"
                 checked={settings.linkTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.linkTools}
                 onChange={(event) => saveNow({ ...settings, linkTools:event.target.checked || undefined })}/>
               {tr("settingsItem.linkTools")}
             </label>
             <p id="link-tools-help" className="text-xs">{tr("linkTools.help")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-privateTools" aria-describedby="private-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-privateTools" aria-describedby="private-tools-help"
                 checked={settings.privateTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.privateTools}
                 onChange={(event) => saveNow({ ...settings, privateTools:event.target.checked || undefined })}/>
               {tr("settingsItem.privateTools")}
             </label>
             <p id="private-tools-help" className="text-xs">{tr("privateTools.help")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-mcpTools" aria-describedby="mcp-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-mcpTools" aria-describedby="mcp-tools-help"
                 checked={settings.mcpTools === true} disabled={settings.conversationTools !== true && !settings.mcpTools}
                 onChange={(event) => saveNow({ ...settings, mcpTools: event.target.checked || undefined })} />
               {tr("settingsItem.mcpTools")}
             </label>
             <p id="mcp-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "mcpTools.help" : "settingsTools.needsTools")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-questionTools" aria-describedby="question-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-questionTools" aria-describedby="question-tools-help"
                 checked={settings.questionTools === true} disabled={settings.conversationTools !== true && !settings.questionTools}
                 onChange={(event) => saveNow({ ...settings, questionTools: event.target.checked || undefined })} />
               {tr("settingsItem.questionTools")}
             </label>
             <p id="question-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "questionTools.help" : "settingsTools.needsTools")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-settingsTools" aria-describedby="settings-tools-help"
+              <input type="checkbox" role="switch" data-testid="setting-settingsTools" aria-describedby="settings-tools-help"
                 checked={settings.settingsTools === true} disabled={settings.conversationTools !== true && !settings.settingsTools}
                 onChange={(event) => saveNow({ ...settings, settingsTools: event.target.checked || undefined })} />
               {tr("settingsItem.settingsTools")}
@@ -2140,7 +2118,7 @@ export function SettingsModal({
           <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="space-y-5">
           <section className="mb-3 space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
+              <input type="checkbox" role="switch" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
                 onChange={(e) => saveNow({ ...settings, usageSpent: e.target.checked || undefined })} />
               {tr("settingsItem.usageSpent")}
             </label>
@@ -2189,7 +2167,7 @@ export function SettingsModal({
           }} />
           <label className="flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 text-[13px] [overflow-wrap:anywhere]">
             <span>{tr("settingsItem.ghqCloneLayout")}<small className="block">{tr("repo.layout")}</small></span>
-            <input type="checkbox" data-testid="setting-ghqCloneLayout" className="h-4 w-4 accent-indigo-600"
+            <input type="checkbox" role="switch" data-testid="setting-ghqCloneLayout" className="h-4 w-4 accent-indigo-600"
               checked={settings.ghqCloneLayout === true}
               onChange={(e) => saveNow({ ...settings, ghqCloneLayout: e.target.checked || undefined })} />
           </label>
@@ -2202,7 +2180,7 @@ export function SettingsModal({
             <p>{tr("worktree.shared")}</p>
             <p id="default-branch-help">{tr("settingsHint.autoUpdateDefault")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-autoUpdateDefault" aria-describedby="default-branch-help"
+              <input type="checkbox" role="switch" data-testid="setting-autoUpdateDefault" aria-describedby="default-branch-help"
                 checked={settings.autoUpdateDefault === true}
                 onChange={(event) => saveNow({ ...settings, autoUpdateDefault: event.target.checked || undefined })} />
               {tr("settingsItem.autoUpdateDefault")}
@@ -2211,7 +2189,7 @@ export function SettingsModal({
             <GitWritingSettings settings={settings} change={(patch) => { saveNow({ ...settings, ...patch }); }} />
             <p id="prWriting-help">{tr("settingsHint.prWriting")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-prWriting" aria-describedby="prWriting-help"
+              <input type="checkbox" role="switch" data-testid="setting-prWriting" aria-describedby="prWriting-help"
                 checked={settings.prWriting === true}
                 onChange={(event) => saveNow({ ...settings, prWriting: event.target.checked || undefined })} />
               {tr("settingsItem.prWriting")}
@@ -2233,7 +2211,7 @@ export function SettingsModal({
             <h4 className="font-semibold text-[13px]">{tr("settingsNav.routines")}</h4>
             <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settings.routinesIntro")}</p>
             <label className="flex items-center gap-2 text-[13px]">
-              <input type="checkbox" data-testid="setting-workflows" aria-describedby="workflow-help"
+              <input type="checkbox" role="switch" data-testid="setting-workflows" aria-describedby="workflow-help"
                 checked={settings.workflows === true}
                 onChange={(event) => saveNow({ ...settings, workflows: event.target.checked || undefined })} />
               {tr("settingsItem.workflows")}
@@ -2278,7 +2256,7 @@ export function SettingsModal({
             {tapAvailable() && settings.voiceInput === undefined && (
               <div>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" data-testid="setting-pttTap" checked={settings.pttTap !== false}
+                  <input type="checkbox" role="switch" data-testid="setting-pttTap" checked={settings.pttTap !== false}
                     onChange={(e) => saveNow({ ...settings, pttTap: e.target.checked ? undefined : false })} />
                   <span>{tr("settingsItem.pttTap")}</span>
                 </label>
@@ -2413,7 +2391,7 @@ export function SettingsModal({
             <h4 className="font-semibold text-[13px]">{tr("settingsNav.privacy")}</h4>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 data-testid="setting-telemetry" checked={usagePing}
                 onChange={(e) => {
                   setUsagePingEnabled(e.target.checked);
@@ -2430,7 +2408,7 @@ export function SettingsModal({
             </label>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 checked={settings.rememberDrafts === true}
                 onChange={(e) => saveNow({ ...settings, rememberDrafts: e.target.checked || undefined })}
                 className="w-4 h-4 mt-0.5"
@@ -2445,7 +2423,7 @@ export function SettingsModal({
             </label>
             <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
               <input
-                type="checkbox"
+                type="checkbox" role="switch"
                 checked={settings.recordDoneWork === true}
                 onChange={(e) => saveNow({ ...settings, recordDoneWork: e.target.checked })}
                 className="w-4 h-4 mt-0.5"
@@ -2465,7 +2443,7 @@ export function SettingsModal({
           <h3 className="px-3 text-sm font-semibold">{tr("settingsNav.system")}</h3>
           <div className="space-y-1 rounded-lg border border-[var(--color-border)] p-3 text-[13px]">
             <label className="flex items-center gap-2 font-medium">
-              <input type="checkbox" data-testid="setting-resourceWarnings" aria-describedby="resource-warnings-info"
+              <input type="checkbox" role="switch" data-testid="setting-resourceWarnings" aria-describedby="resource-warnings-info"
                 checked={settings.resourceWarnings !== false} onChange={(e) => saveNow({...settings,resourceWarnings:e.target.checked})} />
               {tr("settingsItem.resourceWarnings")}
             </label>
@@ -2504,7 +2482,7 @@ export function SettingsModal({
               onClick={() => jumpTo("preview", "androidPreview")}>{tr("settingsItem.androidPreview")}</button>
             <p id="reviewGuide-help">{tr("settingsHint.reviewGuide")}</p>
             <label className="flex items-center gap-2">
-              <input type="checkbox" data-testid="setting-reviewGuide" aria-describedby="reviewGuide-help"
+              <input type="checkbox" role="switch" data-testid="setting-reviewGuide" aria-describedby="reviewGuide-help"
                 checked={settings.reviewGuide === true}
                 onChange={(event) => saveNow({ ...settings, reviewGuide: event.target.checked || undefined })} />
               {tr("settingsItem.reviewGuide")}
@@ -3177,14 +3155,14 @@ function SystemGuardsSection({ onChanged }: { onChanged: () => void }) {
   return (
     <section className="space-y-3 p-3">
       <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-        <input type="checkbox" className="mt-0.5" data-testid="setting-keepAwake" checked={awake} onChange={(e) => toggle(KEEP_AWAKE_KEY, e.target.checked, setAwake)} />
+        <input type="checkbox" role="switch" className="mt-0.5" data-testid="setting-keepAwake" checked={awake} onChange={(e) => toggle(KEEP_AWAKE_KEY, e.target.checked, setAwake)} />
         <span>
           <span className="font-semibold">{tr("settingsItem.keepAwake")}</span>
           <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.keepAwakeHint")}</span>
         </span>
       </label>
       <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
-        <input type="checkbox" className="mt-0.5" data-testid="setting-crashResume" checked={resume} onChange={(e) => toggle(CRASH_RESUME_KEY, e.target.checked, setResume)} />
+        <input type="checkbox" role="switch" className="mt-0.5" data-testid="setting-crashResume" checked={resume} onChange={(e) => toggle(CRASH_RESUME_KEY, e.target.checked, setResume)} />
         <span>
           <span className="font-semibold">{tr("settingsItem.crashResume")}</span>
           <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.crashResumeHint")}</span>

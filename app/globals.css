@@ -751,3 +751,104 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   }
   [data-docked="true"] [data-terminal-actions] { max-width: 100%; flex-wrap: wrap; }
 }
+
+/* 設定のオン・オフはトグルで見せる。
+   形・寸法・動き・強制カラー時の扱いは T3 Code の apps/web/src/components/ui/switch.tsx と
+   apps/web/src/components/settings/settingsLayout.tsx（SettingsRow）を UNICREW の配色に合わせて変更したもの。
+   MIT License, Copyright (c) 2026 T3 Tools Inc. 許諾全文は THIRD_PARTY_LICENSES/t3code/LICENSE。
+   部品は標準のチェックボックスのまま（role="switch"）なので、キー操作・読み上げ・保存の処理は変わらない。 */
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]) {
+  --thumb-size: 16px;
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  width: calc(var(--thumb-size) * 2 - 2px);
+  height: calc(var(--thumb-size) + 2px);
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-muted) 42%, transparent);
+  cursor: pointer;
+  outline: none;
+  transition: background-color .2s, box-shadow .2s;
+  vertical-align: middle;
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"])::before {
+  content: "";
+  display: block;
+  width: calc(var(--thumb-size) - 2px);
+  height: calc(var(--thumb-size) - 2px);
+  border-radius: var(--thumb-size);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / .18);
+  pointer-events: none;
+  transition: translate .15s, scale .1s .1s;
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked {
+  background: var(--color-accent);
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked::before {
+  translate: calc(var(--thumb-size) - 4px) 0;
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):indeterminate::before {
+  translate: calc((var(--thumb-size) - 4px) / 2) 0;
+  opacity: .7;
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):focus-visible {
+  box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):disabled {
+  cursor: not-allowed;
+  opacity: .64;
+}
+:is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):active:not(:disabled)::before {
+  scale: 1.1 1;
+}
+@media (any-pointer: coarse) {
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]) { --thumb-size: 20px; }
+}
+html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]),
+html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"])::before {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]),
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"])::before { transition: none; }
+}
+@media (forced-colors: active) {
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]) {
+    border: 1px solid ButtonText;
+    padding: 1px;
+    background: Canvas;
+  }
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"])::before { background: CanvasText; box-shadow: none; }
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked { background: Highlight; }
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked::before { background: HighlightText; }
+}
+/* 行の右端にトグルを置き、左に名前と説明を並べる（T3 の設定の行と同じ並び）。 */
+.settings-body label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: .75rem 1.5rem;
+}
+.settings-body label > input[type="checkbox"] {
+  order: 2;
+  margin-left: auto;
+  margin-top: 0;
+}
+.settings-body label:has(> input[type="checkbox"]) > :not(input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.settings-body label:has(> input[type="checkbox"]) .font-medium {
+  font-size: .8125rem;
+}
+.settings-body label:has(> input[type="checkbox"]) + label:has(> input[type="checkbox"]) {
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  padding-top: .75rem;
+}

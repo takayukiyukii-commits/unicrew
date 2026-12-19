@@ -49,8 +49,8 @@ describe("office languages", () => {
     f.dispatch({ t: "boss", text: "Build a page", at: 1 });
     expect(f.run.staff[f.office.staff[0].id].bubble).toBe("Thinking");
     f.say("[[確認:Page]]\nPlease review.\nファイル: index.html\n[[/確認]]");
-    expect(f.run.notices[0].text).toBe("Claude 1 · Review requested: Page");
-    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Claude 1 · A review request arrived" });
+    expect(f.run.notices[0].text).toBe("Orchestrator(Claude) · Review requested: Page");
+    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Orchestrator(Claude) · A review request arrived" });
     const before = f.run;
     const input = { t: "approve" as const, ok, comment: "Note", at: 3 };
     const r = f.dispatch(input);
@@ -66,14 +66,14 @@ describe("office languages", () => {
     const [lead, member] = f.office.staff;
     f.dispatch({ t: "boss", text: "Make a file", at: 1 });
     f.say("[[依頼:" + agentAddress(f.office.staff[1]) + "]]\nWrite the file.\n[[/依頼]]");
-    expect(f.run.staff[member.id].bubble).toBe("Received work from Claude 1");
-    expect(f.run.notices[0].text).toBe("Claude 1 handed work to Claude 2");
+    expect(f.run.staff[member.id].bubble).toBe("Received work from Orchestrator(Claude)");
+    expect(f.run.notices[0].text).toBe("Orchestrator(Claude) handed work to Claude 2");
     f.agent({ kind: "tool_use", tool_use_id: "w", tool_name: "Write", tool_input: { file_path: "page.html" } }, member.id);
     expect(f.run.staff[member.id].bubble).toBe("Writing page.html");
     f.agent({ kind: "tool_result", tool_use_id: "w", content: "ok", is_error: false }, member.id);
     f.say("Done.", member.id);
     expect(f.run.notices.map((n) => n.text)).toContain("Claude 2 delivered page.html");
-    expect(f.run.notices[0].text).toBe("Claude 2 reported to Claude 1");
+    expect(f.run.notices[0].text).toBe("Claude 2 reported to Orchestrator(Claude)");
     expect(f.run.staff[lead.id].bubble).toBe("Reading the reports");
     expect(f.effects.at(-1)).toMatchObject({ t: "send", text: expect.stringContaining("Claude 2からの報告") });
   });
@@ -83,7 +83,7 @@ describe("office languages", () => {
     f.dispatch({ t: "boss", text: "Run tests", at: 1 });
     f.agent({ kind: "permission_request", request_id: "p", tool_name: "Bash", input: { command: "npm test" } });
     expect(f.run.permissions[0].text).toBe("Permission requested: Running a command (npm test)\nnpm test");
-    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Claude 1 is waiting for permission" });
+    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Orchestrator(Claude) is waiting for permission" });
     f.dispatch({ t: "permission", askId: f.run.permissions[0].id, allow: false, at: 3 });
     expect(f.run.staff[f.office.staff[0].id].bubble).toBe("Considering another approach");
   });
@@ -96,7 +96,7 @@ describe("office languages", () => {
     expect(f.run.notices[0].text).toBe("The inquiry reply draft is ready");
     f.dispatch({ t: "start_failed", staffId: f.office.staff[0].id, message: "missing", at: 3 });
     expect(f.run.log.at(-1)?.text).toContain("Could not start AI (missing)");
-    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Claude 1 · Work stopped" });
+    expect(f.effects.at(-1)).toMatchObject({ t: "attention", title: "Orchestrator(Claude) · Work stopped" });
     f.dispatch({ t: "boss", text: "保存された日本語", at: 4 });
     const saved = f.run.log;
     const restored = reconcileRun(f.run, f.office, { afterRestart: true, locale: "en" });

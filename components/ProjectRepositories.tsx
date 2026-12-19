@@ -89,7 +89,7 @@ export function ProjectRepositories({ target }: { target: ProjectTarget }) {
         </div>)}
         {!!folders.length && <>
           <label className="flex items-start gap-2 py-1">
-            <input type="checkbox" data-repository-paths="" checked={sharing} onChange={() => void changeSharing()} />
+            <input type="checkbox" role="switch" data-repository-paths="" checked={sharing} onChange={() => void changeSharing()} />
             {t("repos.sharePaths")}
           </label>
           <p>{t("repos.shareHint")}</p>

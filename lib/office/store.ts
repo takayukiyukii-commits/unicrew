@@ -1,6 +1,7 @@
 import { ifConversationClosed } from "../routine-delivery";
 import { noticeView } from "./notice-view";
 import { agentStamp, numberAgents, rosterKey } from "./agents";
+import { cleanJobName } from "./job-name";
 import { readInterruption } from "./turn-context";
 import { readGoal } from "./local-goal";
 import { readContinuation } from "./continue-after-close";
@@ -458,6 +459,8 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     if (!isRecord(merged.tools)) merged.tools = {};
     if (!Number.isSafeInteger(merged.unsplitTokens) || (merged.unsplitTokens ?? 0) <= 0) delete merged.unsplitTokens;
     if (typeof merged.draft !== "string") merged.draft = "";
+    const job = cleanJobName(merged.job);
+    if (job) merged.job = job; else delete merged.job;
     const pos = merged.placement;
     if (!pos || !["normal", "archived", "pinned", "later"].includes(pos.mode) ||
       (pos.until !== undefined && (!Number.isSafeInteger(pos.until) || pos.until < 0))) delete merged.placement;
@@ -967,4 +970,51 @@ export function legacyHistory(office: Office) {
     console.warn("移行前の会話を読み取れませんでした", error);
     return null;
   }
+}
+
+/**
+ * 「AIオフィスの記録」（前の版の会社の一覧 unicrew.offices.v1 と、その「いま」unicrew.office.run.v1.<番号>）を消す。
+ * - いまの会話の一覧（unicrew.projects.v1）が読めて正しい形のときだけ消す（読めない・壊れているときは何もしない）
+ * - いまの会話（登録を外した分も含む）が、まだ新しい保存を持たずに前の版の記録を読んでいれば、その番号の記録は残す
+ * - いまの会話・設定・下書き・取り込み済みの印・壊れた記録の控え（.broken）には触らない
+ * 返すのは消した数と残した数。消せる状態でなければ null。
+ */
+export function legacyRecordPlan(): { keys: string[]; list: Office[] | null; kept: number } | null {
+  if (typeof window === "undefined" || removingWorktree() || guarded.has(PROJECTS_KEY) || guarded.has(OFFICES_KEY)) return null;
+  const saved = read<unknown>(PROJECTS_KEY);
+  if (!validProjects(saved)) return null;
+  const inUse = new Set(saved.flatMap((p) => p.conversations).map((o) => o.id)
+    .filter((id) => localStorage.getItem(PROJECT_RUN + id) === null));
+  const keys: string[] = [];
+  let kept = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(RUN_PREFIX) || key.endsWith(".broken")) continue;
+    if (inUse.has(key.slice(RUN_PREFIX.length))) kept++;
+    else keys.push(key);
+  }
+  const raw = localStorage.getItem(OFFICES_KEY);
+  let list: Office[] | null = null;
+  if (raw !== null) {
+    const old = legacyConversations();
+    list = old.filter((o) => inUse.has(o.id));
+    if (list.length === old.length && !keys.length) list = null;
+  }
+  return { keys, list, kept };
+}
+
+export function deleteLegacyRecords(): { removed: number; kept: number } | null {
+  const plan = legacyRecordPlan();
+  if (!plan) return null;
+  try {
+    if (plan.list) {
+      if (plan.list.length) localStorage.setItem(OFFICES_KEY, JSON.stringify(plan.list));
+      else localStorage.removeItem(OFFICES_KEY);
+    }
+    for (const key of plan.keys) localStorage.removeItem(key);
+  } catch (error) {
+    console.warn("AIオフィスの記録を消せませんでした", error);
+    return null;
+  }
+  return { removed: plan.keys.length + (plan.list ? 1 : 0), kept: plan.kept };
 }

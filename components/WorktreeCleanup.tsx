@@ -81,7 +81,7 @@ export function WorktreeCleanup({ settings, onChange }: {
     <legend className="font-semibold pe-2">{t("settingsItem.worktreeCleanup")}</legend>
     <p>{t("cleanup.about")}</p>
     {(["removed", "merged"] as const).map((key) => <label key={key} className="flex items-center gap-2">
-      <input type="checkbox" checked={rules[key] === true} data-testid={key === "removed" ? "setting-worktreeCleanup" : "cleanup-merged"}
+      <input type="checkbox" role="switch" checked={rules[key] === true} data-testid={key === "removed" ? "setting-worktreeCleanup" : "cleanup-merged"}
         onChange={(e) => change({ ...rules, [key]: e.target.checked || undefined })} />
       {t("cleanup." + key)}
     </label>)}

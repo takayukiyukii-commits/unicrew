@@ -101,6 +101,8 @@ export interface StaffRuntime {
   bubble: string | null;
   /** いま持っている仕事の短い題（案件ボードの付箋に出す） */
   task: string | null;
+  /** 取りまとめ役が付けた仕事名（例：コピーライティング）。画面に「〇〇担当」と出すだけ。宛先や照合には使わない */
+  job?: string;
   /** このターンで書いている返事（終わったら報告として使う） */
   draft: string;
   /** 手動の主会話で計画だけを依頼した一往復。次の依頼に引き継がない。 */
@@ -353,7 +355,7 @@ export interface OfficeRun {
 export type OfficeInput =
   | { t: "goal"; change: import("./local-goal").GoalAction; at: number }
   | { t: "compact"; at: number; idleUntil?: number }
-  | { t: "delegate"; address: string; text: string; at: number; limits?: import("./delegated-task").TaskLimits }
+  | { t: "delegate"; address: string; text: string; at: number; limits?: import("./delegated-task").TaskLimits; job?: string }
   | { t: "task_stop" | "task_resume"; taskId: string; by: "user" | "lead"; at: number }
   | { t: "organize"; staffId: string; choice: import("./organize").Choice; reminders?: import("./organize").Reminders; at: number }
   | { t: "idle_stopped"; staffId: string }

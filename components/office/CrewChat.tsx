@@ -78,6 +78,7 @@ import { codexPlaceFor } from "@/lib/office/codex-place";
 import { taskNameId } from "@/lib/display-names/catalog";
 import { nameSearchKey } from "@/lib/display-names/store";
 import { agentName, agentTitle, knownAgent, taskKind, taskLabel } from "@/lib/office/agents";
+import { jobTitle } from "@/lib/office/job-name";
 
 const ORDER: BoardColumn[] = ["waiting", "working", "idle", "done"];
 const DOT: Record<BoardColumn, string> = {
@@ -298,9 +299,11 @@ export function CrewList({
     const kind = taskKind(s);
     return kind && (names[taskNameId(kind)] ?? taskLabel(s, locale));
   };
+  // 取りまとめ役が付けた仕事名。無ければ見本で決めた仕事の区分。どちらも無ければ作らない（AI の名前だけ）
+  const jobOf = (s: Staff) => s.id === lead?.id ? "" : run.staff[s.id]?.job || displayTask(s) || "";
   const entries = ORDER.flatMap((col) => cols[col].map((x) => ({ ...x, col })))
     .filter(({ staff: s, col }) => s.id !== lead?.id && (!needle || col === "waiting" ||
-      [agentName(office, s), taskKind(s), taskLabel(s, "en"), displayTask(s), ...(names.member ? [names.member, "担当", "Assignee"] : [])]
+      [agentName(office, s), taskKind(s), taskLabel(s, "en"), displayTask(s), jobOf(s), ...(names.member ? [names.member, "担当", "Assignee"] : [])]
         .some((v) => nameSearchKey(v).includes(needle)) ||
       run.threads?.[s.id]?.some((l) => l.text.toLowerCase().includes(query.trim().toLowerCase()))))
     .map((x) => ({ ...x, group: sectionFor(run, x.staff.id, now, directIdleDays) ?? x.col }))
@@ -313,6 +316,9 @@ export function CrewList({
     const isLead = s.id === lead?.id;
     const role = isLead ? names.lead : names.member;
     const active = isLead ? selected === null : selected === s.id;
+    const job = jobOf(s);
+    const aiName = agentName(office, s, t("staff.unset"));
+    const fromKind = !!job && job === displayTask(s);
     return (
       <button
         key={s.id}
@@ -323,10 +329,12 @@ export function CrewList({
       >
         <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${DOT[col]}`} aria-hidden="true" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-bold text-slate-800"><AgentIcon provider={s.provider} />{agentName(office, s, t("staff.unset"))}</span>
-          {role && <bdi className="block text-[11.5px] text-slate-600 [overflow-wrap:anywhere]">{role}</bdi>}
-          <span className="block truncate text-[11.5px] text-slate-500" title={displayTask(s) || undefined}>
-            {[displayTask(s), note ?? t(`board.${col}`)].filter(Boolean).join(" · ")}
+          <span data-agent-title="" className="block truncate text-[13px] font-bold text-slate-800" title={job ? `${jobTitle(job, locale)} · ${aiName}` : aiName}>
+            <AgentIcon provider={s.provider} /><bdi>{job ? jobTitle(job, locale) : aiName}</bdi></span>
+          {job ? <bdi data-agent-ai="" className="block truncate text-[11.5px] text-slate-600">{aiName}</bdi>
+            : role && <bdi className="block text-[11.5px] text-slate-600 [overflow-wrap:anywhere]">{role}</bdi>}
+          <span className="block truncate text-[11.5px] text-slate-500" title={(!fromKind && displayTask(s)) || undefined}>
+            {[!fromKind && displayTask(s), note ?? t(`board.${col}`)].filter(Boolean).join(" · ")}
           </span>
         </span>
       </button>

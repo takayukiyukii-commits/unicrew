@@ -118,12 +118,12 @@ export function CliProfiles() {
           <summary className="cursor-pointer py-1 font-medium">{t("cliProfiles.advanced")}</summary>
           <div className="mt-1 space-y-2 [overflow-wrap:anywhere]">
             <label className="flex items-start gap-2">
-              <input type="checkbox" checked={custom} className="mt-1" data-cli-custom=""
+              <input type="checkbox" role="switch" checked={custom} className="mt-1" data-cli-custom=""
                 onChange={e=>setCustom(e.target.checked)} />{t("cliProfiles.custom")}
             </label>
             <p className="text-xs text-[var(--color-muted)]">{t("cliProfiles.startup")}</p>
             {startupOptions(provider).map(id=><label key={id} className="flex items-start gap-2">
-              <input type="checkbox" className="mt-1" data-cli-option={id} checked={startup.includes(id)}
+              <input type="checkbox" role="switch" className="mt-1" data-cli-option={id} checked={startup.includes(id)}
                 onChange={e=>setStartup(e.target.checked?[...startup,id]:startup.filter(key=>key!==id))} />
               <span className="min-w-0">{t("cliProfiles."+id)}
                 <code className="block text-xs text-[var(--color-muted)]">{startupDescriptions[id]}</code>

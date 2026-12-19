@@ -118,13 +118,19 @@ it("会話と AI の操作を設定から変更・解除できる。端末や編
   }
 });
 
-it("前のチャットと RUNner を開くキーを割り当てられ、その画面でも共通のキーが効く", () => {
-  const mine = [...pc, { action: "classic" as const, key: "Ctrl+Shift+H", when: "outside" as const }, { action: "runner" as const, key: "Ctrl+Shift+U", when: "outside" as const }];
+it("RUNner を開くキーを割り当てられ、その画面でも共通のキーが効く", () => {
+  const mine = [...pc, { action: "runner" as const, key: "Ctrl+Shift+U", when: "outside" as const }];
   expect(checkBindings(mine, "pc")).toBeNull();
-  expect(matchShortcut(mine, key("h", { shiftKey: true }), "office", "pc")).toBe("classic");
-  expect(matchShortcut(mine, key("u", { shiftKey: true }), "classic", "pc")).toBe("runner");
-  expect(matchShortcut(pc, key("k"), "classic", "pc")).toBe("palette");
-  // 会話の画面だけのキーは、前のチャットの検索や新しい会話と取り合わない
-  expect(matchShortcut(pc, key("f"), "classic", "pc")).toBeUndefined();
-  expect(matchShortcut(pc, key("n"), "classic", "pc")).toBeUndefined();
+  expect(matchShortcut(mine, key("u", { shiftKey: true }), "office", "pc")).toBe("runner");
+  expect(matchShortcut(pc, key("k"), "runner", "pc")).toBe("palette");
+});
+
+it("外した前のチャットのキーだけを落とし、本人が決めたほかのキーは残す", () => {
+  const runner = { action: "runner" as const, key: "Ctrl+Shift+U", when: "outside" as const };
+  const saved = [...pc, { action: "classic", key: "Ctrl+Shift+H", when: "outside" }, runner];
+  expect(checkBindings(saved, "pc")).not.toBeNull();
+  const kept = bindingsFrom(JSON.stringify(saved), "pc");
+  expect(kept).toEqual([...pc, runner]);
+  // 知らない操作名は従来どおり一覧全体を無効にする（落とすのは外した画面の分だけ）
+  expect(bindingsFrom(JSON.stringify([...pc, { action: "classic2", key: "Ctrl+Shift+H", when: "outside" }]), "pc")).toBeNull();
 });

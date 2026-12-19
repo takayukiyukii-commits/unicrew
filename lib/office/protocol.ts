@@ -1,6 +1,7 @@
 import { unaskedNames } from "../provider-registry";
 import { projectLabel, safeBranch } from "./turn-context";
 import { agentAddress, agentName, taskKind } from "./agents";
+import { splitRecipient } from "./job-name";
 /**
  * 依頼を受ける AI（lead）と UNICREW の間の「合図」の決まり。
  *
@@ -8,7 +9,7 @@ import { agentAddress, agentName, taskKind } from "./agents";
  * AIに仕事を渡す／利用者に聞く／利用者に見せる／仕事を終える、を行う。
  * 合図は普通の文字なので、どの会社の AI でも書ける（道具の名前に頼らない）。
  *
- *   [[依頼:宛先ID]] 頼む内容 [[/依頼]]      … AIに仕事を渡す（1回の返事に何人分でも）
+ *   [[依頼:宛先ID|仕事名]] 頼む内容 [[/依頼]] … AIに仕事を渡す（1回の返事に何人分でも。仕事名は画面に出すだけで省ける）
  *   [[質問]] 聞きたいこと [[/質問]]        … 利用者に聞く
  *   [[確認:題名]] 説明（ファイル: 場所） [[/確認]] … 利用者に見せて OK をもらう
  *   [[返事]] お客さんへの返事の下書き [[/返事]] … 相談の受け箱に出す（送るのは利用者）
@@ -17,9 +18,11 @@ import { agentAddress, agentName, taskKind } from "./agents";
 import type { Office, Staff } from "./types";
 
 export interface Delegation {
-  /** 合図に書かれた宛先ID（そのまま） */
+  /** 合図に書かれた宛先ID（| より前をそのまま） */
   to: string;
   text: string;
+  /** 画面に出す仕事名（| の後ろ・整えた物）。宛先の照合には使わない */
+  job?: string;
 }
 
 export interface LeadDirectives {
@@ -80,7 +83,7 @@ export function parseLeadDirectives(text: string): LeadDirectives {
   const back = fences.restore;
   return {
     plain: back(d.plain),
-    delegations: d.delegations.map((g) => ({ to: g.to, text: back(g.text) })),
+    delegations: d.delegations.map((g) => ({ ...g, text: back(g.text) })),
     question: d.question === null ? null : back(d.question),
     approval: d.approval ? { ...d.approval, body: back(d.approval.body) } : null,
     reply: d.reply === null ? null : back(d.reply),
@@ -105,10 +108,10 @@ function parseMasked(text: string): LeadDirectives {
   let rest = text;
   const delegations: Delegation[] = [];
   rest = rest.replace(block("依頼", true), (_m, to: string | undefined, body: string) => {
-    const name = (to ?? "").trim();
+    const { to: name, job } = splitRecipient(to ?? "");
     const t = body.trim();
     // 宛名が空でも捨てない（依頼を受ける AIに「誰に頼むのか」を言い直してもらう）
-    if (t) delegations.push({ to: name || "（宛名なし）", text: t });
+    if (t) delegations.push({ to: name || "（宛名なし）", text: t, ...(job ? { job } : {}) });
     return "";
   });
 
@@ -203,8 +206,8 @@ export function leadSystemPrompt(office: Office, lead: Staff): string {
     "## 進め方の決まり",
     "あなたの返事の中に、次の合図を書くと、UNICREW が処理します。合図を書いたら、その返事はそこで終えてください。",
     "",
-    "1. ほかの AI に仕事を頼む（宛先IDを正確に転記。複数の依頼は同時に進む）",
-    "[[依頼:宛先ID]]",
+    "1. ほかの AI に仕事を頼む（宛先IDを正確に転記。複数の依頼は同時に進む。| の後ろに20文字以内の仕事名を書くと、利用者の画面に「〇〇担当」と出る）",
+    "[[依頼:宛先ID|コピーライティング]]",
     "頼む内容。依頼先はこの文しか読めないので、目的・材料の場所・作る物・置き場所を省かずに書く。",
     "[[/依頼]]",
     "",

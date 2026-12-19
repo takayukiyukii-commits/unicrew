@@ -78,7 +78,7 @@ phrase("conversation", "", "conversation", "setup.lead");
 phrase("conversation", "", "chats", "crew.movedBody");
 phrase("conversation", "", "conversations", "past.choose");
 label("chat", "sidebar.office", "office.name");
-phrase("chat", "チャット", "Chat", "sidebar.pastConversationsHint", "keys.where.office", "officeDelivery.noOffice",
+phrase("chat", "チャット", "Chat", "keys.where.office", "officeDelivery.noOffice",
    "officeDelivery.noWorkspace", "officeDelivery.noLead", "officeDelivery.notReady", "walkthrough.step2Body",
    "walkthrough.step3Title", "walkthrough.step3Body", "walkthrough.openOffice", "freeMode.step.spawn.title",
    "freeMode.step.spawn.desc", "freeMode.allDone", "past.openOffice", "past.continue",

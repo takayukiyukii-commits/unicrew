@@ -41,8 +41,6 @@ interface Props {
   onClose: () => void;
   /** 最後の手順で中心の画面（チャット）を開く。 */
   onOpenOffice: () => void;
-  /** 最後の手順の「前のチャットで始める」 */
-  onOpenChat?: () => void;
   onConnect?: (category?: ProviderCategory) => void;
   onStart?: (provider: Provider) => void;
   onFree?: () => void;
@@ -61,7 +59,7 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 const nothingToRefresh = async () => {};
 
 /** 直接準備できる AI はここで選ぶ。ほかの AI は同じ設定画面から接続する。 */
-export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat, onConnect, onStart, onFree }: Props) {
+export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, onFree }: Props) {
   const { t } = useTranslation();
   const [step, setStep] = useState<StepId>(0);
   const [claude, setClaude] = useState<StatusSnapshot>(FRESH);
@@ -316,7 +314,6 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat, onConnect
               <p className="text-[12.5px] text-[var(--color-muted)] leading-relaxed">
                 {t("walkthrough.step3Body")}
               </p>
-              {/* 主ボタンは中心の画面（チャット）。前のチャットは小さいほうに置く */}
               <button
                 onClick={() => {
                   finish();
@@ -326,15 +323,6 @@ export function Walkthrough({ open, onClose, onOpenOffice, onOpenChat, onConnect
               >
                 {t("walkthrough.openOffice")}
                 <ArrowRight size={14} />
-              </button>
-              <button
-                onClick={() => {
-                  finish();
-                  onOpenChat?.();
-                }}
-                className="w-full text-[11.5px] text-[var(--color-muted)] hover:text-[var(--color-text)] py-1"
-              >
-                {t("walkthrough.startChat")}
               </button>
             </div>
           )}

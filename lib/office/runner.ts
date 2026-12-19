@@ -592,7 +592,7 @@ export class OfficeRunner {
       if (!target) return denied;
       member = target;
       wait = request.wait;
-      input = { t: "delegate", address: request.address, text: request.task, at,
+      input = { t: "delegate", address: request.address, text: request.task, at, ...(request.job ? { job: request.job } : {}),
         limits: { role: request.role, ...((request.ask || parentAsks) && { approvalRequired: true as const }) } };
     } else {
       if (Object.keys(args).length !== 1 || typeof args.taskId !== "string") return denied;

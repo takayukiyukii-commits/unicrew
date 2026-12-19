@@ -2,7 +2,7 @@
 
 ## 1. 目的と画面
 
-UNICREW は、チャット（会話画面）で AI に仕事を頼み、ターミナルで CLI を操作するデスクトップアプリ。前のチャットと RUNner の画面にも切り替えられる。
+UNICREW は、チャット（会話画面）で AI に仕事を頼み、ターミナルで CLI を操作するデスクトップアプリ。過去の会話（読むだけ）と RUNner の画面にも切り替えられる。
 Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 
 `app/page.tsx` が次の画面を切り替える。
@@ -10,12 +10,12 @@ Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 | 画面 | 実装 | 用途 |
 |---|---|---|
 | チャット（中心） | `components/office/OfficeView.tsx`（並び）・`CrewChat.tsx`（会話） | プロジェクト（作業フォルダ）ごとの会話。メインの会話で頼み、メインの AI が足した AI に仕事を渡す。確認・結果・知らせ・変更の確認・Git / GitHub・プレビューもここから |
-| 前のチャット | `components/ClassicChat.tsx`（一覧は `ClassicSidebar.tsx`、会話1つは `ChatPane.tsx`） | v0.9.3 までのチャット。保存した会話を開いて続けて書く。並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンドもここで使う。キャラクター・人格は撤去した（AI の名前で選ぶ。役割の指示と口調は渡さない） |
+| 過去の会話 | `components/PastConversation.tsx` | v0.9.3 までのチャット（前のチャット）で保存した会話を読むだけ。前のチャットの画面とキャラクター・人格は 0.10.2 で撤去した。確認した会話だけ削除できる |
 | RUNner | `components/RunnerView.tsx` | RUNner の仕事の一覧と進み具合。［止める］［追加の指示］「この仕事に入る」 |
 | ターミナル | `components/TerminalPanes.tsx` | 1ページ6ペイン×4ページ（最大24）でCLIを操作。ペインの見出しの AI の名前から、そのペインの中で別の AI・シェルに切り替える |
 
-前のチャットの機能は前のチャットの中だけで動かし、中心のチャットには混ぜない。
-前の版で「AIオフィス」に作った会社は、チャットの会話として引き継ぐ。前の保存は書き換えず、「過去の会話」の窓からも読める（`ProjectHistory.tsx`）。
+前のチャットの機能（並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンド）は撤去した。復活させない。
+前の版で「AIオフィス」に作った会社は、チャットの会話として引き継ぐ。前の保存は書き換えず、「AIオフィスの記録」の窓からも読める（`ProjectHistory.tsx`）。同じ窓の「記録を削除」は、いまの会話が使っていない前の版の記録だけを消す（`store.ts` の `deleteLegacyRecords`）。
 
 ## 2. アーキテクチャ
 
@@ -31,7 +31,7 @@ app/page.tsx
   │       └─ terminal-link → チャットの一覧の「ターミナルと RUNner の作業」
   ├─ RUNnerのローカル記録 → run-link → 同じ欄
   ├─ 定期実行 / ターミナルの「AI に渡す」 → boss-bus → メインの会話
-  └─ ClassicChat（前のチャット。表示は ChatPane） ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は移し終えて控えを取ってから消す）
+  └─ PastConversation（過去の会話。読むだけ） ← storage.ts ← threads/<id>.json（旧localStorage は移し終えて控えを取ってから消す）
 ```
 
 ### Pure CLI Conductorの制約
@@ -143,9 +143,9 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 
 `lib/routines.ts` は1回・毎日・平日・曜日・何時間ごと（1〜24時間）に対応する。前の版の保存（毎日だけ）も読む。`lib/routine-clock.ts` が起動中に次の分の境目を知らせる。
 時刻を決める型（毎日・平日・曜日）は、同日未実行なら予定時刻を過ぎても対象になる。何時間ごとは、最後に動かした時刻（初回は作った時刻）から間隔を数える。メインの AI が受け取った場合だけ実行済みにする（その日と時刻を記録）。日付を指定した一度限りの予定と、担当・接続先を再照合する予定は `unicrew.routines.guarded.v1` に保管する。0.10.0でほかの予定を編集しても消えず、古い確認方法で実行されることもない。通常の繰り返しは `unicrew.routines.v2` に保存し、さらに前の版が読む `unicrew.routines.v1` には送り先を固定していない毎日の予定だけを書く（前の版は型を見ずに全部を毎日として動かすため）。
-送り先は指定した会話。固定していない予定は実行時に選択中の会話を使う。前のチャットの会話には追記しない。AI が提案して本人が承認した予定は、実行前に担当や権限を再確認する。
+送り先は指定した会話。固定していない予定は実行時に選択中の会話を使う。過去の会話には追記しない。AI が提案して本人が承認した予定は、実行前に担当や権限を再確認する。
 
-## 6. 保存と前のチャットの会話
+## 6. 保存と過去の会話
 
 | データ | 保存・読込 |
 |---|---|
@@ -153,16 +153,16 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 | プロジェクトの名前と場所 | localStorage `unicrew.project.preferences.v1.projects`。一覧の絞り込みは `unicrew.project.scope.v1` |
 | 選択中の会話 | localStorage `unicrew.projects.active.v1` |
 | 会話の「いま」 | localStorage `unicrew.projects.run.v1.<会話ID>` |
-| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したときだけ、その会話の前の版の記録と一覧の行も消す。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
+| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したとき、その会話の前の版の記録と一覧の行も消す。「記録を削除」では、いまの会話が新しい保存を持たずに読んでいる記録を残し、ほかを消す（`.broken` の控え・取り込みの印・いまの会話には触らない）。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
 | アプリ設定 / 定期実行 / 言語 | localStorage `unicrew.settings.v2` / `unicrew.routines.guarded.v1` / `unicrew.routines.v2`（前の版用に毎日の予定だけ `unicrew.routines.v1` にも書く。`unicrew.routines.v1.copy` は最後に見た v1 の控えで、前の版に戻して変えた分を見分ける） / `unicrew.locale` |
-| 前のチャットの会話 | アプリ専用フォルダ `threads/<id>.json` と旧localStorage `unicrew.threads.v2` |
+| 過去の会話（前のチャットの会話） | アプリ専用フォルダ `threads/<id>.json` と旧localStorage `unicrew.threads.v2` |
 | AI の通信の記録 | アプリ専用フォルダ `ai-traffic/`（14日） |
 | 成果物 | 会話で選んだ作業フォルダ |
 
 `lib/office/store.ts` の `serializeRun` は応答途中の一時データや CLI の裏の仕事を保存しない。普通の許可の説明（`permissions[].text`）や自動で通した操作（`autoLog`）にはコマンドなどが入ることがある。MCP の許可の引数や質問の選択肢は実行時の画面だけに出す。
 記録は200件・通知60件・納品100件・相談30件・AI ごとの会話は1つ100行（1行4,000字まで。超えた分は切って「…」を付ける）に制限する。開き直すと実行中だった仕事を停止状態に戻し、続きの指示を待つ。
 
-`lib/storage.ts` は前のチャットの会話をアプリ専用フォルダの `threads/<id>.json` へ保存し、会話が変わるたびに書き戻す。起動時に旧localStorageの会話をこのフォルダへ移し、全部移せて控え（threads-backup/）も取れたあとで元を消す（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。
+`lib/storage.ts` は過去の会話をアプリ専用フォルダの `threads/<id>.json` から読む（一覧が変わったとき＝移し替えと削除のときだけ書く）。起動時に旧localStorageの会話をこのフォルダへ移し、全部移せて控え（threads-backup/）も取れたあとで元を消す（何も上書きしない。同じIDで内容が違えば「（復元）」付きの別の会話として足す）。
 確認後の削除は対象の会話だけに適用し、旧worktreeやチェックポイントは削除しない。
 
 ## 7. 検証

@@ -61,7 +61,7 @@ export function AccountUsage() {
     {report && <div role="status" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {t("usage.at",{time:clock.date(report.at)})}
-        <label><input type="checkbox" checked={!spent} onChange={e=>setSpent(!e.target.checked)}/> {t("usage.left")}</label>
+        <label><input type="checkbox" role="switch" checked={!spent} onChange={e=>setSpent(!e.target.checked)}/> {t("usage.left")}</label>
       </div>
       {report.rows.map((r,i)=>{
         const value=Math.round((spent ? 100-r.remaining : r.remaining)*100)/100;

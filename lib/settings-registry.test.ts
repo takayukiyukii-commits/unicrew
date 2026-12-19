@@ -162,9 +162,9 @@ describe("設定を探す", () => {
     expect(hits[0].score).toBe(4);
   });
 
-  it("前のチャットの設定・押して話す・AI の守りを探せる", () => {
+  it("押して話す・AI の守りを探せる。撤去した前のチャットの設定は出ない", () => {
+    expect(searchSettings("やさしい言葉", labels).some((h) => h.def.id === "beginnerMode")).toBe(false);
     for (const [word, id, section] of [
-      ["やさしい言葉", "beginnerMode", "conversation"],
       ["右Alt", "pushToTalk", "audio"], ["OpenAI の鍵", "voiceKey", "audio"], ["AIの守り", "aiGuard", "permissions"],
     ] as const) {
       expect(searchSettings(word, labels).find((h) => h.def.id === id)?.def.section, word).toBe(section);

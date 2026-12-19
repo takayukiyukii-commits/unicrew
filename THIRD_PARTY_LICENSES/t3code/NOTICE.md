@@ -9,6 +9,7 @@ Copyright (c) 2026 T3 Tools Inc.
 - Open VSX の配布場所、ライセンスと容量の確認、配色ファイルの参照。原本の `apps/web/src/openVsxThemes.ts` を `lib/open-vsx.ts` と `lib/open-vsx-theme.ts` に合わせて変更。配布物のコードは実行せず、色の値だけを読む。
 
 - 設定の検索語の照合。原本の `apps/web/src/components/settings/settingsSearch.ts` を `lib/settings-search.ts` に合わせて変更。
+- 設定のオン・オフのトグルと行の並び。原本の `apps/web/src/components/ui/switch.tsx` と `apps/web/src/components/settings/settingsLayout.tsx` の寸法・動き・強制カラー時の扱いを `app/globals.css` の標準のチェックボックス（`role="switch"`）に合わせて変更。
 - Claude Code の固定版と利用に必要な最低バージョン。原本の `apps/server/src/provider/model-manifest.json` を `src-tauri/src/model_catalog.rs` で参照。選択肢は端末上の CLI で確認。
 - モデルと推論の強さを矢印や頭文字で選ぶ操作。原本の `apps/web/src/components/chat/ComposerModelEffort.tsx` を `components/office/ModelPicker.tsx` に合わせて変更。
 - 会話の読み位置、追従、手動スクロールの判定。原本の `apps/web/src/components/chat/timelineScrollTarget.ts`、`timelineViewport.ts`、`timelineScrollAnchoring.ts` を `lib/office/timeline.ts` と `components/office/ChatTimeline.tsx` に合わせて変更。

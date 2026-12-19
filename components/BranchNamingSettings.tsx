@@ -35,7 +35,7 @@ export function BranchNamingSettings({ settings, overrides, onChange }: {
       <summary className="cursor-pointer">{t("settingsItem.branchNameInstructions")}</summary>
       <p className="text-xs">{t("branch.rule")}</p>
       {overrides && <label className="flex items-center gap-2">
-        <input type="checkbox" data-naming-custom checked={rule !== undefined} onChange={(e) => {
+        <input type="checkbox" role="switch" data-naming-custom checked={rule !== undefined} onChange={(e) => {
           setDraft(undefined);
           onChange({ branchNameInstructions: e.target.checked ? instructions(settings.branchNameInstructions) ?? "" : undefined });
         }} />{t("writer.localRule")}

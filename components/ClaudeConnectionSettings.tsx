@@ -51,7 +51,7 @@ function McpAppsSetting({ settings, onChange }: { settings: AppSettings; onChang
   useEffect(() => setWindows(appsAvailable()), []);
   return <div>
     <label className="flex items-center gap-2">
-      <input data-testid="setting-mcpApps" type="checkbox" aria-describedby="mcp-apps-help" disabled={!windows}
+      <input data-testid="setting-mcpApps" type="checkbox" role="switch" aria-describedby="mcp-apps-help" disabled={!windows}
         checked={windows && settings.mcpApps !== false} onChange={(e) => onChange({ ...settings, mcpApps: e.target.checked ? undefined : false })} />
       {t("settingsItem.mcpApps")}
     </label>

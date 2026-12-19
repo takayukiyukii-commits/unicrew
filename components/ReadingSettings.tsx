@@ -84,7 +84,7 @@ export function ReadingSettings({ settings, change }: Props) {
     {fontRoles.map((role) => <FontRow key={role} role={role} settings={settings} change={change} />)}
     {(["wordWrap", "fontSmoothing"] as const).map((key) =>
       <label key={key} className="flex items-start gap-2">
-        <input type="checkbox" className="mt-1" data-testid={"setting-" + key} checked={settings[key] !== false}
+        <input type="checkbox" role="switch" className="mt-1" data-testid={"setting-" + key} checked={settings[key] !== false}
           onChange={(e) => change({ [key]: e.target.checked ? undefined : false })} />
         <span>{t("settingsItem." + key)}
           <span className="mt-1 block text-xs text-[var(--color-muted)]">{t(key === "wordWrap" ? "reading.wrap" : "reading.smooth")}</span>

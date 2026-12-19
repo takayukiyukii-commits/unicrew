@@ -290,8 +290,8 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "walkthrough", section: "about", labelKey: "settingsItem.walkthrough", keywords: ["はじめの準備", "初回", "案内", "setup", "welcome", "使い方"], scope: "device", store: { kind: "local", key: "unicrew.walkthroughDone" }, bulkResettable: false, notInSettingsScreen: true },
   // 片付け中（画面から外す予定。台帳には残す）
   { id: "showActivity", section: "general", labelKey: "settingsItem.showActivity", keywords: [], scope: "device", store: { kind: "app", key: "showActivity" }, defaultValue: false, bulkResettable: false, retiring: true },
-  // 「前のチャット」だけに効く設定。やさしい言葉は showActivity と組で変わるので、一括では戻さない
-  { id: "beginnerMode", section: "conversation", labelKey: "settingsItem.beginnerMode", keywords: ["前のチャット", "やさしい言葉", "専門用語", "初心者", "作業の詳細", "previous chat", "plain words", "jargon", "beginner"], scope: "device", store: { kind: "app", key: "beginnerMode" }, defaultValue: true, bulkResettable: false },
+  // 前のチャットだけに効いた設定。画面は撤去したが、本人が保存した値は消さない
+  { id: "beginnerMode", section: "conversation", labelKey: "settingsItem.beginnerMode", keywords: [], scope: "device", store: { kind: "app", key: "beginnerMode" }, defaultValue: true, bulkResettable: false, retiring: true },
   // キャラクター・人格は撤去した（設定画面には出さない）。自作のキャラクターの保存は消さずに残す
   { id: "characters", section: "conversation", labelKey: "settingsItem.characters", keywords: [], scope: "device", store: { kind: "local", key: "unicrew.user_characters.v1" }, bulkResettable: false, notInSettingsScreen: true },
   { id: "defaultCharacterId", section: "conversation", labelKey: "settingsItem.defaultCharacterId", keywords: [], scope: "device", store: { kind: "app", key: "defaultCharacterId" }, bulkResettable: false, notInSettingsScreen: true },

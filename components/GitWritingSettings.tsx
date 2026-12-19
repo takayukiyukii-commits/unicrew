@@ -34,7 +34,7 @@ export function GitWritingSettings({ settings, overrides, change }: {
       <summary>{t("settingsItem.gitWritingInstructions")}</summary>
       <p className="text-xs">{t("gitStyle.when")}</p>
       {overrides && <label className="flex items-center gap-2">
-        <input type="checkbox" data-custom-git-rule checked={rule !== undefined}
+        <input type="checkbox" role="switch" data-custom-git-rule checked={rule !== undefined}
           onChange={(e) => { setDraft(undefined); change({ gitWritingInstructions: e.target.checked ? sharedRule : undefined }); }} />
         {t("writer.localRule")}
       </label>}

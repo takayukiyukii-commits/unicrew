@@ -28,7 +28,7 @@ export function CloseConfirm({settings,change}:{
     <legend className="font-medium">{t("check.before")}</legend>
     {(Object.keys(prompts) as Confirmation[]).map(key=>
       <label key={key} className="flex items-start gap-2 py-1">
-        <input className="mt-1" type="checkbox" data-testid={"setting-"+key} checked={askBefore(settings,key)}
+        <input className="mt-1" type="checkbox" role="switch" data-testid={"setting-"+key} checked={askBefore(settings,key)}
           onChange={e=>void apply(key,e.target.checked)} />
         {t(`settingsItem.${key}`)}
       </label>)}

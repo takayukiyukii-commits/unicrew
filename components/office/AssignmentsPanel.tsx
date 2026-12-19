@@ -5,6 +5,7 @@ import type { AppSettings } from "@/lib/types";
 import { useClock } from "@/components/TimeFormat";
 import { AgentIcon } from "./AgentIcon";
 import { agentName } from "@/lib/office/agents";
+import { staffDisplayName } from "@/lib/office/job-name";
 import { useState } from "react";
 import { ArrowRight, ChevronDown, PanelLeftOpen } from "lucide-react";
 import { useOfficeT } from "@/lib/office/i18n";
@@ -18,7 +19,7 @@ export function AssignmentsPanel({ office, run, onOpen, center, settings }: {
   run: OfficeRun;
   onOpen: (id: string) => void;
 }) {
-  const { t, names } = useOfficeT();
+  const { t, names, locale } = useOfficeT();
   const clock = useClock();
   const [expanded, setExpanded] = useState<string | null>(null);
   const work = assignedWork(office, run);
@@ -32,8 +33,8 @@ export function AssignmentsPanel({ office, run, onOpen, center, settings }: {
         <p className="mt-1">{t(center ? "assign.centerHint" : "assign.hint")}</p>
       </details>
       {work.map(({ member, request, lines, state, live, failed }) => {
-        const name = agentName(office, member);
-        const original = memberAt(request, name);
+        const name = staffDisplayName(office, run, member, locale);
+        const original = memberAt(request, agentName(office, member));
         const open = expanded === member.id;
         const toggle = () => setExpanded(open ? null : member.id);
         return (

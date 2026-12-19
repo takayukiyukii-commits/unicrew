@@ -140,7 +140,7 @@ describe("失敗の扱い", () => {
     w.send({ t: "start_failed", staffId: w.lead.id, message: "spawn failed: program not found", at: 2 });
     const last = w.run.log[w.run.log.length - 1].text;
     expect(last).toContain("インストール状況");
-    expect(last).toContain("Claude 1");
+    expect(last).toContain("Orchestrator(Claude)");
   });
 
   it("ログインや更新が要るときは、印ではなく次にすることを出す", () => {

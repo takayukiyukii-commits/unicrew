@@ -9,7 +9,7 @@ import { openThreadFind } from "@/lib/office/thread-find";
 import { ExternalLink, Search, Files, FolderClosed, Globe, PanelBottom, PanelLeftOpen, PanelRight } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useOfficeT } from "@/lib/office/i18n";
-import { agentName } from "@/lib/office/agents";
+import { staffDisplayName } from "@/lib/office/job-name";
 import type { Office, Staff } from "@/lib/office/types";
 import { AgentIcon } from "./AgentIcon";
 import { ChatButton } from "./ChatHint";
@@ -51,17 +51,19 @@ export function ProjectCrumb({ office }: { office: Office }) {
   return <bdi className="truncate">{name || folderLabel(office.workspace)}</bdi>;
 }
 
-export function ChatHeader({ office, recipient, navigation, left, right, toggleLeft, toggleSide, slot, sideRef, leftRef, browser, onPopOut }: {
+export function ChatHeader({ office, recipient, run, navigation, left, right, toggleLeft, toggleSide, slot, sideRef, leftRef, browser, onPopOut }: {
   onPopOut?: () => void;
   office: Office; recipient: Staff | null | undefined; navigation?: ChatNavigation;
+  /** 仕事名を出すための「いま」（無ければ AI の名前だけ） */
+  run?: { staff: Record<string, { job?: string } | undefined> } | null;
   browser?: { showing: boolean; toggle: () => void };
   left: boolean; right: boolean; toggleLeft: () => void; toggleSide: () => void;
   slot: Ref<HTMLDivElement>; sideRef: Ref<HTMLButtonElement>; leftRef: Ref<HTMLButtonElement>;
 }) {
-  const { t, names } = useOfficeT();
+  const { t, names, locale } = useOfficeT();
   const { t: tr } = useTranslation();
   const role = recipient?.lead ? names.lead : names.member;
-  const name = agentName(office, recipient, t("staff.unset"));
+  const name = staffDisplayName(office, run, recipient, locale, t("staff.unset"));
   return <header className="crew-header">
     <div className="crew-breadcrumb">
       {!left && <>

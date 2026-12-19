@@ -17,15 +17,15 @@
 - 🚨 他社CLIの引数を触ったら `python scripts/verify_codex_route.py` を通す（6項目・全組み合わせを実際に起動する）。**自社コードを1文字も変えていなくても、相手がフラグを整理した瞬間に壊れる**。2026-09-01 実測＝`codex exec --ask-for-approval` が消えており、**Planモード×Codexは新規・再開の両方で exit code 2 の起動即死**だった（UIからは「応答が来ない」としか見えない）。`codex exec` と `codex exec resume` で使えるフラグが違う（`-C` `-s/--sandbox` は resume に無い／`-c` `-i/--image` は両方にある）
 - 🚨 AI へ渡す本文に **CLI 固有の道具名（`Read` 等）を書かない**。UNICREW は複数のプロバイダを載せていて、使える道具の名前は接続ごとに違う。※「だから他経路では必ず失敗する」は**誤り**（2026-09-01 実測で否定＝codex 0.150.1 は誤った道具名を無視して正答した）。書かない理由は「壊れるから」ではなく「モデルの気の利きに寄りかからないため」
 - 🚨 アプリを使用中にビルドしないこと（前の版の `npm run build:tauri` は実行中の unicrew.exe を強制終了していて、作業中のアプリを落とした事故あり）。いまの `scripts/build_tauri.js` は起動中のアプリやほかのプロセスに触れず、`app/api`・`app/_api_tauri_backup` が残っているとき、`.next`・`out` が通常のフォルダでないときはビルドを止める
-- 🚨 前のチャットの会話は `lib/storage.ts` がアプリ専用フォルダの `threads/<id>.json` へ保存・書き戻す。旧localStorageはこのフォルダへ移し、全部移せて控えも取れたあとで元を消す。同じIDで異なる内容は別の会話として残す。削除は利用者が確認した会話だけで、作業フォルダ・チェックポイント・ほかの会話は残す。チャット（会話画面）の会話とプロジェクト・その「いま」は `lib/office/store.ts` がlocalStorageへ保存する（`unicrew.projects.*`）。**開発版と配布版は同じidentifierで保存先を共有するため、保存・削除の検証には使い捨て環境を使う**
+- 🚨 過去の会話（前のチャットで保存した会話）は `lib/storage.ts` がアプリ専用フォルダの `threads/<id>.json` から読む（一覧が変わったときだけ書く）。旧localStorageはこのフォルダへ移し、全部移せて控えも取れたあとで元を消す。同じIDで異なる内容は別の会話として残す。削除は利用者が確認した会話だけで、作業フォルダ・チェックポイント・ほかの会話は残す。チャット（会話画面）の会話とプロジェクト・その「いま」は `lib/office/store.ts` がlocalStorageへ保存する（`unicrew.projects.*`）。**開発版と配布版は同じidentifierで保存先を共有するため、保存・削除の検証には使い捨て環境を使う**
 - 🚨 **v0.9.3 までの会話と設定を失わない**。前の版の保存（`threads/`・`unicrew.threads.v2`・`unicrew.offices.v1`・`unicrew.office.run.v1.<id>`）は、読む側を残し、空や新しい形で上書きしない。`unicrew.routines.v1` だけは例外で、正本は `unicrew.routines.v2`。v1 には保存のたびに「毎日・宛先なし」の予定だけを前の版向けに書く（無ければ空になるので、復旧元には使えない）
 
 ## 現行の画面と仕事の進行
 
-- 中心の画面は「チャット」（`components/office/OfficeView.tsx`）。プロジェクト（名前の付いた作業フォルダ。`lib/project-catalog.ts`）ごとに会話を持ち、メインの AI が足した AI に仕事を渡す。v0.9.3 までのチャットは「前のチャット」（`components/ClassicChat.tsx`。会話の表示は `components/ChatPane.tsx`）で、左の一覧の「前のチャット」から開き、保存した会話の続きを書ける。ほかに「RUNner」（`components/RunnerView.tsx`）と「ターミナル」（`components/TerminalPanes.tsx`）。切り替えは `app/page.tsx`
-- 前のチャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンドは、前のチャットの中だけで動かす。中心のチャットの部品へ混ぜない
-- キャラクター・人格は撤去した（前のチャットも含む）。選べるのは素の AI だけで、役割の指示と口調は AI に渡さない。自作のキャラクターと会話に保存した番号は消さずに残し、`lib/characters.ts` の `getCharacter` が人格を外した姿で返す
-- 画面の言葉は「チャット」「前のチャット」「メインの会話」「AI を追加」。「会社」「社員」「AIオフィス」は画面に出さない（コードの型の名前 `Office`・`Staff` は残っている）。「Claude Code」の名前も画面に出さない（「Claude」と書く）
+- 中心の画面は「チャット」（`components/office/OfficeView.tsx`）。プロジェクト（名前の付いた作業フォルダ。`lib/project-catalog.ts`）ごとに会話を持ち、メインの AI が足した AI に仕事を渡す。v0.9.3 までのチャット（前のチャット）は 0.10.2 で撤去し、保存した会話は「過去の会話」（`components/PastConversation.tsx`）で読むだけ。ほかに「RUNner」（`components/RunnerView.tsx`）と「ターミナル」（`components/TerminalPanes.tsx`）。切り替えは `app/page.tsx`
+- 前のチャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンドは撤去した。旧画面の手順を復活させない
+- キャラクター・人格は撤去した。選べるのは素の AI だけで、役割の指示と口調は AI に渡さない。自作のキャラクターの保存（`unicrew.user_characters.v1`）と会話に保存した番号は消さずに残す（読む部品はもう無い）
+- 画面の言葉は「チャット」「過去の会話」「メインの会話」「AI を追加」。メインの会話の取りまとめ役は「Orchestrator(Claude)」、仕事を頼まれた AI は「〇〇担当（Claude 2）」と出す（`lib/office/job-name.ts`。表示だけで、宛先・配送・記録の照合には使わない）。「会社」「社員」「AIオフィス」は画面に出さない（コードの型の名前 `Office`・`Staff` は残っている）。「Claude Code」の名前も画面に出さない（「Claude」と書く）
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
 - `lib/office/runner.ts` は会話の中の AI 1つにつきセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない
 - `terminal-link.ts` はターミナルの状態を表示用に運ぶ。`run-link.ts` はRUNnerの記録を読み、置き場（`RUN_DIR_CANDIDATES` から `chooseRunDir` で選ぶ）を決める。RUNnerの仕事はサイドバーの「RUNner」（`components/RunnerView.tsx`）に流し、そこからの［止める］［追加の指示］は `run-view.ts`、「この仕事に入る」は `run-resume.ts`、UNICREWだけで終えた仕事の終了の書き込みは `run-done.ts`／`run-done-io.ts`（ランナーの受け箱 `_done` があるときだけ。横の相談は書かない）。承認はUNIHUBで行う

@@ -183,7 +183,7 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
     const enabled = usual ? settings[key] !== false : settings[key] === true;
     return <div>
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid={`setting-${key}`} checked={enabled}
+        <input type="checkbox" role="switch" data-testid={`setting-${key}`} checked={enabled}
           onChange={(e) => update({ [key]: e.target.checked === usual ? undefined : e.target.checked })} />
         <span>{t("settingsItem." + key)}</span>
       </label>

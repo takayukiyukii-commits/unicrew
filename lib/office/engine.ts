@@ -33,6 +33,7 @@ import { describeOfficeTool } from "./tool-text";
 import { asksToLeave, leaveText, markText } from "../agent-marks";
 import { askDetail } from "./ask-text";
 import { collectArtifacts } from "../turn-artifacts";
+import { cleanJobName } from "./job-name";
 import type { ToolUseBlock } from "../types";
 import {
   delegationMessage,
@@ -836,7 +837,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         if (task.row.delegation.approvalRequired) limits.approvalRequired = true;
         run = { ...run, reports: run.reports.filter(r => r.staffId !== member.id) };
       }
-      run = startDelegation(office, run, lead, member, text, input.at, effects, locale, previous, limits);
+      run = startDelegation(office, run, lead, member, text, input.at, effects, locale, previous, limits,
+        input.t === "delegate" ? { name: input.job } : undefined);
       if (!run.awaiting.includes(member.id)) run = { ...run, awaiting: [...run.awaiting, member.id] };
       if (leader.status !== "working") {
         run = setStaff(run, lead.id, { status: "waiting", bubble: t("engine.handedOff", { names: agentName(office, member) }) });
@@ -878,7 +880,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       run = titleJob(run, text);
       run = pushThread(office, run, member, "direct", text, input.at);
       run = pushLog(run, { kind: "boss", staffId: null, text: t("crew.directTo", { name: agentName(office, member), text }), at: input.at });
-      run = setStaff(run, member.id, { status: "working", task: clip(text, 28), bubble: t("engine.thinking"), ...clearTurn() });
+      // 本人からの直接の依頼には仕事名が無い。前の仕事名を残さない（別の仕事に見せない）
+      run = setStaff(run, member.id, { status: "working", task: clip(text, 28), bubble: t("engine.thinking"), job: undefined, ...clearTurn() });
       run = setStaff(run, lead.id, { status: "waiting", task: clip(text, 28), bubble: t("engine.handedOff", { names: agentName(office, member) }) });
       run = { ...run, briefed: true, awaiting: [member.id], reports: [
         { staffId: NOTE, text: `【利用者から${agentName(office, member)}への直接の依頼】\n${text}`, files: [], failed: false,
@@ -1581,10 +1584,13 @@ function recordFinishedTurn(run: OfficeRun, office: Office, who: Staff, rt: Staf
   return { run, arts };
 }
 
+/** job：新しい依頼は仕事名を付け替える（無ければ消す）。続きから再開するときは渡さず、前の仕事名を残す。 */
 function startDelegation(office: Office, initial: OfficeRun, lead: Staff, member: Staff, text: string,
-    at: number, effects: OfficeEffect[], locale: Locale, previous?: string, limits: TaskLimits = {}): OfficeRun {
+    at: number, effects: OfficeEffect[], locale: Locale, previous?: string, limits: TaskLimits = {},
+    job?: { name?: string }): OfficeRun {
   const name = agentName(office, lead);
-  let run = setStaff(initial, member.id, { status: "working", bubble: officeT("engine.received", locale, { lead: name }), task: clip(text, 28), ...clearTurn() });
+  let run = setStaff(initial, member.id, { status: "working", bubble: officeT("engine.received", locale, { lead: name }), task: clip(text, 28), ...clearTurn(),
+    ...(job ? { job: cleanJobName(job.name) } : {}) });
   run = pushNotice(office, run, member.id, officeT("engine.delegated", locale, { lead: name, name: agentName(office, member) }), at, lead);
   run = pushThread(office, run, member, "in", text, at, lead);
   run = beginDelegation(office, run, member, previous, limits);
@@ -1672,7 +1678,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
   // 目標で使用量が不明のまま子の作業を増やしたり、確認の区切りを超えて依頼したりしない。
   if (d.delegations.length > 0 && (!goal || (measured && run.usage.leadTurns<goalChecks))) {
     const unknown: string[] = [];
-    const targets: { staff: Staff; text: string }[] = [];
+    const targets: { staff: Staff; text: string; job?: string }[] = [];
     for (const g of d.delegations) {
       const s = findStaffByAddress(office, g.to);
       if (!s) unknown.push(g.to);
@@ -1684,13 +1690,13 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       }
       else {
         const dup = targets.find((x) => x.staff.id === s.id);
-        if (dup) dup.text += `\n\n${g.text}`;
-        else targets.push({ staff: s, text: g.text });
+        if (dup) { dup.text += `\n\n${g.text}`; if (g.job) dup.job = g.job; }
+        else targets.push({ staff: s, text: g.text, ...(g.job ? { job: g.job } : {}) });
       }
     }
     if (targets.length > 0) {
       for (const x of targets) {
-        run = startDelegation(office, run, lead, x.staff, x.text, at, effects, locale);
+        run = startDelegation(office, run, lead, x.staff, x.text, at, effects, locale, undefined, {}, { name: x.job });
       }
       run = { ...run, awaiting: targets.map((x) => x.staff.id), reports: [] };
       if (unknown.length > 0) {
