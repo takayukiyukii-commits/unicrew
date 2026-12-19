@@ -40,6 +40,7 @@ import { clearDeviceDrafts } from "@/lib/draft-storage";
 import { agentTitle, agentName, knownAgent, numberAgents, rosterKey } from "@/lib/office/agents";
 import { ShortTextDialog } from "@/components/ShortTextDialog";
 import { localTitle, titlePrompt, validTitle } from "@/lib/office/thread-title";
+import { chatTitle, withChatTitle } from "@/lib/office/job-name";
 import { checkSelection, commitSelection, reviewSelection } from "@/lib/office/list-delete";
 import { writerKey, writerPatch, parseWriterChanges, effectiveWriters } from "@/lib/project-writer";
 import { writerFor, sameWriter } from "@/lib/short-text";
@@ -1772,6 +1773,17 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     return true;
   });
 
+  // 一覧の1行のチャット名。開いた時の会話がそのまま今の会話で、保存が読めて書けるときだけ変える
+  // （名簿と宛先の番号は変えないので、作業中の AI はそのまま続く。AI には渡さない）
+  const renameStaff = (opened: Office, staffId: string, value: string) => {
+    const title = value === "" ? "" : validTitle(value);
+    if (title === null || preparing.current || handing.current || saveFailed.offices || unsaved) return false;
+    const target = opened.staff.find((s) => s.id === staffId);
+    if (!target || (chatTitle(target) ?? "") === title) return false;
+    const next = { ...opened, staff: opened.staff.map((s) => s.id === staffId ? withChatTitle(s, title) : s), updatedAt: Date.now() };
+    return updateOffice(next, opened);
+  };
+
   const deleteMany = async (targets: Office[], preferred?: string) => {
     if (!office || !targets.length || preparing.current || handing.current || unsaved || saveFailed.run ||
         saveFailed.offices || queuedMove) {
@@ -2706,6 +2718,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             onDeleteConversation={(target, next) => void deleteFromList(target, next)}
             onDeleteMany={deleteMany}
             onRenameConversation={renameFromList}
+            onRenameStaff={renameStaff}
             trail={trail}
             onNavigate={canBrowse ? navigate : undefined}
             listKeys={settled && !stopping && panel === "none"}

@@ -28,6 +28,11 @@ export interface Staff {
   deptId: string | null;
   /** true＝取りまとめ役。会社に1人だけ。社長と話すのはこの人だけ */
   lead: boolean;
+  /**
+   * 本人が付けたチャット名（一覧と見出しにだけ出す。AI には渡さない）。
+   * 仕事名・AI の名前・取りまとめ役の表記とは別で、自動では書き換えない。無ければ自動の名前を出す。
+   */
+  title?: string;
   provider: Provider;
   model: ModelId;
   /** 固定版を明示した場合だけ保存する。旧版の別名の扱いは変えない。 */

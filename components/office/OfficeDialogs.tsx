@@ -10,7 +10,6 @@ import { totalTokens } from "@/lib/office/token-budget";
 import { AgentIcon } from "./AgentIcon";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { RecentWorkspaces } from "../RecentWorkspaces";
-import { ProjectHistory } from "./ProjectHistory";
 import { FolderOpen, Plus, Trash2, X } from "lucide-react";
 import { useOfficeT } from "@/lib/office/i18n";
 import { folderName, listProjects, projectAt, projectTitle } from "@/lib/office/project-list";
@@ -565,7 +564,6 @@ export function OfficeSetup({ firstProvider, canCancel, offices = noOffices, onC
           <button type="button" className="underline" onClick={() => reload(workspace)}>{tr("start.read")}</button>
         </div>}
 
-        <ProjectHistory />
         {missingFolder && <p role="alert" className="mt-2 text-[13px] font-semibold">{tr("recent.missing")}</p>}
         {topic && <p data-setup-topic="" className="mt-4 text-[13px] text-slate-700 [overflow-wrap:anywhere]">{tr("topic.join", { name: topic })}</p>}
         <div className="mt-6 flex items-center gap-3">

@@ -319,6 +319,8 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
   const byId = new Map<string, Thread>();
   const saved = new Set<string>(); // ファイルにあると確かめられた会話
   const broken = [...loaded.broken];
+  // JSON として読めなかったファイルがあると、どのファイル名の会話かが分からない。そのときは古い保存をどの番号にも書かない
+  let unknownFile = false;
   // 読めなかったファイルの番号。同じ番号の古い保存で上書きしない（ファイルに残った発言を失わないため）
   const unreadable = new Set(loaded.broken.map((name) => name.replace(/\.json$/, "")));
   for (const text of loaded.threads) {
@@ -333,6 +335,7 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       }
     } catch {
       broken.push("(JSON)");
+      unknownFile = true;
       const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : undefined;
       if (typeof id === "string" && id) unreadable.add(id);
     }
@@ -381,7 +384,7 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       let target = t;
       // 外す番号を記録できたか（記録できなかった会話は、取り込み済みにしない。次の読み込みでもう一度数える）
       let noted = true;
-      if (have || unreadable.has(t.id)) {
+      if (have || unknownFile || unreadable.has(t.id)) {
         if (have && JSON.stringify(have) === legacyJson) {
           done.add(doneKey);
           continue;
@@ -410,7 +413,8 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
           if (noted) done.add(doneKey);
           continue;
         }
-        if (prior) restoredId = `${restoredId}-${Date.now().toString(36)}`;
+        // 同じ番号の（復元）が読めなかった・どのファイルか分からないときも、別の番号にする（上書きしない）
+        if (prior || unknownFile || unreadable.has(restoredId)) restoredId = `${restoredId}-${Date.now().toString(36)}`;
         target = { ...copy, id: restoredId, title: `${t.title}（復元）` };
       }
       byId.set(target.id, target); // 書けなくても画面には出す（次の変更でもう一度書く）

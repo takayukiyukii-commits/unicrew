@@ -56,7 +56,7 @@ phrase("conversation", "会話", "conversation", "settings.crashResumeHint", "ba
    "usageSettings.onReturn", "usageSettings.handoffHelp", "keys.busy", "menu.file.new", "palette.thread.new",
    "palette.thread.new.desc", "workflow.wrongTarget", "workflow.pending", "routines.chooseConversation",
    "routines.historyHint", "routines.historyFailed", "routines.dedicated", "routines.background",
-   "routines.backgroundUnavailable", "crew.threadOf", "setup.create", "project.readOnly", "project.noRecord",
+   "routines.backgroundUnavailable", "crew.threadOf", "setup.create",
    "project.new", "list.new", "usage.title", "usage.unavailable", "pair.only", "pair.failed", "assign.open",
    "split.id", "navigate.back", "navigate.forward", "navigate.worktree", "short.open", "background.currentBusy",
    "model.keep", "model.kept", "model.save", "model.notSaved", "crew.allChats", "routines.intro", "past.choose");

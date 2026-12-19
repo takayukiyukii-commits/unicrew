@@ -217,6 +217,17 @@
 .crew-project[aria-current=page] > span { color: var(--crew-ink); }
 .crew-agent-row[aria-current=true] { background: color-mix(in srgb, var(--crew-selected) 70%, var(--crew-rail)); }
 .crew-shell .crew-list .crew-agent-row[aria-current=true] :is(.text-slate-500,.text-slate-600) { color: var(--crew-ink); }
+/* チャット名の変更。マウスでは行に乗せたとき・キーでは行に移ったときに出す。指で触る画面では常に出す */
+.crew-agent-item { position: relative; }
+.crew-agent-item > .crew-agent-row { padding-inline-end: 32px; }
+.crew-agent-rename { position: absolute; inset-inline-end: 4px; top: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--crew-muted); opacity: 0; }
+.crew-agent-item:is(:hover,:focus-within) > .crew-agent-rename { opacity: 1; }
+.crew-agent-rename:hover { background: var(--crew-hover); color: var(--crew-ink); }
+.crew-agent-rename:focus-visible { opacity: 1; outline: 2px solid var(--crew-focus); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .crew-agent-rename { opacity: 1; width: 36px; height: 36px; top: 3px; }
+  .crew-agent-item > .crew-agent-row { padding-inline-end: 42px; }
+}
 .crew-sidebar-tools { flex: none; padding: 4px 8px 8px; }
 .crew-sidebar-tools > div:last-child > :nth-child(2) { margin-inline-start: auto; }
 .crew-main { container: crew-main / inline-size; }

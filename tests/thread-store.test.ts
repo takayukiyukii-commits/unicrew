@@ -66,6 +66,47 @@ describe("チャットの保存・旧版との互換性", () => {
     expect(result.threads[0].id).not.toBe("a");
   });
 
+  it("中の番号がファイル名と違う、読めないファイルがあっても、古い保存でそのファイルを上書きしない", async () => {
+    const fake = fakeTauri();
+    // a.json の中身は読めるが会話の形ではなく、中の番号は b（ファイル名からは分からない）
+    const odd = '{"id":"b","title":null}';
+    fake.files.set("a", odd);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const result = await loadThreadsAsync(true);
+    expect(fake.files.get("a")).toBe(odd);
+    expect(result.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+    expect(result.threads[0].id).not.toBe("a");
+  });
+
+  it("前に作った（復元）のファイルも読めないときは、それも上書きしない", async () => {
+    const first = fakeTauri();
+    const brokenA = '{"id":"a","title":"新しい返事';
+    first.files.set("a", brokenA);
+    const loadWith = (fake: ReturnType<typeof fakeTauri>, broken: string[]) => __resetThreadStoreForTest(async <T,>(command: string, args?: Record<string, unknown>) => {
+      if (command === "threads_load_all") {
+        return { threads: [...fake.files.entries()].filter(([id]) => !broken.includes(id + ".json")).map(([, text]) => text), broken, exit_errors: [] } as T;
+      }
+      return fake.invoke<T>(command, args);
+    }, fake.listen);
+    loadWith(first, ["a.json"]);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const restored = (await loadThreadsAsync(true)).threads[0].id;
+    expect(restored).not.toBe("a");
+    // 同じ古い保存がもう一度残っていて、元のファイルも前の（復元）も壊れている
+    localStorage.clear();
+    const second = fakeTauri();
+    const brokenCopy = '{"id":"' + restored + '","title":"復元に書き足した';
+    second.files.set("a", brokenA);
+    second.files.set(restored, brokenCopy);
+    loadWith(second, ["a.json", restored + ".json"]);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const again = await loadThreadsAsync(true);
+    expect(second.files.get("a")).toBe(brokenA);
+    expect(second.files.get(restored)).toBe(brokenCopy);
+    expect(again.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+    expect(again.threads[0].id).not.toBe(restored);
+  });
+
   it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {
     const fake = fakeTauri();
     const original = JSON.stringify(thread("a", "ファイルの内容"));

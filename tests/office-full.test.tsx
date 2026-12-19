@@ -147,8 +147,8 @@ it.each([["新しい一覧も保存できない", 0], ["新しい一覧だけは
   // 消していない会話の記録と、読めない行はそのまま残す
   expect(JSON.parse(localStorage.getItem("unicrew.offices.v1")!)).toEqual(JSON.parse(JSON.stringify([broken, b, c])));
   expect([b, c].map((office) => localStorage.getItem(OLD + office.id))).toEqual(others);
-  const rows = host.querySelectorAll("select:is([aria-label='移行前の会社'],[aria-label='Original company']) option");
-  expect([...rows].map((row) => row.textContent!.split(" ")[0])).toEqual([b.name, c.name]);
+  // 「AIオフィスの記録」の画面は 0.10.2 で外した（記録そのものは上のとおり残す）
+  expect(document.querySelector("select:is([aria-label='移行前の会社'],[aria-label='Original company'])")).toBeNull();
 
   if (free) {
     const next = opened();
