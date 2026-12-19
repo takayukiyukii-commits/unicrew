@@ -1379,7 +1379,9 @@ export class OfficeRunner {
             const attach = !note.turn && current();
             // 利用者が書いた代わりの指示なので、取りまとめ役へは終了未確認の注意も添える
             const toLead = office.staff.find((s) => s.lead)?.id === e.staffId;
-            await agentPermissionResponse(wire, e.requestId, attach ? `deny_with_note:${withStopNote(office.id, note.text, toLead)}` : "deny");
+            // Claude 側は 2000 文字（UTF-16）を超える代わりの指示を捨てる。注意を足すと超えるなら本人の文だけを送る
+            const noted = withStopNote(office.id, note.text, toLead);
+            await agentPermissionResponse(wire, e.requestId, attach ? `deny_with_note:${noted.length <= 2000 ? noted : note.text}` : "deny");
             if (attach) delivered = true;
             else if (note.turn && current()) {
               try {
