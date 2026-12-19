@@ -538,6 +538,7 @@ export function beginFreshJob(run: OfficeRun): OfficeRun {
 }
 
 export const BOSS_PREFIX = "【利用者から】\n";
+const USER_MARK = "【利用者から】";
 
 /** 仕事の題に残す長さ（RUNner の題の上限と同じ） */
 const TITLE_MAX = 200;
@@ -723,7 +724,7 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
     r.effects = [...r.effects, { t: "send", staffId: lead.id, text: pending.join("\n\n") }];
   }
   if (lead) {
-    const told = withLeadFacts(r.run, r.effects, office, lead);
+    const told = withLeadFacts(r.run, r.effects, office, lead, input.t === "boss" && !!input.routine);
     r.run = told.run;
     r.effects = told.effects;
   }
@@ -1632,6 +1633,11 @@ function carryDelegations(who: Staff, rt: StaffRuntime) {
   return kept;
 }
 
+/** 利用者が書いた・選んだ文を取りまとめ役へ渡す送信か（【利用者から】で始まり、定期実行・完全自動の代わりの返事ではない）。 */
+export function fromUser(e: { text: string; auto?: unknown }, routine: boolean) {
+  return !routine && !e.auto && e.text.startsWith(USER_MARK);
+}
+
 /** 取りまとめ役のこの返事のうちに、道具（delegate_task・task_resume）で実際に始まった依頼の印（宛先の番号と本文）。 */
 function begunKey(staffId: string, text: string) {
   return `${staffId}\u0000${text.trim()}`;
@@ -1642,7 +1648,7 @@ function begunKey(staffId: string, text: string) {
  * - 送っていない依頼の知らせ（あれば頭に1回だけ）
  * - 利用者の発言には、ほかの AI への最後の依頼の状態（記録の無いことを「作業中」と答えないため）
  */
-function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, lead: Staff) {
+function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, lead: Staff, routine: boolean) {
   if (!effects.some((e) => e.t === "send" && e.staffId === lead.id)) return { run, effects };
   // 本文は変えない（送る前の照合＝添付・共有・再開は利用者の原文で行う）。添える事実は別の欄に置き、送る直前につなぐ。
   const out = effects.map((e) => {
@@ -1653,8 +1659,8 @@ function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, 
       before = run.unsentNote;
       run = { ...run, unsentNote: undefined, unsentAsked: true };
     }
-    // 利用者の発言から始まる文だけ（相談の引用などに含まれる印では添えない）
-    const user = e.text.startsWith(BOSS_PREFIX);
+    // 利用者の発言・確認への答えから始まる文だけ（相談の引用に含まれる印・定期実行・完全自動の代わりの返事では添えない）
+    const user = fromUser(e, routine);
     if (user) {
       const rows = office.staff.flatMap((s) => {
         const row = s.lead ? null : lastDelegation(run, s.id);

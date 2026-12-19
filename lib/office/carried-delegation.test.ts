@@ -269,6 +269,23 @@ describe("道具の前に書いた依頼", () => {
     expect(last.t === "send" && (last.after ?? null)).toBeNull();
   });
 
+  it("確認への答え（OK・差し戻し）にも依頼の状態を添え、定期実行には添えない（第39回の指摘）", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "見てください") }, END);
+    w.member(w.a.id, "見ました。");
+    w.say({ kind: "assistant_text", text: "[[確認:公開してよいか]]\n公開してよいですか？\n[[/確認]]" }, END);
+    expect(w.run.approval).not.toBeNull();
+    w.send({ t: "approve", ok: false, comment: "前の担当が今も動いているか確認してください", at: 90 });
+    const answer = w.raw(w.lead.id).at(-1)!;
+    expect(answer.t === "send" && answer.text.startsWith("【利用者から】「公開してよいか」は差し戻しです。")).toBe(true);
+    expect(answer.t === "send" && answer.after).toContain("報告済み");
+    w.say({ kind: "assistant_text", text: "確かめました。[[完了]]" }, END);
+    w.send({ t: "boss", text: "日次の README 点検", at: 120, routine: { id: "routine.readme", label: "日次点検", manual: false } });
+    const routine = w.raw(w.lead.id).at(-1)!;
+    expect(routine.t === "send" && routine.text).toContain("日次の README 点検");
+    expect(routine.t === "send" && (routine.after ?? null)).toBeNull();
+  });
+
   it("ほかの AI の報告を待っている間に最後の文で書いた依頼は送られないので、送っていないと知らせる", () => {
     const w = world();
     w.say(...tool("t1"));
