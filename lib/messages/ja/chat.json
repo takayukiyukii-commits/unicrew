@@ -1195,6 +1195,7 @@
   "engine.draftReady": "返事の下書きができました",
   "engine.unknownRecipient": "依頼先を確認できませんでした。どの AI に頼みますか？",
   "engine.unsentAsk": "{name} が書いた {names} への依頼は、送っていません。{name} に確かめてもらいます。",
+  "engine.alreadyBegun": "{names} への同じ依頼は、この返事のうちに道具で送ってあるので、重ねては送りませんでした。もう一度頼むときは、そう指示してください。",
   "engine.unsentKept": "{name} が書いた {names} への依頼は、送っていません。必要なら、もう一度指示してください。",
   "engine.checkingStaff": "頼む相手を確かめています",
   "engine.review": "あなたの確認を待っています",

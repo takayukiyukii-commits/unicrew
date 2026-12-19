@@ -79,6 +79,9 @@ it("確認して送る：確認画面に出した本文と同じ本文を1回だ
   expect(w.reviews[0]).toMatchObject({ provider: "antigravity", purpose: "send", action: "demo-4" });
   expect(w.reviews[0].detail).toContain("調べてください");
   expect(w.leadSends()).toEqual([w.reviews[0].detail]);
+  // 確認画面に出したモデルと、実際に起動したモデルが同じ（第42回の指摘＝起動側だけ差し替えても通っていた）
+  const started = vi.mocked(agentStart).mock.calls.filter(([a]) => a.provider === "antigravity").map(([a]) => a.model);
+  expect(started).toEqual(["uc-acp:" + w.reviews[0].action]);
 });
 
 it("断る：何も送らない", async () => {

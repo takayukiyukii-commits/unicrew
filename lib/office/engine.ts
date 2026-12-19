@@ -1796,6 +1796,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
   if (d.delegations.length > 0 && (!goal || (measured && run.usage.leadTurns<goalChecks))) {
     const unknown: string[] = [];
     const targets: { staff: Staff; text: string; job?: string }[] = [];
+    const again: Staff[] = [];
     for (const g of d.delegations) {
       const s = findStaffByAddress(office, g.to);
       if (!s) unknown.push(g.to);
@@ -1806,12 +1807,16 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
         run = pushLog(run, { kind: "system", staffId: null, text: t("task.blocked", { name: agentName(office, s) }), at });
       }
       // この返事のうちに道具（delegate_task）で始めた依頼は、最後の文に書き直されていても二度送らない
-      else if (rt.begun?.includes(begunKey(s.id, g.text))) continue;
+      else if (rt.begun?.includes(begunKey(s.id, g.text))) { if (!again.includes(s)) again.push(s); }
       else {
         const dup = targets.find((x) => x.staff.id === s.id);
         if (dup) { dup.text += `\n\n${g.text}`; if (g.job) dup.job = g.job; }
         else targets.push({ staff: s, text: g.text, ...(g.job ? { job: g.job } : {}) });
       }
+    }
+    if (again.length > 0) {
+      // 黙って捨てない：同じ依頼をもう一度頼みたかった場合に、利用者が気づけるようにする
+      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.alreadyBegun", { names: again.map((s) => agentName(office, s)).join(locale === "en" ? ", " : "・") }), at });
     }
     if (targets.length > 0) {
       for (const x of targets) {
@@ -1825,6 +1830,12 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       run = setStaff(run, lead.id, { status: "waiting", bubble: t("engine.handedOff", { names }) });
       return run;
     }
+    // 道具で送り済みの依頼を書き直しただけなら、同じ返事の確認・質問・完了の扱いへ進む
+    const onlyAgain = again.length > 0 && !unknown.length && d.delegations.every((g) => {
+      const s = findStaffByAddress(office, g.to);
+      return !!s && rt.begun?.includes(begunKey(s.id, g.text));
+    });
+    if (!onlyAgain) {
     if (!unknown.length) return askAboutUnsent(run, lead, effects, locale) ?? setStaff(run, lead.id, { status: "idle", bubble: null, task: null });
     // 宛先を一度訂正しても全員不明なら、同じ問い合わせを延々と繰り返さない。
     if (retryingRecipient) {
@@ -1839,6 +1850,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     run = setStaff(run, lead.id, { status: "working", bubble: t("engine.checkingStaff"), ...clearTurn() });
     effects.push({ t: "send", staffId: lead.id, text: unknownStaffMessage(office) });
     return run;
+    }
   }
 
   if (d.approval) {

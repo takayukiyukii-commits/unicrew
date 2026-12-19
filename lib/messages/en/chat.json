@@ -1195,6 +1195,7 @@
   "engine.draftReady": "A reply draft is ready",
   "engine.unknownRecipient": "I could not match the recipient. Which AI should handle this?",
   "engine.unsentAsk": "The request {name} wrote to {names} was not sent. Asking {name} to check.",
+  "engine.alreadyBegun": "The same request to {names} was already sent with a tool during this reply, so it was not sent again. To ask again, say so.",
   "engine.unsentKept": "The request {name} wrote to {names} was not sent. If it is still needed, ask again.",
   "engine.checkingStaff": "Checking who to ask",
   "engine.review": "Waiting for your review",
