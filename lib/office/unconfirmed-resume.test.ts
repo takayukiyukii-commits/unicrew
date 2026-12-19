@@ -88,6 +88,8 @@ it.each([false, true])("担当が接続エラーで止まったあとの頼み�
       const sent = String(vi.mocked(agentSend).mock.calls.at(-1)?.[1] ?? "");
       expect(sent.startsWith("【利用者から】\n今も動いていますか")).toBe(true);
       expect(sent).toContain("終了を確かめられなかった");
+      // 依頼の状態（after）も実際に送る文に届く
+      expect(sent).toContain("【アプリの記録：ほかの AI への最後の依頼の状態");
     } else {
       expect(vi.mocked(agentSend).mock.calls.length).toBe(before + 1);
     }

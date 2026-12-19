@@ -455,6 +455,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     delete merged.providerTasks;
     delete merged.steerTurn;
     delete merged.carried;
+    delete merged.begun;
     if (merged.claudeBaseline !== undefined) merged.claudeBaseline = readClaudeBaseline(merged.claudeBaseline);
     if (!["idle", "working", "waiting", "done"].includes(merged.status)) merged.status = "idle";
     if (!isRecord(merged.tools)) merged.tools = {};
@@ -728,7 +729,7 @@ export function saveRun(run: OfficeRun, recovery = false): boolean {
 function serializeRun(run: OfficeRun) {
   // 書きかけの返事と道具の中身は保存しない。
   const staff: OfficeRun["staff"] = {};
-  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined };
+  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, begun: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined };
   // 送っていない依頼の知らせはその場かぎり（依頼の抜粋を保存に残さない・再起動で聞き直さない）
   const permissions = run.permissions.map(p => {
     if (p.questions) return { ...p, questions: undefined };
@@ -984,6 +985,13 @@ export function legacyHistory(office: Office) {
  * 新しい一覧が無い・読めない、前の版の一覧に無い記録、壊れた記録の控え（.broken）、取り込みの控えには触らない。
  * 一覧の行は、記録を全部消せたことを確かめてから外す。読めない行・ほかの会社の行は元の形のまま残す。
  */
+/** 鍵の並びに左右されない JSON（作業の記録の照合用）。 */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
+  if (isRecord(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
+
 export function pruneLegacyRecords(): { removed: string[]; kept: number } | null {
   if (typeof window === "undefined" || removingWorktree() || guarded.has(PROJECTS_KEY) || guarded.has(OFFICES_KEY)) return null;
   try {
@@ -996,7 +1004,7 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
     const listed = new Set(Array.isArray(list) ? list.filter(isRecord).map((o) => o.id).filter((id): id is string => typeof id === "string") : []);
     // 中身の印：番号だけでなく、発言・返事・成果物の場所まで比べる（同じ番号で返事だけ後から付いた相談を見落とさない）
     const sig = (x: Record<string, unknown>, field: string) => JSON.stringify([field, x.id, x.kind ?? x.role ?? null, x.text ?? null,
-      x.reply ?? null, x.replyAt ?? null, x.at ?? null, x.staffId ?? null, x.file ?? null,
+      x.reply ?? null, x.replyAt ?? null, x.at ?? null, x.staffId ?? null, x.file ?? null, stableJson(x.work ?? null),
       isRecord(x.artifact) ? x.artifact.target ?? x.artifact.name ?? null : null]);
     const sigs = (v: unknown, field: string, skipSystem = false) => (Array.isArray(v) ? v.filter(isRecord)
       .filter((x) => !(skipSystem && x.kind === "system")).map((x) => sig(x, field)) : []);

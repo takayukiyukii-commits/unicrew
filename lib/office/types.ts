@@ -106,7 +106,9 @@ export interface StaffRuntime {
   /** このターンで書いている返事（終わったら報告として使う） */
   draft: string;
   /** このターンで道具より前に書かれた依頼の合図。返事の終わりで、最後の文の依頼と合わせて届ける。 */
-  carried?: (import("./protocol").Delegation & { at: number })[];
+  carried?: import("./protocol").Delegation[];
+  /** この返事のうちに道具で実際に始めた依頼（宛先の番号と本文）。保存しない */
+  begun?: string[];
   /** 手動の主会話で計画だけを依頼した一往復。次の依頼に引き継がない。 */
   planning?: true;
   /** 本人が会話を短くしている間。通常の回答や委任の合図は受け取らない。 */

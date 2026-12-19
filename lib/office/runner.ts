@@ -101,6 +101,11 @@ const SID_PREFIX = "office.";
 // 裏の担当と表示中の担当を入れ替えても、この窓で停止を確認できなかった会話を忘れない。
 const unconfirmedStops = new Set<string>();
 
+/** 利用者の発言を取りまとめ役へ渡す直前に、終了を確かめられなかった接続があれば注意を添える（記録の「止まった」を断定させない）。 */
+function withStopNote(officeId: string, body: string, userTurn: boolean) {
+  return userTurn && unconfirmedStops.has(officeId) ? `${body}\n\n${UNCONFIRMED_STOP_NOTE}` : body;
+}
+
 /** 起動のときに「会社の決まり（役割・名簿・合図）」を受け取らない AI。最初の伝言の頭に付けて渡す。 */
 export const RULES_IN_MESSAGE = new Set(["goose", "opencode", "codex-acp", "kiro", "qwen", "kimi", "grok", "pi", "antigravity"]);
 /** 前の続きから始めるとき、「会社の決まり」を読み直さない AI。続きのたびに伝言の頭に付けて渡す。 */
@@ -776,10 +781,11 @@ export class OfficeRunner {
         if (this.wires.get(sid) !== wire || this.host.getOffice() !== o || !this.canSteer(id)
           || this.host.getRun()?.staff[lead.id]?.tools !== tools) return false;
       }
+      const body = withStopNote(o.id, BOSS_PREFIX + text.trim(), true);
       if (lead.provider === "codex") {
         if (!turn || this.host.getRun()?.staff[lead.id]?.steerTurn !== turn || !this.canSteer(id)) return false;
-        await steerAgent(wire, turn, BOSS_PREFIX + text.trim());
-      } else await agentSend(wire, BOSS_PREFIX + text.trim());
+        await steerAgent(wire, turn, body);
+      } else await agentSend(wire, body);
       return true;
     };
     void send().then(finish, (err) => {
@@ -1323,11 +1329,10 @@ export class OfficeRunner {
         const who = askShared && office.staff.find((s) => s.id === e.staffId);
         const questionId = who ? requestForTurn(office, who) : undefined;
         const auth = this.jobAuth?.mode;
-        // アプリが添える事実は、照合を済ませた後のここで本文とつなぐ
+        // アプリが添える事実は、照合を済ませた後のここで本文とつなぐ。終了未確認の注意は送る直前に決める（send）
         const lead = office.staff.find((s) => s.lead)?.id === e.staffId;
-        const unconfirmed = lead && e.text.includes(BOSS_PREFIX) && unconfirmedStops.has(office.id) ? UNCONFIRMED_STOP_NOTE : undefined;
-        const text = [e.before, e.text, e.after, unconfirmed].filter((x): x is string => !!x).join("\n\n");
-        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued));
+        const text = [e.before, e.text, e.after].filter((x): x is string => !!x).join("\n\n");
+        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued, lead && e.text.startsWith(BOSS_PREFIX)));
         return;
       }
       case "stop":
@@ -1429,7 +1434,7 @@ export class OfficeRunner {
     return next;
   }
 
-  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation): Promise<void> {
+  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false): Promise<void> {
     const staff = office.staff.find((s) => s.id === staffId);
     if (!staff) return;
     const sid0 = officeSid(office.id, staffId);
@@ -1807,15 +1812,15 @@ export class OfficeRunner {
             checkReservation();
             checkTools();
             checkAuth();
-            await agentSend(wire, body);
+            await agentSend(wire, withStopNote(office.id, body, userTurn));
           });
         } else if (delivery) {
           checkAttachment();
           checkAuth();
-          await agentSend(wire, body + delivery.appendix, [], delivery.snapshots);
+          await agentSend(wire, withStopNote(office.id, body, userTurn) + delivery.appendix, [], delivery.snapshots);
         } else {
           checkAuth();
-          await agentSend(wire, body);
+          await agentSend(wire, withStopNote(office.id, body, userTurn));
         }
         this.rulesOwed.delete(sid);
         if (receipt && !cancelled() && this.wires.get(sid) === wire)

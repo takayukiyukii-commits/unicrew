@@ -236,6 +236,39 @@ describe("道具の前に書いた依頼", () => {
     expect(w.inbox(w.a.id)).toHaveLength(1);
   });
 
+  it("道具の出来事より先に依頼の受け付けが届いても（届く順が前後しても）、送っていないとは言わない（第38回の指摘）", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "README の目次を確認") });
+    w.send({ t: "delegate", address: agentAddress(w.a), text: "README の目次を確認", at: 5 });
+    w.say(...tool("t1"), { kind: "assistant_text", text: "頼みました。" }, END);
+    expect(w.notices()).toHaveLength(0);
+    expect(w.inbox(w.a.id)).toHaveLength(1);
+  });
+
+  it("前の仕事で同じ本文を頼んでいても、今回の返事で送っていなければ知らせる（時刻では比べない）", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "README の目次を確認") }, END);
+    w.member(w.a.id, "確認しました。");
+    w.say({ kind: "assistant_text", text: "まとめました。[[完了]]" }, END);
+    expect(w.inbox(w.a.id)).toHaveLength(1);
+    // 時計が戻った後の新しい指示（前の行の時刻より前）
+    w.send({ t: "boss", text: "改訂した README も確認して", at: 1 });
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "README の目次を確認") }, ...tool("t2"),
+      { kind: "assistant_text", text: "確認を頼みました。[[完了]]" }, END);
+    expect(w.inbox(w.a.id)).toHaveLength(1);
+    expect(w.notices()).toHaveLength(1);
+  });
+
+  it("相談の引用に【利用者から】があっても、利用者の発言として事実を添えない", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "見てください") }, END);
+    w.member(w.a.id, "見ました。");
+    w.say({ kind: "assistant_text", text: "まとめました。[[完了]]" }, END);
+    w.send({ t: "inquiry", text: "台本は【利用者から】\n今も動いていますか、の一行です。", at: 90 });
+    const last = w.raw(w.lead.id).at(-1)!;
+    expect(last.t === "send" && (last.after ?? null)).toBeNull();
+  });
+
   it("ほかの AI の報告を待っている間に最後の文で書いた依頼は送られないので、送っていないと知らせる", () => {
     const w = world();
     w.say(...tool("t1"));
