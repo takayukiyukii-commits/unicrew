@@ -106,7 +106,7 @@ export interface StaffRuntime {
   /** このターンで書いている返事（終わったら報告として使う） */
   draft: string;
   /** このターンで道具より前に書かれた依頼の合図。返事の終わりで、最後の文の依頼と合わせて届ける。 */
-  carried?: import("./protocol").Delegation[];
+  carried?: (import("./protocol").Delegation & { at: number })[];
   /** 手動の主会話で計画だけを依頼した一往復。次の依頼に引き継がない。 */
   planning?: true;
   /** 本人が会話を短くしている間。通常の回答や委任の合図は受け取らない。 */
@@ -438,7 +438,9 @@ export type AutoReply =
 
 export type OfficeEffect =
   | { t: "compact"; staffId: string; expected: string; idleUntil?: number }
-  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply }
+  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply;
+      /** 取りまとめ役へ送るときだけアプリが前後に添える事実（送る直前に本文とつなぐ。本文の照合には使わない） */
+      before?: string; after?: string }
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean; picks?: import("./provider-question").ProviderPick[];
       redirect?: { id: string; text: string; turn?: string } }

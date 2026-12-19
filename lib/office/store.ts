@@ -729,13 +729,14 @@ function serializeRun(run: OfficeRun) {
   // 書きかけの返事と道具の中身は保存しない。
   const staff: OfficeRun["staff"] = {};
   for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined };
+  // 送っていない依頼の知らせはその場かぎり（依頼の抜粋を保存に残さない・再起動で聞き直さない）
   const permissions = run.permissions.map(p => {
     if (p.questions) return { ...p, questions: undefined };
     // 道具の引数は本人が今開いている許可の札だけに出す。再起動で許可を復活させない。
     if (p.toolName.startsWith("mcp__")) return { ...p, text: "", complete: undefined };
     return p;
   });
-  return JSON.stringify({ ...run, log:markPaused(run), staff, permissions });
+  return JSON.stringify({ ...run, log:markPaused(run), staff, permissions, unsentNote: undefined, unsentAsked: undefined });
 }
 
 /** 新しい会話の履歴を先に保存する。元の会話の保存先や照合先は切り替えない。 */
@@ -995,7 +996,8 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
     const listed = new Set(Array.isArray(list) ? list.filter(isRecord).map((o) => o.id).filter((id): id is string => typeof id === "string") : []);
     // 中身の印：番号だけでなく、発言・返事・成果物の場所まで比べる（同じ番号で返事だけ後から付いた相談を見落とさない）
     const sig = (x: Record<string, unknown>, field: string) => JSON.stringify([field, x.id, x.kind ?? x.role ?? null, x.text ?? null,
-      x.reply ?? null, x.at ?? null, isRecord(x.artifact) ? x.artifact.target ?? x.artifact.name ?? null : null]);
+      x.reply ?? null, x.replyAt ?? null, x.at ?? null, x.staffId ?? null, x.file ?? null,
+      isRecord(x.artifact) ? x.artifact.target ?? x.artifact.name ?? null : null]);
     const sigs = (v: unknown, field: string, skipSystem = false) => (Array.isArray(v) ? v.filter(isRecord)
       .filter((x) => !(skipSystem && x.kind === "system")).map((x) => sig(x, field)) : []);
     const contentOf = (run: Record<string, unknown> | object | undefined) => {
@@ -1003,8 +1005,10 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
       const threads = isRecord(r.threads) ? Object.entries(r.threads).flatMap(([who, lines]) => sigs(lines, "thread:" + who)) : [];
       return [...sigs(r.log, "log", true), ...sigs(r.inbox, "inbox"), ...sigs(r.deliveries, "deliveries"), ...sigs(r.autoLog, "autoLog"), ...threads];
     };
+    // 確認の依頼は、見せるファイル・頼んだ AI・時刻まで同じときだけ「写った」とみなす
     const sameApproval = (a: unknown, b: unknown) => !isRecord(a) ||
-      (isRecord(b) && a.id === b.id && a.title === b.title && a.body === b.body);
+      (isRecord(b) && a.id === b.id && a.title === b.title && a.body === b.body &&
+        (a.file ?? null) === (b.file ?? null) && a.staffId === b.staffId && a.at === b.at);
     // 新しい保存は担当ごとの書きかけを持たないので、前の版に書きかけが残っていたら確かめられない＝残す
     const hasStaffDraft = (run: Record<string, unknown>) => isRecord(run.staff) &&
       Object.values(run.staff).some((s) => isRecord(s) && typeof s.draft === "string" && !!s.draft.trim());

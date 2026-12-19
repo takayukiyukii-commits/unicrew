@@ -91,7 +91,7 @@ import { sameTarget, targetOf } from "../routine-target";
 import { usageRetention } from "./usage-options";
 import { autoLevelOf, BOSS_PREFIX, canCompact, canDirect, canPlan, failedResult, holdForAuthChange, interruptsJob, step } from "./engine";
 import { userAddress } from "../user-address";
-import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt } from "./protocol";
+import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt, UNCONFIRMED_STOP_NOTE } from "./protocol";
 import { recordsDoneWork, recordTaskDone } from "./run-done";
 import { newControlId } from "./run-view";
 import type { AutoReply, Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun, Staff } from "./types";
@@ -1323,7 +1323,11 @@ export class OfficeRunner {
         const who = askShared && office.staff.find((s) => s.id === e.staffId);
         const questionId = who ? requestForTurn(office, who) : undefined;
         const auth = this.jobAuth?.mode;
-        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, e.text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued));
+        // アプリが添える事実は、照合を済ませた後のここで本文とつなぐ
+        const lead = office.staff.find((s) => s.lead)?.id === e.staffId;
+        const unconfirmed = lead && e.text.includes(BOSS_PREFIX) && unconfirmedStops.has(office.id) ? UNCONFIRMED_STOP_NOTE : undefined;
+        const text = [e.before, e.text, e.after, unconfirmed].filter((x): x is string => !!x).join("\n\n");
+        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued));
         return;
       }
       case "stop":

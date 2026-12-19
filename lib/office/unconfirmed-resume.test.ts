@@ -57,7 +57,7 @@ async function setup() {
   };
   const fail = () => receive({ kind: "error", session_id: wire(1), message: "試験用の接続エラー" });
   const answer = () => vi.mocked(answerConversationTool).mock.calls.at(-1)!;
-  return { member, tool, reply, fail, answer };
+  return { member, tool, reply, fail, answer, dispatch: (input: Parameters<typeof runner.dispatch>[0]) => runner.dispatch(input) };
 }
 
 it.each([false, true])("担当が接続エラーで止まったあとの頼み直し（終了を確かめられない %s）", async (unconfirmed) => {
@@ -80,6 +80,14 @@ it.each([false, true])("担当が接続エラーで止まったあとの頼み�
       expect(body).toContain("may still be running");
       expect(body).toContain("from the screen");
       expect(vi.mocked(agentSend).mock.calls.length).toBe(before);
+      // 利用者に聞かれたとき、記録の「止まった」を断定させない（止まった知らせへの返事が終わってから渡る）
+      w.dispatch({ t: "boss", text: "今も動いていますか", at: Date.now() });
+      await tick();
+      w.reply(0, "止まった仕事は頼み直しません。");
+      await tick();
+      const sent = String(vi.mocked(agentSend).mock.calls.at(-1)?.[1] ?? "");
+      expect(sent.startsWith("【利用者から】\n今も動いていますか")).toBe(true);
+      expect(sent).toContain("終了を確かめられなかった");
     } else {
       expect(vi.mocked(agentSend).mock.calls.length).toBe(before + 1);
     }

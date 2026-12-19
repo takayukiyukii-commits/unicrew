@@ -89,6 +89,23 @@ describe("前の版の記録の片付け", () => {
     expect(localStorage.getItem(RUN_PREFIX + "a")).not.toBeNull();
   });
 
+  it("確認の依頼の見せるファイル・相談の返事の時刻まで同じときだけ写ったとみなす（第37回の指摘）", () => {
+    const card = { id: "a1", staffId: member(a), title: "原稿確認", body: "ご確認ください", file: "draft.html", at: 9 };
+    const q = { id: "q1", text: "相談", reply: "同じ返事", replyAt: 4 } as never;
+    put(OFFICES_KEY, [a]);
+    put(RUN_PREFIX + "a", { ...older(a), approval: card, inbox: [q] });
+    expect(saveOffices([a])).toBe(true);
+    // ファイルだけ違う
+    put(PROJECT_RUN + "a", { ...older(a), approval: { ...card, file: null }, inbox: [q] });
+    expect(pruneLegacyRecords()?.removed).toEqual([]);
+    // 返事の時刻だけ違う
+    put(PROJECT_RUN + "a", { ...older(a), approval: card, inbox: [{ ...(q as object), replyAt: 5 }] });
+    expect(pruneLegacyRecords()?.removed).toEqual([]);
+    // 全部同じなら消す
+    put(PROJECT_RUN + "a", { ...older(a), approval: card, inbox: [q] });
+    expect(pruneLegacyRecords()?.removed).toEqual(["a"]);
+  });
+
   it("前の版が開いただけで足した知らせは数えない。読み戻せる巻き戻しの控えにある分は写っているとみなす", () => {
     put(OFFICES_KEY, [a]);
     const base = older(a);

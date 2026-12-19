@@ -298,8 +298,9 @@ export function unknownStaffMessage(office: Office): string {
 /** 道具を使う前に書かれ、送っていない依頼を取りまとめ役に知らせる文。 */
 export function unsentDelegationMessage(items: { name: string; text: string }[]): string {
   const list = items.map((x) => `- 宛先 ${x.name}：「${x.text.replace(/\s+/g, " ").trim().slice(0, 60)}${x.text.trim().length > 60 ? "…" : ""}」`);
-  return "【アプリから】あなたが道具を使う前に書いた次の依頼は、誰にも送っていません。" +
-    "送るのは、返事の最後（最後に道具を使ったあと）に書いた依頼の合図だけです。\n" + list.join("\n") + "\n" +
+  return "【アプリから】あなたが書いた次の依頼は、誰にも送っていません。" +
+    "送るのは、返事の最後（最後に道具を使ったあと）に書いた依頼の合図だけです。ほかの AI の報告を待っている間に書いた依頼も送りません。\n" +
+    list.join("\n") + "\n" +
     "まだ頼むなら、返事の最後にもう一度 [[依頼:宛先ID]] … [[/依頼]] を書いてください。頼まないなら、送らなかったことを利用者に伝えてください。" +
     "前の返事で「頼んだ」「いま作業中」と書いていたら、送っていなかったと訂正してください。";
 }
@@ -326,6 +327,10 @@ export function delegationStateNote(items: { name: string; state: TaskState }[])
     "ほかの AI が動いているかを書くときは、この記録と task_status で確かめた範囲だけを書き、確かめられないことは「確認できていない」と書いてください。",
   ].join("\n");
 }
+
+/** 終了を確かめられなかった接続がある会話で、取りまとめ役への利用者の発言に添える（記録の「止まった」を断定させない）。 */
+export const UNCONFIRMED_STOP_NOTE = "【アプリの記録】この会話には、終了を確かめられなかった AI の接続があります。" +
+  "「止まりました」と記録された AI も、まだ動いているかもしれません。その AI について聞かれたら「動いているかは確認できていない」と答え、画面で確かめるよう利用者に伝えてください。";
 
 /** お客さんからの相談を、依頼を受ける AIに渡す文。 */
 export function inquiryMessage(text: string): string {

@@ -1213,7 +1213,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           run = setStaff(run, s.id, { status: "idle", bubble: null, ...clearTurn(), started: false });
         }
       }
-      run = { ...run, awaiting: [], reports: [], permissions: [], approval: null };
+      // 止めた仕事の「送っていない依頼」を次の別の指示へ持ち越さない（止めた仕事を再開させない）
+      run = { ...run, awaiting: [], reports: [], permissions: [], approval: null, unsentNote: undefined, unsentAsked: undefined };
       // 停止した定期の質問を次の依頼への返事として扱わない。
       if (run.routineResults?.[0]?.state === "waiting") {
         run = { ...run, log: run.log.map((m) => m.kind === "question" && !m.answered ? { ...m, answered: true } : m) };
@@ -1286,7 +1287,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           // 説明は道具に付けて畳む。報告・返事には最後の道具の後の文だけを使う。
           // （2026-11-21 本物の Claude Code で実測：途中の文が報告の頭に混ざった）
           run = setStaff(run, who.id, { activityAt: input.at, before: undefined, tools, bubble, latestInput: undefined, draft: "", turnAt: rt.turnAt ?? input.at,
-            carried: carryDelegations(who, rt) });
+            carried: carryDelegations(who, rt, input.at) });
           return { run, effects };
         }
         case "tool_result": {
@@ -1457,7 +1458,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
             run = keepUnfinished(run, office, who, rt, input.at, locale);
             run = setStaff(run, who.id, { ...clearTurn(), before: undefined, turnAt: rt.turnAt,
               activityAt: input.at, turnSource: rt.turnSource, status: "working", bubble: t("providerTask.following"),
-              carried: carryDelegations(who, rt) });
+              carried: carryDelegations(who, rt, input.at) });
             return { run: settle(run, input.at), effects };
           }
           // 答えないまま残った許可は、もう相手に届かない
@@ -1618,12 +1619,12 @@ function startDelegation(office: Office, initial: OfficeRun, lead: Staff, member
  * 依頼は誰にも届かず、取りまとめ役は「いま見てもらっています」と答え、画面は「完了」だった）。
  * 囲みの中の例は読まない。計画だけの返事・会話を短くしている間は控えない。
  */
-function carryDelegations(who: Staff, rt: StaffRuntime) {
+function carryDelegations(who: Staff, rt: StaffRuntime, at: number) {
   if (!who.lead || rt.planning || rt.compaction) return rt.carried;
   const found = parseLeadDirectives(rt.draft).delegations;
   if (found.length === 0) return rt.carried;
   const kept = [...(rt.carried ?? [])];
-  for (const g of found) if (!kept.some((x) => x.to === g.to && x.text === g.text)) kept.push(g);
+  for (const g of found) if (!kept.some((x) => x.to === g.to && x.text === g.text)) kept.push({ ...g, at });
   return kept;
 }
 
@@ -1634,36 +1635,48 @@ function carryDelegations(who: Staff, rt: StaffRuntime) {
  */
 function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, lead: Staff) {
   if (!effects.some((e) => e.t === "send" && e.staffId === lead.id)) return { run, effects };
+  // 本文は変えない（送る前の照合＝添付・共有・再開は利用者の原文で行う）。添える事実は別の欄に置き、送る直前につなぐ。
   const out = effects.map((e) => {
     if (e.t !== "send" || e.staffId !== lead.id) return e;
-    let text = e.text;
+    let before: string | undefined;
+    let after: string | undefined;
     if (run.unsentNote) {
-      text = `${run.unsentNote}\n\n${text}`;
+      before = run.unsentNote;
       run = { ...run, unsentNote: undefined, unsentAsked: true };
     }
-    if (text.includes(BOSS_PREFIX)) {
+    if (e.text.includes(BOSS_PREFIX)) {
       const rows = office.staff.flatMap((s) => {
         const row = s.lead ? null : lastDelegation(run, s.id);
         return row ? [{ name: agentName(office, s), state: row.delegation.state, at: row.delegation.changedAt }] : [];
       }).sort((a, b) => b.at - a.at).slice(0, 8);
-      const note = delegationStateNote(rows);
-      if (note) text = `${text}\n\n${note}`;
+      after = delegationStateNote(rows) || undefined;
     }
-    return text === e.text ? e : { ...e, text };
+    return before || after ? { ...e, ...(before && { before }), ...(after && { after }) } : e;
   });
   return { run, effects: out };
 }
 
 /**
- * 控えた依頼のうち、最後の文に同じ宛先・同じ本文で書かれなかったもの（＝送っていない依頼）。
+ * 送っていない依頼＝控えた依頼のうち、最後の文で同じ宛先・同じ本文に書き直されず、道具（delegate_task）でも
+ * 書いた後に始まっていないもの。ほかの AI の報告を待っている間は最後の文の依頼も実行しないので、それも数える。
  * 同じ宛先への別の依頼や書き直しも、送ったかは取りまとめ役にしか分からないので知らせる。
  */
-function unsentList(office: Office, kept: StaffRuntime["carried"], last: ReturnType<typeof parseLeadDirectives>["delegations"]) {
+function unsentList(run: OfficeRun, office: Office, rt: StaffRuntime, last: ReturnType<typeof parseLeadDirectives>["delegations"], at: number) {
   const key = (to: string, text: string) => `${findStaffByAddress(office, to)?.id ?? to}\u0000${text.trim()}`;
-  const sent = new Set(last.map((g) => key(g.to, g.text)));
+  const waiting = run.awaiting.length > 0;
+  const sent = new Set(waiting ? [] : last.map((g) => key(g.to, g.text)));
+  // 実際に始まった依頼（相手の会話の「in」の行）。書いた時刻より後に同じ本文で始まっていれば送った
+  const started = (to: string, text: string, since: number) => {
+    const staff = findStaffByAddress(office, to);
+    return !!staff && !!run.threads?.[staff.id]?.some((l) => l.role === "in" && l.at >= since && l.text.trim() === text.trim());
+  };
+  const items = [...(rt.carried ?? []), ...(waiting ? last.map((g) => ({ ...g, at: rt.turnAt ?? at })) : [])];
   const out: { name: string; text: string }[] = [];
-  for (const g of kept ?? []) {
-    if (sent.has(key(g.to, g.text))) continue;
+  const seen = new Set<string>();
+  for (const g of items) {
+    const k = key(g.to, g.text);
+    if (sent.has(k) || seen.has(k) || started(g.to, g.text, g.at)) continue;
+    seen.add(k);
     const staff = findStaffByAddress(office, g.to);
     out.push({ name: staff ? agentName(office, staff) : g.to, text: g.text });
   }
@@ -1739,7 +1752,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
   const work = turnWork(rt, at, locale);
   if (d.plain || work) run = pushLog(run, { kind: "lead", agent: agentStamp(office, who), staffId: who.id, text: d.plain || t("engine.workRecord"), at, work, workOnly: !d.plain });
   if (rt.denied) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.deniedEnd"), at });
-  const unsent = rt.denied ? [] : unsentList(office, rt.carried, d.delegations);
+  const unsent = rt.denied ? [] : unsentList(run, office, rt, d.delegations, at);
   if (unsent.length) {
     const names = [...new Set(unsent.map((x) => x.name))].join(locale === "en" ? ", " : "・");
     // 2回目は聞き直さない（同じ書き方を繰り返す AI で往復が続かないように）。画面には毎回残す。

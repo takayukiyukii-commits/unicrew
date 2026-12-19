@@ -35,7 +35,9 @@ function world() {
   send({ t: "started", staffId: lead.id });
   return {
     office, lead, a, b, send, say, member, get run() { return run; },
-    sentTo: (id: string) => effects.flatMap((e) => (e.t === "send" && e.staffId === id ? [e.text] : [])),
+    // 実際に送る文（アプリが添える事実を、送る直前と同じ順につないだもの）
+    sentTo: (id: string) => effects.flatMap((e) => (e.t === "send" && e.staffId === id ? [[e.before, e.text, e.after].filter(Boolean).join("\n\n")] : [])),
+    raw: (id: string) => effects.flatMap((e) => (e.t === "send" && e.staffId === id ? [e] : [])),
     inbox: (id: string) => (run.threads?.[id] ?? []).filter((t) => t.role === "in").map((t) => t.text),
     notices: () => run.log.filter((m) => m.kind === "system" && m.text.includes("送っていません")).map((m) => m.text),
   };
@@ -217,5 +219,45 @@ describe("道具の前に書いた依頼", () => {
     expect(text).toContain("いま作業中の依頼はありません。");
     // 画面の記録には添えない
     expect(w.run.log.filter((m) => m.kind === "boss").at(-1)?.text).toBe("完了になってるけど今なにが動いてるの？");
+    // 本文そのものは変えない（添付・共有・再開の照合は利用者の原文で行うため。2026-12-20 第37回の指摘）
+    const last = w.raw(w.lead.id).at(-1)!;
+    expect(last.t === "send" && last.text).toBe("【利用者から】\n完了になってるけど今なにが動いてるの？");
+  });
+
+  it("書いた後に道具（delegate_task）で同じ依頼を始めていれば、送っていないとは言わない", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "README の見出しを数えて") }, ...tool("t1"));
+    w.send({ t: "delegate", address: agentAddress(w.a), text: "README の見出しを数えて", at: 30 });
+    expect(w.inbox(w.a.id)).toEqual(["README の見出しを数えて"]);
+    w.say({ kind: "assistant_text", text: "頼みました。" }, END);
+    expect(w.notices()).toHaveLength(0);
+    w.member(w.a.id, "見出しは5件です。");
+    expect(w.sentTo(w.lead.id).at(-1)).not.toContain(UNSENT);
+    expect(w.inbox(w.a.id)).toHaveLength(1);
+  });
+
+  it("ほかの AI の報告を待っている間に最後の文で書いた依頼は送られないので、送っていないと知らせる", () => {
+    const w = world();
+    w.say(...tool("t1"));
+    w.send({ t: "delegate", address: agentAddress(w.b), text: "CHANGELOG の日付を確認", at: 30 });
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "目次を確認") }, END);
+    expect(w.inbox(w.a.id)).toHaveLength(0);
+    expect(w.notices()).toHaveLength(1);
+    // 待っている報告と一緒に、取りまとめ役へ伝える
+    w.member(w.b.id, "日付は正しいです。");
+    const told = w.sentTo(w.lead.id).at(-1)!;
+    expect(told).toContain(UNSENT);
+    expect(told).toContain("目次を確認");
+  });
+
+  it("全体を止めたら、止めた仕事の「送っていない依頼」を次の別の指示へ持ち越さない", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "旧資料を確認") }, ...tool("t1"),
+      { kind: "assistant_text", text: ask(agentAddress(w.b), "台帳を見て") }, END);
+    expect(w.run.unsentNote).toBeDefined();
+    w.send({ t: "stop", at: 60 });
+    expect(w.run.unsentNote).toBeUndefined();
+    w.send({ t: "boss", text: "別件です。明日の予定を整理して", at: 70 });
+    expect(w.sentTo(w.lead.id).at(-1)).not.toContain("旧資料を確認");
   });
 });
