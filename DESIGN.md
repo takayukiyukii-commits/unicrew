@@ -10,7 +10,7 @@ Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 | 画面 | 実装 | 用途 |
 |---|---|---|
 | チャット（中心） | `components/office/OfficeView.tsx`（並び）・`CrewChat.tsx`（会話） | プロジェクト（作業フォルダ）ごとの会話。メインの会話で頼み、メインの AI が足した AI に仕事を渡す。確認・結果・知らせ・変更の確認・Git / GitHub・プレビューもここから |
-| 前のチャット | `components/ClassicChat.tsx`（一覧は `ClassicSidebar.tsx`、会話1つは `ChatPane.tsx`） | v0.9.3 までのチャット。保存した会話を開いて続けて書く。並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドもここで使う |
+| 前のチャット | `components/ClassicChat.tsx`（一覧は `ClassicSidebar.tsx`、会話1つは `ChatPane.tsx`） | v0.9.3 までのチャット。保存した会話を開いて続けて書く。並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンドもここで使う。キャラクター・人格は撤去した（AI の名前で選ぶ。役割の指示と口調は渡さない） |
 | RUNner | `components/RunnerView.tsx` | RUNner の仕事の一覧と進み具合。［止める］［追加の指示］「この仕事に入る」 |
 | ターミナル | `components/TerminalPanes.tsx` | 1ページ6ペイン×4ページ（最大24）でCLIを操作。ペインの見出しの AI の名前から、そのペインの中で別の AI・シェルに切り替える |
 
@@ -31,7 +31,7 @@ app/page.tsx
   │       └─ terminal-link → チャットの一覧の「ターミナルと RUNner の作業」
   ├─ RUNnerのローカル記録 → run-link → 同じ欄
   ├─ 定期実行 / ターミナルの「AI に渡す」 → boss-bus → メインの会話
-  └─ ChatPane（前のチャット） ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は移し終えて控えを取ってから消す）
+  └─ ClassicChat（前のチャット。表示は ChatPane） ⇄ storage.ts ⇄ threads/<id>.json（旧localStorage は移し終えて控えを取ってから消す）
 ```
 
 ### Pure CLI Conductorの制約

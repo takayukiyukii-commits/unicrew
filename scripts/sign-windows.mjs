@@ -108,7 +108,10 @@ if (!signtool || !dlib) {
 // metadata.json（endpoint/account/profile のみ＝秘密情報ではない）。無ければ生成。
 let meta = path.join(path.dirname(dlib), "metadata.json");
 if (!fs.existsSync(meta)) {
-  meta = path.join(os.tmpdir(), "unicrew-trusted-signing-metadata.json");
+  // 毎回、自分だけの新しいフォルダに作る（決まった名前の一時ファイルは、ほかの人が先に置いた物を使ってしまう）。終わったら消す
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), "unicrew-sign-"));
+  process.on("exit", () => fs.rmSync(own, { recursive: true, force: true }));
+  meta = path.join(own, "metadata.json");
   fs.writeFileSync(
     meta,
     JSON.stringify({

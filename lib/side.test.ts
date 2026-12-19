@@ -15,6 +15,7 @@ import {
   withPendingConclusion,
 } from "./side";
 import { shortHash } from "./storage";
+import { effectiveParticipants } from "./participants";
 
 function msg(id: string, role: Message["role"], content = `msg ${id}`, over: Partial<Message> = {}): Message {
   return { id, role, content, createdAt: 0, ...over };
@@ -54,6 +55,27 @@ describe("parseSideCommand / createSideThread", () => {
     expect(s.model).toBe(p.model);
     expect(s.title).toBe("↳ 計算量は？");
     expect(s.id).not.toBe(p.id);
+  });
+  it("相手は親の先頭の席（審判を除く）の AI。席に残った番号のキャラクターの AI には送らない（第29回監査の指摘1）", () => {
+    // Gemini で足した席を Claude に替えた後（番号は tmpl-gemini-normal のまま残る）
+    const changed = thread({ participants: [
+      { id: "p3", provider: "claude", characterId: "tmpl-gemini-normal" },
+      { id: "p4", provider: "codex", characterId: "tmpl-codex-normal" },
+    ] });
+    const s = createSideThread(changed, "要点をまとめて");
+    expect(s.characterId).toBe("tmpl-claude-normal");
+    expect(effectiveParticipants(s).map((x) => x.provider)).toEqual(["claude"]);
+    // 先頭が審判なら、その次の席
+    const judged = thread({ participants: [
+      { id: "m", provider: "gemini", characterId: "tmpl-gemini-normal", role: "moderator" },
+      { id: "p1", provider: "codex", characterId: "tmpl-claude-normal" },
+    ] });
+    expect(effectiveParticipants(createSideThread(judged, "")).map((x) => x.provider)).toEqual(["codex"]);
+    // 審判しかいない会話では、その席の AI（親に残った番号の AI＝会話にいない AI には送らない・第30回監査）
+    const onlyJudge = thread({ characterId: "tmpl-gemini-normal", participants: [
+      { id: "m", provider: "codex", characterId: "tmpl-codex-normal", role: "moderator" },
+    ] });
+    expect(effectiveParticipants(createSideThread(onlyJudge, "")).map((x) => x.provider)).toEqual(["codex"]);
   });
   it("質問が無ければ決まった名前（親の名前を写さない）、長ければ切り詰める", () => {
     expect(createSideThread(thread(), "").title).toBe("↳ サイドチャット");

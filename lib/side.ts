@@ -1,5 +1,6 @@
 import type { Thread } from "./types";
-import { rosterGrew } from "./participants";
+import { characterForSeat } from "./characters";
+import { effectiveParticipants, rosterGrew } from "./participants";
 import { createThread, digest } from "./storage";
 
 /**
@@ -32,10 +33,16 @@ export function sideTitle(question: string): string {
   return head ? `↳ ${head.length > 24 ? `${head.slice(0, 24)}…` : head}` : SIDE_TITLE;
 }
 
-/** 親から派生したサイドスレッドを作る（キャラ・作業フォルダ・モデルを引き継ぎ、plan 固定）。 */
+/**
+ * 親から派生したサイドスレッドを作る（作業フォルダ・モデルを引き継ぎ、plan 固定）。
+ * 相手は親の先頭の席（審判を除く）の AI。席に残った番号のキャラクターの AI ではない（席の AI を替えた後に、前の AI へ送らない・第29回監査）。
+ * 審判しかいない会話では先頭の席の AI（親の会話にいない AI へは送らない・第30回監査）。
+ */
 export function createSideThread(parent: Thread, question: string): Thread {
+  const seats = effectiveParticipants(parent);
+  const seat = seats.find((s) => s.role !== "moderator") ?? seats[0];
   const base = createThread({
-    characterId: parent.participants?.[0]?.characterId ?? parent.characterId,
+    characterId: (seat && characterForSeat(seat)?.id) ?? parent.characterId,
     workspace: parent.workspace,
     splitMode: false,
     conferenceMode: false,

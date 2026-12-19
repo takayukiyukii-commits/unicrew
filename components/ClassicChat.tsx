@@ -8,7 +8,6 @@ import { CircleStop, Columns2, FolderOpen, ListChecks, MessageSquare, Plus, Sear
 import { ActivityVisibilityContext } from "@/components/ActivityContext";
 import { AppMenuBar, type MenuDef } from "@/components/AppMenuBar";
 import { BeginnerMode } from "@/components/BeginnerMode";
-import { CharacterEditModal } from "@/components/CharacterEditModal";
 import { CharacterPickerModal } from "@/components/CharacterPickerModal";
 import { ChatPane } from "@/components/ChatPane";
 import { ClassicSidebar } from "@/components/ClassicSidebar";
@@ -40,12 +39,11 @@ import {
 } from "@/lib/audit";
 import { changeTargets, snapshotCwds, withTurnBase } from "@/lib/changes";
 import {
-  cloneFromTemplate,
   getAllCharacters,
   getCharacter,
+  hadPersona,
   loadUserCharacters,
-  saveUserCharacters,
-  TEMPLATE_CHARACTERS,
+  plainCharacterIdFor,
 } from "@/lib/characters";
 import { excerpt, hasCheckpoint, restoreTargets, turnNumberOf, withCheckpoint, type RestoreTarget } from "@/lib/checkpoint";
 import {
@@ -147,7 +145,6 @@ import {
   type AppSettings,
   type AuditMeta,
   type Block,
-  type Character,
   type Message,
   type MessageAttachment,
   type ModelId,
@@ -257,6 +254,24 @@ function lookupSlot(
 
 type InlineImage = { path: string; mime: string | null };
 
+/**
+ * 人格を外したことの印。人格（役割の指示・口調）を付けて始めた CLI の会話は、印が合わないので続きから始めない（resumeIdOf）。
+ * 人格の無い会話は前と同じ空の文なので、続きから始められる。文そのものを AI に渡すことはない。
+ */
+const NO_PERSONA = "unicrew:no-persona";
+
+/** この枠の接続に渡したことにする個別の指示の控え。審判は空。人格が付いていた番号は NO_PERSONA、ほかは空。 */
+function givenInstruction(slot: ParticipantSlot): string {
+  return slot.role === "moderator" ? "" : hadPersona(slot.characterId) ? NO_PERSONA : "";
+}
+
+/** 議論で AI に渡す発言者の名前。人格は撤去したので AI の名前で呼ぶ。同じ AI が2人以上なら番号を付けて分ける。 */
+function seatName(slots: ParticipantSlot[], slot: ParticipantSlot): string {
+  const label = PROVIDER_LABELS[slot.provider];
+  const same = slots.filter((s) => s.provider === slot.provider && s.role !== "moderator");
+  return same.length > 1 ? `${label} ${same.findIndex((s) => s.id === slot.id) + 1}` : label;
+}
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** 前のチャットが意味を知っている出来事。知らない種類では、返事の下書きも作らない。 */
@@ -353,9 +368,6 @@ export function ClassicChat({
   const [splitWidthPct, setSplitWidthPct] = useState<number>(50);
   const [taskQueueOpen, setTaskQueueOpen] = useState(false);
   const [graphifyStatus, setGraphifyStatus] = useState<{ state: "updating" | "done" | "error"; message?: string } | null>(null);
-  const [editingCharacter, setEditingCharacter] = useState<Character | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
-  const [ownRevision, setOwnRevision] = useState(0);
   // 承認要求は「待ち行列」で持つ。1つだけだと、同時に許可を求められたとき後のものが上書きし、
   // 先に聞いてきた AI が返事をもらえないまま固まる。
   const [permissionQueue, setPermissionQueue] = useState<PendingPermission[]>([]);
@@ -903,7 +915,7 @@ export function ClassicChat({
     // 比べる指示は2つ：この接続を起動した時に実際に渡した文（返事の前に指示を書き換え・消しても、AI が持っているのはこの文）と、いまの設定の文。
     // 保存するのは印だけ（指示の文は保存しない）。審判と監査役の指示は、アプリに入っている文。
     const manuals = d.isModerator || d.audit ? []
-      : [givenManualRef.current.get(sid) ?? "", loadUserCharacters().find((c) => c.id === d.characterId)?.systemPrompt ?? ""].filter((manual) => manual.trim());
+      : [givenManualRef.current.get(sid) ?? "", loadUserCharacters().find((c) => c.id === d.characterId)?.systemPrompt ?? ""].filter((manual) => manual.trim() && manual !== NO_PERSONA);
     const leaks = manuals.length > 0 && containsManual({ staff: manuals.map((manual) => ({ manual })) }, finalText);
     const answer: Message = {
       id: nanoid(8),
@@ -1004,7 +1016,7 @@ export function ClassicChat({
     const agreed = speakers.every((s) => (state.responses[s.id] ?? "").trim().startsWith("[合意]"));
     const isFinal = agreed || state.round + 1 >= thread.conferenceMaxRounds;
     if (moderator) {
-      const texts = speakers.map((s) => ({ name: getCharacter(s.characterId)?.name ?? s.id, text: state.responses[s.id] ?? "" }));
+      const texts = speakers.map((s) => ({ name: seatName(speakers, s), text: state.responses[s.id] ?? "" }));
       void runModeratorTurn(thread, moderator, isFinal ? buildModeratorMinutesPrompt(texts) : buildModeratorPrompt(state.round, texts));
     }
     if (isFinal) {
@@ -1066,7 +1078,7 @@ export function ClassicChat({
       if (epochOf(thread.id) !== epoch) return;
       // 発言がまだ無い人（失敗や中断で終わった人・あとから加わった人）の欄は、空のまま渡さない
       const others = slots.filter((s) => s.id !== slot.id && latest[s.id])
-        .map((s) => ({ name: getCharacter(s.characterId)?.name ?? s.id, text: latest[s.id] ?? "" }));
+        .map((s) => ({ name: seatName(slots, s), text: latest[s.id] ?? "" }));
       if (others.length === 0) continue;
       // 会議の続きは、前の発言から作った依頼。対応する利用者の発言は無い。
       asks.assign(makeSlotSid(thread.id, slot.id, isThreadParallel(thread)), null);
@@ -1113,7 +1125,7 @@ export function ClassicChat({
     // 動いている接続に渡してある個別の指示が、いまの指示と違う時も使い回さない。CLI の会話は、始めた時の指示を持ち続ける。
     // 止めて、いまの指示で新しく始める（下の resumeIdOf が、前の指示で始めた CLI の会話の続きを選ばない）
     const told = givenManualRef.current.get(sid);
-    const manualNow = now.role === "moderator" ? "" : loadUserCharacters().find((c) => c.id === now.characterId)?.systemPrompt ?? "";
+    const manualNow = givenInstruction(now);
     if (sessions.accepts(sid) && ((startedWith && startedWith !== wanted) || (told !== undefined && told !== manualNow))) closeSession(sid);
     return sessions.start(sid, async () => {
       // 前の停止の終わりを待つ間に設定が変わることがある。起動の直前の会話と担当を使う。
@@ -1124,21 +1136,21 @@ export function ClassicChat({
       startedWithRef.current.set(sid, slot.provider);
       hereRef.current.delete(sid);
       appReadyOwedRef.current.add(sid);
-      // この接続に渡す個別の指示（自作のキャラクターのものだけ）。返事を保存する時に、返事と比べる。あとで指示を書き換えても、渡した文で比べられる
-      const manual = slot.role === "moderator" ? "" : loadUserCharacters().find((c) => c.id === slot.characterId)?.systemPrompt ?? "";
+      // この接続に渡した個別の指示の控え。人格は撤去したので、指示の文はもう渡さない（givenInstruction）
+      const manual = givenInstruction(slot);
       givenManualRef.current.set(sid, manual);
       const current = settingsRef.current;
       const moderator = slot.role === "moderator";
-      const character = getCharacter(slot.characterId);
       const base = moderator
         ? `あなたは AI 議論の中立審判です。
 - どの参加者の肩も持たず、第三者として論理性・実現可能性・コストの3軸で評価する
 - 返答は常に指示されたJSONフォーマット **のみ** で返す（前置き・コードフェンス・説明文は禁止）
 - 数字（合意度0-100）は厳密に判定し、安易に高得点を出さない`
-        : character?.systemPrompt ?? "";
+        : "";
+      // 役割の指示と口調（人格）は渡さない（キャラクター・人格の撤去）。初心者向けと権限の決まりだけを付ける
       const effectivePrompt = buildEffectiveSystemPrompt(
         base,
-        moderator ? null : character?.personalityId ?? null,
+        null,
         moderator ? false : current.beginnerMode ?? true,
         moderator ? undefined : thread.permissionMode,
       );
@@ -1388,9 +1400,7 @@ export function ClassicChat({
           : text;
         const answer: string | null = await speak(thread, slot, prompt, images, epoch, seats.get(slot.id) ?? 0, request);
         if (answer) {
-          const label = PROVIDER_LABELS[slot.provider];
-          const name = getCharacter(slot.characterId)?.name;
-          previous = { name: name ? `${name}（${label}）` : label, text: answer };
+          previous = { name: seatName(slots, slot), text: answer };
         }
       }
       return;
@@ -1463,7 +1473,7 @@ export function ClassicChat({
   const handleCreateInstant = async (intoSplit: boolean) => {
     if (!(await ensureReady(null))) return;
     openNewThread(createThread({
-      characterId: activeThread?.characterId ?? TEMPLATE_CHARACTERS[0]?.id ?? "tmpl-claude-normal",
+      characterId: activeThread?.characterId ?? plainCharacterIdFor("claude"),
       workspace: activeThread?.workspace ?? await newWorkspace(),
       splitMode: false,
       conferenceMode: false,
@@ -1527,18 +1537,6 @@ export function ClassicChat({
       conferenceMode: pickerSplitMode && pickerConferenceMode,
     }));
   };
-  const editCharacter = (character: Character | null) => {
-    setPickerOpen(false);
-    setEditingCharacter(character);
-    setEditorOpen(true);
-  };
-  const handleSaveCharacter = async (character: Character) => {
-    const saved = loadUserCharacters();
-    saveUserCharacters(saved.some((x) => x.id === character.id) ? saved.map((x) => (x.id === character.id ? character : x)) : [...saved, character]);
-    setOwnRevision((n) => n + 1);
-    setEditorOpen(false);
-    await startThreadWith(character.id, null);
-  };
 
   // 親からの依頼（過去の会話の続きを書く・無料の準備が済んだ）
   const requestDone = useRef<number | null>(null);
@@ -1577,14 +1575,19 @@ export function ClassicChat({
   const handleChangeCharacter = (characterId: string) => {
     const target = focusedThread;
     if (!target) return;
-    const model = getCharacter(characterId)?.defaultModel;
+    const chosen = getCharacter(characterId);
+    const model = chosen?.defaultModel;
+    // 1席だけのチームの会話は、送り先が席の provider で決まる。選んだ AI を席にも入れる（表示だけ替わって、前の AI に送らないように）
+    const withChoice = (t: Thread): Thread => t.participants?.length === 1 && chosen
+      ? { ...t, characterId, participants: t.participants.map((p) => ({ ...p, provider: chosen.provider, characterId })) }
+      : { ...t, characterId };
     // キャラを替えると、動かす AI も替わることがある（キャラごとに AI が決まっている会話）
     const before = effectiveParticipants(target);
-    const after = effectiveParticipants({ ...target, characterId });
+    const after = effectiveParticipants(withChoice(target));
     if (after.some((slot, i) => slot.provider !== before[i]?.provider)) holdFromOpenCode(target);
     // 人が替わった席は、席の番号を進める（前の人あての依頼・前の人の発言を、替わった人のものにしない）
     const moved = after.filter((slot, i) => slot.provider !== before[i]?.provider || slot.characterId !== before[i]?.characterId).map((slot) => slot.id);
-    updateThread(target.id, (t) => moved.reduce((next, id) => withSeatBumped(next, id), { ...t, characterId, model: model ?? t.model, updatedAt: Date.now() }));
+    updateThread(target.id, (t) => moved.reduce((next, id) => withSeatBumped(next, id), { ...withChoice(t), model: model ?? t.model, updatedAt: Date.now() }));
     restartSessions(target.id);
   };
 
@@ -1841,8 +1844,7 @@ export function ClassicChat({
     const auditor = picked.auditor;
     const meta: AuditMeta = {
       auditor,
-      characterId:
-        auditor === "codex" ? "tmpl-codex-normal" : auditor === "claude" ? "tmpl-claude-normal" : thread.characterId,
+      characterId: plainCharacterIdFor(auditor),
       implementer: impl.provider,
       layer,
       depth,
@@ -2213,7 +2215,7 @@ export function ClassicChat({
 
   // ----- キー操作（前のチャットを表示していて、何も重なっていないときだけ） -----
 
-  const ownOverlay = pickerOpen || editorOpen || searchOpen || !!restorePrompt || forceOpen;
+  const ownOverlay = pickerOpen || searchOpen || !!restorePrompt || forceOpen;
   // 許可の頼みは、ほかの画面を見ている間にも出る。後ろの入力欄へ文字を送らないよう、同じ扱いにする。
   const covering = ownOverlay || !!pendingPermission;
   useEffect(() => { onOverlay(covering); }, [covering, onOverlay]);
@@ -2485,7 +2487,7 @@ export function ClassicChat({
           {graphifyStatus.message && <span className="max-w-[300px] truncate opacity-80">{graphifyStatus.message}</span>}
         </div>}
         <CharacterPickerModal
-          key={`picker-${characterRevision}-${ownRevision}`}
+          key={`picker-${characterRevision}`}
           open={pickerOpen}
           splitMode={pickerSplitMode}
           onSplitModeChange={setPickerSplitMode}
@@ -2494,10 +2496,7 @@ export function ClassicChat({
           onClose={() => setPickerOpen(false)}
           onPick={(id) => { setPickerOpen(false); void startThreadWith(id, null); }}
           onPickPair={(claudeId, codexId) => { setPickerOpen(false); void startThreadWith(claudeId, codexId); }}
-          onCreateNew={() => editCharacter(null)}
-          onCloneTemplate={(template, overrides) => editCharacter(cloneFromTemplate(template, overrides))}
         />
-        <CharacterEditModal open={editorOpen} initial={editingCharacter} onClose={() => setEditorOpen(false)} onSave={(c) => void handleSaveCharacter(c)} />
         <ConversationSearchModal open={searchOpen} threads={threads} onClose={() => setSearchOpen(false)} onPick={handleSearchPick} />
         <RestoreCheckpointModal
           open={!!restorePrompt}

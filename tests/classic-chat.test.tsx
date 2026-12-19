@@ -858,7 +858,7 @@ it("許した答えが AI に届かなかったら印を外さず、待ったま
   expect(agentPermissionResponse).toHaveBeenCalledTimes(1);
   expect(marks()).toEqual([true]);
   expect(agentStop).toHaveBeenCalledWith(thread.id);
-  expect(vi.mocked(showToast).mock.calls.at(-1)?.[0]).toMatch(/答えを AI に届けられませんでした|classic\.answerLost$/);
+  expect(vi.mocked(showToast).mock.calls.at(-1)?.[0]).toMatch(/^(?:[\s\S]*答えを AI に届けられませんでした[\s\S]*|classic\.answerLost)$/);
   expect([...document.querySelectorAll("button")].some((item) => item.textContent === "今回だけ許可")).toBe(false);
   await say("次の依頼は表を整える");
   expect(sent().at(-1)).not.toContain("春の見本");
@@ -1057,7 +1057,7 @@ it("会議・並列で OpenCode への答えが届かなかったら、送り直
   vi.mocked(agentPermissionResponse).mockRejectedValueOnce(new Error("gone"));
   await choose("今回だけ許可");
   expect(marks()).toEqual([true]);
-  expect(vi.mocked(showToast).mock.calls.at(-1)?.[0]).toMatch(/ほかの AI にも同じ依頼が届きます|classic\.answerLostShared$/);
+  expect(vi.mocked(showToast).mock.calls.at(-1)?.[0]).toMatch(/^(?:[\s\S]*ほかの AI にも同じ依頼が届きます[\s\S]*|classic\.answerLostShared)$/);
 });
 
 it("サイドチャットの返事が失敗で終わっていたら、「親に戻す」で失敗の案内も前の返事も本線に添えない", async () => {
@@ -1173,7 +1173,7 @@ it("送信の準備中に参加者の AI を替えたら、OpenCode のいない
   await act(async () => point.resolve(null));
   expect(agentStart).not.toHaveBeenCalled();
   expect(agentSend).not.toHaveBeenCalled();
-  expect(lastToast()).toMatch(/この会話の AI かキャラクターが変わったため|classic\.notSentChanged/);
+  expect(lastToast()).toMatch(/この会話の AI の設定が変わったため|classic\.notSentChanged/);
   expect(contents()).toEqual(["春の見本を比べて"]);
   // もう一度送れば、いまの顔ぶれに届く。
   await say("春の見本を比べて");
@@ -1191,7 +1191,7 @@ it("送信の準備中に参加者を外して審判を足しても、その依�
   await act(async () => point.resolve(null));
   expect(agentStart).not.toHaveBeenCalled();
   expect(agentSend).not.toHaveBeenCalled();
-  expect(lastToast()).toMatch(/この会話の AI かキャラクターが変わったため|classic\.notSentChanged/);
+  expect(lastToast()).toMatch(/この会話の AI の設定が変わったため|classic\.notSentChanged/);
 });
 
 it.each([["error_limit", "結論はまだ検証中"], ["interrupted", ""]])(
@@ -1329,7 +1329,7 @@ it("顔ぶれが変わって送らなかった依頼は、添えた結論ごと�
   expect(current[0].messages[0].content).toContain("発売日は4月12日");
   await act(async () => right.props!.onChangeSlotProvider!("p1", "gemini"));
   await act(async () => point.resolve(null));
-  expect(lastToast()).toMatch(/この会話の AI かキャラクターが変わったため|classic\.notSentChanged/);
+  expect(lastToast()).toMatch(/この会話の AI の設定が変わったため|classic\.notSentChanged/);
   expect(agentStart).not.toHaveBeenCalled();
   expect(agentSend).not.toHaveBeenCalled();
   expect(current[0].messages.at(-1)).toMatchObject({ role: "user", unsent: true });
@@ -1385,7 +1385,7 @@ it("古い接続の停止を待つ間に、キャラクターの設定で担当�
   expect(agentStart).toHaveBeenCalledTimes(1);
   expect(sent()).toHaveLength(1);
   expect(sent()[0]).not.toContain("700円");
-  expect(lastToast()).toMatch(/この会話の AI かキャラクターが変わったため|classic\.notSentChanged/);
+  expect(lastToast()).toMatch(/この会話の AI の設定が変わったため|classic\.notSentChanged/);
   expect(current[0].messages.at(-1)).toMatchObject({ role: "user", content: "春の見本の原価は700円", unsent: true });
   expect(current[0].messages.some((m) => m.role === "assistant" && m.provider === "opencode")).toBe(false);
   // 会話は止まったままにならない。もう一度送れば、いまの AI に届く。送らなかった依頼は引き継がない
@@ -1616,19 +1616,22 @@ it("AI が替わっていなければ、黙り込んだ AI を新しく起動し
   expect(handed()).toContain("予算は700円");
 }));
 
-it("返事の前に個別の指示を書き換えても、起動した時に渡した指示と同じ行を含む返事には印を付け、替えた先の AI に引き継がない", async () => {
+it("人格は撤去したので、自作のキャラクターの指示は AI に渡さない。それでも保存に残る指示と同じ行を含む返事には印を付け、替えた先の AI に引き継がない", async () => {
   const own = (provider: Provider, systemPrompt: string) => saveUserCharacters([{ ...getCharacter("tmpl-claude-normal")!, id: "custom-a", name: "調査役", provider, systemPrompt }]);
   own("goose", "未発表の顧客名は北風商事です");
   const thread: Thread = { ...createThread({}), title: "相談", characterId: "custom-a" };
   await mount([thread]);
   await say("引継ぎ資料の見本を書いて");
-  // 返事が届く前に、設定の画面で指示を書き換える（動いている AI が持っているのは、前の指示）
-  own("goose", "公開文だけ書く");
+  // 指示の文も、キャラクターの名前も、AI には渡さない（会話の番号と AI はそのまま）
+  expect(agentStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "goose" }));
+  expect(handed()).not.toContain("北風商事");
+  expect(handed()).not.toContain("調査役");
+  expect(current[0].characterId).toBe("custom-a");
   await answer(thread.id, "未発表の顧客名は北風商事です");
   expect(current[0].messages.at(-1)).toMatchObject({ role: "assistant", privateQuote: true });
   // 印だけを保存する（指示の文は会話に残さない）
-  expect(JSON.stringify(current[0].messages.at(-1))).not.toContain("公開文だけ書く");
-  own("gemini", "公開文だけ書く");
+  expect(JSON.stringify(current[0].messages.at(-1))).toContain("privateQuote");
+  own("gemini", "未発表の顧客名は北風商事です");
   await say("見出しだけ書いて");
   expect(agentStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "gemini" }));
   expect(handed()).not.toContain("北風商事");
@@ -1767,37 +1770,35 @@ it("CLI の続きの番号は、届いた時にどの席の・どの会話のも
   expect(await reopened("unmarked", (t) => ({ ...t, resumeFor: undefined }))).toBeNull();
 });
 
-it("個別の指示を書き換えたあとは、前の指示を渡して始めた CLI の会話の続きからは始めない（前の指示を覚えた AI が、いまの指示には無い行を返事に書いても、印を付けられないため）", async () => {
-  const teach = (systemPrompt: string) => saveUserCharacters([{ ...getCharacter("tmpl-claude-normal")!, id: "custom-a", name: "自作", provider: "codex", systemPrompt }]);
+it("人格（役割の指示・口調）を付けて始めた CLI の会話は、続きから始めない。人格なしで始め直した会話は、次から続きから始める", async () => {
   const line = "未発表の顧客名は北風商事です";
-  teach(`あなたは調査役です\n${line}`);
-  const thread: Thread = { ...createThread({}), title: "相談", characterId: "custom-a" };
+  saveUserCharacters([{ ...getCharacter("tmpl-claude-normal")!, id: "custom-a", name: "自作", provider: "codex", systemPrompt: `あなたは調査役です\n${line}` }]);
+  // 前の版が、自作のキャラクターの指示を渡して始めた CLI の会話の番号（控えの印は、その指示の文で作った）
+  const before: Thread = { ...createThread({}), title: "相談", characterId: "custom-a" };
+  const thread = withResumeId(before, effectiveParticipants(before)[0], "codex-0", `あなたは調査役です\n${line}`);
   await mount([thread]);
   await say("見本1");
-  expect(startsOf(thread.id).at(-1)).toMatchObject({ provider: "codex", resumeCliSessionId: null });
-  await act(async () => events.receive?.({ kind: "cli_session_id", session_id: thread.id, cli_session_id: "codex-1" }));
-  expect(current[0].resumeFor?.codex).toMatchObject({ id: "codex-1", in: thread.id });
-  // 控えるのは印だけ。指示の文は会話に保存しない
-  expect(JSON.stringify(current[0])).not.toContain("北風商事");
-  await answer(thread.id);
-  // 同じ指示のまま起動し直した時は、続きから
-  await nextMode();
-  await say("見本2");
-  expect(startsOf(thread.id).at(-1)).toMatchObject({ provider: "codex", resumeCliSessionId: "codex-1" });
-  await answer(thread.id);
-  // 指示を書き換えてから起動し直した時は、新しく始める（CLI の会話に残った前の指示を、いまの指示で始めた会話に持ち込まない）
-  teach("あなたは調査役です");
-  await nextMode();
-  await say("見本3");
   const fresh = startsOf(thread.id).at(-1)!;
   expect(fresh).toMatchObject({ provider: "codex", resumeCliSessionId: null });
   expect(`${fresh.systemPrompt}\n${sent().at(-1)}`).not.toContain("北風商事");
-  // 新しく始めた会話の番号は、いまの指示の印で控え直す
-  await act(async () => events.receive?.({ kind: "cli_session_id", session_id: thread.id, cli_session_id: "codex-2" }));
+  expect(`${fresh.systemPrompt}\n${sent().at(-1)}`).not.toContain("調査役");
+  // 人格なしで始めた会話の番号は、人格を外した印で控え直し、次からは続きから
+  await act(async () => events.receive?.({ kind: "cli_session_id", session_id: thread.id, cli_session_id: "codex-1" }));
+  expect(JSON.stringify(current[0])).not.toContain("北風商事");
   await answer(thread.id);
   await nextMode();
-  await say("見本4");
-  expect(startsOf(thread.id).at(-1)).toMatchObject({ provider: "codex", resumeCliSessionId: "codex-2" });
+  await say("見本2");
+  expect(startsOf(thread.id).at(-1)).toMatchObject({ provider: "codex", resumeCliSessionId: "codex-1" });
+});
+
+it("組み込みの役割（取りまとめ役など）で始めた CLI の会話も、続きから始めない（素の AI の会話が続きから始まることは、ほかの試験で見ている）", async () => {
+  const persona = withResumeId({ ...createThread({ characterId: "tmpl-ceo" }), title: "役割" }, { id: "single", provider: "claude", characterId: "tmpl-ceo" }, "claude-0", "");
+  await mount([persona]);
+  await say("見本1");
+  const start = startsOf(persona.id).at(-1)!;
+  expect(start).toMatchObject({ provider: "claude", resumeCliSessionId: null });
+  expect(start.systemPrompt).not.toContain("CEO");
+  expect(start.systemPrompt).not.toContain("全体統括");
 });
 
 it("1人の会話でキャラクターを替えたら、前のキャラクターの CLI の会話の続きからは始めない", async () => {
@@ -1881,7 +1882,7 @@ it("会議で順番を待っている席のキャラクターを替えたら、�
   await answer(`${thread.id}::p1`, "案Aがよい");
   expect(startsOf(`${thread.id}::p2`)).toEqual([]);
   expect(reached(`${thread.id}::p2`)).toEqual([]);
-  expect(lastToast()).toMatch(/この会話の AI かキャラクターが変わったため|classic\.notSentChanged/);
+  expect(lastToast()).toMatch(/この会話の AI の設定が変わったため|classic\.notSentChanged/);
   // 同じキャラクターを選び直しただけなら、席は替わらない
   await act(async () => right.props!.onChangeSplitCharacter!("p2", "tmpl-ceo"));
   expect(current[0].seats).toEqual({ p2: 1 });
@@ -1977,27 +1978,24 @@ it("CLI の会話の続きから起動していない接続は、保存に続き
 
 // ----- 第18回監査の直し -----
 
-it("個別の指示を書き換えたら、動いている接続を使い回さない。起動し直さなくても、次の依頼は、いまの指示で新しく始める", async () => {
+it("自作のキャラクターの指示を書き換えても、AI には渡さないので、動いている接続をそのまま使う", async () => {
   const teach = (systemPrompt: string) => saveUserCharacters([{ ...getCharacter("tmpl-claude-normal")!, id: "custom-a", name: "自作", provider: "codex", systemPrompt }]);
   teach("見本の回答は英語で書く。");
   const thread: Thread = { ...createThread({}), title: "相談", characterId: "custom-a" };
   await mount([thread]);
   await say("見本1");
+  expect(startsOf(thread.id).at(-1)!.systemPrompt).not.toContain("英語で書く");
   await act(async () => events.receive?.({ kind: "cli_session_id", session_id: thread.id, cli_session_id: "codex-1" }));
   await answer(thread.id);
-  // 指示が同じ間は、接続を使い回す
   await say("見本2");
   expect(startsOf(thread.id)).toHaveLength(1);
   await answer(thread.id);
-  // 指示だけを書き換える（会話は開いたまま・起動し直す操作はしない）
+  // 保存に残る指示だけを書き換える。AI に渡していないので、起動し直さない
   teach("見本の回答は日本語で書く。");
   await say("今日の見出しを書いて");
-  expect(startsOf(thread.id)).toHaveLength(2);
-  const fresh = startsOf(thread.id).at(-1)!;
-  expect(fresh).toMatchObject({ provider: "codex", resumeCliSessionId: null });
-  expect(fresh.systemPrompt).toContain("日本語で書く");
-  expect(fresh.systemPrompt).not.toContain("英語で書く");
+  expect(startsOf(thread.id)).toHaveLength(1);
   expect(sent().at(-1)).toContain("今日の見出しを書いて");
+  expect(sent().at(-1)).not.toContain("日本語で書く");
 });
 
 it("立て直しは、依頼ごとに1度。別の依頼で、続きから起動した接続がまた黙り込んだら、もう1度立て直す", () => clock(async () => {
@@ -2133,6 +2131,21 @@ it("AI を替えた時の引き継ぎは、前の版が保存した別の AI の
   expect(startsOf(thread.id).at(-1)!.provider).toBe("qwen");
   expect(later).not.toContain(old);
   expect(later).toContain("この版の返事は青い台紙");
+});
+
+it("1席だけのチームの会話で AI を選び直すと、選んだ AI に送る（表示だけ替わって、前の AI に送らない。第28回監査の指摘1）", async () => {
+  const thread: Thread = { ...createThread({}), title: "Goose単独", characterId: "tmpl-claude-normal",
+    participants: [{ id: "p1", provider: "goose" as const, characterId: "tmpl-claude-normal" }] };
+  await mount([thread]);
+  const now = () => current.find((item) => item.id === thread.id)!;
+  await say("色を1つ答えて");
+  expect(startsOf(thread.id).at(-1)!.provider).toBe("goose");
+  await answer(thread.id, "青");
+  await act(async () => right.props!.onChangeCharacter!("tmpl-codex-normal"));
+  expect(now().participants).toEqual([{ id: "p1", provider: "codex", characterId: "tmpl-codex-normal" }]);
+  expect(now().characterId).toBe("tmpl-codex-normal");
+  await say("もう1つ答えて");
+  expect(startsOf(thread.id).at(-1)!.provider).toBe("codex");
 });
 
 // ----- OpenCode と PC の中で交わしたやり取りを、文で外の AI へ渡さない（第20回監査の指摘3） -----

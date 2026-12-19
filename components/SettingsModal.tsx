@@ -74,7 +74,6 @@ import { announcementLevel } from "@/lib/office/chat-announcements";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { VoiceSettings } from "./VoiceSettings";
 import { tapAvailable } from "@/lib/voice/system";
-import { CharactersSection } from "./CharactersSection";
 import { UserAvatar } from "./UserAvatar";
 import {
   pickAndSaveAvatar,
@@ -200,7 +199,6 @@ export function SettingsModal({
   settings,
   onClose,
   onSave,
-  onCharactersChanged,
   forceOpenCategory,
   forceOpenAccordionKey,
   onOpenRoutines,
@@ -1265,9 +1263,6 @@ export function SettingsModal({
                 </span>
               </span>
             </label>
-            <div data-testid="setting-characters" tabIndex={-1}>
-              <CharactersSection onCharactersChanged={onCharactersChanged} />
-            </div>
           </section>
 
           </div>

@@ -24,33 +24,10 @@ function normalizeProvider(v: unknown): Provider {
  * これらは「いきなり使える状態」ではなく、ユーザーがコピーして個別キャラを差し替える
  * 起点として使う。直接編集／削除はされない（isTemplate: true）。
  *
- * 設計思想：CLAUDE.md の "機能のユニークさ × 使う人のユニークさ" に合わせ、
- * uniLinks の役職体系（CDO/CMO/CPO/CFO/CSO）と相性の良い組み合わせを選ぶ。
+ * キャラクター・人格は撤去した（2026-12-14 の決定）。役割の人格に頼る組み合わせ（企画・発信）は外し、
+ * 残す組み合わせは素の AI で組む。
  */
 export const TEMPLATE_TEAMS: AiTeam[] = [
-  {
-    id: "tmpl-team-unilinks-planning",
-    get name() { return t("team.template.tmpl-team-unilinks-planning.name"); },
-    get description() { return t("team.template.tmpl-team-unilinks-planning.description"); },
-    emoji: "",
-    defaultConference: true,
-    defaultMaxRounds: 3,
-    participants: [
-      { id: "p1", provider: "claude", characterId: "tmpl-cpo" },
-      { id: "p2", provider: "claude", characterId: "tmpl-cmo" },
-      { id: "p3", provider: "codex", characterId: "tmpl-cdo" },
-    ],
-    moderator: {
-      id: "mod",
-      provider: "claude",
-      characterId: "tmpl-ceo",
-      role: "moderator",
-    },
-    defaultModel: "sonnet",
-    isTemplate: true,
-    createdAt: 0,
-    updatedAt: 0,
-  },
   {
     id: "tmpl-team-code-review",
     get name() { return t("team.template.tmpl-team-code-review.name"); },
@@ -59,9 +36,9 @@ export const TEMPLATE_TEAMS: AiTeam[] = [
     defaultConference: true,
     defaultMaxRounds: 3,
     participants: [
-      { id: "p1", provider: "codex", characterId: "tmpl-cdo" },
-      { id: "p2", provider: "claude", characterId: "tmpl-cdo" },
-      { id: "p3", provider: "claude", characterId: "tmpl-cdo" },
+      { id: "p1", provider: "codex", characterId: "tmpl-codex-normal" },
+      { id: "p2", provider: "claude", characterId: "tmpl-claude-normal" },
+      { id: "p3", provider: "claude", characterId: "tmpl-claude-normal" },
     ],
     defaultModel: "opus",
     isTemplate: true,
@@ -76,32 +53,15 @@ export const TEMPLATE_TEAMS: AiTeam[] = [
     defaultConference: true,
     defaultMaxRounds: 4,
     participants: [
-      { id: "p1", provider: "claude", characterId: "tmpl-cdo" },
-      { id: "p2", provider: "codex", characterId: "tmpl-cdo" },
+      { id: "p1", provider: "claude", characterId: "tmpl-claude-normal" },
+      { id: "p2", provider: "codex", characterId: "tmpl-codex-normal" },
     ],
     moderator: {
       id: "mod",
       provider: "claude",
-      characterId: "tmpl-ceo",
+      characterId: "tmpl-claude-normal",
       role: "moderator",
     },
-    defaultModel: "sonnet",
-    isTemplate: true,
-    createdAt: 0,
-    updatedAt: 0,
-  },
-  {
-    id: "tmpl-team-marketing",
-    get name() { return t("team.template.tmpl-team-marketing.name"); },
-    get description() { return t("team.template.tmpl-team-marketing.description"); },
-    emoji: "",
-    defaultConference: false,
-    defaultMaxRounds: 2,
-    participants: [
-      { id: "p1", provider: "claude", characterId: "tmpl-cmo" },
-      { id: "p2", provider: "claude", characterId: "tmpl-cso" },
-      { id: "p3", provider: "claude", characterId: "tmpl-cpo" },
-    ],
     defaultModel: "sonnet",
     isTemplate: true,
     createdAt: 0,

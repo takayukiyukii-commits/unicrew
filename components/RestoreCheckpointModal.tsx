@@ -2,7 +2,7 @@
 
 import { History, X, FolderOpen } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { getCharacter } from "@/lib/characters";
+import { PROVIDER_LABELS } from "@/lib/types";
 import type { RestoreTarget } from "@/lib/checkpoint";
 
 interface Props {
@@ -26,7 +26,7 @@ export function RestoreCheckpointModal({ open, turn, excerpt, targets, busy, onC
   const { t } = useTranslation();
   if (!open) return null;
   const nameOf = (x: RestoreTarget) =>
-    x.slot ? (getCharacter(x.slot.characterId)?.name ?? x.key) : t("restore.workspace");
+    x.slot ? PROVIDER_LABELS[x.slot.provider] : t("restore.workspace");
   return (
     <div
       className="fixed inset-0 z-[58] flex items-center justify-center bg-black/45 p-4"

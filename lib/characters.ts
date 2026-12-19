@@ -3,7 +3,7 @@
 import { nanoid } from "nanoid";
 import type { Character, ModelId, Provider, Thread } from "./types";
 import { t } from "./i18n";
-import { normalizeModelId } from "./types";
+import { normalizeModelId, PROVIDER_COLORS, PROVIDER_LABELS, SELECTABLE_PROVIDERS } from "./types";
 
 /**
  * 組み込みテンプレート。これらは「いきなり使える状態」ではなく、
@@ -340,12 +340,106 @@ export function saveUserCharacters(chars: Character[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(chars));
 }
 
+/**
+ * 役割・人格を付けない素の AI（各 AI に1つ）。選べるのはこれだけ。
+ * キャラクター・人格は撤去した（2026-12-14 の決定）。自作のキャラクターと役割つきの組み込みは、保存したまま使わない。
+ */
+const BUILT_IN_PLAIN: Character[] = TEMPLATE_CHARACTERS.filter((c) => c.systemPrompt === "" && c.personalityId === null);
+
+/**
+ * 素の組み込みが無い AI（Gemini・Goose など）の素の姿。前の版では自作のキャラクターを作らないと選べなかった AI を、人格なしで選べるようにする。
+ * 番号は固定（tmpl-<AI>-normal）。会話に保存した番号として残るので、変えない。
+ */
+const OTHER_PLAIN: Character[] = SELECTABLE_PROVIDERS
+  .filter((p) => !BUILT_IN_PLAIN.some((c) => c.provider === p))
+  .map((p) => ({
+    id: `tmpl-${p}-normal`,
+    name: PROVIDER_LABELS[p],
+    roleTag: "",
+    emoji: "",
+    iconName: undefined,
+    avatarPath: null,
+    accentColor: PROVIDER_COLORS[p] ?? "#475569",
+    description: "",
+    systemPrompt: "",
+    personalityId: null,
+    defaultModel: "sonnet",
+    provider: p,
+    isTemplate: true,
+  }));
+
+export const PLAIN_CHARACTERS: Character[] = [...BUILT_IN_PLAIN, ...OTHER_PLAIN];
+
+/** その AI の素の姿。選べる AI には必ず1つある。 */
+function plainOf(provider: Provider): Character | undefined {
+  return PLAIN_CHARACTERS.find((c) => c.provider === provider);
+}
+
+/** 新しく作る枠に入れる素の AI の番号。見つからなければ Claude のもの（枠の AI は枠の provider で決まる）。 */
+export function plainCharacterIdFor(provider: Provider): string {
+  return plainOf(provider)?.id ?? DEFAULT_CHARACTER_ID;
+}
+
+/**
+ * 席に見せる AI。送り先は席の provider なので、名前と絵もそれに合わせる。
+ * 保存した番号のキャラクターが別の AI のもの（前の版の組み込みチームなど）なら、席の AI の素の姿を返す。
+ */
+export function characterForSeat(slot: { provider: Provider; characterId: string }): Character | undefined {
+  const c = getCharacter(slot.characterId);
+  return c && c.provider === slot.provider ? c : plainOf(slot.provider) ?? c;
+}
+
+/** 保存されている元の定義（人格を外す前）。人格が付いていたかを見るためだけに使う。 */
+function storedCharacter(id: string): Character | undefined {
+  return [...loadUserCharacters(), ...TEMPLATE_CHARACTERS, ...OTHER_PLAIN].find((c) => c.id === id);
+}
+
+/** この番号に、役割の指示か口調（人格）が付いていたか。付いていた会話の CLI の続きは使わない（人格のある会話の続きになるため）。 */
+export function hadPersona(id: string): boolean {
+  const c = storedCharacter(id);
+  return !!c && (c.systemPrompt.trim() !== "" || c.personalityId !== null);
+}
+
+/**
+ * 人格を外した姿。番号（id）・AI（provider）・既定のモデルはそのまま。
+ * 名前・説明・絵・色は、その AI の素の組み込みに替え、役割の指示と口調は空にする。
+ * 会話に保存した番号は書き換えない。
+ */
+function withoutPersona(c: Character): Character {
+  const plain = plainOf(c.provider);
+  return {
+    id: c.id,
+    get name() { return plain?.name ?? PROVIDER_LABELS[c.provider] ?? c.provider; },
+    get roleTag() { return plain?.roleTag ?? ""; },
+    get description() { return plain?.description ?? ""; },
+    emoji: plain?.emoji ?? "",
+    iconName: plain?.iconName,
+    avatarPath: null,
+    accentColor: plain?.accentColor ?? PROVIDER_COLORS[c.provider] ?? "#475569",
+    systemPrompt: "",
+    personalityId: null,
+    defaultModel: c.defaultModel,
+    provider: c.provider,
+    isTemplate: true,
+  };
+}
+
+/**
+ * 選べるもの（素の AI だけ）。current が素の AI でなければ、人格を外した姿を、同じ AI の素の姿の代わりに先頭に置く
+ * （いまの選択が消えて見えないように。同じ名前を2つ並べない＝同じ AI を選び直しても番号が替わらない）。
+ */
+export function characterChoices(current?: string): Character[] {
+  const now = current ? getCharacter(current) : undefined;
+  return now && !PLAIN_CHARACTERS.some((c) => c.id === now.id) ? [now, ...PLAIN_CHARACTERS.filter((c) => c.provider !== now.provider)] : PLAIN_CHARACTERS;
+}
+
 export function getAllCharacters(): Character[] {
-  return [...loadUserCharacters(), ...TEMPLATE_CHARACTERS];
+  return PLAIN_CHARACTERS;
 }
 
 export function getCharacter(id: string): Character | undefined {
-  return getAllCharacters().find((c) => c.id === id);
+  const c = storedCharacter(id);
+  return c && (PLAIN_CHARACTERS.includes(c) ? c : withoutPersona(c));
 }
 
 /**
@@ -439,11 +533,9 @@ export const ACCENT_COLORS = [
  */
 export const EMOJI_OPTIONS: string[] = [];
 
-/** デフォルト character_id（最初に作ったキャラを使う、無ければ最初のテンプレ） */
+/** デフォルト character_id（素の Claude。自作のキャラクターは使わない） */
 export function defaultCharacterId(): string {
-  const userChars = loadUserCharacters();
-  if (userChars.length > 0) return userChars[0].id;
-  return TEMPLATE_CHARACTERS[0].id;
+  return DEFAULT_CHARACTER_ID;
 }
 
 // 後方互換：DEFAULT_CHARACTER_ID は関数ベース推奨だが既存コードに使われている。

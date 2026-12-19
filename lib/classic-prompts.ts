@@ -333,7 +333,7 @@ export function buildConversationHistoryContext(
   const lines: string[] = [
     "## このスレッドの直近の会話",
     "",
-    "別の AI（または別キャラ）が応答した分も含まれます。前回までの文脈を踏まえて続きを対応してください。",
+    "別の AI が応答した分も含まれます。前回までの文脈を踏まえて続きを対応してください。",
     "",
   ];
   for (const m of recent) {

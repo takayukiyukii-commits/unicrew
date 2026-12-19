@@ -164,10 +164,16 @@ describe("設定を探す", () => {
 
   it("前のチャットの設定・押して話す・AI の守りを探せる", () => {
     for (const [word, id, section] of [
-      ["やさしい言葉", "beginnerMode", "conversation"], ["キャラクター", "characters", "conversation"],
+      ["やさしい言葉", "beginnerMode", "conversation"],
       ["右Alt", "pushToTalk", "audio"], ["OpenAI の鍵", "voiceKey", "audio"], ["AIの守り", "aiGuard", "permissions"],
     ] as const) {
       expect(searchSettings(word, labels).find((h) => h.def.id === id)?.def.section, word).toBe(section);
+    }
+  });
+
+  it("撤去したキャラクターの設定は、探しても出ない", () => {
+    for (const word of ["キャラクター", "人格", "character", "persona"]) {
+      expect(searchSettings(word, labels).some((h) => h.def.id === "characters"), word).toBe(false);
     }
   });
 

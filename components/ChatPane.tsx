@@ -39,7 +39,7 @@ import {
 } from "@/lib/types";
 import { CategoryDot } from "@/lib/providerVisuals";
 import { colorOf } from "@/lib/providerCategories";
-import { getCharacter } from "@/lib/characters";
+import { characterForSeat, getCharacter } from "@/lib/characters";
 import { getPersonality } from "@/lib/personalities";
 import { effectiveParticipants } from "@/lib/participants";
 import { canContinueConference } from "@/lib/classic-conference";
@@ -205,7 +205,8 @@ export function ChatPane({
   // 参加者リスト（N-way対応）。単独モードでも1要素配列が返る。
   const slots: ParticipantSlot[] = thread ? effectiveParticipants(thread) : [];
   const isParallel = slots.length >= 2;
-  const character = thread ? getCharacter(thread.characterId) : undefined;
+  // 1人の会話は、送り先の席の AI で見せる（1席だけのチームでも、保存したキャラクターの AI ではなく席の AI）
+  const character = slots.length === 1 ? characterForSeat(slots[0]) : thread ? getCharacter(thread.characterId) : undefined;
   // 単独モード時のヘッダ表示用：人格（CEO/丁寧 等）が一目で分かるように
   const personality = !isParallel && character
     ? getPersonality(character.personalityId ?? "")
@@ -903,7 +904,10 @@ function SingleView({
         <MessageItem
           key={m.id}
           message={m}
-          character={m.audit ? (getCharacter(m.audit.characterId) ?? character) : character}
+          character={m.audit ? (characterForSeat({ provider: m.audit.auditor, characterId: m.audit.characterId }) ?? character)
+            // 返事は、答えた AI の名前で出す（あとで AI を替えても、前の返事を新しい AI の名前にしない）
+            : m.role === "assistant" && m.provider ? characterForSeat({ provider: m.provider, characterId: m.participantCharacterId ?? character?.id ?? "" })
+            : character}
           workspace={workspace}
           userProfile={userProfile}
           onExecute={onExecuteCommand}
@@ -919,7 +923,7 @@ function SingleView({
         <DraftBubble
           key={d.slotId}
           draft={d}
-          character={d.audit ? (getCharacter(d.audit.characterId) ?? character) : character}
+          character={d.audit ? (characterForSeat({ provider: d.provider, characterId: d.audit.characterId }) ?? character) : character}
         />
       ))}
     </>
@@ -1057,7 +1061,7 @@ function NwayView({
             <MessageItem
               key={g.message.id}
               message={g.message}
-              character={getCharacter(slotsForView[0]?.characterId ?? "")}
+              character={slotsForView[0] ? characterForSeat(slotsForView[0]) : undefined}
               workspace={workspace}
               userProfile={userProfile}
               onExecute={onExecuteCommand}
@@ -1075,7 +1079,7 @@ function NwayView({
             <MessageItem
               key={g.message.id}
               message={g.message}
-              character={getCharacter(g.message.audit?.characterId ?? "")}
+              character={g.message.audit ? characterForSeat({ provider: g.message.audit.auditor, characterId: g.message.audit.characterId }) : undefined}
               workspace={workspace}
               userProfile={userProfile}
               onExecute={onExecuteCommand}
@@ -1135,7 +1139,7 @@ function NwayView({
       )}
       {Object.entries(drafts).flatMap(([k, d]) =>
         d && isAuditSlotId(k)
-          ? [<DraftBubble key={k} draft={d} character={getCharacter(d.audit?.characterId ?? "")} />]
+          ? [<DraftBubble key={k} draft={d} character={d.audit ? characterForSeat({ provider: d.provider, characterId: d.audit.characterId }) : undefined} />]
           : [],
       )}
     </>
@@ -1210,7 +1214,7 @@ function NwayResponsesRow({
             <SlotColumn
               key={slot.id}
               slot={slot}
-              character={getCharacter(slot.characterId)}
+              character={characterForSeat(slot)}
               message={slotMessage}
               draft={slotDraft}
               leftBorder={i > 0}
@@ -1618,7 +1622,7 @@ function LiveActivityBar({
 
   const lineFor = (d: ActiveDraftLite, key: string | number) => {
     const slot = slots.find((s) => s.id === d.slotId);
-    const character = slot ? getCharacter(slot.characterId) : null;
+    const character = slot ? characterForSeat(slot) : null;
     const now = Date.now();
     const stuck = now - d.lastEventAt > INACTIVITY_HINT_MS;
     const actorName = character?.name ?? PROVIDER_LABELS[d.provider] ?? t("chat.defaultAssistant");

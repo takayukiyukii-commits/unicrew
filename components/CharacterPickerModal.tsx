@@ -3,9 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   X,
-  Plus,
   Sparkles,
-  Users,
   ArrowLeft,
   Check,
   Bot,
@@ -14,34 +12,11 @@ import {
   Lightbulb,
   ClipboardList,
 } from "lucide-react";
-import {
-  TEMPLATE_CHARACTERS,
-  cloneFromTemplate,
-  getCharacter,
-  loadUserCharacters,
-  saveUserCharacters,
-} from "@/lib/characters";
-import type { Character, Provider } from "@/lib/types";
+import { PLAIN_CHARACTERS, getCharacter } from "@/lib/characters";
 import { PROVIDER_LABELS } from "@/lib/types";
 import { CategoryDot } from "@/lib/providerVisuals";
 import { CharacterAvatar } from "./CharacterAvatar";
 import { useTranslation } from "@/lib/i18n";
-
-// 「normal」テンプレ群（素のCLIをそのまま起動するキャラ）。これらは自身の provider 固定で、
-// 上部の「どのAIで起動」タブの影響を受けない。タブの影響を受けるのは tmpl-auto 以下の人格テンプレ。
-const NORMAL_TEMPLATE_IDS = new Set([
-  "tmpl-claude-normal",
-  "tmpl-codex-normal",
-  "tmpl-opencode-normal",
-  "tmpl-qwen-normal",
-  "tmpl-kimi-normal",
-  "tmpl-grok-normal",
-  "tmpl-cursor-normal",
-]);
-const isNormalTemplate = (t: Character) => NORMAL_TEMPLATE_IDS.has(t.id);
-
-/** AI タブで切替えるプロバイダの順番。Gemini は将来対応のため UI には出すがオプショナル。 */
-const TEMPLATE_PROVIDER_TABS: Provider[] = ["claude", "codex", "gemini"];
 
 interface Props {
   open: boolean;
@@ -54,15 +29,6 @@ interface Props {
   onPick: (characterId: string) => void;
   /** 並列モード時に Claude / Codex のキャラが両方確定したら呼ばれる。 */
   onPickPair: (claudeCharacterId: string, codexCharacterId: string) => void;
-  onCreateNew: () => void;
-  /**
-   * テンプレートを元に編集画面を開く。AI タブで provider 上書きが指定された場合は
-   * `overrides` に `{ provider: "..." }` 等が入る。
-   */
-  onCloneTemplate: (
-    template: Character,
-    overrides?: Partial<Character>,
-  ) => void;
 }
 
 type Step = "claude" | "codex";
@@ -76,26 +42,15 @@ export function CharacterPickerModal({
   onClose,
   onPick,
   onPickPair,
-  onCreateNew,
-  onCloneTemplate,
 }: Props) {
   const { t: tr } = useTranslation();
-  const [userChars, setUserChars] = useState<Character[]>([]);
   const [step, setStep] = useState<Step>("claude");
   const [firstClaudeId, setFirstClaudeId] = useState<string | null>(null);
-  /**
-   * 「人格 × AI」の AI 部分。テンプレ（CEO/CDO 等の人格）をクリックしたとき、
-   * このタブの provider で起動するように上書きする。normal テンプレは
-   * 自身の provider 固定（このタブでは上書きしない）。
-   */
-  const [templateProvider, setTemplateProvider] = useState<Provider>("claude");
 
   useEffect(() => {
     if (open) {
-      setUserChars(loadUserCharacters());
       setStep("claude");
       setFirstClaudeId(null);
-      setTemplateProvider("claude");
     }
   }, [open]);
 
@@ -144,31 +99,6 @@ export function CharacterPickerModal({
     : step === "claude"
       ? tr("character.picker.splitStep1Sub")
       : tr("character.picker.splitStep2Sub");
-
-  // splitモード中はクローン編集フローを通せないので「直接ピック」に切替
-  const handleTemplateClick = (t: Character) => {
-    // 人格テンプレ（非 normal）の場合は AI タブの provider で上書き起動。
-    // normal テンプレは自身の provider 固定（タブの影響を受けない）。
-    const overrides: Partial<Character> | undefined =
-      !isNormalTemplate(t) && t.provider !== templateProvider
-        ? { provider: templateProvider }
-        : undefined;
-    if (splitMode) {
-      if (overrides) {
-        // 並列モードは編集画面を挟まないので、先に user character として保存して
-        // その新 ID を選択側に渡す。これで「CEO × Codex」のような組合せが成立する。
-        const clone = cloneFromTemplate(t, overrides);
-        const next = [clone, ...loadUserCharacters()];
-        saveUserCharacters(next);
-        setUserChars(next);
-        handleSelect(clone.id);
-      } else {
-        handleSelect(t.id);
-      }
-    } else {
-      onCloneTemplate(t, overrides);
-    }
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
@@ -324,7 +254,6 @@ export function CharacterPickerModal({
             )}
             <p className="text-[11px] text-[var(--color-muted)] mt-1.5 px-1 leading-snug">
               {tr("character.picker.quickStartFooter")}
-              {splitMode && tr("character.picker.quickStartFooterSplit")}
             </p>
           </div>
 
@@ -368,142 +297,34 @@ export function CharacterPickerModal({
           </div>
         )}
 
+        {/* ほかの AI で始める（単独モードだけ。キャラクター・人格は撤去したので、並べるのは素の AI だけ） */}
+        {!splitMode && (
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* 「キャラを選ぶ場合はここから」セクションヘッダ */}
           <div className="flex items-center gap-2 text-[11px] text-[var(--color-muted)]">
             <span className="h-px flex-1 bg-[var(--color-border)]" />
             <span className="px-2">
-              {splitMode
-                ? step === "claude"
-                  ? tr("character.picker.splitClaudeHeader")
-                  : tr("character.picker.splitCodexHeader")
-                : tr("character.picker.singleHeader")}
+              {tr("character.picker.singleHeader")}
             </span>
             <span className="h-px flex-1 bg-[var(--color-border)]" />
           </div>
-
-          {/* User-created characters */}
-          {userChars.length > 0 && (
-            <section>
-              <div className="text-[11px] font-semibold text-[var(--color-muted)] mb-2 uppercase tracking-wide flex items-center gap-1">
-                <Users size={11} />
-                {tr("character.picker.myCharacters")}
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                {userChars.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => handleSelect(c.id)}
-                    className="text-left rounded-xl border border-[var(--color-border)] p-3 hover:shadow-md hover:-translate-y-0.5 transition bg-white"
-                  >
-                    <div className="flex items-center gap-3">
-                      <CharacterAvatar character={c} size={48} />
-                      <div className="min-w-0">
-                        <div className="font-semibold text-sm truncate">
-                          {c.name || tr("character.section.nameless")}
-                        </div>
-                        <div className="text-[11px] text-[var(--color-muted)] truncate">
-                          {c.roleTag || "—"}
-                        </div>
-                      </div>
-                    </div>
-                    {c.description && (
-                      <div className="mt-2 text-[12px] text-[var(--color-muted)] leading-relaxed line-clamp-2">
-                        {c.description}
-                      </div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Empty state when no characters */}
-          {userChars.length === 0 && !splitMode && (
-            <section className="border border-dashed border-[var(--color-border)] rounded-xl p-6 text-center">
-              <div className="flex justify-center mb-2 text-[var(--color-muted)]">
-                <Sparkles size={24} strokeWidth={1.5} aria-hidden="true" />
-              </div>
-              <h3 className="font-bold text-[14px] mb-1">
-                {tr("character.picker.emptyTitle")}
-              </h3>
-              <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
-                {tr("character.picker.emptyBodyLine1")}
-                <br />
-                {tr("character.picker.emptyBodyLine2")}
-              </p>
-              <button
-                onClick={onCreateNew}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] bg-[var(--color-accent)] text-white rounded-md hover:opacity-90 font-medium"
-              >
-                <Plus size={13} />
-                {tr("character.picker.createFromScratch")}
-              </button>
-            </section>
-          )}
 
           {/* Templates */}
           <section>
             <div className="flex items-center justify-between mb-2">
               <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wide flex items-center gap-1">
                 <Sparkles size={11} />
-                {splitMode ? tr("character.picker.templatesSplit") : tr("character.picker.templatesSingle")}
+                {tr("character.picker.templatesSingle")}
               </div>
-              {!splitMode && userChars.length > 0 && (
-                <button
-                  onClick={onCreateNew}
-                  className="flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[var(--color-border)] rounded-md hover:bg-[var(--color-surface)]"
-                >
-                  <Plus size={11} />
-                  {tr("character.picker.createFromScratch")}
-                </button>
-              )}
-            </div>
-            <p className="text-[11.5px] text-[var(--color-muted)] mb-2 leading-relaxed">
-              {splitMode
-                ? tr("character.picker.templatesIntroSplit")
-                : tr("character.picker.templatesIntroSingle")}
-            </p>
-            {/* AI タブ: 人格テンプレ（CEO/CDO 等）をどの AI で起動するかを切替える。 */}
-            <div className="flex items-center gap-1.5 mb-2 flex-wrap">
-              <span className="text-[10.5px] text-[var(--color-muted)] uppercase tracking-wide font-semibold">
-                {tr("character.picker.launchAi")}
-              </span>
-              {TEMPLATE_PROVIDER_TABS.map((p) => {
-                const selected = templateProvider === p;
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setTemplateProvider(p)}
-                    className={`px-2 py-0.5 rounded-md text-[11px] border transition inline-flex items-center gap-1 ${
-                      selected
-                        ? "bg-[var(--color-accent-soft)] border-[var(--color-accent)] text-[var(--color-text)] font-semibold"
-                        : "bg-white border-[var(--color-border)] text-[var(--color-muted)] hover:bg-[var(--color-surface)]"
-                    }`}
-                    aria-pressed={selected}
-                  >
-                    <CategoryDot provider={p} size={8} />
-                    <span>{PROVIDER_LABELS[p]}</span>
-                  </button>
-                );
-              })}
-              <span className="text-[10px] text-[var(--color-muted)] ml-1">
-                {tr("character.picker.normalNote")}
-              </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {TEMPLATE_CHARACTERS.map((t) => {
-                const isNormal = isNormalTemplate(t);
-                const launchProvider: Provider = isNormal
-                  ? t.provider
-                  : templateProvider;
+              {PLAIN_CHARACTERS.map((t) => {
+                const launchProvider = t.provider;
                 return (
                 <button
                   key={t.id}
-                  onClick={() => handleTemplateClick(t)}
+                  onClick={() => handleSelect(t.id)}
                   className="flex items-center gap-2 border border-[var(--color-border)] rounded-md p-2 hover:bg-[var(--color-surface)] transition text-left"
-                  title={tr("character.picker.tooltip", { provider: PROVIDER_LABELS[launchProvider], name: t.name })}
+                  title={tr("character.picker.tooltip", { provider: PROVIDER_LABELS[launchProvider] })}
                 >
                   <CharacterAvatar character={t} size={32} />
                   <div className="flex-1 min-w-0">
@@ -523,6 +344,7 @@ export function CharacterPickerModal({
             </div>
           </section>
         </div>
+        )}
       </div>
     </div>
   );

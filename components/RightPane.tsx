@@ -22,13 +22,12 @@ import { MODEL_LABELS, PROVIDER_LABELS } from "@/lib/types";
 import { CategoryDot } from "@/lib/providerVisuals";
 import { colorOf } from "@/lib/providerCategories";
 import {
-  TEMPLATE_CHARACTERS,
-  characterFor,
+  characterChoices,
+  characterForSeat,
   getCharacter,
-  loadUserCharacters,
+  plainCharacterIdFor,
 } from "@/lib/characters";
 import { effectiveParticipants } from "@/lib/participants";
-import { getPersonality } from "@/lib/personalities";
 import { CharacterAvatar } from "./CharacterAvatar";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -96,16 +95,10 @@ export function RightPane({
   onAudit,
 }: Props) {
   const { t } = useTranslation();
-  const character = thread ? getCharacter(thread.characterId) : undefined;
-  const personality = character ? getPersonality(character.personalityId ?? "") : null;
   const slots: ParticipantSlot[] = thread ? effectiveParticipants(thread) : [];
   const isParallel = slots.length >= 2;
-  // characterFor は旧2way互換のため import 残置（type-checkを通すための noop 参照）
-  void characterFor;
-  const [userChars, setUserChars] = useState<Character[]>([]);
-  useEffect(() => {
-    setUserChars(loadUserCharacters());
-  }, [thread?.characterId, thread?.splitCharacterIds, thread?.participants]);
+  // 1人の会話は、送り先の席の AI で見せる（1席だけのチームでも、保存したキャラクターの AI ではなく席の AI）
+  const character = slots.length === 1 ? characterForSeat(slots[0]) : thread ? getCharacter(thread.characterId) : undefined;
 
   const participantCount = slots.filter(
     (s) => s.role !== "moderator",
@@ -148,11 +141,6 @@ export function RightPane({
               <div className="text-[12px] text-[var(--color-muted)]">
                 {character.roleTag}
               </div>
-              {personality && (
-                <div className="mt-1 inline-flex items-center gap-1 text-[10.5px] text-[var(--color-muted)] bg-[var(--color-surface)] border border-[var(--color-border)] px-1.5 py-0.5 rounded-full">
-                  <span>{personality.label}</span>
-                </div>
-              )}
               <div className="mt-2 text-[12px] leading-relaxed text-[var(--color-muted)] px-2">
                 {character.description}
               </div>
@@ -166,9 +154,8 @@ export function RightPane({
                 {t("rightPane.characterLabel")}
               </label>
               <CharacterSelect
-                value={thread.characterId}
+                value={character?.id ?? thread.characterId}
                 onChange={onChangeCharacter}
-                userChars={userChars}
               />
             </div>
           )}
@@ -191,13 +178,6 @@ export function RightPane({
                   <ParticipantCard
                     key={slot.id}
                     slot={slot}
-                    character={getCharacter(slot.characterId)}
-                    userChars={userChars}
-                    onChangeCharacter={
-                      onChangeSplitCharacter
-                        ? (id) => onChangeSplitCharacter(slot.id, id)
-                        : undefined
-                    }
                     onChangeProvider={
                       onChangeSlotProvider && slot.role !== "moderator"
                         ? (p) => onChangeSlotProvider(slot.id, p)
@@ -221,14 +201,12 @@ export function RightPane({
                   {participantCount < 4 && (
                     <AddParticipantMenu
                       onAdd={onAddParticipant}
-                      userChars={userChars}
                       role="participant"
                     />
                   )}
                   {!hasModerator && participantCount >= 2 && (
                     <AddParticipantMenu
                       onAdd={onAddParticipant}
-                      userChars={userChars}
                       role="moderator"
                     />
                   )}
@@ -320,14 +298,13 @@ export function RightPane({
   );
 }
 
+/** 単独の会話の AI を選ぶ。選べるのは素の AI だけ（キャラクター・人格は撤去した）。 */
 function CharacterSelect({
   value,
   onChange,
-  userChars,
 }: {
   value: string;
   onChange: (id: string) => void;
-  userChars: Character[];
 }) {
   const { t } = useTranslation();
   return (
@@ -337,23 +314,11 @@ function CharacterSelect({
         onChange={(e) => onChange(e.target.value)}
         className="w-full appearance-none border border-[var(--color-border)] rounded-md px-3 py-2 text-sm bg-white pr-8"
       >
-        {userChars.length > 0 && (
-          <optgroup label={t("rightPane.charOptgroupUser")}>
-            {userChars.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name || t("rightPane.charUnnamed")}
-                {c.roleTag ? `${t("chat.parallelOpenParen")}${c.roleTag}${t("chat.parallelCloseParen")}` : ""}
-              </option>
-            ))}
-          </optgroup>
-        )}
-        <optgroup label={t("rightPane.charOptgroupTemplate")}>
-          {TEMPLATE_CHARACTERS.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}{t("chat.parallelOpenParen")}{c.roleTag}{t("chat.parallelCloseParen")}
-            </option>
-          ))}
-        </optgroup>
+        {characterChoices(value).map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}{c.roleTag ? `${t("chat.parallelOpenParen")}${c.roleTag}${t("chat.parallelCloseParen")}` : ""}
+          </option>
+        ))}
       </select>
       <ChevronDown
         size={14}
@@ -372,16 +337,10 @@ function CharacterSelect({
  */
 function ParticipantCard({
   slot,
-  character,
-  userChars,
-  onChangeCharacter,
   onChangeProvider,
   onRemove,
 }: {
   slot: ParticipantSlot;
-  character: Character | undefined;
-  userChars: Character[];
-  onChangeCharacter?: (characterId: string) => void;
   onChangeProvider?: (provider: Provider) => void;
   onRemove?: () => void;
 }) {
@@ -411,16 +370,6 @@ function ParticipantCard({
         >
           {isModerator ? t("rightPane.moderator") : PROVIDER_LABELS[slot.provider]}
         </span>
-        {character && (
-          <CharacterAvatar character={character} size={20} />
-        )}
-        {character ? (
-          <span className="truncate text-[12px] font-medium">
-            {character.name}
-          </span>
-        ) : (
-          <span className="text-[11.5px] text-[var(--color-muted)]">{t("rightPane.notSet")}</span>
-        )}
         {onRemove && (
           <button
             type="button"
@@ -433,13 +382,6 @@ function ParticipantCard({
           </button>
         )}
       </div>
-      {onChangeCharacter && (
-        <CharacterSelect
-          value={slot.characterId}
-          onChange={onChangeCharacter}
-          userChars={userChars}
-        />
-      )}
       {onChangeProvider && (
         <div className="mt-1.5">
           <ProviderToggle
@@ -598,19 +540,14 @@ function SaveAsTeamButton({
  */
 function AddParticipantMenu({
   onAdd,
-  userChars,
   role,
 }: {
   onAdd: (slot: Omit<ParticipantSlot, "id">) => void;
-  userChars: Character[];
   role: "participant" | "moderator";
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<Provider>("claude");
-  const [selectedCharId, setSelectedCharId] = useState<string>(
-    userChars[0]?.id ?? TEMPLATE_CHARACTERS[0]?.id ?? "",
-  );
 
   const isModerator = role === "moderator";
 
@@ -652,16 +589,6 @@ function AddParticipantMenu({
               />
             </div>
           </div>
-          <div>
-            <label className="block text-[10px] uppercase tracking-wide text-[var(--color-muted)] mb-0.5">
-              {t("rightPane.characterLabel")}
-            </label>
-            <CharacterSelect
-              value={selectedCharId}
-              onChange={setSelectedCharId}
-              userChars={userChars}
-            />
-          </div>
           <div className="flex gap-1.5">
             <button
               type="button"
@@ -673,15 +600,14 @@ function AddParticipantMenu({
             <button
               type="button"
               onClick={() => {
-                if (!selectedCharId) return;
+                // 人格は撤去した。枠の AI は provider で決まり、番号はその AI の素の組み込みを入れる
                 onAdd({
                   provider: selectedProvider,
-                  characterId: selectedCharId,
+                  characterId: plainCharacterIdFor(selectedProvider),
                   role,
                 });
                 setOpen(false);
               }}
-              disabled={!selectedCharId}
               className={`flex-1 px-2 py-1 rounded text-[11px] text-white font-medium disabled:opacity-40 ${
                 isModerator ? "bg-amber-600" : "bg-[var(--color-accent)]"
               }`}
@@ -844,11 +770,10 @@ function WorkspaceIsolation({ thread }: { thread: Thread }) {
             {t("rightPane.isolation.active").replace("{count}", String(slots.length))}
           </div>
           {slots.map((s) => {
-            const c = getCharacter(s.characterId);
             return (
               <div key={s.id} className="flex items-center gap-1.5">
                 <span className="flex-1 min-w-0 truncate" title={s.worktreePath}>
-                  {c?.name ?? s.id} <span className="opacity-70">({s.worktreeBranch})</span>
+                  {PROVIDER_LABELS[s.provider]} <span className="opacity-70">({s.worktreeBranch})</span>
                 </span>
                 <button type="button" className={btn} disabled={busy !== null} onClick={() => integrate(s, "merge")}>
                   {t("rightPane.isolation.merge")}
@@ -934,8 +859,13 @@ function WorkspaceChanges({ thread, onAudit }: { thread: Thread; onAudit?: Props
   if (!result && !error) return null; // git 管理外（NOT_A_REPO）か未取得
 
   const files = result?.files ?? [];
-  const nameOf = (x: ChangeTarget) =>
-    x.slot ? (getCharacter(x.slot.characterId)?.name ?? x.key) : t("rightPane.changes.workspace");
+  // 同じ AI の作業場所が2つ以上あるときは、番号を付けて見分ける
+  const nameOf = (x: ChangeTarget) => {
+    if (!x.slot) return t("rightPane.changes.workspace");
+    const provider = x.slot.provider;
+    const same = targets.filter((y) => y.slot?.provider === provider);
+    return same.length > 1 ? `${PROVIDER_LABELS[provider]} ${same.findIndex((y) => y.key === x.key) + 1}` : PROVIDER_LABELS[provider];
+  };
   const btn =
     "shrink-0 px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[11px] text-[var(--color-text)] hover:opacity-80 disabled:opacity-50";
   const pill = (active: boolean) =>

@@ -292,7 +292,8 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "showActivity", section: "general", labelKey: "settingsItem.showActivity", keywords: [], scope: "device", store: { kind: "app", key: "showActivity" }, defaultValue: false, bulkResettable: false, retiring: true },
   // 「前のチャット」だけに効く設定。やさしい言葉は showActivity と組で変わるので、一括では戻さない
   { id: "beginnerMode", section: "conversation", labelKey: "settingsItem.beginnerMode", keywords: ["前のチャット", "やさしい言葉", "専門用語", "初心者", "作業の詳細", "previous chat", "plain words", "jargon", "beginner"], scope: "device", store: { kind: "app", key: "beginnerMode" }, defaultValue: true, bulkResettable: false },
-  { id: "characters", section: "conversation", labelKey: "settingsItem.characters", keywords: ["前のチャット", "キャラクター", "話し方", "性格", "アバター", "previous chat", "character", "persona", "personality"], scope: "device", store: { kind: "local", key: "unicrew.user_characters.v1" }, bulkResettable: false },
+  // キャラクター・人格は撤去した（設定画面には出さない）。自作のキャラクターの保存は消さずに残す
+  { id: "characters", section: "conversation", labelKey: "settingsItem.characters", keywords: [], scope: "device", store: { kind: "local", key: "unicrew.user_characters.v1" }, bulkResettable: false, notInSettingsScreen: true },
   { id: "defaultCharacterId", section: "conversation", labelKey: "settingsItem.defaultCharacterId", keywords: [], scope: "device", store: { kind: "app", key: "defaultCharacterId" }, bulkResettable: false, notInSettingsScreen: true },
   { id: "homeView", section: "general", labelKey: "settingsItem.homeView", keywords: [], scope: "device", store: { kind: "app", key: "homeView" }, bulkResettable: false, notInSettingsScreen: true },
   { id: "pushToTalk", section: "audio", labelKey: "settingsItem.pushToTalk", keywords: ["右Alt", "押して話す", "話して送る", "音声入力", "文字起こし", "push to talk", "right Alt", "dictation", "transcribe"], scope: "device", store: { kind: "none" }, bulkResettable: false },

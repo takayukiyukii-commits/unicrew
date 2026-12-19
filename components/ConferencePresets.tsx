@@ -91,30 +91,6 @@ export const CONFERENCE_PRESETS: ConferencePreset[] = [
     level: "starter",
   },
   {
-    id: "preset-uni-marketing",
-    nameKey: "preset.uniMarketing.name",
-    descKey: "preset.uniMarketing.desc",
-    participants: [
-      { id: "p1", provider: "claude", characterId: "tmpl-cmo" },
-      { id: "p2", provider: "claude", characterId: "tmpl-cso" },
-      { id: "p3", provider: "codex", characterId: "tmpl-cdo" },
-    ],
-    requiredProviders: ["claude", "codex"],
-    level: "intermediate",
-  },
-  {
-    id: "preset-internal-c-suite",
-    nameKey: "preset.cSuite.name",
-    descKey: "preset.cSuite.desc",
-    participants: [
-      { id: "p1", provider: "claude", characterId: "tmpl-cdo" },
-      { id: "p2", provider: "claude", characterId: "tmpl-cmo" },
-      { id: "p3", provider: "claude", characterId: "tmpl-cfo" },
-    ],
-    requiredProviders: ["claude"],
-    level: "intermediate",
-  },
-  {
     id: "preset-acp-trio",
     nameKey: "preset.acpTrio.name",
     descKey: "preset.acpTrio.desc",

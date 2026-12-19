@@ -57,9 +57,9 @@ UNICREW は候補ごとに以下の層を使い分ける。**業界標準 ACP（
 - `agent-client-protocol` crate を Cargo.toml に追加し、ACP 対応エージェントと型付き通信（L3）
 - CLI の `--output-format stream-json` の出力を parse して UI 表示
 - CLI の `--allowedTools` / `--permission-mode` で許可制御を渡す
-- CLI の `--append-system-prompt-file` で、AI の役割や前のチャットのキャラクター人格を渡す（長い文を引数に直接入れない）
+- CLI の `--append-system-prompt-file` で、AI への決まり（役割・権限・初心者向けの説明など）を渡す（長い文を引数に直接入れない）。キャラクター・人格は撤去したので渡さない
 - ターミナルを最大6分割×4ページにして、複数の CLI を並べて動かす
-- 前のチャット（`components/ChatPane.tsx`）の並列・議論・キャラクター人格・スラッシュコマンドは、その画面の中だけで動かす。中心の会話画面（`components/office/`）には足さない
+- 前のチャット（`components/ClassicChat.tsx`。会話の表示は `components/ChatPane.tsx`）の並列・議論・スラッシュコマンドは、その画面の中だけで動かす。中心の会話画面（`components/office/`）には足さない
 
 ## やってはいけないこと（追記）
 
