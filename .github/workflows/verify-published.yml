@@ -1,0 +1,55 @@
+name: verify-published
+
+# 公開済みの配布物を、release.yml の verify と同じ確認（verify_release_files.py）で調べ直す。
+# 新しいタグも配布物も作らず、読むだけ。確認の手順を直したときに、次の配布を待たずに本番の CI で試すために使う。
+# 公開された版のコードを取り出し（HEAD はそのタグのコミットのまま）、確認の道具だけをこの実行の版に差し替える。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "公開済みで、いちばん新しいタグ（例 v0.10.1）"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Check tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "正式な版のタグを指定してください"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Use the checking scripts of this run
+        shell: bash
+        env:
+          SCRIPTS_SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$SCRIPTS_SHA"
+          git checkout FETCH_HEAD -- scripts/verify_release_files.py scripts/verify-windows-installers.ps1 scripts/verify-windows-signature.ps1
+          echo "確かめる版 $(git rev-parse HEAD) ／ 確認の道具 $SCRIPTS_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify published installers, update URLs and signatures
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:TAG" --jq .id
+          if ($LASTEXITCODE -ne 0 -or $id -notmatch '^[0-9]+$') { throw "公開済みの配布先が見つかりません $env:TAG" }
+          python -X utf8 scripts/verify_release_files.py --published $id "$env:RUNNER_TEMP/verify-published"
+          if ($LASTEXITCODE -ne 0) { throw "確認に失敗しました" }
