@@ -305,6 +305,25 @@ describe("道具の前に書いた依頼", () => {
     expect(w.notices()).toHaveLength(0);
     // 黙って捨てない：もう一度頼みたかった場合に気づけるよう、送らなかったことを画面に残す（第42回の指摘）
     expect(w.run.log.filter((m) => m.kind === "system" && m.text.includes("重ねては送りませんでした"))).toHaveLength(1);
+    // 知らせは返事の前に入れ、会話の最後は取りまとめ役の返事のまま（「直前の返事」を使う機能を壊さない・第43回の指摘）
+    expect(w.run.log.at(-1)).toMatchObject({ kind: "lead", staffId: w.lead.id });
+  });
+
+  it("目標で、送り済みの依頼を書き直して [[完了]] と書いたら、目標を完了にする（第43回の指摘）", () => {
+    const w = world();
+    w.office.autoLevel = "ask";
+    w.say({ kind: "assistant_text", text: "了解しました。" }, END);
+    w.send({ t: "goal", change: { action: "set", objective: "件数を数えて確定する。", budget: 25000 }, at: 20 });
+    w.send({ t: "started", staffId: w.lead.id });
+    w.say(...tool("t1"));
+    w.send({ t: "delegate", address: agentAddress(w.a), text: "報告書の件数を数えてください", at: 30 });
+    w.member(w.a.id, "3件です。");
+    const row = lastDelegation(w.run, w.a.id)!;
+    const report = w.run.reports.find((r) => r.staffId === w.a.id)!;
+    w.setRun(acknowledgeReport(w.run, { member: w.a, taskId: row.id, until: Date.now() + 45000 }, report)!);
+    w.say({ kind: "assistant_text", text: "3件と確認した。表の3件と一致。\n" + ask(agentAddress(w.a), "報告書の件数を数えてください") + "\n[[完了]]" }, END);
+    expect(w.sentTo(w.a.id)).toHaveLength(1);
+    expect(w.run.localGoal?.status).toBe("complete");
   });
 
   it("送り済みの依頼の書き直しだけなら、同じ返事の確認を出す（止まらない・第42回の指摘）", () => {

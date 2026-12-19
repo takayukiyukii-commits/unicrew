@@ -277,6 +277,13 @@ function pushLog(run: OfficeRun, m: Omit<OfficeRun["log"][number], "id">): Offic
   return { ...run, log: [...run.log, { ...m, id: uid("m", m.at) }].slice(-MAX_LOG) };
 }
 
+/** この返事の行の前に入れる（「直前の返事」を使う機能・目標の完了の判定が、返事を指したままになる） */
+function pushLogBeforeReply(run: OfficeRun, who: Staff, m: Omit<OfficeRun["log"][number], "id">): OfficeRun {
+  const i = run.log.findLastIndex((x) => x.kind === "lead" && x.staffId === who.id && x.at === m.at);
+  if (i < 0) return pushLog(run, m);
+  return { ...run, log: [...run.log.slice(0, i), { ...m, id: uid("m", m.at) }, ...run.log.slice(i)].slice(-MAX_LOG) };
+}
+
 /** AIの会話に残す行の上限（端末の保存の大きさを抑える） */
 export const MAX_THREAD_LINES = 100;
 export const MAX_THREAD_TEXT = 4000;
@@ -1792,6 +1799,11 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     effects.push({ t: "attention", staffId: who.id, title: agentName(office, who) + " · " + t("engine.draftReady"), body: clip(d.reply, 80) });
   }
 
+  // 道具で送り済みの依頼を最後の文に書き直しただけ（新しく送る依頼は無い）
+  const onlyAgain = d.delegations.length > 0 && d.delegations.every((g) => {
+    const s = findStaffByAddress(office, g.to);
+    return !!s && !!rt.begun?.includes(begunKey(s.id, g.text));
+  });
   // 目標で使用量が不明のまま子の作業を増やしたり、確認の区切りを超えて依頼したりしない。
   if (d.delegations.length > 0 && (!goal || (measured && run.usage.leadTurns<goalChecks))) {
     const unknown: string[] = [];
@@ -1816,7 +1828,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     }
     if (again.length > 0) {
       // 黙って捨てない：同じ依頼をもう一度頼みたかった場合に、利用者が気づけるようにする
-      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.alreadyBegun", { names: again.map((s) => agentName(office, s)).join(locale === "en" ? ", " : "・") }), at });
+      run = pushLogBeforeReply(run, who, { kind: "system", staffId: null, text: t("engine.alreadyBegun", { names: again.map((s) => agentName(office, s)).join(locale === "en" ? ", " : "・") }), at });
     }
     if (targets.length > 0) {
       for (const x of targets) {
@@ -1831,10 +1843,6 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       return run;
     }
     // 道具で送り済みの依頼を書き直しただけなら、同じ返事の確認・質問・完了の扱いへ進む
-    const onlyAgain = again.length > 0 && !unknown.length && d.delegations.every((g) => {
-      const s = findStaffByAddress(office, g.to);
-      return !!s && rt.begun?.includes(begunKey(s.id, g.text));
-    });
     if (!onlyAgain) {
     if (!unknown.length) return askAboutUnsent(run, lead, effects, locale) ?? setStaff(run, lead.id, { status: "idle", bubble: null, task: null });
     // 宛先を一度訂正しても全員不明なら、同じ問い合わせを延々と繰り返さない。
@@ -1898,7 +1906,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
   if (goal) {
     const last=run.log.at(-1);
     const checked=last?.kind==="lead" && last.staffId===who.id && last.at===at && !!d.plain;
-    const matches=!d.delegations.length && goalTeam(office) && goal.target===requestTarget(office) && !rt.denied && !d.reply &&
+    const matches=(!d.delegations.length || onlyAgain) && goalTeam(office) && goal.target===requestTarget(office) && !rt.denied && !d.reply &&
       !run.pending?.length && !run.waitingFiles && !run.permissions.length && !run.approval &&
       !waitingForBoss(run) && !run.limitWait && !run.awaiting.length;
     const complete=!!(matches && checked && signal==="done" && d.done);

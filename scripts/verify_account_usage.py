@@ -54,12 +54,13 @@ def verify(browser, lang, width):
         button.click()
         expect(meter).to_have_count(2)
         expect(meter.first).to_have_attribute("value", "32.5")
-        check.get_by_role("checkbox").uncheck()
+        # 設定の画面はトグル（role=switch）にした（0.10.2）
+        check.get_by_role("switch").uncheck()
         expect(meter.first).to_have_attribute("value", "67.5")
         picker.select_option("antigravity")
         expect(meter).to_have_count(0)
         button.click()
-        check.get_by_role("checkbox").check()
+        check.get_by_role("switch").check()
         expect(meter).to_have_attribute("value", "76.56")
         assert "PRIVATE_QA" not in check.inner_text()
         assert page.evaluate("JSON.parse(JSON.stringify(quotaCalls.slice(0,2)))") == [
