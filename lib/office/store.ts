@@ -454,6 +454,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     const merged = { ...base.staff[id] ?? emptyStaffRuntime(), ...(rt as object) } as OfficeRun["staff"][string];
     delete merged.providerTasks;
     delete merged.steerTurn;
+    delete merged.carried;
     if (merged.claudeBaseline !== undefined) merged.claudeBaseline = readClaudeBaseline(merged.claudeBaseline);
     if (!["idle", "working", "waiting", "done"].includes(merged.status)) merged.status = "idle";
     if (!isRecord(merged.tools)) merged.tools = {};
@@ -727,7 +728,7 @@ export function saveRun(run: OfficeRun, recovery = false): boolean {
 function serializeRun(run: OfficeRun) {
   // 書きかけの返事と道具の中身は保存しない。
   const staff: OfficeRun["staff"] = {};
-  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", tools: {}, providerTasks: undefined, steerTurn: undefined };
+  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined };
   const permissions = run.permissions.map(p => {
     if (p.questions) return { ...p, questions: undefined };
     // 道具の引数は本人が今開いている許可の札だけに出す。再起動で許可を復活させない。
@@ -968,6 +969,83 @@ export function legacyHistory(office: Office) {
     return repairRun(saved, office);
   } catch (error) {
     console.warn("移行前の会話を読み取れませんでした", error);
+    return null;
+  }
+}
+
+/**
+ * 前の版の「AIオフィスの記録」（一覧 unicrew.offices.v1 と「いま」unicrew.office.run.v1.<番号>）のうち、
+ * いまの会話へ全部写って、もうどこからも読まれない分だけを消す（0.10.2・記録の画面を外したのに合わせて）。起動時に importOlderConversations の後で呼ぶ。
+ * 消すのは次の両方を確かめられた会話の記録と、前の版の一覧のその行だけ。1つでも確かめられなければ残す（次の起動でまた見る）。
+ *  1. 新しい一覧（登録を外した分も含む）に同じ番号の会話があり、その会話自身の新しい保存が読めて正しい形（＝もう前の版の記録を読まない。loadRun）
+ *  2. 前の版の記録にある本人と AI のやり取り・相談・成果物・各 AI とのやり取り・自動の記録の番号が全部、新しい保存にもある。
+ *     下書きの文も新しい保存にある（＝取り込んだ後に前の版で進めた分が無い）。前の版が開いただけで足す知らせ（system）は数えない
+ * 新しい一覧が無い・読めない、前の版の一覧に無い記録、壊れた記録の控え（.broken）、取り込みの控えには触らない。
+ * 一覧の行は、記録を全部消せたことを確かめてから外す。読めない行・ほかの会社の行は元の形のまま残す。
+ */
+export function pruneLegacyRecords(): { removed: string[]; kept: number } | null {
+  if (typeof window === "undefined" || removingWorktree() || guarded.has(PROJECTS_KEY) || guarded.has(OFFICES_KEY)) return null;
+  try {
+    const saved = read<unknown>(PROJECTS_KEY);
+    if (!validProjects(saved)) return null;
+    const conversations = new Map(saved.flatMap((p) => p.conversations).map((o) => [o.id, o]));
+    const rawList = localStorage.getItem(OFFICES_KEY);
+    let list: unknown = null;
+    try { list = rawList === null ? null : JSON.parse(rawList); } catch { list = null; }
+    const listed = new Set(Array.isArray(list) ? list.filter(isRecord).map((o) => o.id).filter((id): id is string => typeof id === "string") : []);
+    const ids = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord).map((x) => x.id) : []);
+    const contentOf = (run: Record<string, unknown>) => {
+      const threads = isRecord(run.threads) ? Object.values(run.threads).flatMap(ids) : [];
+      const log = Array.isArray(run.log) ? run.log.filter((m) => isRecord(m) && m.kind !== "system").map((m) => (m as Record<string, unknown>).id) : [];
+      const drafts = [run.draft, ...(isRecord(run.staff) ? Object.values(run.staff).map((s) => isRecord(s) ? s.draft : null) : [])]
+        .filter((d): d is string => typeof d === "string" && !!d.trim());
+      return { ids: [...log, ...ids(run.inbox), ...ids(run.deliveries), ...ids(run.autoLog), ...threads], drafts };
+    };
+    const removable = (id: string) => {
+      const office = conversations.get(id);
+      if (!office || !listed.has(id) || broken.includes(PROJECT_RUN + id + ".broken") || guarded.has(PROJECT_RUN + id)) return false;
+      const ownRaw = localStorage.getItem(PROJECT_RUN + id);
+      const oldRaw = localStorage.getItem(RUN_PREFIX + id);
+      if (ownRaw === null || oldRaw === null) return false;
+      const own: unknown = JSON.parse(ownRaw);
+      const old: unknown = JSON.parse(oldRaw);
+      if (!isRecord(own) || !isRecord(old) || old.officeId !== id || !repairRun(own, office)) return false;
+      const before = contentOf(old);
+      const after = contentOf(own);
+      const rewound = isRecord(own.rewind) && isRecord(own.rewind.before) ? contentOf(own.rewind.before).ids : [];
+      const have = new Set([...after.ids, ...rewound].filter((x) => x !== undefined));
+      if (before.ids.some((x) => x === undefined || !have.has(x))) return false;
+      return before.drafts.every((d) => ownRaw.includes(JSON.stringify(d).slice(1, -1)));
+    };
+    const removed: string[] = [];
+    let kept = 0;
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(RUN_PREFIX) && !key.endsWith(".broken")) keys.push(key);
+    }
+    for (const key of keys) {
+      const id = key.slice(RUN_PREFIX.length);
+      let ok = false;
+      try { ok = removable(id); } catch { ok = false; }
+      if (!ok) { kept++; continue; }
+      localStorage.removeItem(key);
+      if (localStorage.getItem(key) !== null) return null;
+      removed.push(id);
+    }
+    // 記録を消した会話のうち、新しい一覧にある物だけ、前の版の一覧から外す（ほかの行は読めない物も元の形で残す）
+    if (removed.length && Array.isArray(list)) {
+      const gone = new Set(removed);
+      const rest = list.filter((o) => !isRecord(o) || typeof o.id !== "string" || !gone.has(o.id));
+      if (rest.length !== list.length) {
+        const text = JSON.stringify(rest);
+        localStorage.setItem(OFFICES_KEY, text);
+        if (localStorage.getItem(OFFICES_KEY) !== text) return null;
+      }
+    }
+    return { removed, kept };
+  } catch (error) {
+    console.warn("前の版の記録を片付けられませんでした", error);
     return null;
   }
 }

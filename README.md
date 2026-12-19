@@ -297,7 +297,7 @@ Codex は任意です。使う場合は設定で導入・ログインを確認�
 | Linux | `~/.local/share/jp.unilinks.unicrew/` |
 
 - **チャットの会話とプロジェクト**：WebViewのlocalStorage（`unicrew.projects.v1` / `unicrew.projects.active.v1` / `unicrew.projects.run.v1.<会話ID>`）。プロジェクトの名前と場所は `unicrew.project.preferences.v1.projects`。AI ごとの会話は100行まで（1行4,000字まで。超えた分は切る）残します。書きかけの返事は保存しません
-- **前の版の「AIオフィス」の会社**：localStorage（`unicrew.offices.v1` / `unicrew.office.run.v1.<会社ID>`）。チャットの会話として引き継ぎ、元の記録は書き換えません（0.10.2 で「AIオフィスの記録」の画面は外しました。記録そのものは消しません）。その会話を削除したときは、元の記録も消えます。前の版に戻して進めた分は、次に新しい版で開いたとき「（前の版で進めた分）」という別の会話で足します（取り込んだ控え＝`unicrew.projects.imported.v1`）
+- **前の版の「AIオフィス」の会社**：localStorage（`unicrew.offices.v1` / `unicrew.office.run.v1.<会社ID>`）。チャットの会話として引き継ぎ、元の記録は書き換えません（0.10.2 で「AIオフィスの記録」の画面は外しました。いまの会話へ全部写った前の版の記録は、起動時に消します。写ったと確かめられない記録は残します）。その会話を削除したときは、元の記録も消えます。前の版に戻して進めた分は、次に新しい版で開いたとき「（前の版で進めた分）」という別の会話で足します（取り込んだ控え＝`unicrew.projects.imported.v1`）
 - **過去の会話（前のチャットの会話）**：上記アプリ専用フォルダの `threads/<id>.json` に保存しています。旧localStorageの `unicrew.threads.v2` は起動時にこのフォルダへ移し、全部移せて控え（`threads-backup/`）も取れたあとで元を消します。削除は確認した会話だけです
 - **アプリ設定・定期の仕事・表示言語**：localStorage（`unicrew.settings.v2` / `unicrew.routines.guarded.v1`（一度だけの予定と、実行前に担当の権限や接続先を確かめる予定。0.10.0に戻した間は動きません） / `unicrew.routines.v2`（前の版用に、毎日の予定だけを `unicrew.routines.v1` にも書き、その控えを `unicrew.routines.v1.copy` に残します） / `unicrew.locale`）
 - **知らせの記録**：localStorage（`unicrew.hintsSeen`＝一度だけのヒントを見たか / `unicrew.sendCount`＝AI に送った回数 / `unicrew.starPrompt.done`＝GitHub のスターのお願いを押したか閉じたか）。どれも外へは送りません

@@ -9,7 +9,8 @@ import { openThreadFind } from "@/lib/office/thread-find";
 import { ExternalLink, Search, Files, FolderClosed, Globe, PanelBottom, PanelLeftOpen, PanelRight } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useOfficeT } from "@/lib/office/i18n";
-import { chatTitle, staffDisplayName } from "@/lib/office/job-name";
+import { staffDisplayName } from "@/lib/office/job-name";
+import { chatTitle, readChatTitles } from "@/lib/office/chat-titles";
 import type { Office, Staff } from "@/lib/office/types";
 import { AgentIcon } from "./AgentIcon";
 import { ChatButton } from "./ChatHint";
@@ -65,7 +66,8 @@ export function ChatHeader({ office, recipient, run, navigation, left, right, to
   const role = recipient?.lead ? names.lead : names.member;
   const name = staffDisplayName(office, run, recipient, locale, t("staff.unset"));
   // 本人が付けたチャット名は見出しの先に出し、AI の名前（と仕事名）を役目の位置に残す
-  const custom = chatTitle(recipient);
+  const titles = useSyncExternalStore(subscribePreferences, () => readChatTitles(office.id) ?? null, () => null);
+  const custom = chatTitle(titles, recipient?.id);
   return <header className="crew-header">
     <div className="crew-breadcrumb">
       {!left && <>

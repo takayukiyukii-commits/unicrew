@@ -414,7 +414,12 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
           continue;
         }
         // 同じ番号の（復元）が読めなかった・どのファイルか分からないときも、別の番号にする（上書きしない）
-        if (prior || unknownFile || unreadable.has(restoredId)) restoredId = `${restoredId}-${Date.now().toString(36)}`;
+        if (prior || unknownFile || unreadable.has(restoredId)) {
+          // 時刻を足した番号も、読めた会話・読めなかったファイルと重ならない物になるまで進める
+          const base = `${restoredId}-${Date.now().toString(36)}`;
+          restoredId = base;
+          for (let n = 2; byId.has(restoredId) || unreadable.has(restoredId); n++) restoredId = `${base}-${n}`;
+        }
         target = { ...copy, id: restoredId, title: `${t.title}（復元）` };
       }
       byId.set(target.id, target); // 書けなくても画面には出す（次の変更でもう一度書く）

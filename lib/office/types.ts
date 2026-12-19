@@ -28,11 +28,6 @@ export interface Staff {
   deptId: string | null;
   /** true＝取りまとめ役。会社に1人だけ。社長と話すのはこの人だけ */
   lead: boolean;
-  /**
-   * 本人が付けたチャット名（一覧と見出しにだけ出す。AI には渡さない）。
-   * 仕事名・AI の名前・取りまとめ役の表記とは別で、自動では書き換えない。無ければ自動の名前を出す。
-   */
-  title?: string;
   provider: Provider;
   model: ModelId;
   /** 固定版を明示した場合だけ保存する。旧版の別名の扱いは変えない。 */
@@ -110,6 +105,8 @@ export interface StaffRuntime {
   job?: string;
   /** このターンで書いている返事（終わったら報告として使う） */
   draft: string;
+  /** このターンで道具より前に書かれた依頼の合図。返事の終わりで、最後の文の依頼と合わせて届ける。 */
+  carried?: import("./protocol").Delegation[];
   /** 手動の主会話で計画だけを依頼した一往復。次の依頼に引き継がない。 */
   planning?: true;
   /** 本人が会話を短くしている間。通常の回答や委任の合図は受け取らない。 */

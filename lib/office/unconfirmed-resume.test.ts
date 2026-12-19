@@ -1,0 +1,86 @@
+/**
+ * 前の接続の終了を確かめられないとき、取りまとめ役の判断で同じ仕事を頼み直さない（二重に動くのを防ぐ）。
+ * 停止の記録は窓ごとのモジュール変数なので、この試験は別ファイルに分けている。
+ */
+import { afterEach, expect, it, vi } from "vitest";
+import { agentSend, agentStart, agentStop, answerConversationTool, listenAgentEvents } from "../tauri";
+import { agentAddress } from "./agents";
+import { emptyRun } from "./engine";
+import { OfficeRunner } from "./runner";
+import { loadRun, saveOffices } from "./store";
+import { buildOffice, OFFICE_TEMPLATES } from "./templates";
+import type { AppSettings } from "../types";
+
+vi.mock("../tauri", () => ({
+  isTauri: () => true, currentBranch: async () => "main", agentSend: vi.fn(), agentStart: vi.fn(), agentStop: vi.fn(),
+  answerConversationTool: vi.fn(), listenAgentEvents: vi.fn(async () => () => {}),
+}));
+vi.mock("../attention", () => ({ listenAttentionActions: vi.fn(async () => () => {}), reportWorkDone: vi.fn(async () => {}) }));
+
+let dispose: (() => void) | undefined;
+const tick = (ms = 5) => vi.advanceTimersByTimeAsync(ms);
+afterEach(async () => {
+  dispose?.();
+  await tick();
+  dispose = undefined;
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  localStorage.clear();
+});
+
+async function setup() {
+  vi.useFakeTimers();
+  const settings = { conversationTools: true, authMode: "subscription" } as AppSettings;
+  localStorage.setItem("unicrew.settings.v2", JSON.stringify(settings));
+  const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "/fixture", now: 1 });
+  const member = office.staff.find((s) => !s.lead)!;
+  saveOffices([office]);
+  loadRun(office);
+  let run = emptyRun(office);
+  const runner = new OfficeRunner({
+    getOffice: () => office, getRun: () => run, setRun: (next) => { run = next; },
+    getLocale: () => "ja", getSettings: () => settings,
+  });
+  dispose = () => runner.dispose();
+  await runner.attach();
+  runner.dispatch({ t: "boss", text: "一人に確認を頼む", at: Date.now() });
+  await tick();
+  const receive = vi.mocked(listenAgentEvents).mock.calls[0][0];
+  const wire = (i: number) => vi.mocked(agentStart).mock.calls[i][0].sessionId;
+  let count = 0;
+  const tool = (action: string, args: Record<string, unknown>) => receive({
+    kind: "conversation_tool", session_id: wire(0), request_id: String(++count), action, arguments: args,
+  });
+  const reply = (i: number, text: string) => {
+    receive({ kind: "assistant_text", session_id: wire(i), text });
+    receive({ kind: "result", session_id: wire(i), subtype: "success", cost_usd: null, usage: null });
+  };
+  const fail = () => receive({ kind: "error", session_id: wire(1), message: "試験用の接続エラー" });
+  const answer = () => vi.mocked(answerConversationTool).mock.calls.at(-1)!;
+  return { member, tool, reply, fail, answer };
+}
+
+it.each([false, true])("担当が接続エラーで止まったあとの頼み直し（終了を確かめられない %s）", async (unconfirmed) => {
+  const w = await setup();
+  w.tool("delegate_task", { address: agentAddress(w.member), task: "点検する" });
+  const id = JSON.parse(w.answer()[2]).taskId;
+  await tick();
+  if (unconfirmed) vi.mocked(agentStop).mockRejectedValueOnce(new Error("停止を確認できない"));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    w.fail();
+    w.reply(0, "状況を見ます。");
+    await tick();
+    const before = vi.mocked(agentSend).mock.calls.length;
+    w.tool("task_resume", { taskId: id });
+    await tick();
+    const [, ok, body] = w.answer();
+    expect(ok).toBe(!unconfirmed);
+    if (unconfirmed) {
+      expect(body).toContain("may still be running");
+      expect(vi.mocked(agentSend).mock.calls.length).toBe(before);
+    } else {
+      expect(vi.mocked(agentSend).mock.calls.length).toBe(before + 1);
+    }
+  } finally { warn.mockRestore(); }
+});

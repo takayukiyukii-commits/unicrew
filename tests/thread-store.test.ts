@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetThreadStoreForTest, checkThreadWrites, createThread, deletePastThread, loadThreadsAsync, saveThreads, shortHash } from "@/lib/storage";
 
 const KEY = "unicrew.threads.v2";
@@ -96,15 +96,23 @@ describe("チャットの保存・旧版との互換性", () => {
     localStorage.clear();
     const second = fakeTauri();
     const brokenCopy = '{"id":"' + restored + '","title":"復元に書き足した';
+    // 時刻を足した次の番号のファイルも読めない（同じ時刻に前の起動が作った）
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const stamped = restored + "-" + (1000).toString(36);
+    const brokenStamped = '{"id":"' + stamped + '","title":"時刻つきの復元';
     second.files.set("a", brokenA);
     second.files.set(restored, brokenCopy);
-    loadWith(second, ["a.json", restored + ".json"]);
+    second.files.set(stamped, brokenStamped);
+    loadWith(second, ["a.json", restored + ".json", stamped + ".json"]);
     localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
-    const again = await loadThreadsAsync(true);
-    expect(second.files.get("a")).toBe(brokenA);
-    expect(second.files.get(restored)).toBe(brokenCopy);
-    expect(again.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
-    expect(again.threads[0].id).not.toBe(restored);
+    try {
+      const again = await loadThreadsAsync(true);
+      expect(second.files.get("a")).toBe(brokenA);
+      expect(second.files.get(restored)).toBe(brokenCopy);
+      expect(second.files.get(stamped)).toBe(brokenStamped);
+      expect(again.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+      expect([restored, stamped]).not.toContain(again.threads[0].id);
+    } finally { vi.restoreAllMocks(); }
   });
 
   it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {

@@ -77,7 +77,7 @@ function uid(prefix: string, at: number): string {
 
 // 同じターンで許可待ちから戻る時だけ、開始時刻と使用量を引き継ぐ。
 function clearTurn() {
-  return { draft: "", planning: undefined, compaction: undefined, steerTurn: undefined, tools: {}, turnAt: null, activityAt: undefined, turnIn: 0, turnOut: 0, latestInput: undefined, latestCacheMinutes: undefined, turnSource: undefined, denied: undefined };
+  return { draft: "", carried: undefined, planning: undefined, compaction: undefined, steerTurn: undefined, tools: {}, turnAt: null, activityAt: undefined, turnIn: 0, turnOut: 0, latestInput: undefined, latestCacheMinutes: undefined, turnSource: undefined, denied: undefined };
 }
 
 export function emptyStaffRuntime(): StaffRuntime {
@@ -1276,7 +1276,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           const bubble = describeOfficeTool(ev.tool_name, ev.tool_input ?? {}, locale);
           // 説明は道具に付けて畳む。報告・返事には最後の道具の後の文だけを使う。
           // （2026-11-21 本物の Claude Code で実測：途中の文が報告の頭に混ざった）
-          run = setStaff(run, who.id, { activityAt: input.at, before: undefined, tools, bubble, latestInput: undefined, draft: "", turnAt: rt.turnAt ?? input.at });
+          run = setStaff(run, who.id, { activityAt: input.at, before: undefined, tools, bubble, latestInput: undefined, draft: "", turnAt: rt.turnAt ?? input.at,
+            carried: carryDelegations(who, rt) });
           return { run, effects };
         }
         case "tool_result": {
@@ -1446,7 +1447,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
             // 裏の処理を始めた返事は途中の記録。次の結果まで委任・完了・自動送りを進めない。
             run = keepUnfinished(run, office, who, rt, input.at, locale);
             run = setStaff(run, who.id, { ...clearTurn(), before: undefined, turnAt: rt.turnAt,
-              activityAt: input.at, turnSource: rt.turnSource, status: "working", bubble: t("providerTask.following") });
+              activityAt: input.at, turnSource: rt.turnSource, status: "working", bubble: t("providerTask.following"),
+              carried: carryDelegations(who, rt) });
             return { run: settle(run, input.at), effects };
           }
           // 答えないまま残った許可は、もう相手に届かない
@@ -1599,6 +1601,28 @@ function startDelegation(office: Office, initial: OfficeRun, lead: Staff, member
   return run;
 }
 
+/**
+ * 道具より前に書かれた依頼の合図を、返事の終わりまで預かる。返事に使うのは最後の道具の後の文だけなので、
+ * 預からないと依頼が誰にも届かない（2026-12-20 実際の会話：依頼を書いた直後に確認のコマンドを使い、
+ * 取りまとめ役は「いま見てもらっています」と答えたが、相手には届いておらず画面は「完了」だった）。
+ * 囲みの中の例は読まない。計画だけの返事・会話を短くしている間は預からない。
+ */
+function carryDelegations(who: Staff, rt: StaffRuntime) {
+  if (!who.lead || rt.planning || rt.compaction) return rt.carried;
+  const found = parseLeadDirectives(rt.draft).delegations;
+  if (found.length === 0) return rt.carried;
+  const kept = [...(rt.carried ?? [])];
+  for (const g of found) if (!kept.some((x) => x.to === g.to && x.text === g.text)) kept.push(g);
+  return kept;
+}
+
+/** 預かった依頼と最後の文の依頼。同じ相手へ後で書き直した依頼があれば、後のほうだけを届ける。 */
+function withCarried(kept: StaffRuntime["carried"], last: ReturnType<typeof parseLeadDirectives>["delegations"]) {
+  if (!kept?.length) return last;
+  const rewritten = new Set(last.map((g) => g.to));
+  return [...kept.filter((g) => !rewritten.has(g.to)), ...last];
+}
+
 /** 1回の返事（ターン）が終わったとき。 */
 function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, effects: OfficeEffect[], locale: Locale, measured:boolean): OfficeRun {
   const t = (key: OfficeKey, vars?: Record<string, string | number>) => officeT(key, locale, vars);
@@ -1651,7 +1675,8 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     return setStaff(run,who.id,{status:"idle",bubble:null});
   }
   const signal=goal && goalSignal(draft);
-  const d = parseLeadDirectives(signal==="next"?draft.trim().slice(0,-"[[目標続行]]".length).trimEnd():draft);
+  const said = parseLeadDirectives(signal==="next"?draft.trim().slice(0,-"[[目標続行]]".length).trimEnd():draft);
+  const d = { ...said, delegations: withCarried(rt.carried, said.delegations) };
   const retryingRecipient = run.checkingRecipient;
   if (retryingRecipient) run = { ...run, checkingRecipient: undefined };
   const work = turnWork(rt, at, locale);

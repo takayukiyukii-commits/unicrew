@@ -15,7 +15,7 @@ Tauri v2のウィンドウにNext.js / Reactの画面を表示する。
 | ターミナル | `components/TerminalPanes.tsx` | 1ページ6ペイン×4ページ（最大24）でCLIを操作。ペインの見出しの AI の名前から、そのペインの中で別の AI・シェルに切り替える |
 
 前のチャットの機能（並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンド）は撤去した。復活させない。
-前の版で「AIオフィス」に作った会社は、チャットの会話として引き継ぐ。前の保存は書き換えず、消さない（0.10.2 で「AIオフィスの記録」の窓は外した）。
+前の版で「AIオフィス」に作った会社は、チャットの会話として引き継ぐ。前の保存は書き換えない。0.10.2 で「AIオフィスの記録」の窓を外し、いまの会話へ全部写った前の版の記録は起動時に消す（`pruneLegacyRecords`）。
 
 ## 2. アーキテクチャ
 
@@ -82,6 +82,8 @@ AI ごとの会話は `OfficeRun.threads`（渡された仕事 `in`・使った�
 | `[[完了]]` | 仕事を完了にする |
 
 足した AI の報告がそろったらメインの AI へまとめて渡す。途中の失敗も報告として返す。
+
+返事として画面に出すのは最後の道具の後の文だけだが、道具より前に書かれた `[[依頼]]` も返事の終わりで届ける（`engine.ts` の `carryDelegations`。同じ相手へ後で書き直した依頼があれば後のほうだけ）。止めた返事・失敗で終わった返事の依頼は届けない。前の接続の終了を確かめられないとき、メインの AI の `task_resume` は断る（同じ仕事を二重に動かさない）。
 確認の「OKを出す」「差し戻す」はメインの AI への伝言になる。CLIの道具実行許可は別のpermission応答で扱う。
 会話ごとに「自動で進める度合い」を持つ（`Office.autoLevel` の `ask` 毎回聞く、`tools` ほぼ全自動、`full` 完全自動）。初期値は `ask`。古い保存の `autoMode: true` は `full` として読む。毎回聞く場合、対応する CLI に確認を求める方式で接続する。自動で通した操作は `OfficeRun.autoLog` に最大200件残す。本人の判断を要する操作、委任時の上限、組織が定めた上限は別に確認する。接続先から届く選択式の質問は、本人に代わって回答しない。どの段階でも画面で回答を待ち、会話での質問に対する自動応答の回数に含めない。
 許可・確認の通知にはボタンを付ける（Windows だけ。`src-tauri/src/attention.rs` の `notify_with_actions`）。通知に入りきらない長い操作には「許可する」を出さず、開いて全部読んでもらう。
@@ -153,7 +155,7 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 | プロジェクトの名前と場所 | localStorage `unicrew.project.preferences.v1.projects`。一覧の絞り込みは `unicrew.project.scope.v1` |
 | 選択中の会話 | localStorage `unicrew.projects.active.v1` |
 | 会話の「いま」 | localStorage `unicrew.projects.run.v1.<会話ID>` |
-| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したとき、その会話の前の版の記録と一覧の行も消す。「記録を削除」では、いまの会話が新しい保存を持たずに読んでいる記録を残し、ほかを消す（`.broken` の控え・取り込みの印・いまの会話には触らない）。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
+| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したとき、その会話の前の版の記録と一覧の行も消す。0.10.2 から、起動時に `pruneLegacyRecords`（`store.ts`）が、いまの会話へ全部写った記録とその一覧の行だけを消す（同じ番号の会話が自分の新しい保存を持ち、前の版の記録のやり取り・相談・成果物・各 AI とのやり取り・下書きが全部そこにあるときだけ。確かめられない記録、取り込み前の記録、`.broken` の控え、取り込みの印には触らない）。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
 | アプリ設定 / 定期実行 / 言語 | localStorage `unicrew.settings.v2` / `unicrew.routines.guarded.v1` / `unicrew.routines.v2`（前の版用に毎日の予定だけ `unicrew.routines.v1` にも書く。`unicrew.routines.v1.copy` は最後に見た v1 の控えで、前の版に戻して変えた分を見分ける） / `unicrew.locale` |
 | 過去の会話（前のチャットの会話） | アプリ専用フォルダ `threads/<id>.json` と旧localStorage `unicrew.threads.v2` |
 | AI の通信の記録 | アプリ専用フォルダ `ai-traffic/`（14日） |

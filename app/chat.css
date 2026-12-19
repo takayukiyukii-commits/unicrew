@@ -236,6 +236,9 @@
 .crew-crumb-folder { gap: 9px; color: var(--crew-muted); }
 .crew-breadcrumb h1 { min-width: 2ch; font-size: inherit; font-weight: 600; }
 .crew-recipient { font-size: .75rem; line-height: 1.5; font-weight: 500; color: var(--crew-muted); flex-shrink: 0; }
+/* 本人が付けたチャット名（最大40文字）は長いので、見出しの幅の中で省く（全文は title で読める） */
+.crew-recipient:has(> .crew-role) { flex-shrink: 1; max-width: min(24rem, 42cqi); }
+.crew-recipient > bdi:not(.crew-role) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crew-role { margin-inline-start: .5rem; max-width: min(10rem, 18cqi); }
 .crew-compact-brand { flex: none; }
 .crew-header-actions, .crew-header-items { flex: none; gap: 3px; }
