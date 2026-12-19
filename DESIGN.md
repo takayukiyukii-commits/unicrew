@@ -155,7 +155,7 @@ RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止め
 | プロジェクトの名前と場所 | localStorage `unicrew.project.preferences.v1.projects`。一覧の絞り込みは `unicrew.project.scope.v1` |
 | 選択中の会話 | localStorage `unicrew.projects.active.v1` |
 | 会話の「いま」 | localStorage `unicrew.projects.run.v1.<会話ID>` |
-| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したとき、その会話の前の版の記録と一覧の行も消す。0.10.2 から、起動時に `pruneLegacyRecords`（`store.ts`）が、いまの会話へ全部写った記録とその一覧の行だけを消す（同じ番号の会話が自分の新しい保存を持ち、読み戻した後の新しい保存（と読み戻せる巻き戻しの控え）に、前の版の記録のやり取り・相談と返事・成果物・各 AI とのやり取りが中身ごと全部あり、作業の記録・確認の依頼（見せるファイル・頼んだ AI・時刻まで）・預けた指示も同じで、担当ごとの書きかけが無いときだけ。確かめられない記録、取り込み前の記録、`.broken` の控え、取り込みの印には触らない）。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
+| 前の版の会社・その「いま」 | localStorage `unicrew.offices.v1` / `unicrew.offices.active.v1` / `unicrew.office.run.v1.<会社ID>`。ふだんは読むだけで書き換えない。会話を消したとき、その会話の前の版の記録と一覧の行も消す。0.10.2 から、起動時に `pruneLegacyRecords`（`store.ts`）が、いまの会話へ全部写った記録とその一覧の行だけを消す（同じ番号の会話が自分の新しい保存を持ち、読み戻した後の新しい保存（と読み戻せる巻き戻しの控え）に、前の版の記録のやり取り・相談と返事・成果物・各 AI とのやり取りが中身ごと全部あり、作業の記録・確認の依頼（見せるファイル・頼んだ AI・時刻まで）・預けた指示・止めた後に再開できる指示も同じで、担当ごとの書きかけが無いときだけ。確かめられない記録、取り込み前の記録、`.broken` の控え、取り込みの印には触らない）。取り込んだ番号とそのときの印は `unicrew.projects.imported.v1` に控え、前の版に戻して進めた分は、次の起動で別の会話として足す |
 | アプリ設定 / 定期実行 / 言語 | localStorage `unicrew.settings.v2` / `unicrew.routines.guarded.v1` / `unicrew.routines.v2`（前の版用に毎日の予定だけ `unicrew.routines.v1` にも書く。`unicrew.routines.v1.copy` は最後に見た v1 の控えで、前の版に戻して変えた分を見分ける） / `unicrew.locale` |
 | 過去の会話（前のチャットの会話） | アプリ専用フォルダ `threads/<id>.json` と旧localStorage `unicrew.threads.v2` |
 | AI の通信の記録 | アプリ専用フォルダ `ai-traffic/`（14日） |

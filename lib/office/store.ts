@@ -1034,6 +1034,10 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
       if (!mine) return false;
       if (hasStaffDraft(old) || (typeof old.draft === "string" && old.draft.trim() && old.draft !== own.draft)) return false;
       if (!sameApproval(old.approval, mine.approval)) return false;
+      // 止めた後に本人が再開できる指示（pausedRequests）も、中身ごと全部写っているときだけ
+      const paused = (v: unknown) => (Array.isArray(v) ? v.map(stableJson) : []);
+      const pausedHere = new Set(paused(mine.pausedRequests));
+      if (paused(old.pausedRequests).some((p) => !pausedHere.has(p))) return false;
       const pending = Array.isArray(old.pending) ? old.pending : [];
       if (pending.some((p) => !(mine.pending ?? []).includes(p as string))) return false;
       const have = new Set([...contentOf(mine), ...contentOf(mine.rewind?.before)]);

@@ -1082,7 +1082,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       if (!ap) return { run, effects };
       // 通知のボタンからの答え：もう別の確認に変わっていたら何もしない（古い通知で新しい確認を通さない）
       if (input.approvalId !== undefined && input.approvalId !== ap.id) return { run, effects };
-      run = { ...run, approval: null, cheerAt: input.ok ? input.at : run.cheerAt };
+      // 確認への答えも利用者の発言なので、送っていない依頼の聞き直しをもう1回できるようにする
+      run = { ...run, approval: null, cheerAt: input.ok ? input.at : run.cheerAt, unsentAsked: undefined };
       const comment = input.comment.trim();
       run = pushLog(run, {
         kind: "boss",
@@ -1804,6 +1805,8 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       else if (blockedAssignment(run, s.id)) {
         run = pushLog(run, { kind: "system", staffId: null, text: t("task.blocked", { name: agentName(office, s) }), at });
       }
+      // この返事のうちに道具（delegate_task）で始めた依頼は、最後の文に書き直されていても二度送らない
+      else if (rt.begun?.includes(begunKey(s.id, g.text))) continue;
       else {
         const dup = targets.find((x) => x.staff.id === s.id);
         if (dup) { dup.text += `\n\n${g.text}`; if (g.job) dup.job = g.job; }

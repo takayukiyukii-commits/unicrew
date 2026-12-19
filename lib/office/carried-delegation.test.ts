@@ -8,7 +8,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { agentAddress } from "./agents";
+import { lastDelegation } from "./delegated-task";
 import { emptyRun, step } from "./engine";
+import { acknowledgeReport } from "./task-wait";
+import { recordRoutineStep } from "./routine-history";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { ProviderTask } from "./provider-tasks";
 import type { OfficeAgentEvent, OfficeEffect, OfficeInput } from "./types";
@@ -34,7 +37,7 @@ function world() {
   send({ t: "boss", text: "頼む", at: 2 });
   send({ t: "started", staffId: lead.id });
   return {
-    office, lead, a, b, send, say, member, get run() { return run; },
+    office, lead, a, b, send, say, member, get run() { return run; }, setRun: (next: typeof run) => { run = next; },
     // 実際に送る文（アプリが添える事実を、送る直前と同じ順につないだもの）
     sentTo: (id: string) => effects.flatMap((e) => (e.t === "send" && e.staffId === id ? [[e.before, e.text, e.after].filter(Boolean).join("\n\n")] : [])),
     raw: (id: string) => effects.flatMap((e) => (e.t === "send" && e.staffId === id ? [e] : [])),
@@ -284,6 +287,58 @@ describe("道具の前に書いた依頼", () => {
     const routine = w.raw(w.lead.id).at(-1)!;
     expect(routine.t === "send" && routine.text).toContain("日次の README 点検");
     expect(routine.t === "send" && (routine.after ?? null)).toBeNull();
+  });
+
+  it("道具で待って報告まで受け取った依頼を、同じ返事の最後に書き直しても二度送らない（第41回の指摘）", () => {
+    const w = world();
+    w.say(...tool("t1"));
+    w.send({ t: "delegate", address: agentAddress(w.a), text: "報告書の件数を数えてください", at: 30 });
+    w.member(w.a.id, "3件です。");
+    // delegate_task の待ちで報告を受け取った（自動の報告の列から外れる）
+    const row = lastDelegation(w.run, w.a.id)!;
+    const report = w.run.reports.find((r) => r.staffId === w.a.id)!;
+    w.setRun(acknowledgeReport(w.run, { member: w.a, taskId: row.id, until: Date.now() + 45000 }, report)!);
+    expect(w.run.awaiting).toEqual([]);
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "報告書の件数を数えてください") }, END);
+    expect(w.inbox(w.a.id)).toHaveLength(1);
+    expect(w.sentTo(w.a.id)).toHaveLength(1);
+    expect(w.notices()).toHaveLength(0);
+  });
+
+  it("確認に答えた後の、新しい送っていない依頼はもう一度聞き直す（第41回の指摘）", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "報告書の件数を数えてください") }, ...tool("t1"),
+      { kind: "assistant_text", text: "[[確認:集計範囲]]\n今月分だけでよいですか？\n[[/確認]]" }, END);
+    expect(w.run.approval).not.toBeNull();
+    // 確認の答えと一緒に、送っていない知らせが取りまとめ役へ渡る（1回目）
+    w.send({ t: "approve", ok: true, comment: "今月分だけ", at: 60 });
+    expect(w.sentTo(w.lead.id).at(-1)).toContain(UNSENT);
+    // 利用者の新しい発言を挟まず、次の確認に答える
+    w.say({ kind: "assistant_text", text: "送っていませんでした。[[確認:対象]]\n報告書フォルダでよいですか？\n[[/確認]]" }, END);
+    expect(w.run.approval).not.toBeNull();
+    w.send({ t: "approve", ok: true, comment: "", at: 90 });
+    const before = w.sentTo(w.lead.id).length;
+    w.say({ kind: "assistant_text", text: ask(agentAddress(w.a), "報告書の今月分の件数を数えてください") }, ...tool("t2"),
+      { kind: "assistant_text", text: "担当に依頼しました。[[完了]]" }, END);
+    // 完了にせず、取りまとめ役に聞き直す
+    expect(w.sentTo(w.lead.id).length).toBe(before + 1);
+    expect(w.sentTo(w.lead.id).at(-1)).toContain("報告書の今月分");
+    expect(w.run.staff[w.lead.id].status).toBe("working");
+  });
+
+  it("定期実行の返事の後に「送っていません」が続いても、結果は返事を指す（第41回の指摘）", () => {
+    const w = world();
+    w.say({ kind: "assistant_text", text: "了解です。" }, END);
+    const before = w.run;
+    const input = { t: "agent" as const, staffId: w.lead.id, ev: END, at: 99 };
+    const started = { ...before, routineResults: [{ id: "routine.morning", label: "朝の集計", manual: false, startedAt: 1, updatedAt: 1, state: "running" as const }],
+      staff: { ...before.staff, [w.lead.id]: { ...before.staff[w.lead.id], status: "working" as const } } };
+    const reply = { id: "m-reply", kind: "lead" as const, staffId: w.lead.id, text: "集計結果は3件です。", at: 98 };
+    const notice = { id: "m-notice", kind: "system" as const, staffId: null, text: "送っていません", at: 99 };
+    const after = { ...started, log: [...started.log, reply, notice],
+      staff: { ...started.staff, [w.lead.id]: { ...started.staff[w.lead.id], status: "idle" as const } } };
+    const out = recordRoutineStep(started, after, input, w.lead.id, false);
+    expect(out.routineResults?.[0]).toMatchObject({ state: "replied", messageId: "m-reply" });
   });
 
   it("ほかの AI の報告を待っている間に最後の文で書いた依頼は送られないので、送っていないと知らせる", () => {

@@ -50,6 +50,13 @@ export function recordRoutineStep(before: OfficeRun, run: OfficeRun, input: Offi
   if (input.t === "agent" && !["result", "error", "permission_request"].includes(input.ev.kind)) return run;
   const last = run.log.at(-1);
   const message = last && last.id !== before.log.at(-1)?.id && !last.workOnly ? last : undefined;
+  // この出来事で足された行のうち、取りまとめ役の最後の返事（後ろに「送っていません」などの知らせが続いても返事を結果にする）
+  // 前の最後の行が見つからない（記録の上限で切れた）ときは、最後の行だけを見る（古い返事を拾わない）
+  const prev = before.log.at(-1)?.id;
+  const from = prev === undefined ? 0 : run.log.findIndex((m) => m.id === prev) + 1;
+  const reply = from > 0 || prev === undefined
+    ? run.log.slice(from).findLast((m) => m.kind === "lead" && !m.workOnly)
+    : message?.kind === "lead" ? message : undefined;
   let state: RunState = current.state;
   let messageId: string | undefined;
   if (input.t === "stop" || input.t === "suspend") {
@@ -67,7 +74,8 @@ export function recordRoutineStep(before: OfficeRun, run: OfficeRun, input: Offi
     const done = run.staff[lead]?.status === "done";
     // 許可を断られて終えたときは、その知らせを結果として残し、送り直せるようにする
     const denied = !done && before.staff[lead]?.denied && message?.kind === "system";
-    if (denied || message?.kind === "lead") messageId = message?.id;
+    if (denied) messageId = message?.id;
+    else if (reply) messageId = reply.id;
     state = denied ? "failed" : done ? "reported" : messageId ? "replied" : "empty";
   } else if (input.t === "sync") {
     state = "unknown";

@@ -80,6 +80,7 @@ describe("前の版の記録の片付け", () => {
     ["確認の依頼", (r: OfficeRun) => ({ ...r, approval: { id: "a7", staffId: member(a), title: "公開前チェック", body: "公開日は1月15日でよいですか？", file: null, at: 9 } })],
     ["相談への返事（同じ番号で返事だけ後から付いた）", (r: OfficeRun) => ({ ...r, inbox: [{ id: "q1", text: "相談", reply: "公表は1月15日です", replyAt: 9 } as never] })],
     ["預かっている指示", (r: OfficeRun) => ({ ...r, pending: ["【利用者から】\n前の版で預けた指示"] })],
+    ["止めた後に再開できる指示（第41回の指摘）", (r: OfficeRun) => ({ ...r, pausedRequests: [{ text: "日報を直してから送ってください", target: "t", at: 9 }] })],
     ["返事に付いた作業の記録（第38回の指摘）", (r: OfficeRun) => ({ ...r, log: r.log.map((m) => m.id === "m2" ? { ...m, work: { ms: 5, tools: [{ text: "Read README.md", error: false }] } } as never : m) })],
   ])("取り込んだ後に前の版で進めた分（%s）があれば残す", (_name, grow) => {
     put(OFFICES_KEY, [a]);
