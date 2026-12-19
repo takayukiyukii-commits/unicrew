@@ -772,7 +772,9 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   padding: 2px;
   border: 0;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-muted) 42%, transparent);
+  /* オフのときも枠と背景の境目が見えるよう、縁を説明の文字色で描く（明るい配色で 3:1 以上） */
+  background: color-mix(in srgb, var(--color-muted) 30%, transparent);
+  box-shadow: inset 0 0 0 1px var(--color-muted);
   cursor: pointer;
   outline: none;
   transition: background-color .2s, box-shadow .2s;
@@ -791,6 +793,7 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
 }
 :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked {
   background: var(--color-accent);
+  box-shadow: none;
 }
 :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked::before {
   translate: calc(var(--thumb-size) - 4px) 0;
@@ -829,6 +832,10 @@ html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type
   :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"])::before { background: CanvasText; box-shadow: none; }
   :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked { background: Highlight; }
   :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):checked::before { background: HighlightText; }
+  :is(.settings-body input[type="checkbox"], input[type="checkbox"][role="switch"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 /* 行の右端にトグルを置き、左に名前と説明を並べる（T3 の設定の行と同じ並び）。 */
 .settings-body label:has(> input[type="checkbox"]) {

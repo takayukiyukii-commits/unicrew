@@ -24,7 +24,7 @@
 
 - 中心の画面は「チャット」（`components/office/OfficeView.tsx`）。プロジェクト（名前の付いた作業フォルダ。`lib/project-catalog.ts`）ごとに会話を持ち、メインの AI が足した AI に仕事を渡す。v0.9.3 までのチャット（前のチャット）は 0.10.2 で撤去し、保存した会話は「過去の会話」（`components/PastConversation.tsx`）で読むだけ。ほかに「RUNner」（`components/RunnerView.tsx`）と「ターミナル」（`components/TerminalPanes.tsx`）。切り替えは `app/page.tsx`
 - 前のチャットの並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・スラッシュコマンドは撤去した。旧画面の手順を復活させない
-- キャラクター・人格は撤去した。選べるのは素の AI だけで、役割の指示と口調は AI に渡さない。自作のキャラクターの保存（`unicrew.user_characters.v1`）と会話に保存した番号は消さずに残す（読む部品はもう無い）
+- キャラクター・人格は撤去した。選べるのは素の AI だけで、キャラクターの人格・口調は AI に渡さない（チャットの「仕事のやり方」や依頼ごとの役割の指示は渡す）。自作のキャラクターの保存（`unicrew.user_characters.v1`）と会話に保存した番号は消さずに残す（読む部品はもう無い）
 - 画面の言葉は「チャット」「過去の会話」「メインの会話」「AI を追加」。メインの会話の取りまとめ役は「Orchestrator(Claude)」、仕事を頼まれた AI は「〇〇担当（Claude 2）」と出す（`lib/office/job-name.ts`。表示だけで、宛先・配送・記録の照合には使わない）。「会社」「社員」「AIオフィス」は画面に出さない（コードの型の名前 `Office`・`Staff` は残っている）。「Claude Code」の名前も画面に出さない（「Claude」と書く）
 - `lib/office/engine.ts` は状態と出来事、呼び出し側が渡す表示言語から次の状態とeffectsを返す。画面・localStorageには触れない
 - `lib/office/runner.ts` は会話の中の AI 1つにつきセッション1本を管理。`protocol.ts` の日本語の合図とAI向け指示は表示言語に合わせて変更しない

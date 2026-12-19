@@ -319,9 +319,12 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
   const byId = new Map<string, Thread>();
   const saved = new Set<string>(); // ファイルにあると確かめられた会話
   const broken = [...loaded.broken];
+  // 読めなかったファイルの番号。同じ番号の古い保存で上書きしない（ファイルに残った発言を失わないため）
+  const unreadable = new Set(loaded.broken.map((name) => name.replace(/\.json$/, "")));
   for (const text of loaded.threads) {
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(text);
+      parsed = JSON.parse(text);
       if (!isThread(parsed)) throw new Error("Unreadable conversation");
       const t = normalizeThread(parsed);
       if (t?.id) {
@@ -330,6 +333,8 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       }
     } catch {
       broken.push("(JSON)");
+      const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : undefined;
+      if (typeof id === "string" && id) unreadable.add(id);
     }
   }
   let raw: string | null = null;
@@ -376,8 +381,8 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       let target = t;
       // 外す番号を記録できたか（記録できなかった会話は、取り込み済みにしない。次の読み込みでもう一度数える）
       let noted = true;
-      if (have) {
-        if (JSON.stringify(have) === legacyJson) {
+      if (have || unreadable.has(t.id)) {
+        if (have && JSON.stringify(have) === legacyJson) {
           done.add(doneKey);
           continue;
         }

@@ -329,7 +329,7 @@ export function CrewList({
       >
         <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${DOT[col]}`} aria-hidden="true" />
         <span className="min-w-0 flex-1">
-          <span data-agent-title="" className="block truncate text-[13px] font-bold text-slate-800" title={job ? `${jobTitle(job, locale)} · ${aiName}` : aiName}>
+          <span data-agent-title="" className="block truncate text-[13px] font-bold text-slate-800" title={job ? (locale === "en" ? `${jobTitle(job, locale)} (${aiName})` : `${jobTitle(job, locale)}（${aiName}）`) : aiName}>
             <AgentIcon provider={s.provider} /><bdi>{job ? jobTitle(job, locale) : aiName}</bdi></span>
           {job ? <bdi data-agent-ai="" className="block truncate text-[11.5px] text-slate-600">{aiName}</bdi>
             : role && <bdi className="block text-[11.5px] text-slate-600 [overflow-wrap:anywhere]">{role}</bdi>}

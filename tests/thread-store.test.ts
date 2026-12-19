@@ -48,6 +48,24 @@ it("書き込み依頼をまだ渡せない間と失敗後には更新できず�
 });
 
 describe("チャットの保存・旧版との互換性", () => {
+  it("読めなかったファイルと同じ番号の古い保存で、そのファイルを上書きしない", async () => {
+    const fake = fakeTauri();
+    const damaged = '{"id":"a","title":"新しい返事';
+    fake.files.set("a", damaged);
+    const base = fake.invoke;
+    __resetThreadStoreForTest(async <T,>(command: string, args?: Record<string, unknown>) => {
+      if (command === "threads_load_all") {
+        return { threads: [...fake.files.entries()].filter(([id]) => id !== "a").map(([, text]) => text), broken: ["a.json"], exit_errors: [] } as T;
+      }
+      return base<T>(command, args);
+    }, fake.listen);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const result = await loadThreadsAsync(true);
+    expect(fake.files.get("a")).toBe(damaged);
+    expect(result.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+    expect(result.threads[0].id).not.toBe("a");
+  });
+
   it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {
     const fake = fakeTauri();
     const original = JSON.stringify(thread("a", "ファイルの内容"));

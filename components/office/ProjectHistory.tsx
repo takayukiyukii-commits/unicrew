@@ -26,6 +26,7 @@ export function ProjectHistory({ active }: { active?: string }) {
     if (!result) return showToast(t("project.deleteFailed"), "error");
     dialog.current?.close();
     setRevision((n) => n + 1);
+    if (!result.removed) return showToast(t("project.deletedNone", { n: result.kept }));
     showToast(result.kept ? t("project.deletedKept", { n: result.kept }) : t("project.deleted"));
   };
   if (!entry) return null;
