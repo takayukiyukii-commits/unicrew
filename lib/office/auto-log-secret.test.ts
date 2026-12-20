@@ -97,6 +97,9 @@ describe("毎回聞く設定でも、保存には鍵を残さない", () => {
     const { run, raw } = savedAfter(o, [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", "", 20, `Run ${withKey}`)]);
     expect(run.permissions[0].toolName).toContain(SECRET);
     expect(raw).not.toContain(SECRET);
+    // 保存から開き直しても、鍵は戻らない
+    __resetStoreForTest();
+    expect(JSON.stringify(loadRun(o))).not.toContain(SECRET);
   });
 
   it("道具を使っている間の吹き出しは保存しない", () => {
