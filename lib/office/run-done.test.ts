@@ -20,6 +20,10 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     const b = JSON.parse(taskDoneBody(" LPの\n見出しを直して ", "直しました", Date.UTC(2026, 11, 3))!);
     expect(b).toEqual({ kind: "task_done", title: "LPの 見出しを直して", summary: "直しました", at: "2026-12-03T00:00:00.000Z" });
     expect(taskDoneBody("  ", "x", 0)).toBeNull();
+    // 前の版が送り待ちに残した題に鍵らしい文字があれば、置く直前に題を置き換える（値は作り物）
+    const queued = JSON.parse(taskDoneBody("API を呼んで Bearer SYNTHETIC_TEST_VALUE_0001", "呼びました", 0)!);
+    expect(queued.title).toMatch(/^(入力の内容を伏せた作業|Action with private input)$/);
+    expect(queued.summary).toBe("呼びました");
     expect(new TextEncoder().encode(goalDoneBody("1a2b3c4d", "あ".repeat(5000))!).length).toBeLessThanOrEqual(8192);
   });
 

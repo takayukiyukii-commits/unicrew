@@ -327,6 +327,15 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     expect(done[0]).toMatchObject({ title: "入力の内容を伏せた作業", summary: "呼びました。" });
     expect(run.log.find((m) => m.kind === "boss")!.text).toBe(said);
   });
+
+  it("題の200字の切れ目に鍵がかかっても、切る前の指示の全体で確かめて題に出さない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    for (const said of [`${"あ".repeat(190)} Bearer SYNTHETIC_TEST_VALUE_0001`, `${"あ".repeat(250)} Bearer SYNTHETIC_TEST_VALUE_0001`]) {
+      const { effects } = drive(o, emptyRun(o), [{ t: "boss", text: said, at: 1 }, ...say(lead.id, "済みました。\n[[完了]]", 2)]);
+      expect(effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title)).toEqual(["入力の内容を伏せた作業"]);
+    }
+  });
 });
 
 it.each([

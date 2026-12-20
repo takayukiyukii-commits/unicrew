@@ -21,7 +21,10 @@
  *    そのあと RUNner の依頼が始まっていない物だけを受ける（入ったときの記録の大きさから後ろに run.started があれば、入った記録は無効）。
  */
 
+import { getLocale } from "../i18n";
 import { loadSettings } from "../storage";
+import { officeT } from "./i18n";
+import { shareable } from "./shareable";
 
 /** AI が仕上がったときに作業フォルダに書くファイル */
 export const DONE_NOTE_NAME = ".unicrew-done.json";
@@ -153,7 +156,9 @@ export function goalDoneBody(key: string, summary: string): string | null {
 
 /** 受け箱に置く中身（B）。題が空なら null */
 export function taskDoneBody(title: string, summary: string, at: number): string | null {
-  const t = trimTo(title.replace(/\s+/g, " "), DONE_TITLE_MAX);
+  // 前の版が送り待ちに残した題も、置く直前に確かめる（鍵らしい文字があれば題に出さない）
+  const said = title.replace(/\s+/g, " ");
+  const t = trimTo(said.trim() && !shareable(said) ? officeT("work.privateTool", getLocale()) : said, DONE_TITLE_MAX);
   if (!t) return null;
   return fit({ kind: "task_done", title: t, summary: trimTo(summary, DONE_SUMMARY_MAX), at: new Date(at).toISOString() });
 }

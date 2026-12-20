@@ -199,6 +199,8 @@ describe("前の版が残した鍵を伏せる", () => {
     const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(maskSavedSecrets()).toBe(0);
+    // 書き戻そうとして失敗した（書き込みを試さずに通ったのではない）
+    expect(set).toHaveBeenCalledWith(PROJECT_RUN + o.id, expect.any(String));
     set.mockRestore();
     expect(localStorage.getItem(PROJECT_RUN + o.id)).toBe(raw);
   });

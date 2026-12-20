@@ -232,6 +232,10 @@ it("0.10.2 までが鍵ごと残した控えも、起動時に伏せたあとで
   // 0.10.2 の保存をそのまま置く（伏せる前の形）
   localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(rewound));
   expect(maskSavedSecrets()).toBe(1);
+  // 保存そのもの（巻き戻しの控えの中も）から鍵が消えている。発言だけはそのまま
+  const disk = JSON.parse(localStorage.getItem(PROJECT_RUN + office.id)!);
+  expect(JSON.stringify({ ...disk.rewind.before, log: [] })).not.toContain(SECRET);
+  expect(JSON.stringify(disk.rewind.before.log)).toContain(SECRET);
   __resetStoreForTest();
   const reopened = loadRun(office);
   expect(reopened.rewind?.before.notices.map((n) => n.id)).toEqual(["6", "8"]);
