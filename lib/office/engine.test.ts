@@ -353,6 +353,20 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     expect(all.every((x) => !x.includes("Bearer"))).toBe(true);
   });
 
+  it("預けた指示で始めた仕事の題は、その仕事のあとに預けた別の指示では伏せない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const r = drive(o, emptyRun(o), [
+      { t: "boss", text: "一つ目", at: 10 },
+      { t: "boss", text: "見出しを直して", at: 15 },
+      ...say(lead.id, "[[完了]]", 20),
+      { t: "boss", text: "https://example.com/check?code=demo を確かめて", at: 25 },
+      ...say(lead.id, "直しました。\n[[完了]]", 30),
+    ]);
+    const all = r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title);
+    expect(all.slice(0, 2)).toEqual(["一つ目", "見出しを直して"]);
+  });
+
   it("UNI の製品名で始まる普通の名前は伏せない（テーブル名・変数名・URL）", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;

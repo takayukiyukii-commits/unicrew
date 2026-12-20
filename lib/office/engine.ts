@@ -1952,7 +1952,9 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       const said = (run.usage.title ?? first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
       // 題は PC の外（RUNner）へ出る。最初の指示に鍵らしい文字が貼られていたら、題には出さない（会話の発言は変えない）。
       // 題は200字で切ってあるので、切る前の指示の全体でも確かめる（切れ目にかかった鍵の頭を出さない）
-      const risky = !shareable(said) || run.usage.titlePrivate === true || (first !== undefined && !shareable(first.text));
+      // 会話の記録で確かめるのは、題のもとになった指示だと照合できたときだけ（あとから預けた別の指示で、この仕事の題を伏せない）
+      const source = first !== undefined && (!run.usage.title || first.text.replace(/\s+/g, " ").trim().startsWith(run.usage.title)) ? first : undefined;
+      const risky = !shareable(said) || run.usage.titlePrivate === true || (source !== undefined && !shareable(source.text));
       const title = said && risky ? t("work.privateTool") : said;
       if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
     }
