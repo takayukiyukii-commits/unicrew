@@ -12,7 +12,9 @@
 - v0.6.2 以前で「起動はするがボタンが反応しない」状態だった Mac の方へ：その状態では自動更新が届きません。アプリを終了し、この dmg から UNICREW を入れ直してください（v0.6.3 で修正）。
 
 **Linux（x86_64）**
-- `UNICREW_x.y.z_amd64.AppImage` / `.deb` / `.rpm`
+- `UNICREW_x.y.z_amd64.AppImage`
+- `UNICREW_x.y.z_amd64.deb`
+- `UNICREW-x.y.z-1.x86_64.rpm`
 - Ubuntu 22.04 上で作成します。お使いの環境での起動や更新は、導入前にお確かめください。
 
 ---
