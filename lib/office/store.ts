@@ -25,6 +25,7 @@ import { readClaudeBaseline } from "./claude-counts";
 import { canSeparate, groupProjects, type Project } from "./projects";
 import type { Locale } from "../i18n";
 import { ASK_DETAIL_MAX } from "./ask-text";
+import { shareable } from "./shareable";
 import { restoreImportedChat } from "./imported-chat";
 import { BOSS_PREFIX, emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, MAX_THREAD_LINES, MAX_WORK_TOOLS, reconcileRun } from "./engine";
 import { ordinaryQuestion } from "./ordinary-question";
@@ -425,7 +426,8 @@ function autoLogOf(v: unknown, office: Office): NonNullable<OfficeRun["autoLog"]
     seen.add(x.id);
     const member = office.staff.find((s) => s.id === x.staffId);
     const agent = isRecord(x.agent) ? x.agent as import("./agents").AgentStamp : member && agentStamp(office, member);
-    out.push({ id: x.id, staffId: x.staffId, at: x.at, agent, text: x.text.slice(0, ASK_DETAIL_MAX + 400) });
+    // 前の版が鍵らしい文字ごと残した記録は、本文を空にして読む（画面は「入力の内容を伏せた作業」と出す）
+    out.push({ id: x.id, staffId: x.staffId, at: x.at, agent, text: shareable(x.text) ? x.text.slice(0, ASK_DETAIL_MAX + 400) : "" });
   }
   return out;
 }
@@ -507,7 +509,8 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
       const author = office.staff.find((m) => m.id === d.staffId);
       return author && !d.agent ? { ...d, agent: agentStamp(office, author) } : d;
     }),
-    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string")
+    // 自動で通した道具の知らせに、前の版が鍵らしい文字ごと残した分は読まない
+    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string" && (shareable(notice.text) || !notice.text.trim()))
       .map((notice) => noticeView(office, notice)),
     inbox: arr(s.inbox, base.inbox),
     cheerAt: typeof s.cheerAt === "number" ? s.cheerAt : 0,

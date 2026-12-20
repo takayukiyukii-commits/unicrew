@@ -1456,7 +1456,7 @@ export function OfficeSide({
               {(run.autoLog ?? []).map((g) => (
                 <li key={g.id} className="border-t border-slate-300/40 pt-1.5">
                   <div className={`text-[12px] ${sub(theme.dark)}`}>{clock.message(g.at)}・<AgentIcon provider={g.agent?.provider} />{stampedName(g.agent)}</div>
-                  <div className="whitespace-pre-wrap break-words">{g.text}</div>
+                  <div className="whitespace-pre-wrap break-words">{g.text || t("work.privateTool")}</div>
                 </li>
               ))}
             </ul>

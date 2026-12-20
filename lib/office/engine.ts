@@ -409,6 +409,12 @@ function fitsNotification(ask: { text: string; cut: number }): boolean {
   return ask.cut === 0 && clip(ask.text, NOTIFY_BODY) === ask.text.replace(/\s+/g, " ").trim();
 }
 
+/** 自動で通した記録に残す文。鍵らしい文字を含むときは、作業の記録（workLabel）と同じく伏せて、通した道具の名前だけ残す。 */
+function autoLogText(text: string, toolName: string, locale: Locale, input?: unknown): string {
+  const open = shareable(text) && (input === undefined || shareable(JSON.stringify([toolName, input])));
+  return open ? text : `${officeT("work.privateTool", locale)}（${toolName}）`;
+}
+
 /** 自動で通した許可を記録に残す（text は呼び出し側で長さを決めた物。ここでは切らない＝切った字数を数え間違えない）。 */
 function pushAutoLog(office: Office, run: OfficeRun, staffId: string, text: string, at: number): OfficeRun {
   const s = office.staff.find((m) => m.id === staffId);
@@ -1158,7 +1164,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         effects.push({ t: "permission", staffId: ask.staffId, requestId: ask.requestId, allow: true });
         if (!unanswered.some(p => p.staffId === ask.staffId)) run = setStaff(run, ask.staffId, { status: "working", bubble: t("engine.continuing") });
         // 札に出していた文（4000字まで・切った字数つき）をそのまま残す
-        run = pushAutoLog(office, run, ask.staffId, ask.text, input.at);
+        run = pushAutoLog(office, run, ask.staffId, autoLogText(ask.text, ask.toolName, locale), input.at);
       }
       if (actions.length > 0) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoAllowedAll", { n: actions.length }), at: input.at });
       run = { ...run, permissions: unanswered };
@@ -1372,7 +1378,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           }
           if (autoLevelOf(office) !== "ask" && !manualPermission(run, who, ev.request_id)) {
             // 最後まで自動で進める設定：聞かずに通す（何を通したかは記録に残す）
-            const what = describeAsk(ev.tool_name, ev.input, locale, AUTO_LOG_TEXT_MAX).text;
+            const what = autoLogText(describeAsk(ev.tool_name, ev.input, locale, AUTO_LOG_TEXT_MAX).text, ev.tool_name, locale, ev.input);
             effects.push({ t: "permission", staffId: who.id, requestId: ev.request_id, allow: true });
             run = pushAutoLog(office, run, who.id, what, at);
             run = pushNotice(office, run, who.id, t("engine.autoAllowed", { name: agentName(office, who), text: clip(what, NOTIFY_BODY) }), at);
