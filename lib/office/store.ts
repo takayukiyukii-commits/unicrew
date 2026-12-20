@@ -510,7 +510,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
       return author && !d.agent ? { ...d, agent: agentStamp(office, author) } : d;
     }),
     // 自動で通した道具の知らせに、前の版が鍵らしい文字ごと残した分は読まない
-    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string" && (shareable(notice.text) || !notice.text.trim()))
+    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string" && (!notice.text.trim() || shareable(notice.text)))
       .map((notice) => noticeView(office, notice)),
     inbox: arr(s.inbox, base.inbox),
     cheerAt: typeof s.cheerAt === "number" ? s.cheerAt : 0,
