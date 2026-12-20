@@ -1793,7 +1793,8 @@ export class OfficeRunner {
         // 終了未確認の注意は、従量制の確認画面に出す前に本文へ入れる（確認した本文と送る本文を同じにする）
         body = withStopNote(office.id, body, userTurn);
         if (ultrathink) body = applyUltrathink(body);
-        // 従量制の依頼は、決まりと作業場所の情報も足した実際の本文をこの画面だけで確認する。
+        // 従量制の依頼は、決まりと作業場所の情報も足した実際の本文をこの画面で確認する。
+        // 送る直前に Rust 側（cli_profile/google.rs の send）も文字数を示して、もう一度確認する。
         if (profile !== undefined && staff.provider === "antigravity") {
           const target = requestTarget(office);
           const current = () => {
