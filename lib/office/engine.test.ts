@@ -398,8 +398,12 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     // もとが見つからず、題が上限の長さ（切られたかもしれない）なら出さない。短い題はそのまま
     expect(titleOf("い".repeat(200), [])).toEqual(["入力の内容を伏せた作業"]);
     expect(titleOf("見出しを直して", [])).toEqual(["見出しを直して"]);
-    // 題が短くても、もとの指示（目印つき）が見つかれば全体で確かめる
-    expect(titleOf("見出しを直して", [{ text: "【利用者から】\n見出しを直して Bearer SYNTHETIC_TEST_VALUE_0001", at: 5 }])).toEqual(["入力の内容を伏せた作業"]);
+    // 短い題は指示の全体そのもの。同じ書き出しで鍵を含む別の（過去の）指示があっても伏せない
+    expect(titleOf("見出しを直して", [{ text: "【利用者から】\n見出しを直して Bearer SYNTHETIC_TEST_VALUE_0001", at: 5 }, { text: "見出しを直して", at: 6 }])).toEqual(["見出しを直して"]);
+    // 上限の長さの題は、目印を外して照合する。もとが見つかって鍵が無ければ出す
+    expect(titleOf("う".repeat(200), [{ text: `【利用者から】\n${"う".repeat(250)}`, at: 5 }])).toEqual(["う".repeat(200)]);
+    // 同じ書き出しの指示が複数あり、1つでも鍵らしい文字があれば出さない
+    expect(titleOf("え".repeat(200), [{ text: "え".repeat(230), at: 5 }, { text: `${"え".repeat(220)} Bearer SYNTHETIC_TEST_VALUE_0001`, at: 6 }])).toEqual(["入力の内容を伏せた作業"]);
     expect(titleOf("見出しを直して", [{ text: "見出しを直して", at: 5 }, { text: "見出しを直して ?key=SYNTHETIC_TEST_VALUE_0001", at: 55 }])).toEqual(["見出しを直して"]);
   });
 

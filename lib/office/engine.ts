@@ -561,14 +561,16 @@ function titleJob(run: OfficeRun, text: string): OfficeRun {
 }
 
 /** 題を RUNner に出さないか。この版で決めた題は、決めたときの結果だけを使う（あとから来た発言で判定し直さない）。
- *  0.10.2 までの保存は結果を持たないので、会話の記録全体から題のもとの指示を探す。見つからず、題が上限の長さ
- *  （切られたかもしれない）なら出さない。 */
+ *  0.10.2 までの保存は結果を持たない。題は「空白を詰めた指示の先頭 TITLE_MAX 字」（前の版も同じ式）なので、
+ *  それより短い題は指示の全体そのもの（題そのものを確かめれば足りる）。上限の長さの題だけ、題で始まる指示を
+ *  全部見て、1つでも鍵らしい文字があるか、1つも見つからなければ出さない。 */
 function titleRisky(run: OfficeRun): boolean {
   if (run.usage.titlePrivate !== undefined) return run.usage.titlePrivate;
   const title = run.usage.title ?? "";
+  if (title.length < TITLE_MAX) return false;
   const plain = (text: string) => (text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text).replace(/\s+/g, " ").trim();
-  const source = run.log.find((m) => m.kind === "boss" && plain(m.text).startsWith(title));
-  return source ? !shareable(plain(source.text)) : title.length >= TITLE_MAX;
+  const sources = run.log.filter((m) => m.kind === "boss" && plain(m.text).startsWith(title));
+  return sources.length === 0 || sources.some((m) => !shareable(plain(m.text)));
 }
 
 /** 契約を切り替えた後で、先に預かった依頼を次の仕事や質問への答えに混ぜない。 */
