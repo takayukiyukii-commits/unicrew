@@ -274,8 +274,9 @@ export interface JobUsage {
   startedAt: number | null;
   /** この仕事の題（最初の指示）。RUNner に「済んだ」と書くときの見出し */
   title?: string;
-  /** 題のもとの指示（切る前の全体）に鍵らしい文字があった。RUNner には題を出さない */
-  titlePrivate?: true;
+  /** 題を決めたときに、もとの指示（切る前の全体）を確かめた結果。true なら RUNner には題を出さない。
+   *  無いのは 0.10.2 までの保存（確かめていない） */
+  titlePrivate?: boolean;
   /** 動いていた時間の合計（ミリ秒）。動いている間は startedAt からの経過を足して出す */
   activeMs: number;
   activeSince: number | null;

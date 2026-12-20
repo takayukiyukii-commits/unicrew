@@ -479,7 +479,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
   if (usage.forGoal!==true) delete usage.forGoal;
   if (typeof usage.startedAt !== "number") usage.startedAt = null;
   if (typeof usage.title !== "string" || !usage.title) delete usage.title;
-  if (usage.titlePrivate !== true) delete usage.titlePrivate;
+  if (typeof usage.titlePrivate !== "boolean") delete usage.titlePrivate;
   if (typeof usage.activeSince !== "number") usage.activeSince = null;
   const held = restorePaused(office.id, arr<OfficeRun["log"][number]>(s.log, base.log)
     .filter(m => typeof m.text === "string"), s.pausedRequests);

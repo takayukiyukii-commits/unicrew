@@ -2,6 +2,7 @@ import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
 import { beforeDoing, boardOf, emptyRun, reconcileRun, step, waitingForBoss } from "./engine";
 import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt, parseLeadDirectives } from "./protocol";
+import { repairRun } from "./store";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import type { Office, OfficeAgentEvent, OfficeEffect, OfficeRun } from "./types";
 
@@ -365,6 +366,53 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     ]);
     const all = r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title);
     expect(all.slice(0, 2)).toEqual(["一つ目", "見出しを直して"]);
+  });
+
+  it("同じ書き出しの別の指示をあとから預けても、いまの仕事の題は判定し直さない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const r = drive(o, emptyRun(o), [
+      { t: "boss", text: "一つ目", at: 10 },
+      { t: "boss", text: "見出しを直して", at: 15 },
+      ...say(lead.id, "[[完了]]", 20),
+      { t: "boss", text: "見出しを直して https://example.com/check?code=demo も", at: 25 },
+      ...say(lead.id, "直しました。\n[[完了]]", 30),
+    ]);
+    const all = r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title);
+    expect(all.slice(0, 2)).toEqual(["一つ目", "見出しを直して"]);
+  });
+
+  it("前の版の保存（判定の結果を持たない題）は、会話の記録全体から題のもとを探す。見つからず上限の長さなら出さない", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const titleOf = (title: string, log: { text: string; at: number }[]) => {
+      const started = drive(o, emptyRun(o), [{ t: "boss", text: "いまの仕事", at: 50 }]).run;
+      const { titlePrivate: _, ...usage } = started.usage;
+      const legacy = { ...started, usage: { ...usage, title }, log: [...log.map((m) => ({ id: `legacy-${m.at}`, kind: "boss" as const, staffId: null, ...m })), ...started.log.filter((m) => m.kind !== "boss")] };
+      const r = drive(o, legacy, say(lead.id, "済みました。\n[[完了]]", 60));
+      return r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title);
+    };
+    const long = `${"あ".repeat(250)} Bearer SYNTHETIC_TEST_VALUE_0001`;
+    // 作業の開始より前に預けた指示（目印つき）でも、題のもとだと分かれば全体で確かめる
+    expect(titleOf("あ".repeat(200), [{ text: `【利用者から】\n${long}`, at: 5 }])).toEqual(["入力の内容を伏せた作業"]);
+    // もとが見つからず、題が上限の長さ（切られたかもしれない）なら出さない。短い題はそのまま
+    expect(titleOf("い".repeat(200), [])).toEqual(["入力の内容を伏せた作業"]);
+    expect(titleOf("見出しを直して", [])).toEqual(["見出しを直して"]);
+    // 題が短くても、もとの指示（目印つき）が見つかれば全体で確かめる
+    expect(titleOf("見出しを直して", [{ text: "【利用者から】\n見出しを直して Bearer SYNTHETIC_TEST_VALUE_0001", at: 5 }])).toEqual(["入力の内容を伏せた作業"]);
+    expect(titleOf("見出しを直して", [{ text: "見出しを直して", at: 5 }, { text: "見出しを直して ?key=SYNTHETIC_TEST_VALUE_0001", at: 55 }])).toEqual(["見出しを直して"]);
+  });
+
+  it("題を決めたときの結果は、保存から開き直しても保たれる", () => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const started = drive(o, emptyRun(o), [{ t: "boss", text: "見出しを直して", at: 50 }]).run;
+    // もとの指示が記録に無くても、決めたときの結果（伏せる）を使う
+    const saved = { ...started, usage: { ...started.usage, titlePrivate: true }, log: started.log.filter((m) => m.kind !== "boss") };
+    const reopened = repairRun(JSON.parse(JSON.stringify(saved)), o)!;
+    expect(reopened.usage.titlePrivate).toBe(true);
+    const r = drive(o, reopened, say(lead.id, "済みました。\n[[完了]]", 60));
+    expect(r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title)).toEqual(["入力の内容を伏せた作業"]);
   });
 
   it("UNI の製品名で始まる普通の名前は伏せない（テーブル名・変数名・URL）", () => {

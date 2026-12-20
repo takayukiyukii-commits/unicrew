@@ -557,7 +557,18 @@ function titleJob(run: OfficeRun, text: string): OfficeRun {
   const title = said.slice(0, TITLE_MAX);
   if (run.usage.title || !title) return run;
   // 切る前の全体で確かめた結果を残す（預かった指示は、終わるときに会話の記録から拾えないため）
-  return { ...run, usage: { ...run.usage, title, ...(!shareable(said) && { titlePrivate: true as const }) } };
+  return { ...run, usage: { ...run.usage, title, titlePrivate: !shareable(said) } };
+}
+
+/** 題を RUNner に出さないか。この版で決めた題は、決めたときの結果だけを使う（あとから来た発言で判定し直さない）。
+ *  0.10.2 までの保存は結果を持たないので、会話の記録全体から題のもとの指示を探す。見つからず、題が上限の長さ
+ *  （切られたかもしれない）なら出さない。 */
+function titleRisky(run: OfficeRun): boolean {
+  if (run.usage.titlePrivate !== undefined) return run.usage.titlePrivate;
+  const title = run.usage.title ?? "";
+  const plain = (text: string) => (text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text).replace(/\s+/g, " ").trim();
+  const source = run.log.find((m) => m.kind === "boss" && plain(m.text).startsWith(title));
+  return source ? !shareable(plain(source.text)) : title.length >= TITLE_MAX;
 }
 
 /** 契約を切り替えた後で、先に預かった依頼を次の仕事や質問への答えに混ぜない。 */
@@ -1952,9 +1963,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       const said = (run.usage.title ?? first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
       // 題は PC の外（RUNner）へ出る。最初の指示に鍵らしい文字が貼られていたら、題には出さない（会話の発言は変えない）。
       // 題は200字で切ってあるので、切る前の指示の全体でも確かめる（切れ目にかかった鍵の頭を出さない）
-      // 会話の記録で確かめるのは、題のもとになった指示だと照合できたときだけ（あとから預けた別の指示で、この仕事の題を伏せない）
-      const source = first !== undefined && (!run.usage.title || first.text.replace(/\s+/g, " ").trim().startsWith(run.usage.title)) ? first : undefined;
-      const risky = !shareable(said) || run.usage.titlePrivate === true || (source !== undefined && !shareable(source.text));
+      const risky = !shareable(said) || (run.usage.title ? titleRisky(run) : first !== undefined && !shareable(first.text));
       const title = said && risky ? t("work.privateTool") : said;
       if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
     }
