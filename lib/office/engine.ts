@@ -1946,7 +1946,9 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     const startedAt = run.usage.startedAt;
     if (startedAt !== null && !run.usage.forGoal) {
       const first = run.log.find((m) => m.kind === "boss" && m.at >= startedAt);
-      const title = (run.usage.title ?? first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
+      const said = (run.usage.title ?? first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
+      // 題は PC の外（RUNner）へ出る。最初の指示に鍵らしい文字が貼られていたら、題には出さない（会話の発言は変えない）
+      const title = said && !shareable(said) ? t("work.privateTool") : said;
       if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
     }
   } else if (d.plain) {

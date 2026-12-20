@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { canDirect, canTakeInstruction, emptyRun, step } from "./engine";
 import { canRewind, filePoint, freshSession, matchingPoint, matchesReview, rewindError, rewindNeighbors, rewindRun, rewindTarget, type FileReview } from "./rewind";
-import { __resetStoreForTest, loadRun, openRoutineRun, repairRun, saveOffices, saveRun } from "./store";
+import { __resetStoreForTest, loadRun, maskSavedSecrets, openRoutineRun, PROJECT_RUN, repairRun, saveOffices, saveRun } from "./store";
 import type { OfficeRun } from "./types";
 
 beforeEach(() => {
@@ -213,4 +213,31 @@ it("やり直しで消す欄は、ここに並べた物だけ", () => {
   expect(next.pausedRequests).toEqual(full.pausedRequests);
   expect(next.waitingFiles).toEqual(full.waitingFiles);
   expect(()=>rewindRun(office,{...run,deviceMove:{state:"received",at:44,receipt:crypto.randomUUID(),peer:"PC"}},"2",46,"ja")).toThrow("CHECKPOINT_BUSY");
+});
+
+it("0.10.2 までが鍵ごと残した控えも、起動時に伏せたあとで元に戻せる。会話の発言は変わらない（値は作り物）", () => {
+  const SECRET = "SYNTHETIC_TEST_VALUE_0001";
+  const { office, run } = setup();
+  const lead = office.staff[0].id;
+  const said = `この鍵で Bearer ${SECRET}`;
+  const before: OfficeRun = {
+    ...run,
+    log: run.log.map((m) => m.id === "1" ? { ...m, text: said } : m),
+    notices: [...run.notices, { id: "8", at: 25, staffId: lead, text: `リード の操作を自動で許可しました：curl -H "Authorization: Bearer ${SECRET}"` }],
+    autoLog: [{ id: "g1", at: 25, staffId: lead, text: `Bash: curl -H "Authorization: Bearer ${SECRET}"` }],
+  };
+  saveOffices([office]);
+  loadRun(office);
+  const rewound = rewindRun(office, before, "2", 40, "ja");
+  // 0.10.2 の保存をそのまま置く（伏せる前の形）
+  localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(rewound));
+  expect(maskSavedSecrets()).toBe(1);
+  __resetStoreForTest();
+  const reopened = loadRun(office);
+  expect(reopened.rewind?.before.notices.map((n) => n.id)).toEqual(["6", "8"]);
+  const back = rewindRun(office, reopened, null, 50, "ja");
+  expect(back.log).toEqual(before.log);
+  expect(back.log[0].text).toBe(said);
+  expect(back.notices.map((n) => n.id)).toEqual(["6", "8"]);
+  expect(JSON.stringify({ ...back, log: [], rewind: undefined })).not.toContain(SECRET);
 });

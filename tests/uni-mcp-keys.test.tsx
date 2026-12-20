@@ -3,7 +3,16 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UniMcpModal } from "@/components/UniMcpModal";
+import { addClaudeMcp, addCodexMcp } from "@/lib/tauri";
 import { UNI_MCP_ENDPOINTS } from "@/lib/uni-mcp-endpoints";
+
+vi.mock("@/lib/tauri", async (load) => ({
+  ...(await load<typeof import("@/lib/tauri")>()),
+  isTauri: () => true,
+  listClaudeMcp: vi.fn(async () => []), listCodexMcp: vi.fn(async () => []),
+  addClaudeMcp: vi.fn(async () => {}), addCodexMcp: vi.fn(async () => ""),
+  removeClaudeMcp: vi.fn(async () => {}), removeCodexMcp: vi.fn(async () => ""),
+}));
 
 const SECRET = "SYNTHETIC_TEST_VALUE_0001";
 const KEY = "unicrew.uni_mcp_keys.v1";
@@ -49,5 +58,19 @@ it("前の版が保存した鍵は、開いたときに画面へ読み込んで�
   act(() => root.render(<UniMcpModal open onClose={() => {}} />));
   expect([...host.querySelectorAll<HTMLInputElement>('input[type="password"]')].some((i) => i.value === SECRET)).toBe(true);
   expect(localStorage.getItem(KEY)).toBeNull();
+  expect(stored()).not.toContain(SECRET);
+});
+
+it("保存しなくても、接続するときは入れた鍵を CLI の設定へ渡す", async () => {
+  await act(async () => root.render(<UniMcpModal open onClose={() => {}} />));
+  const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+  act(() => type(input, SECRET));
+  let row: HTMLElement | null = input.parentElement;
+  while (row && !row.querySelector("button:not([disabled])")) row = row.parentElement;
+  const connect = row!.querySelector<HTMLButtonElement>("button:not([disabled])")!;
+  await act(async () => connect.click());
+  const calls = [...vi.mocked(addClaudeMcp).mock.calls, ...vi.mocked(addCodexMcp).mock.calls];
+  expect(calls.length).toBeGreaterThan(0);
+  for (const [req] of calls) expect(req.headers).toEqual({ Authorization: `Bearer ${SECRET}` });
   expect(stored()).not.toContain(SECRET);
 });

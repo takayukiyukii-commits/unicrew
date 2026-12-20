@@ -1,6 +1,6 @@
 // 道具の引数に入った鍵を、会話の保存（PC の中）に残さない。
 // 自動で通した記録・知らせ・許可の札・吹き出しが対象。会話の発言は変えない。値は試験用の作り物。
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyRun, step } from "./engine";
 import {
   __resetStoreForTest, loadRun, maskSavedSecrets, OFFICES_KEY, PROJECT_RUN, pruneLegacyRecords, repairRun, RUN_PREFIX, saveOffices, saveRun,
@@ -32,6 +32,7 @@ const savedAfter = (o: Office, inputs: OfficeInput[]) => {
 };
 
 beforeEach(() => { localStorage.clear(); __resetStoreForTest(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe("自動で通した操作の記録に鍵を残さない", () => {
   it("聞かずに通したとき、記録と知らせには道具の名前だけ残し、値は会話のどこにも残らない", () => {
@@ -100,6 +101,16 @@ describe("毎回聞く設定でも、保存には鍵を残さない", () => {
     // 保存から開き直しても、鍵は戻らない
     __resetStoreForTest();
     expect(JSON.stringify(loadRun(o))).not.toContain(SECRET);
+  });
+
+  it("保存しても、画面の札と本人の許可はそのまま CLI へ届く（伏せるのは保存だけ）", () => {
+    const o = office(false);
+    const { run } = savedAfter(o, [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", withKey, 20)]);
+    // 同じ窓では、保存のあとも札の本文はメモリに残る
+    expect(run.permissions[0].text).toContain(SECRET);
+    const answered = step(run, o, { t: "permission", askId: run.permissions[0].id, allow: true, at: 30 }, "ja");
+    expect(answered.effects).toContainEqual({ t: "permission", staffId: leadId(o), requestId: "req-1", allow: true });
+    expect(answered.run.permissions).toHaveLength(0);
   });
 
   it("道具を使っている間の吹き出しは保存しない", () => {
@@ -179,6 +190,17 @@ describe("前の版が残した鍵を伏せる", () => {
     }
     expect(localStorage.getItem(PROJECT_RUN + "x.broken")).toContain(SECRET);
     expect(maskSavedSecrets()).toBe(0);
+  });
+
+  it("書き戻しに失敗したら、元の保存をそのまま残す（中身を失わない）", () => {
+    const o = office(true);
+    const raw = JSON.stringify(stored(o));
+    localStorage.setItem(PROJECT_RUN + o.id, raw);
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(maskSavedSecrets()).toBe(0);
+    set.mockRestore();
+    expect(localStorage.getItem(PROJECT_RUN + o.id)).toBe(raw);
   });
 
   it("伏せたあとも、全部写った前の版の記録はこれまでどおり片付く", () => {
