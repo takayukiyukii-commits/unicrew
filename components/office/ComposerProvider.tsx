@@ -11,17 +11,11 @@ import { agentTitle } from "@/lib/office/agents";
 import { useOfficeT } from "@/lib/office/i18n";
 import { AgentIcon } from "./AgentIcon";
 
-export type ChangeProvider = (next: Provider, quote?: string, history?: string, entry?: CliEntry) => Promise<void>;
+export type ChangeProvider = (next: Provider, quote?: string, history?: string, entry?: CliEntry,
+  selection?: import("@/lib/office/provider-switch").ProviderSelection) => Promise<boolean | void>;
 
-/** 選択画面を開いたときだけ接続を確認する。CLI 側でログインする AI は導入済みと表示する。 */
-export function ComposerProvider({ value, profile, change, quote, history }: { value: Provider; profile?:string; change?: ChangeProvider;
-  quote?: string; history?: (next:Provider, locale:import("@/lib/i18n").Locale) => string | undefined }) {
-  const { t, locale } = useOfficeT();
-  const [include, setInclude] = useState(false);
-  const [review, setReview] = useState<{ next:Provider; text?:string }>();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [selectedQuote, selectQuote] = useState<string>();
-  const [open, setOpen] = useState(false);
+export function useChatProviders(value: Provider, profile: string | undefined, open: boolean) {
+  const { t } = useOfficeT();
   const [entries, setEntries] = useState<CliEntry[]>([]);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -57,11 +51,24 @@ export function ComposerProvider({ value, profile, change, quote, history }: { v
     }
     return () => { live = false; };
   }, [open]);
+  const options = SELECTABLE_PROVIDERS.filter((id) => isSetUp(states[id] ?? "unknown") || (profile !== undefined && id === value));
+  const pending = Object.keys(states).length < SELECTABLE_PROVIDERS.length;
+  return { entries, failed, states, options, pending, selected, suffix, reset: () => setStates({}) };
+}
+
+/** 選択画面を開いたときだけ接続を確認する。CLI 側でログインする AI は導入済みと表示する。 */
+export function ComposerProvider({ value, profile, change, quote, history }: { value: Provider; profile?:string; change?: ChangeProvider;
+  quote?: string; history?: (next:Provider, locale:import("@/lib/i18n").Locale) => string | undefined }) {
+  const { t, locale } = useOfficeT();
+  const [include, setInclude] = useState(false);
+  const [review, setReview] = useState<{ next:Provider; text?:string }>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [selectedQuote, selectQuote] = useState<string>();
+  const [open, setOpen] = useState(false);
+  const { entries, failed, states, options, pending, selected, suffix, reset } = useChatProviders(value, profile, open);
   useEffect(() => {
     if (!change && dialog.current?.open) dialog.current.close();
   }, [change]);
-  const options = SELECTABLE_PROVIDERS.filter((id) => isSetUp(states[id] ?? "unknown") || (profile !== undefined && id === value));
-  const pending = Object.keys(states).length < SELECTABLE_PROVIDERS.length;
   const title = t("model.provider");
   return <>
     <button type="button" data-provider-trigger="" aria-expanded={open} aria-haspopup="dialog"
@@ -77,7 +84,7 @@ export function ComposerProvider({ value, profile, change, quote, history }: { v
         selectQuote(undefined);
         setInclude(false);
         setReview(undefined);
-        setStates({});
+        reset();
         setOpen(true);
         el.showModal();
       }}>

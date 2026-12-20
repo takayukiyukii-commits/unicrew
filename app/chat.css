@@ -10,6 +10,7 @@
   --base-muted: var(--color-secondary-text, var(--color-muted));
   --base-border: var(--color-border);
   --crew-focus: var(--color-panel-accent, var(--color-accent));
+  --crew-ring: var(--custom-ring, var(--crew-focus));
   --crew-hover: var(--crew-selected);
   --crew-ink: var(--base-ink);
   --crew-muted: var(--base-muted);
@@ -23,17 +24,17 @@
   container-type: inline-size;
 }
 .crew-shell[data-crew-default=true] {
-  --crew-canvas: #f3f7f4;
-  --base-rail: #e1ece6;
-  --base-selected: #bad7c9;
-  --base-user: #cce1d7;
+  --crew-canvas: var(--standard-canvas, #f3f7f4);
+  --base-rail: var(--standard-rail, #e1ece6);
+  --base-selected: var(--standard-picked, #bad7c9);
+  --base-user: var(--standard-picked, #cce1d7);
   --crew-compose: #eef0ef;
   --crew-panel: #e9ecea;
-  --base-ink: #382b38;
+  --base-ink: var(--standard-ink, #382b38);
   --base-muted: #665d66;
   --base-border: #dbe3df;
-  --crew-focus: #256147;
-  --crew-hover: #34554412;
+  --crew-focus: var(--standard-focus, #256147);
+  --crew-hover: var(--standard-picked, #34554412);
 }
 /* T3 Code 64fe9a63 apps/web/src/index.css。濃さと透け具合は面と境界に適用。
    Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE) */
@@ -75,7 +76,7 @@
   scrollbar-color: color-mix(in srgb, var(--crew-ink) 24%, transparent) transparent;
 }
 .crew-shell :where(button, summary, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--crew-focus);
+  outline: 2px solid var(--crew-ring);
   outline-offset: 1px;
 }
 .crew-shell :is([data-chat-log], .crew-project):focus-visible { outline-offset: -2px; }
@@ -151,7 +152,7 @@
 }
 .crew-app-menu kbd { font: inherit; font-size: .75rem; color: var(--crew-muted); white-space: nowrap; }
 .crew-list-search, .crew-project-actions { padding: 0 8px 3px; gap: 3px; color: var(--crew-muted); }
-.crew-list-search label:focus-within { background: var(--crew-canvas); outline: 2px solid var(--crew-focus); }
+.crew-list-search label:focus-within { background: var(--crew-canvas); outline: 2px solid var(--crew-ring); }
 .crew-list-search input { height: 32px; font-size: .8125rem; background: none; color: var(--crew-ink); }
 .crew-list-search input:focus-visible { outline: 0; }
 .crew-list-search input::placeholder { color: var(--crew-muted); }
@@ -162,7 +163,7 @@
 .crew-project-scope option { background: var(--color-surface); color: var(--color-text); }
 .crew-select { position: relative; }
 .crew-select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
-.crew-select:has(select:focus-visible) { outline: 2px solid var(--crew-focus); }
+.crew-select:has(select:focus-visible) { outline: 2px solid var(--crew-ring); }
 .crew-select:has(select:disabled) { opacity: .6; pointer-events: none; }
 .crew-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .crew-list-item { position: relative; min-width: 0; }
@@ -223,7 +224,7 @@
 .crew-agent-rename { position: absolute; inset-inline-end: 4px; top: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--crew-muted); opacity: 0; }
 .crew-agent-item:is(:hover,:focus-within) > .crew-agent-rename { opacity: 1; }
 .crew-agent-rename:hover { background: var(--crew-hover); color: var(--crew-ink); }
-.crew-agent-rename:focus-visible { opacity: 1; outline: 2px solid var(--crew-focus); outline-offset: -2px; }
+.crew-agent-rename:focus-visible { opacity: 1; outline: 2px solid var(--crew-ring); outline-offset: -2px; }
 @media (pointer: coarse) {
   .crew-agent-rename { opacity: 1; width: 36px; height: 36px; top: 3px; }
   .crew-agent-item > .crew-agent-row { padding-inline-end: 42px; }
@@ -273,7 +274,7 @@
 .crew-shell .crew-list :is(select,input):not([type=search]) { color: var(--crew-ink); background-color: var(--crew-canvas); }
 .crew-shell .crew-list select { max-width: 100%; }
 .crew-shell .crew-list :where(button,summary):hover:not([aria-current],:disabled,[class*="bg-amber"]) { background-color: var(--crew-hover); color: var(--crew-ink); }
-.crew-shell[data-crew-default=false] :is(.crew-project[aria-current],.crew-agent-row[aria-current]) { box-shadow: inset 3px 0 var(--crew-focus); }
+.crew-shell[data-crew-default=false] :is(.crew-project[aria-current],.crew-agent-row[aria-current]) { box-shadow: inset 3px 0 var(--crew-ring); }
 @container crew-main (max-width: 760px) {
   .crew-header { padding: 5px 8px; gap: 4px; }
   .crew-breadcrumb { gap: 6px; }
@@ -541,9 +542,9 @@
   background: transparent;
 }
 .crew-shell .crew-find-bar input:focus-visible { outline: none; }
-.crew-find-bar:has(input:focus-visible) { outline: 2px solid var(--crew-focus); outline-offset: -1px; }
+.crew-find-bar:has(input:focus-visible) { outline: 2px solid var(--crew-ring); outline-offset: -1px; }
 .crew-find-bar [role=status] { flex: none; padding-inline: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.crew-shell [data-find-current] { outline: 2px solid var(--crew-focus); outline-offset: -2px; }
+.crew-shell [data-find-current] { outline: 2px solid var(--crew-ring); outline-offset: -2px; }
 ::highlight(crew-find) { color: #302411; background-color: #ffeba3; }
 ::highlight(crew-find-current) { color: #fff; background-color: #8d3810; }
 
@@ -605,6 +606,6 @@
 }
 
 [data-user-card][data-current-request] {
-  outline: 2px solid var(--crew-focus, var(--color-accent));
+  outline: 2px solid var(--crew-ring, var(--color-accent));
   outline-offset: 2px;
 }

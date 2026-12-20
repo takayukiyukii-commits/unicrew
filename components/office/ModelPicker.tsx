@@ -28,7 +28,7 @@ import { initialList, pickerModels } from "@/lib/office/model-preferences";
 // T3 Code の ComposerModelEffort.tsx の moveBetweenRows をモデル欄にも使える形に調整。
 // apps/web/src/components/chat/ComposerModelEffort.tsx @ 64fe9a63
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
+export function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
   if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
       event.ctrlKey || event.altKey || event.metaKey || !event.currentTarget.contains(event.target as Node) ||
@@ -47,7 +47,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
 }
 
 export type KeepModel = (choice: ModelChoice) => Promise<boolean | "windows">;
-type ModelSetting = {
+export type ModelSetting = {
   picked: ModelChoice | null;
   setPicked: (value: ModelChoice | null) => void;
   onKeepModel?: KeepModel;

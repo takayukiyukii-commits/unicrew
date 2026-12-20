@@ -604,8 +604,8 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
 [data-chat-composer] > textarea::placeholder { color: var(--crew-muted, var(--color-secondary-text)); }
 [data-chat-composer] > textarea:focus { outline: none; }
 [data-chat-composer]:has(> textarea:focus-visible) {
-  border-color: var(--crew-focus, var(--color-accent));
-  box-shadow: 0 0 0 1px var(--crew-focus, var(--color-accent));
+  border-color: var(--crew-ring, var(--color-accent));
+  box-shadow: 0 0 0 1px var(--crew-ring, var(--color-accent));
 }
 .crew-composer-bar, .crew-composer-left, .crew-composer-model, .crew-composer-right {
   display: flex;
@@ -631,7 +631,7 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
 .crew-hint:has([data-model-trigger]) { flex-shrink: 1; }
 .crew-hint[aria-disabled=true] > button { pointer-events: none; }
 .crew-hint:focus-visible, .crew-hint > :focus-visible, .crew-hint summary:focus-visible {
-  outline: 2px solid var(--crew-focus, var(--color-accent));
+  outline: 2px solid var(--crew-ring, var(--color-accent));
   outline-offset: 1px;
 }
 .crew-tooltip {

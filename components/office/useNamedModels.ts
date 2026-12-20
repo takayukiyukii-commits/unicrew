@@ -10,9 +10,10 @@ type Status = "idle" | "loading" | "loaded" | "empty" | "login" | "failed";
 type Listing = { scope: string; status: Status; ids: ModelRow[] };
 
 /** 空の会話を作る可能性がある。窓を開いただけでは起動しない。 */
-export function useNamedModels(office: Office | undefined, provider: string, member: string | null, editing: boolean, place?: string) {
+export function useNamedModels(office: Office | undefined, provider: string, member: string | null, editing: boolean, place?: string,
+  preview?: { profile?: string }) {
   const workspace = office?.workspace;
-  const profile = office?.staff.find(s => s.id === member && s.provider === provider)?.cliProfile;
+  const profile = preview ? preview.profile : office?.staff.find(s => s.id === member && s.provider === provider)?.cliProfile;
   const scope = editing && workspace && member && (namedProvider(provider) || isModelProvider(provider))
     ? JSON.stringify([office.id, office.createdAt, workspace, office.folderVisit, office.worktree?.branch,
       office.localBranch?.current, member, provider, place, profile]) : "";

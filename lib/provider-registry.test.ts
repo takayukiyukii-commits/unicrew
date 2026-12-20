@@ -1,12 +1,28 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ALL_PROVIDERS, anySetUp, assessProvider, frontProviders, isUsable, needsAttention, parseVersion, PROVIDERS, unaskedNames, usableCount, type ProviderAssessment } from "./provider-registry";
+import { ALL_PROVIDERS, anySetUp, assessProvider, frontProviders, isUsable, needsAttention, parseVersion, providerInfo, PROVIDERS, unaskedNames, usableCount, type ProviderAssessment } from "./provider-registry";
 import { PROVIDER_CATEGORY } from "./providerCategories";
 import { knownAgent } from "./office/agents";
-import { HIDDEN_PROVIDERS, PROVIDER_LABELS, SELECTABLE_PROVIDERS } from "./types";
+import { HIDDEN_PROVIDERS, PROVIDER_COLORS, PROVIDER_LABELS, SELECTABLE_PROVIDERS, type Provider } from "./types";
 
 describe("PROVIDERS", () => {
+  it("全 AI に表示名、色、重複しない登録情報があり、会話と設定の順番を保つ", () => {
+    const ids: Provider[] = ALL_PROVIDERS.map(p => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(Object.keys(PROVIDER_LABELS).sort()).toEqual([...ids].sort());
+    expect(Object.keys(PROVIDER_COLORS).sort()).toEqual([...ids].sort());
+    for (const id of ids) {
+      expect(PROVIDER_LABELS[id].trim()).not.toBe("");
+      expect(PROVIDER_COLORS[id]).toMatch(/^#[0-9a-f]{6}$/);
+      expect(providerInfo(id)).toMatchObject({ id, name: expect.stringMatching(/\S/), source: expect.stringMatching(/^(core|acp)$/) });
+    }
+    const tail: Provider[] = ["fx", "muse", "pi"];
+    expect(ids.filter(id => tail.includes(id))).toEqual(tail);
+    expect(Object.keys(PROVIDER_LABELS)).toEqual([...ids.filter(id => !tail.includes(id)), "pi", "muse", "fx"]);
+    expect(PROVIDER_LABELS).toMatchObject({ "codex-acp": "Codex-ACP", qwen: "Qwen" });
+    expect([providerInfo("codex-acp").name, providerInfo("qwen").name]).toEqual(["Codex ACP", "Qwen Code"]);
+  });
   it("カテゴリの表（providerCategories）と同じ AI を同じカテゴリで持つ", () => {
     const fromTable = Object.fromEntries(ALL_PROVIDERS.map((p) => [p.id, p.category]));
     expect(fromTable).toEqual(PROVIDER_CATEGORY);

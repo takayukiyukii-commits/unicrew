@@ -12,6 +12,7 @@ Copyright (c) 2026 T3 Tools Inc.
 - 設定のオン・オフのトグルと行の並び。原本の `apps/web/src/components/ui/switch.tsx` と `apps/web/src/components/settings/settingsLayout.tsx` の寸法・動き・強制カラー時の扱いを `app/globals.css` の標準のチェックボックス（`role="switch"`）に合わせて変更。
 - Claude Code の固定版と利用に必要な最低バージョン。原本の `apps/server/src/provider/model-manifest.json` を `src-tauri/src/model_catalog.rs` で参照。選択肢は端末上の CLI で確認。
 - モデルと推論の強さを矢印や頭文字で選ぶ操作。原本の `apps/web/src/components/chat/ComposerModelEffort.tsx` を `components/office/ModelPicker.tsx` に合わせて変更。
+- 入力欄から AI とモデル、推論の強さを選ぶ画面とキー操作。原本の `apps/web/src/components/chat/ProviderModelPicker.tsx`、`ComposerControlsBar.tsx`、`ComposerFooterControls.tsx`、`ComposerControl.tsx`、`ModelPickerContent.tsx`、`ModelPickerSidebar.tsx`、`ModelListRow.tsx`、`modelPickerKeys.ts`、`ComposerModelEffort.tsx`、`TraitsPicker.tsx` と `apps/web/src/components/ui/` の `popover.tsx`、`combobox.tsx`、`button.tsx`、`tooltip.tsx` を `components/office/` の `ProviderModelPicker.tsx`、`ProviderModelPicker.module.css`、`ModelBrowser.tsx`、`PickerOptions.tsx`、`usePickerCatalogs.ts` に合わせて変更。会話ごとの指定と履歴の引き継ぎに対応。
 - 会話の読み位置、追従、手動スクロールの判定。原本の `apps/web/src/components/chat/timelineScrollTarget.ts`、`timelineViewport.ts`、`timelineScrollAnchoring.ts` を `lib/office/timeline.ts` と `components/office/ChatTimeline.tsx` に合わせて変更。
 - 設定の文字色と背景の調整。原本の `apps/web/src/themePalette.ts` を `lib/appearance.ts` の16進色に合わせて変更。
 - 会話ごとに右側の欄の開閉を覚える処理。原本の `apps/web/src/rightPanelStore.ts` を `lib/office/chat-layout.ts` に合わせて変更。

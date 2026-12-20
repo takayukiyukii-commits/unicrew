@@ -177,16 +177,50 @@ export function presetVars(id: string | undefined): Vars {
 
 const HEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+// 標準の会話だけは、設定画面と地の色・アクセントが違う。
+const CHAT_DEFAULT = { bg: "#f3f7f4", accent: "#256147", rail: "#e1ece6", text: "#382b38" };
+
+function color(value: unknown) {
+  return typeof value === "string" && HEX.test(value) ? value : undefined;
+}
+
+function defaultChatPalette(a: AppearanceSettings | undefined) {
+  return !a?.themeId && (!a?.preset || a.preset === "default") && !a?.mode && a?.contrast !== "high";
+}
+
+export function isStandardChat(a: AppearanceSettings | undefined) {
+  return defaultChatPalette(a) && !color(a?.bg);
+}
+
+export function chatColors(a: AppearanceSettings | undefined, vars: Vars) {
+  return isStandardChat(a)
+    ? { bg: CHAT_DEFAULT.bg, accent: color(a?.accent) ?? CHAT_DEFAULT.accent }
+    : { bg: vars.bg, accent: vars.accent };
+}
+
+export function appearancePreset(a: AppearanceSettings | undefined, prefersDark: boolean) {
+  return a?.mode === "system" ? (prefersDark ? "dark" : "default") : a?.preset;
+}
+
+export function darkPreference() {
+  return typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : undefined;
+}
+
+function minimumContrast(contrast: AppearanceSettings["contrast"]) {
+  return contrast === "high" ? 7 : 4.5;
+}
+
+export function pickedColor(v: Vars, contrast: AppearanceSettings["contrast"]) {
+  return contrastRatio(v.text, v.accentSoft) >= minimumContrast(contrast) ? v.accentSoft : v.surface;
+}
+
 /**
  * 外観設定を実画面に反映する。a 未指定なら既定（globals.css）に戻す。
  * SSR 安全（document が無ければ何もしない）。
  */
 export function applyAppearance(a: AppearanceSettings | undefined, themes?: ColorTheme[]): void {
   if (typeof document === "undefined") return;
-  const prefersDark =
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches
-      : false;
+  const prefersDark = darkPreference()?.matches ?? false;
   const v = resolveVars(a, prefersDark, themes);
 
   const root = document.documentElement;
@@ -199,19 +233,33 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
   set("--color-accent", v.accent);
   set("--color-accent-soft", v.accentSoft);
   // 表面、選択行、説明の文字色を対で決める。独自の背景色で明暗が逆転した場合も読めるようにする。
-  const minimum = a?.contrast === "high" ? 7 : 4.5;
-  const picked = contrastRatio(v.text, v.accentSoft) >= minimum ? v.accentSoft : v.surface;
+  const minimum = minimumContrast(a?.contrast);
+  const picked = pickedColor(v, a?.contrast);
   set("--color-picked", picked);
-  // 背景だけを手動で反転しても、設定を読み返して元に戻せる配色にする。
-  const panel = contrastRatio(v.text, v.bg) >= minimum ? v.bg : v.surface;
-  set("--color-panel", panel);
-  set("--contrast-end", contrastRatio("#ffffff", panel) > contrastRatio("#000000", panel) ? "#ffffff" : "#000000");
-  const readable = (color: string) => readableOnSurfaces(color, [panel, v.surface, picked], v.text, minimum);
-  set("--color-secondary-text", readable(v.muted));
-  set("--color-panel-accent", readable(v.accent));
+  set("--color-panel", v.bg);
+  set("--contrast-end", contrastRatio("#ffffff", v.bg) > contrastRatio("#000000", v.bg) ? "#ffffff" : "#000000");
+  const surfaces = [v.bg, v.surface, picked];
+  set("--color-secondary-text", readableOnSurfaces(v.muted, surfaces, v.text, minimum));
+  set("--color-panel-accent", readableOnSurfaces(v.accent, surfaces, v.text, minimum));
+
+  const chat = chatColors(a, v);
+  set("--standard-canvas", CHAT_DEFAULT.bg);
+  set("--standard-rail", CHAT_DEFAULT.rail);
+  set("--standard-ink", CHAT_DEFAULT.text);
+  const soft = isStandardChat(a) && color(a?.accent)
+    ? themeVars({ canvas: chat.bg, accent: chat.accent }).accentSoft : undefined;
+  const chatSurfaces = soft ? [chat.bg, CHAT_DEFAULT.rail, soft] : surfaces;
+  const ink = soft ? CHAT_DEFAULT.text : v.text;
+  if (soft) set("--standard-picked", soft);
+  else root.style.removeProperty("--standard-picked");
+  set("--standard-focus", soft ? readableOnSurfaces(chat.accent, chatSurfaces, ink, minimum) : CHAT_DEFAULT.accent);
+  // 枠に文字用の補正をかけると中間色の背景で色味が消えるため、枠は 3:1 を確保する。
+  if (!a?.themeId && a?.contrast !== "high" && (color(a?.bg) || color(a?.accent))) {
+    set("--custom-ring", readableOnSurfaces(chat.accent, chatSurfaces, ink, 3));
+  } else root.style.removeProperty("--custom-ring");
   // body 直書きの背景/文字色も追従させる
   set("color-scheme", isDark(v.bg) ? "dark" : "light");
-  const preset = a?.mode === "system" ? (prefersDark ? "dark" : "default") : a?.preset;
+  const preset = appearancePreset(a, prefersDark);
   root.dataset.themeSide = preset === "dark" || preset === "midnight" ? "dark" : "light";
   root.dataset.highContrast = String(a?.contrast === "high");
   root.dataset.grayscale = String(a?.grayscale === true);
@@ -223,13 +271,27 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
  * 色を決める（純粋な関数・試験で確かめる）。重ねる順＝プリセット（または OS の明暗）→ 独自色 → 高いコントラスト。
  */
 export function resolveVars(a: AppearanceSettings | undefined, prefersDark: boolean, themes?: ColorTheme[]): Vars {
-  const presetId = a?.mode === "system" ? (prefersDark ? "dark" : "default") : a?.preset;
+  const presetId = appearancePreset(a, prefersDark);
   const item = a?.themeId ? readThemes(themes)?.find((theme) => theme.id === a.themeId) : null;
   const side = presetId === "dark" || presetId === "midnight" ? "dark" : "light";
-  const v: Vars = item ? themeVars(item.variants[side]) : { ...presetVars(presetId) };
-  if (!item && typeof a?.bg === "string" && HEX.test(a.bg)) v.bg = a.bg;
-  if (!item && typeof a?.accent === "string" && HEX.test(a.accent)) v.accent = a.accent;
-  if (a?.contrast === "high") {
+  if (item) return themeVars(item.variants[side], a?.contrast);
+  const base = presetVars(presetId);
+  const bg = color(a?.bg);
+  const accent = color(a?.accent);
+  if (bg) return themeVars({
+    canvas: bg, accent: accent ?? (defaultChatPalette(a) ? CHAT_DEFAULT.accent : base.accent),
+  }, a?.contrast);
+  // アクセントだけなら、プリセット固有の面や境界は残す。
+  const v = { ...base };
+  if (accent) {
+    v.accent = accent;
+    v.accentSoft = themeVars({ canvas: base.bg, accent }).accentSoft;
+  }
+  return withContrast(v, a?.contrast);
+}
+
+function withContrast(v: Vars, contrast: AppearanceSettings["contrast"]): Vars {
+  if (contrast === "high") {
     // 背景に対して差の大きいほう（黒か白）を文字色にする。
     // それでも 7:1 に届かない中間の背景色（例：#808080）は、白か黒に替える（説明の「7:1 以上」を必ず守る）
     const blackFirst = contrastRatio("#000000", v.bg) >= contrastRatio("#ffffff", v.bg);
@@ -262,7 +324,7 @@ export function resolveVars(a: AppearanceSettings | undefined, prefersDark: bool
 }
 
 /** 好きな背景を選んでも、見出しや選択行の文字を読める濃さに保つ。 */
-export function themeVars({ canvas: bg, accent, ...custom }: ThemeColors): Vars {
+export function themeVars({ canvas: bg, accent, ...custom }: ThemeColors, contrast?: AppearanceSettings["contrast"]): Vars {
   const dark = contrastRatio("#ffffff", bg) > contrastRatio("#000000", bg);
   const end = dark ? "#ffffff" : "#000000";
   const from = rgb(bg);
@@ -274,7 +336,7 @@ export function themeVars({ canvas: bg, accent, ...custom }: ThemeColors): Vars 
   const on = [bg, surface, accentSoft];
   const text = readableOnSurfaces(custom.text ?? (dark ? "#e9edf3" : "#1b2432"), on, end, 4.5);
   const muted = readableOnSurfaces(custom.muted ?? (dark ? "#a1acbe" : "#697384"), on, text, 4.5);
-  return { bg, surface, border: custom.border ?? tint(end, 0.2), text, muted, accent, accentSoft };
+  return withContrast({ bg, surface, border: custom.border ?? tint(end, 0.2), text, muted, accent, accentSoft }, contrast);
 }
 
 function rgb(hex: string) {

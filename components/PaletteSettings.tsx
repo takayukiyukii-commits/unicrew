@@ -1,12 +1,13 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CSS_LIMIT, paletteCss, parsePaletteCss } from "@/lib/palette-css";
 import { ThemeLibrary } from "./ThemeLibrary";
 import { askUser } from "@/lib/ask-user";
 import type { AppSettings } from "@/lib/types";
-import { APPEARANCE_PRESETS, presetVars, themeVars, type AppearanceSettings } from "@/lib/appearance";
-import { colorName, colorKey, exportColors, nextColorName, paletteHex, parseColorFile, readThemes, THEME_FILE_LIMIT, THEME_LIMIT,
+import { APPEARANCE_PRESETS, appearancePreset, chatColors, darkPreference, pickedColor, resolveVars, themeVars,
+  type AppearanceSettings } from "@/lib/appearance";
+import { colorName, colorKey, exportColors, nextColorName, parseColorFile, readThemes, THEME_FILE_LIMIT, THEME_LIMIT,
   type ColorTheme, type NamedColors, type ThemeColors, type ThemeSide } from "@/lib/color-themes";
 import { useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/toast";
@@ -17,24 +18,41 @@ type Draft = NamedColors & { id?: string; initial: string };
 const control = "min-h-8 min-w-0 max-w-full rounded-lg px-2 py-1 text-xs hover:bg-[var(--color-picked)] disabled:opacity-50";
 const strong = "rounded-lg bg-[var(--color-text)] px-3 py-2 text-[var(--color-panel)] disabled:opacity-50";
 
-function asColor(value: unknown, fallback: string) {
-  if (paletteHex(value)) return value;
-  return typeof value === "string" && /^#[0-9a-f]{3}$/i.test(value)
-    ? value.replace(/[0-9a-f]/gi, (c) => c + c) : fallback;
+function watchDarkPreference(change: () => void) {
+  const media = darkPreference();
+  media?.addEventListener("change", change);
+  return () => media?.removeEventListener("change", change);
 }
 
-function Colors({ colors, change }: { colors: ThemeColors; change: (patch: Partial<ThemeColors>) => void }) {
+function asColor(value: string) {
+  return value.length === 4 ? value.replace(/[0-9a-f]/gi, (c) => c + c) : value;
+}
+
+function swatch({ bg, accent }: { bg: string; accent: string }) {
+  return { background: `linear-gradient(130deg, ${bg} 60%, ${accent} 60%)` };
+}
+
+function Colors({ colors, change, reset }: {
+  colors: ThemeColors; change: (patch: Partial<ThemeColors>) => void;
+  reset?: Partial<Record<"canvas" | "accent", () => void>>;
+}) {
   const { t } = useTranslation();
   return <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs">
-    {(["canvas", "accent"] as const).map((key) => <label key={key} className="flex min-w-0 items-center gap-1.5">
-      <input className="h-8 w-9 shrink-0 cursor-pointer bg-transparent" type="color"
-        data-swatch={key} value={colors[key]} onChange={(e) => change({ [key]: e.target.value })} />
-      {t(key === "canvas" ? "appearance.bg" : "appearance.accent")}
-    </label>)}
+    {(["canvas", "accent"] as const).map((key) => <div key={key} className="flex min-w-0 flex-wrap items-center gap-x-1">
+      <label className="flex min-w-0 items-center gap-1.5">
+        <input className="h-8 w-9 shrink-0 cursor-pointer bg-transparent" type="color"
+          data-swatch={key} value={colors[key]} onChange={(e) => change({ [key]: e.target.value })} />
+        {t(key === "canvas" ? "appearance.bg" : "appearance.accent")}
+      </label>
+      {reset?.[key] && <button type="button" className={control + " underline underline-offset-2"}
+        aria-label={t(key === "canvas" ? "appearance.restoreBg" : "appearance.restoreAccent")}
+        onClick={reset[key]}>{t("appearance.restoreColor")}</button>}
+    </div>)}
   </div>;
 }
 
-function EditPalette({ initial, changed, themes, save, cancel }: {
+function EditPalette({ initial, changed, themes, contrast, save, cancel }: {
+  contrast: AppearanceSettings["contrast"];
   initial: Draft; changed: boolean; themes: ColorTheme[]; save: (item: NamedColors) => boolean; cancel: () => void;
 }) {
   const { t } = useTranslation();
@@ -69,12 +87,12 @@ function EditPalette({ initial, changed, themes, save, cancel }: {
           className="mt-1 block w-full rounded-lg bg-[var(--color-surface)] px-3 py-2" />
       </label>
       {(["light", "dark"] as const).map((key) => {
-        const v = themeVars(variants[key]);
+        const v = themeVars(variants[key], contrast);
         return <fieldset key={key} disabled={css !== null} data-variant={key} className="min-w-0 space-y-1">
           <legend className="font-semibold">{t("palette." + key)}</legend>
           <div className="flex min-w-0 items-center gap-2 rounded-lg px-3 py-2" style={{ backgroundColor: v.bg, color: v.text, border: "1px solid " + v.border }}>
             <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: v.accent }} />
-            <span className="shrink-0 rounded-lg px-2 py-1" style={{ backgroundColor: v.accentSoft }}>{t("palette.example")}</span>
+            <span className="shrink-0 rounded-lg px-2 py-1" style={{ backgroundColor: pickedColor(v, contrast) }}>{t("palette.example")}</span>
             <bdi className="truncate">{clean}</bdi>
           </div>
           <Colors colors={variants[key]} change={(patch) => setVariants((old) => ({
@@ -119,11 +137,14 @@ export function PaletteSettings({ settings, onSave }: Props) {
   const stored = readThemes(settings.colorThemes);
   const themes = stored ?? [];
   const item = themes.find((entry) => entry.id === a.themeId);
-  const preset = presetVars(a.preset);
-  const dark = a.preset === "dark" || a.preset === "midnight";
+  const prefersDark = useSyncExternalStore(watchDarkPreference, () => darkPreference()?.matches ?? false, () => false);
+  const preset = appearancePreset(a, prefersDark);
+  const dark = preset === "dark" || preset === "midnight";
   const snapshot = JSON.stringify(settings.colorThemes ?? []);
   const full = themes.length >= THEME_LIMIT;
-  const custom = { canvas: asColor(a.bg, preset.bg), accent: asColor(a.accent, preset.accent) };
+  const preview = (appearance: AppearanceSettings) => chatColors(appearance, resolveVars(appearance, prefersDark, themes));
+  const current = preview(a);
+  const custom = { canvas: asColor(current.bg), accent: asColor(current.accent) };
   const save = (appearance: AppearanceSettings, library?: ColorTheme[]) => {
     const next = { ...settings, appearance };
     if (library) next.colorThemes = library.length ? library : undefined;
@@ -132,9 +153,14 @@ export function PaletteSettings({ settings, onSave }: Props) {
     return ok;
   };
   const select = (id: string) => save({ ...a, themeId: id, bg: undefined, accent: undefined });
+  const restore = (key: "bg" | "accent") => {
+    const next = { ...a };
+    delete next[key];
+    save(next);
+  };
   const start = (source?: NamedColors, editing?: ColorTheme) => {
     const name = source?.name ?? t("palette.title");
-    const other = presetVars(dark ? "default" : "dark");
+    const other = preview({ preset: dark ? "default" : "dark" });
     const variants = source?.variants ?? {
       [dark ? "light" : "dark"]: { canvas: other.bg, accent: other.accent },
       [dark ? "dark" : "light"]: custom,
@@ -172,16 +198,17 @@ export function PaletteSettings({ settings, onSave }: Props) {
   return <div className="min-w-0 space-y-2 text-[13px] [overflow-wrap:anywhere]">
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(8rem,100%),1fr))] gap-1">
       {APPEARANCE_PRESETS.map((pr) => <button key={pr.id} type="button" data-color-preset={pr.id}
-        aria-pressed={!item && !a.mode && (a.preset ?? "default") === pr.id}
+        aria-pressed={!item && !a.mode && !a.bg && !a.accent && (a.preset ?? "default") === pr.id}
         className={control + " flex items-center gap-2 text-start aria-pressed:bg-[var(--color-picked)] aria-pressed:font-bold"}
         onClick={() => save({ ...a, preset: pr.id, mode: undefined, themeId: undefined, bg: undefined, accent: undefined })}>
         <span className="size-6 shrink-0 rounded-full border border-[var(--color-border)]"
-          style={{ background: `linear-gradient(130deg, ${pr.vars.bg} 60%, ${pr.vars.accent} 60%)` }} aria-hidden />
+          style={swatch(preview({ preset: pr.id, contrast: a.contrast }))} aria-hidden />
         {t("palette.preset." + pr.id)}
       </button>)}
     </div>
-    {!item && <Colors colors={custom} change={(patch) =>
-      save({ ...a, ...(patch.canvas ? { bg: patch.canvas } : { accent: patch.accent }) })} />}
+    {!item && <Colors colors={custom}
+      reset={{ canvas: a.bg ? () => restore("bg") : undefined, accent: a.accent ? () => restore("accent") : undefined }}
+      change={(patch) => save({ ...a, ...(patch.canvas ? { bg: patch.canvas } : { accent: patch.accent }) })} />}
     <details className="space-y-2" data-palette-library="">
       <summary data-testid="setting-colorThemes" className="font-medium">
         {t("settingsItem.colorThemes")}{item && <> · <bdi>{item.name}</bdi></>}
@@ -197,7 +224,7 @@ export function PaletteSettings({ settings, onSave }: Props) {
             className={control + " inline-flex items-center gap-2 aria-pressed:bg-[var(--color-picked)] aria-pressed:font-bold"}
             aria-pressed={!a.mode && dark === (side === "dark")} onClick={() => save({ ...a, preset: side === "dark" ? "dark" : "default", mode: undefined })}>
             <span aria-hidden className="size-5 shrink-0 rounded-full border border-[var(--color-border)]"
-              style={{ background: `linear-gradient(130deg, ${item.variants[side].canvas} 60%, ${item.variants[side].accent} 60%)` }} />
+              style={swatch(themeVars(item.variants[side], a.contrast))} />
             {t("palette." + side)}
           </button>)}
         </div>}
@@ -227,7 +254,7 @@ export function PaletteSettings({ settings, onSave }: Props) {
         </p>
       </>}
     </details>
-    {draft && <EditPalette initial={draft} themes={themes} changed={draft.initial !== snapshot}
+    {draft && <EditPalette initial={draft} themes={themes} contrast={a.contrast} changed={draft.initial !== snapshot}
       cancel={() => setDraft(null)} save={store} />}
   </div>;
 }

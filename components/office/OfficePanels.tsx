@@ -100,8 +100,9 @@ import type { Attachment } from "@/lib/office/attachments";
 import type { TurnPick } from "@/lib/office/turn-model";
 import { modelLabel, type ModelChoice } from "@/lib/office/model-options";
 import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
-import { ComposerProvider, type ChangeProvider } from "./ComposerProvider";
-import { ModelPicker, useTurnModel, type KeepModel } from "./ModelPicker";
+import type { ChangeProvider } from "./ComposerProvider";
+import { ProviderModelPicker } from "./ProviderModelPicker";
+import { useTurnModel, type KeepModel } from "./ModelPicker";
 import { LiveAnswer } from "./LiveAnswer";
 import { ProviderWork, WorkStatus } from "./WorkStatus";
 import { WorkNotes } from "./WorkDetails";
@@ -1029,13 +1030,10 @@ export function BossDesk({
               setText("");
             }}><Archive size={16} aria-hidden /></ChatButton>}
           </>}
-          model={<>{lead && <ComposerProvider value={lead.provider} profile={lead.cliProfile} change={onProvider} history={onProvider && !text && !run.importedChat ? (next,lang) => historyDraft(office,run,lead,next,lang) : undefined} quote={onProvider && !text ? providerQuote(office, run, lead) : undefined} />}{lead && modelControl.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={lead} normal={modelControl.normal}
-            value={modelControl.value} catalog={modelControl.catalog} buttonRef={modelRef} disabled={!choice}
-            fallback={!!choice?.until} once={{ picked, setPicked, onKeepModel }} /> : picked && (
-            <button type="button" className="font-semibold underline" onClick={() => setPicked(null)}>
-              {t("limit.clearModel", { model: modelLabel(picked) })}
-            </button>
-          )}</>}>
+          model={lead && <ProviderModelPicker office={office} staff={lead} settings={settings} buttonRef={modelRef}
+            control={modelControl} once={{ picked, setPicked, onKeepModel }} change={onProvider}
+            history={onProvider && !text && !run.importedChat ? (next, lang) => historyDraft(office, run, lead, next, lang) : undefined}
+            quote={onProvider && !text ? providerQuote(office, run, lead) : undefined} />}>
           <textarea
             ref={boxRef}
             data-boss-composer=""

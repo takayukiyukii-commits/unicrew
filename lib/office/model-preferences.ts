@@ -1,4 +1,5 @@
 import { preservePreference } from "./preference-repair";
+import type { Provider } from "../types";
 import { isExtraModel, isModelChoice, type ExtraModel, type ChatModel, type ModelProvider, type ModelRow } from "./model-options";
 
 export const modelPrefsKey = "unicrew.model-list.v1.";
@@ -6,13 +7,13 @@ const changed = "unicrew:model-list";
 export type ModelPrefs = { extra?: ExtraModel; hidden: ChatModel[]; favorites: ChatModel[]; order: ChatModel[] };
 export const initialList = (): ModelPrefs => ({ hidden: [], favorites: [], order: [] });
 
-export function readModelList(provider: ModelProvider | null) {
+export function readModelList(provider: Provider | null) {
   if (!provider) return null;
   try { return localStorage.getItem(modelPrefsKey + provider); }
   catch { return undefined; }
 }
 
-export function parseModelList(provider: ModelProvider, raw: string | null | undefined): ModelPrefs | null {
+export function parseModelList(provider: Provider, raw: string | null | undefined): ModelPrefs | null {
   if (raw === null) return initialList();
   if (!raw || raw.length > 96_000) return null;
   try {
@@ -81,7 +82,7 @@ export function withoutExtra(prefs: ModelPrefs): ModelPrefs {
   return { hidden: prefs.hidden.filter(keep), favorites: prefs.favorites.filter(keep), order: prefs.order.filter(keep) };
 }
 
-export function saveModelList(provider: ModelProvider, previous: string | null | undefined, next: ModelPrefs) {
+export function saveModelList(provider: Provider, previous: string | null | undefined, next: ModelPrefs) {
   const raw = JSON.stringify(next);
   if (!parseModelList(provider, previous) || !parseModelList(provider, raw)) return "invalid";
   const key = modelPrefsKey + provider;

@@ -42,8 +42,9 @@ import type { TurnPick } from "@/lib/office/turn-model";
 import { modelLabel, type ModelChoice } from "@/lib/office/model-options";
 import type { AppSettings } from "@/lib/types";
 import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
-import { ComposerProvider, type ChangeProvider } from "./ComposerProvider";
-import { ModelPicker, useTurnModel, type KeepModel } from "./ModelPicker";
+import type { ChangeProvider } from "./ComposerProvider";
+import { ProviderModelPicker } from "./ProviderModelPicker";
+import { useTurnModel, type KeepModel } from "./ModelPicker";
 import { LiveAnswer } from "./LiveAnswer";
 import { WorkTime, lastActivity } from "./WorkStatus";
 import { canResumeTask, canStopTask, lastDelegation } from "@/lib/office/delegated-task";
@@ -716,9 +717,10 @@ export function StaffThread({
               setPicked(null);
               return true;
             } : undefined} />}
-          model={<><ComposerProvider value={staff.provider} profile={staff.cliProfile} change={onProvider} history={onProvider && !draft && !run.importedChat ? (next,lang) => historyDraft(office,run,staff,next,lang) : undefined} quote={onProvider && !draft ? providerQuote(office, run, staff) : undefined} />{control.enabled ? <ModelPicker effortDisplay={settings.effortDisplay} office={office} staff={staff} normal={control.normal} value={control.value}
-            catalog={control.catalog} disabled={!control.choice} once={{ picked, setPicked, onKeepModel }} /> :
-            picked && <button type="button" onClick={() => setPicked(null)}>{t("model.reset")}</button>}</>}>
+          model={<ProviderModelPicker office={office} staff={staff} settings={settings}
+            control={control} once={{ picked, setPicked, onKeepModel }} change={onProvider}
+            history={onProvider && !draft && !run.importedChat ? (next, lang) => historyDraft(office, run, staff, next, lang) : undefined}
+            quote={onProvider && !draft ? providerQuote(office, run, staff) : undefined} />}>
           <textarea value={draft} rows={2} placeholder={t("crew.direct", { name })}
             aria-label={t("crew.direct", { name })} ref={box} {...references.props} {...commands.aria}
             onChange={(e) => { references.props.onChange(e); commands.sync(e.currentTarget); }}

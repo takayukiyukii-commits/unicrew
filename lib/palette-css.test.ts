@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { contrastRatio, resolveVars, themeVars } from "./appearance";
+import { applyAppearance, contrastRatio, resolveVars, themeVars } from "./appearance";
 import { colorFile, parseColorFile, readThemes } from "./color-themes";
 import { CSS_LIMIT, paletteCss, parsePaletteCss } from "./palette-css";
 
@@ -8,6 +10,17 @@ const dark = {canvas:"#111115",accent:"#6699ff"};
 const original = {light,dark};
 const sheet = ':root { --color-bg: #faF; --color-border: #456; }\n:root[data-theme-side="dark"] { --color-bg:#000; --color-muted:#bbbbbb }';
 describe("配色のCSSは明暗別の色だけを読み書きする",()=>{
+  it("色の設定前もチャットの標準色と同じ予備の値を使う", () => {
+    const css = readFileSync(join(__dirname, "../app/chat.css"), "utf8");
+    applyAppearance(undefined);
+    for (const key of ["canvas", "rail", "ink", "focus"]) {
+      const name = "--standard-" + key;
+      const color = document.documentElement.style.getPropertyValue(name);
+      expect(color).toMatch(/^#[0-9a-f]{6}$/);
+      expect(css).toContain(`var(${name}, ${color})`);
+      expect(css).not.toContain(`var(${name})`);
+    }
+  });
   it("両側の指定より個別の指定を優先し、見本で編集できる形に戻す",()=>{
     const next = parsePaletteCss(" /* test */ "+sheet, original)!;
     expect(next).toEqual({

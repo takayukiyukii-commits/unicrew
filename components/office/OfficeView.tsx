@@ -11,6 +11,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { changeTopic } from "@/lib/office/topic-group";
 import { confirmDelete, movePrompt } from "@/lib/office/close-confirm";
 import { askUser } from "@/lib/ask-user";
+import { isStandardChat } from "@/lib/appearance";
 import { askStopJob, canStopDirect } from "@/lib/office/stop-job";
 import { bindOwner } from "@/lib/office/owner-link";
 import { MovedConversation } from "../DeviceWork";
@@ -37,7 +38,7 @@ import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
 import { draftKey, loadWindowDrafts, modelKey, saveWindowDrafts, withoutOffice } from "@/lib/office/composer-drafts";
 import { DeviceDrafts, draftOffices } from "@/lib/office/device-drafts";
 import { clearDeviceDrafts } from "@/lib/draft-storage";
-import { agentTitle, agentName, knownAgent, numberAgents, rosterKey } from "@/lib/office/agents";
+import { agentName, knownAgent, numberAgents, rosterKey } from "@/lib/office/agents";
 import { ShortTextDialog } from "@/components/ShortTextDialog";
 import { localTitle, titlePrompt, validTitle } from "@/lib/office/thread-title";
 import { checkSelection, commitSelection, reviewSelection } from "@/lib/office/list-delete";
@@ -100,8 +101,7 @@ import { ConversationPair } from "./ConversationPair";
 import { quoteIntoDraft } from "@/lib/office/side-history";
 import { prepareReturn, returnTarget, sameReply, transferReplies } from "@/lib/office/thread-merge";
 import { commandInput } from "@/lib/office/composer-command";
-import { initialAgent } from "@/lib/office/new-chat";
-import { setStaffChoice } from "@/lib/office/model-options";
+import { pickerLabel, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
 import { saveConversationModel } from "@/lib/office/conversation-model";
 import { CompareWork } from "./CompareWork";
 import { compareBase, comparisonMark, planCurrent, prepared, runComparison, unchangedStart, type ComparisonPlan } from "@/lib/office/launch-compare";
@@ -130,7 +130,7 @@ import { fileDestination, openChosenFile } from "@/lib/document-open";
 import { loadLastWorkspace, loadSettings, saveLastWorkspace } from "@/lib/storage";
 import { availableCliEntries } from "@/lib/office/cli-profile";
 import { cliProfiles, type CliEntry, fileTail, isTauri, listDirectory, pathExists, pickWorkspace, revealInFileManager } from "@/lib/tauri";
-import type { AppSettings, Provider } from "@/lib/types";
+import { PROVIDER_LABELS, type AppSettings, type Provider } from "@/lib/types";
 import type { ModelChoice } from "@/lib/office/model-options";
 import type { KeepModel } from "./ModelPicker";
 import { markHintSeen, notifyOnce } from "@/lib/notices";
@@ -2391,7 +2391,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const picked = draftModels[modelId] ?? null;
   const setPicked = (value: ModelChoice | null) => setDraftModels((prev) => ({ ...prev, [modelId]: value }));
   const onProvider = office && recipient && run && navigationEnabled && !conflicts.length &&
-    (!run.limitWait || !!run.limitWait.claimedAt) ? async (provider: Provider, quote?: string, history?: string, entry?: CliEntry) => {
+    (!run.limitWait || !!run.limitWait.claimedAt) ? async (provider: Provider, quote?: string, history?: string, entry?: CliEntry, selection?: ProviderSelection) => {
     const switching = entry !== undefined || recipient.cliProfile !== undefined;
     if (!knownAgent(provider) || (provider === recipient.provider && entry?.id === recipient.cliProfile) ||
         (switching && (quote !== undefined || history !== undefined))) return;
@@ -2405,34 +2405,35 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
           return showToast(t("profile.unavailable"), "error");
       } catch (err) {
         if (String(err).endsWith("CLI_PROFILE_CANCEL")) return;
-        return showToast(t(entry.billing ? "profile.googleKey" : String(err).endsWith("CLI_PROFILE_LOGIN") ? "profile.loginRequired" : "profile.unavailable"), "error");
+        return showToast(t(entry.billing ? "profile.googleKey" : String(err).endsWith("CLI_PROFILE_LOGIN") ? "picker.login" : "profile.unavailable"), "error");
       }
     }
     try {
       const draftId = draftKey(office, recipient);
       const quoted = history ?? (quote ? t("model.quotedReply") + "\n" + quote.replace(/^/gm, "> ") + "\n\n" : "");
-      const target = agentTitle(provider) + (switching ? " · " + (entry?.name ?? t("profile.default")) : "");
+      const target = PROVIDER_LABELS[provider] + (switching ? " · " + (entry?.name ?? t("profile.default")) : "");
+      const model = selection ? "\n" + t(selection.keep ? "picker.changeKeep" : "picker.changeOnce",
+        { model: pickerLabel(selection.choice, t) }) : "";
       if (officeRef.current !== office || runRef.current !== run || !await askUser(t("model.changeProvider", {
-        name: office.name, agent: agentName(office, recipient), next: target,
-      }) + (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
-      await withRoutineTurn((ids) => {
+        name: office.name, agent: recipient.lead ? PROVIDER_LABELS[recipient.provider] : agentName(office, recipient), next: target,
+      }) + model + (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
+      return await withRoutineTurn((ids) => {
         if (ids?.filter((id) => id === office.id).length !== 1) return showToast(t("model.windows"), "error");
         if (history && (quote || !history.trim() || draftsRef.current[draftId] || historyDraft(office,run,recipient,provider,localeRef.current) !== history))
           return showToast(t("model.notSaved"), "error");
         if (quote && (quoted.length > 4000 || draftsRef.current[draftId] || providerQuote(office, run, recipient) !== quote))
           return showToast(t("model.notSaved"), "error");
-        const base = { ...recipient, provider, cliProfile: entry?.id, modelChoice: undefined };
-        const { choice } = initialAgent(provider);
-        const updated = recipient.provider === provider ? { ...recipient, cliProfile:entry?.id } :
-          choice ? setStaffChoice(base, choice) : base;
-        const next = { ...office, ...(switching ? {autoLevel:"ask" as const, autoMode:false} : {}), staff: office.staff.map((member) => member === recipient ? updated : member), updatedAt: Date.now() };
-        if (handing.current || preparing.current || removingWorktree() || runRef.current !== run ||
-            officeRef.current !== office || !canSeparate(run) || !updateOffice(next, office)) {
+        const result = switchProvider(office, recipient, provider, entry?.id, settingsRef.current, selection);
+        if (!result || handing.current || preparing.current || removingWorktree() || runRef.current !== run ||
+            officeRef.current !== office || draftModelsRef.current[modelId] !== draftModels[modelId] ||
+            settingsRef.current.authMode !== settings.authMode || settingsRef.current.codexWsl !== settings.codexWsl ||
+            !canSeparate(run) || !updateOffice(result.next, office)) {
           return showToast(t("model.notSaved"), "error");
         }
         if (quoted) setDirectDrafts(prev => prev[draftId] ? prev : { ...prev, [draftId]: quoted });
         runnerRef.current?.restartStaff(office.id, recipient.id);
-        setPicked(null);
+        setDraftModels(prev => ({ ...prev, [modelId]: null, [result.key]: result.picked }));
+        return true;
       });
     } catch (error) {
       console.warn("会話の AI を保存できませんでした", error);
@@ -2477,7 +2478,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     showToast(t("github.appended"));
     return true;
   };
-  const standard = !a?.themeId && (!a?.preset || a.preset === "default") && !a?.bg && !a?.accent && !a?.mode && a?.contrast !== "high";
+  const standard = isStandardChat(a);
   const editStaff: Staff | null = office && editId ? office.staff.find((s) => s.id === editId) ?? null : null;
 
   const openWorkspace = (button: HTMLButtonElement) => {

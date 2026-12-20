@@ -1,3 +1,5 @@
+// AI 一覧の正本はこのファイルの registry。新しい AI はそこに1行追加する。
+// 型と画面の一覧は自動で作る。会話だけ名前や並びが異なる場合は label と chatOrder で指定する。
 /**
  * 使える AI の一覧と、版の下限の検査（親の計画 4章 A・B／段1）。
  *
@@ -10,30 +12,17 @@
 
 import { compare } from "./semver-mini";
 import type { ProviderCategory } from "./providerCategories";
-import { HIDDEN_PROVIDERS } from "./types";
-
-export type ProviderId =
-  | "claude"
-  | "codex"
-  | "gemini"
-  | "antigravity"
-  | "goose"
-  | "opencode"
-  | "codex-acp"
-  | "kiro"
-  | "qwen"
-  | "kimi"
-  | "grok"
-  | "cursor"
-  | "pi"
-  | "muse"
-  | "fx";
 
 /** 状態の取り方。core＝専用の状態取得（ログインまで分かる）／acp＝入っているかと版だけ分かる。 */
 export type StatusSource = "core" | "acp";
 
-export interface ProviderInfo {
-  id: ProviderId;
+interface ProviderEntry<Id extends string, Mark extends string> {
+  mark?: Mark;
+  id: Id;
+  color: string;
+  label?: string;
+  chatOrder?: number;
+  hidden?: boolean;
   /** 画面に出す名前（製品名なので訳さない）。 */
   name: string;
   category: ProviderCategory;
@@ -73,23 +62,42 @@ export interface ProviderInfo {
  *    同じ下限で会話の中にも更新の案内が出る。🚨 変えるときは2か所一緒に＝試験で突き合わせている）
  * - ログインのコマンドは lib/i18n.ts の各 AI の説明に書かれているもの（CLI 側の公式の手順）
  */
-export const ALL_PROVIDERS: readonly ProviderInfo[] = [
-  { id: "claude", name: "Claude", category: "claude_family", source: "core", featureFloors: [{ version: "2.1.246", reasonKey: "providers.minReason.claudePermission" }], alwaysShow: true },
-  { id: "codex", name: "Codex", category: "openai_family", source: "core", actsUnasked: "sometimes" },
-  { id: "gemini", name: "Gemini", category: "google_family", source: "core" },
-  { id: "antigravity", name: "Antigravity", category: "google_family", source: "core", loginCommand: "agy login", canLogout: true, actsUnasked: "sometimes" },
-  { id: "goose", name: "Goose", category: "open_local", source: "acp", savedSessions: true, actsUnasked: "sometimes" },
-  { id: "opencode", name: "OpenCode", category: "open_local", source: "acp", loginCommand: "opencode auth login", savedSessions: true, actsUnasked: "sometimes" },
-  { id: "codex-acp", name: "Codex ACP", category: "openai_family", source: "acp", loginCommand: "codex login", canLogout: true, savedSessions: true, actsUnasked: "sometimes" },
-  { id: "kiro", name: "Kiro", category: "open_local", source: "acp", loginCommand: "kiro-cli login", savedSessions: true, actsUnasked: "sometimes" },
-  { id: "qwen", name: "Qwen Code", category: "open_local", source: "acp", loginCommand: "qwen", savedSessions: true },
-  { id: "kimi", name: "Kimi", category: "open_local", source: "acp", loginCommand: "kimi login", savedSessions: true, actsUnasked: "sometimes", featureFloors: [{ version: "2.0.0", reasonKey: "providers.minReason.kimiQuestions" }] },
-  { id: "grok", name: "Grok", category: "open_local", source: "acp", loginCommand: "grok login", canLogout: true, savedSessions: true },
-  { id: "cursor", name: "Cursor", category: "open_local", source: "acp", loginCommand: "cursor-agent login", actsUnasked: "sometimes" },
-  { id: "fx", name: "fx", category: "open_local", source: "acp", loginCommand: "fx provider", savedSessions: true },
-  { id: "muse", name: "Muse Code", category: "open_local", source: "acp", loginCommand: "muse login", actsUnasked: "sometimes" },
-  { id: "pi", name: "Pi", category: "open_local", source: "acp", loginCommand: "pi", minVersion: "0.99.0", minReasonKey: "providers.minReason.pi" },
-];
+function defineProviders<Id extends string, Mark extends string>(rows: ProviderEntry<Id, Mark>[]) {
+  return rows;
+}
+
+const registry = defineProviders([
+  { id: "claude", name: "Claude", mark: "Sparkles", color: "#dd6b20", category: "claude_family", source: "core", featureFloors: [{ version: "2.1.246", reasonKey: "providers.minReason.claudePermission" }], alwaysShow: true },
+  { id: "codex", name: "Codex", mark: "Orbit", color: "#10a37f", category: "openai_family", source: "core", actsUnasked: "sometimes" },
+  { id: "gemini", name: "Gemini", mark: "Gem", color: "#4285f4", category: "google_family", source: "core" },
+  { id: "antigravity", name: "Antigravity", mark: "WandSparkles", color: "#4285f4", category: "google_family", source: "core", loginCommand: "agy login", canLogout: true, actsUnasked: "sometimes" },
+  { id: "goose", name: "Goose", mark: "Feather", color: "#7c3aed", category: "open_local", source: "acp", savedSessions: true, actsUnasked: "sometimes" },
+  { id: "opencode", name: "OpenCode", mark: "Braces", color: "#7c3aed", category: "open_local", source: "acp", loginCommand: "opencode auth login", savedSessions: true, actsUnasked: "sometimes" },
+  { id: "codex-acp", name: "Codex ACP", mark: "Layers", label: "Codex-ACP", color: "#10a37f", category: "openai_family", source: "acp", loginCommand: "codex login", canLogout: true, savedSessions: true, actsUnasked: "sometimes" },
+  { id: "kiro", name: "Kiro", mark: "Ghost", color: "#7c3aed", category: "open_local", source: "acp", loginCommand: "kiro-cli login", savedSessions: true, actsUnasked: "sometimes" },
+  { id: "qwen", name: "Qwen Code", mark: "Flower2", label: "Qwen", color: "#a855f7", category: "open_local", source: "acp", loginCommand: "qwen", savedSessions: true },
+  { id: "kimi", name: "Kimi", mark: "Moon", color: "#06b6d4", category: "open_local", source: "acp", loginCommand: "kimi login", savedSessions: true, actsUnasked: "sometimes", featureFloors: [{ version: "2.0.0", reasonKey: "providers.minReason.kimiQuestions" }] },
+  { id: "grok", name: "Grok", mark: "Zap", color: "#0f1419", category: "open_local", source: "acp", loginCommand: "grok login", canLogout: true, savedSessions: true },
+  { id: "cursor", name: "Cursor", mark: "MousePointer2", color: "#374151", category: "open_local", source: "acp", loginCommand: "cursor-agent login", actsUnasked: "sometimes" },
+  { id: "fx", name: "fx", mark: "SquareFunction", chatOrder: 3, color: "#374151", category: "open_local", source: "acp", loginCommand: "fx provider", savedSessions: true },
+  { id: "muse", name: "Muse Code", mark: "Music", chatOrder: 2, color: "#374151", category: "open_local", source: "acp", loginCommand: "muse login", actsUnasked: "sometimes" },
+  { id: "pi", name: "Pi", mark: "Pi", chatOrder: 1, color: "#374151", category: "open_local", source: "acp", loginCommand: "pi", minVersion: "0.99.0", minReasonKey: "providers.minReason.pi" },
+]);
+
+export type ProviderId = typeof registry[number]["id"];
+export type ProviderInfo = typeof registry[number];
+export const ALL_PROVIDERS: readonly ProviderInfo[] = registry;
+export const HIDDEN_PROVIDERS: ReadonlySet<ProviderId> = new Set(registry.filter(p => p.hidden).map(p => p.id));
+
+const chatOrder = [...registry].sort((a, b) => (a.chatOrder ?? 0) - (b.chatOrder ?? 0));
+function byProvider<T>(value: (provider: ProviderInfo) => T) {
+  return Object.fromEntries(chatOrder.map(p => [p.id, value(p)])) as Record<ProviderId, T>;
+}
+export const PROVIDER_LABELS = byProvider(p => p.label ?? p.name);
+export const PROVIDER_COLORS = byProvider(p => p.color);
+export const PROVIDER_CATEGORY = byProvider(p => p.category);
+export const PROVIDER_MARK = byProvider(p => p.mark ?? "Bot");
+export const SELECTABLE_PROVIDERS = chatOrder.map(p => p.id).filter(id => !HIDDEN_PROVIDERS.has(id));
 
 /** 画面に出す AI。 */
 export const PROVIDERS = ALL_PROVIDERS.filter((p) => !HIDDEN_PROVIDERS.has(p.id));

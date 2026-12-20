@@ -1,7 +1,78 @@
 import { describe, expect, it } from "vitest";
-import { APPEARANCE_PRESETS, applyAppearance, contrastRatio, normalizeTextScale, presetVars, resolveVars, TEXT_SCALES } from "./appearance";
+import { APPEARANCE_PRESETS, applyAppearance, contrastRatio, isStandardChat, normalizeTextScale, presetVars,
+  resolveVars, TEXT_SCALES, themeVars } from "./appearance";
 
 describe("外観の色を決める", () => {
+  it("アクセントを変えると、薄い色だけを同じ背景から作り直す", () => {
+    const accent = "#a51257";
+    for (const { id, vars } of APPEARANCE_PRESETS) {
+      const actual = resolveVars({ preset: id, accent }, false);
+      const { accentSoft } = themeVars({ canvas: vars.bg, accent });
+      expect(actual).toEqual({ ...vars, accent, accentSoft });
+      expect(actual.accentSoft).not.toBe(vars.accentSoft);
+    }
+  });
+
+  it.each(["#202020", "#1e3a8a", "#808080"])("会話の地を %s にして、面と文字を合わせる", (bg) => {
+    const a = { preset: "default", bg };
+    const get = (key: string) => document.documentElement.style.getPropertyValue("--color-" + key);
+    try {
+      applyAppearance(a);
+      expect(isStandardChat(a)).toBe(false);
+      expect(get("panel")).toBe(bg);
+      expect(contrastRatio(get("text"), bg)).toBeGreaterThanOrEqual(4.5);
+      expect(resolveVars(a, false)).toEqual(themeVars({ canvas: bg, accent: "#256147" }));
+      const accent = "#ff783b";
+      applyAppearance({ ...a, accent });
+      expect(get("panel")).toBe(bg);
+      expect(get("picked")).toBe(themeVars({ canvas: bg, accent }).accentSoft);
+      expect(contrastRatio(get("text"), bg)).toBeGreaterThanOrEqual(4.5);
+    } finally { applyAppearance(undefined); }
+  });
+
+  it("アクセントだけなら会話の地と左の欄は標準のまま、選択行と吹き出しと枠に選んだ色が出る", () => {
+    const accent = "#901343";
+    const a = { preset: "default", accent };
+    const get = (key: string) => document.documentElement.style.getPropertyValue("--standard-" + key);
+    try {
+      applyAppearance(undefined);
+      expect(isStandardChat(undefined)).toBe(true);
+      expect(get("picked")).toBe("");
+      expect(get("focus")).toBe("#256147");
+      applyAppearance(a);
+      expect(isStandardChat(a)).toBe(true);
+      expect(get("canvas")).toBe("#f3f7f4");
+      expect(get("rail")).toBe("#e1ece6");
+      expect(get("focus")).toBe(accent);
+      expect(document.documentElement.style.getPropertyValue("--custom-ring")).toBe(accent);
+      expect(get("picked")).toBe(themeVars({ canvas: get("canvas"), accent }).accentSoft);
+      expect(isStandardChat({ ...a, contrast: "high" })).toBe(false);
+      expect(isStandardChat({ ...a, themeId: "saved" })).toBe(false);
+      expect(isStandardChat({ ...a, mode: "system" })).toBe(false);
+      expect(isStandardChat({ ...a, preset: "mint" })).toBe(false);
+      applyAppearance({ preset: "default" });
+      expect(get("picked")).toBe("");
+      expect(get("focus")).toBe("#256147");
+      expect(document.documentElement.style.getPropertyValue("--custom-ring")).toBe("");
+    } finally { applyAppearance(undefined); }
+  });
+
+  it("中間の灰色でも枠に赤みを残し、文字と枠の両方を見分けられる", () => {
+    const get = (key: string) => document.documentElement.style.getPropertyValue("--" + key);
+    try {
+      const a = { bg: "#808080", accent: "#901343" };
+      applyAppearance(a);
+      const ring = get("custom-ring");
+      expect(parseInt(ring.slice(1, 3), 16)).toBeGreaterThan(parseInt(ring.slice(3, 5), 16));
+      for (const bg of ["color-panel", "color-surface", "color-picked"]) {
+        expect(contrastRatio(ring, get(bg))).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(get("color-panel-accent"), get(bg))).toBeGreaterThanOrEqual(4.5);
+      }
+      applyAppearance({ ...a, contrast: "high" });
+      expect(get("custom-ring")).toBe("");
+    } finally { applyAppearance(undefined); }
+  });
+
   it("白黒表示は明示したときだけ。配色自体は変えず、解除と初期化で元に戻る", () => {
     const root = document.documentElement;
     const previous = { preset: "warm", accent: "#2655ad" };

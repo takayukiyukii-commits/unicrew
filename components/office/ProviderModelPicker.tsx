@@ -1,0 +1,336 @@
+"use client";
+
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { X } from "lucide-react";
+import { askUser } from "@/lib/ask-user";
+import type { Locale } from "@/lib/i18n";
+import { ariaBinding, shortcutFor } from "@/lib/shortcuts";
+import { showToast } from "@/lib/toast";
+import { useShortcuts } from "@/lib/use-shortcuts";
+import { PROVIDER_LABELS, type AppSettings, type Provider } from "@/lib/types";
+import { agentName } from "@/lib/office/agents";
+import { glyphHeight, resolveEffortGlyph } from "@/lib/office/effort-display";
+import { autoLevelOf } from "@/lib/office/engine";
+import { useOfficeT } from "@/lib/office/i18n";
+import { copyModelChoice, restorablePick, sameModel, type ModelChoice } from "@/lib/office/model-options";
+import { editModelList, saveModelList } from "@/lib/office/model-preferences";
+import { pickerLabel, pickerTitle, type ProviderSelection } from "@/lib/office/provider-switch";
+import type { Office, Staff } from "@/lib/office/types";
+import { ChatHint } from "./ChatHint";
+import { useChatProviders, type ChangeProvider } from "./ComposerProvider";
+import { ModelBrowser, ProviderMark, type Connection, type PickerItem } from "./ModelBrowser";
+import type { ModelSetting, useTurnModel } from "./ModelPicker";
+import { ModelSources, PickerOptions } from "./PickerOptions";
+import { usePickerCatalogs, usePickerConnections } from "./usePickerCatalogs";
+import styles from "./ProviderModelPicker.module.css";
+
+type Props = {
+  office: Office;
+  staff: Staff;
+  settings: AppSettings;
+  control: ReturnType<typeof useTurnModel>;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  once: ModelSetting;
+  change?: ChangeProvider;
+  history?: (next: Provider, locale: Locale) => string | undefined;
+  quote?: string;
+  disabled?: boolean;
+};
+
+// T3 Code 64fe9a63 apps/web/src/components/chat/ProviderModelPicker.tsx、ComposerControlsBar.tsx、ComposerFooterControls.tsx と ui/popover.tsx。
+// Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
+export function ProviderModelPicker(props: Props) {
+  const { office, staff, settings, control, buttonRef, once, change } = props;
+  const { t } = useOfficeT();
+  const { value, catalog, choice, enabled } = control;
+  const own = useRef<HTMLButtonElement>(null);
+  const trigger = buttonRef ?? own;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const providers = useChatProviders(staff.provider, staff.cliProfile, open);
+  const { bindings } = useShortcuts(office.worktree?.source ?? office.workspace ?? null);
+  const shortcut = shortcutFor(bindings, "modelPicker", "office");
+  const disabled = props.disabled || (enabled ? !choice : !change);
+  const glyph = resolveEffortGlyph(settings.effortDisplay, value, catalog.allRows);
+  const annotation = once.picked ? t("model.override") : choice?.until ? t("model.fallback") : "";
+  const name = PROVIDER_LABELS[staff.provider] ?? t("staff.unset");
+  const label = [t("picker.choose"), name + providers.suffix, value && enabled && pickerLabel(value, t), annotation,
+    disabled && t("picker.wait")].filter(Boolean).join(" · ");
+  const source = JSON.stringify([office.id, office.createdAt, office.workspace, office.folderVisit, office.worktree?.branch,
+    office.localBranch?.current, staff.id, settings.authMode, settings.codexWsl]);
+  const original = useRef("");
+  const expected = useRef("");
+  const current = staff.cliProfile ?? staff.provider;
+  const close = () => dialog.current?.close();
+  useLayoutEffect(() => {
+    if (open && (disabled || source !== original.current || current !== expected.current)) dialog.current?.close();
+  }, [source, current, disabled, open]);
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!open || !el?.open) return;
+    const view = el.ownerDocument.defaultView ?? window;
+    function place() {
+      const anchor = trigger.current?.getBoundingClientRect();
+      if (!el || !anchor) return;
+      const left = view.innerWidth < 640 ? anchor.left : anchor.right - el.offsetWidth;
+      el.style.left = Math.max(8, Math.min(view.innerWidth - el.offsetWidth - 8, left)) + "px";
+      el.style.top = Math.max(8, Math.min(view.innerHeight - el.offsetHeight - 8, anchor.top - el.offsetHeight - 4)) + "px";
+    }
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    view.addEventListener("resize", place);
+    return () => { observer.disconnect(); view.removeEventListener("resize", place); };
+  }, [open, trigger]);
+
+  return <>
+    <ChatHint className="min-w-0" text={[label, !disabled && shortcut].filter(Boolean).join(" · ")} disabled={disabled}>
+      <button type="button" ref={trigger} data-model-trigger="" aria-haspopup="dialog" aria-controls={id}
+        aria-expanded={open} aria-label={label} aria-keyshortcuts={disabled ? undefined : ariaBinding(shortcut)}
+        disabled={disabled} className={styles.trigger} onClick={() => {
+          if (disabled || !dialog.current || open) return;
+          original.current = source;
+          expected.current = current;
+          providers.reset();
+          catalog.open();
+          setOpen(true);
+          dialog.current.showModal();
+        }}>
+        <ProviderMark provider={staff.provider} />
+        <span className="min-w-0 max-w-56 overflow-hidden text-ellipsis">{enabled ? value ? pickerLabel(value, t, !!glyph) : t("model.invalid") : name}{providers.suffix}</span>
+        {glyph && <svg data-effort-bars="" aria-hidden className="shrink-0" width={glyph.width} height={glyphHeight}
+          viewBox={`0 0 ${glyph.width} ${glyphHeight}`}>
+          {glyph.bars.map(({ x, y, height, filled }) => <rect key={x} x={x} y={y} width={2} height={height}
+            fill="currentColor" opacity={filled ? 1 : 0.4} />)}
+        </svg>}
+        {annotation && <span className="shrink-0 text-xs">{annotation}</span>}
+      </button>
+    </ChatHint>
+    {disabled && once.picked && <button type="button" className="underline" onClick={() => once.setPicked(null)}>{t("picker.reset")}</button>}
+    <dialog id={id} ref={dialog} data-model-menu="" aria-label={t("picker.choose")} className={styles.popup}
+      onClose={() => { setOpen(false); trigger.current?.focus({ preventScroll: true }); }}
+      onCancel={e => { if (saving) e.preventDefault(); }}
+      onClick={e => {
+        if (e.target !== e.currentTarget || saving) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientY < rect.top || e.clientX > rect.right || e.clientY > rect.bottom) close();
+      }}
+      onKeyDown={e => {
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+        e.stopPropagation();
+        e.preventDefault();
+        if (!saving) close();
+      }}>
+      {open && <PickerContent {...props} providers={providers} expected={expected} saving={saving} setSaving={setSaving} close={close} />}
+    </dialog>
+    {enabled && !disabled && !catalog.ready && !(catalog.place && value && !catalog.loading && !catalog.catalog) &&
+      <span role="status">{t(catalog.loading ? catalog.place ? "picker.loadingPlace" : "model.loading" : "model.unavailable")}</span>}
+  </>;
+}
+
+type Request = { connection: Connection; selection?: ProviderSelection; finish: boolean };
+type Review = { request: Request; text?: string };
+const action = "rounded-md px-2 py-1.5 text-xs hover:bg-[var(--picker-hover)]";
+const primary = "rounded-md bg-[var(--color-text)] px-2 py-1.5 text-xs text-[var(--color-surface)] hover:underline";
+
+// T3 Code 64fe9a63 apps/web/src/components/chat/ProviderModelPicker.tsx と ComposerModelEffort.tsx。
+// Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
+function PickerContent(props: Props & {
+  providers: ReturnType<typeof useChatProviders>; expected: RefObject<string>;
+  saving: boolean; setSaving: (saving: boolean) => void; close: () => void;
+}) {
+  const { staff, office, control, providers, quote, history, once, change, saving, setSaving, close, expected } = props;
+  const { t, locale } = useOfficeT();
+  const search = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLFieldSetElement>(null);
+  const [key, setKey] = useState(staff.cliProfile ?? staff.provider);
+  const [draft, setDraft] = useState<ModelChoice | null>(control.value && copyModelChoice(control.value));
+  const [favorites, setFavorites] = useState(() => control.catalog.rows.some(row => control.catalog.prefs?.favorites.includes(row.id)));
+  const [query, setQuery] = useState("");
+  const [include, setInclude] = useState(false);
+  const [selectedQuote, selectQuote] = useState<string>();
+  const [review, setReview] = useState<Review>();
+  const [problem, setProblem] = useState("");
+  const [focusLevel, setFocusLevel] = useState(false);
+  const sources = { ...props, allowChange: !!change, transferring: include || !!selectedQuote };
+  const connections = usePickerConnections(sources);
+  const target = connections.find(c => c.key === key) ?? {
+    key, provider: staff.provider, label: t("profile.missing"), disabled: true, current: false, normal: null,
+  };
+  const { provider, current, entry, normal } = target;
+  const { items, catalog, found, active, remote, valid, busy, canChoose } =
+    usePickerCatalogs(sources, connections, target, draft, query, favorites);
+  const ask = autoLevelOf(office) === "ask" || (!current && (!!entry || !!staff.cliProfile));
+  const canUseOnce = restorablePick(provider, ask, normal, draft);
+  const canTransfer = !!change && !staff.cliProfile && !entry;
+  const latest = useRef(props);
+  useLayoutEffect(() => { latest.current = props; });
+  useLayoutEffect(() => {
+    const view = panel.current?.ownerDocument.defaultView;
+    if (review) panel.current?.querySelector<HTMLElement>("[data-history-review]")?.focus();
+    else if (!view?.matchMedia?.("(pointer: coarse)").matches) search.current?.focus({ preventScroll: true });
+  }, [review]);
+  useLayoutEffect(() => {
+    if (!focusLevel || saving || review || catalog.loading) return;
+    const level = panel.current?.querySelector<HTMLButtonElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled');
+    (level ?? search.current)?.focus();
+    setFocusLevel(false);
+  }, [focusLevel, saving, review, catalog.loading]);
+
+  function edit(next: ModelChoice) {
+    setProblem("");
+    setDraft(next);
+  }
+  function browse(id: string) {
+    setProblem("");
+    setFavorites(id === "favorites");
+    if (id === "favorites") return;
+    const c = connections.find(item => item.key === id);
+    if (!c || c.disabled) return;
+    setKey(id);
+    setDraft(c.current ? control.value && copyModelChoice(control.value) : c.normal);
+  }
+  function star(item: PickerItem) {
+    const { catalog: data, connection: c, row } = item;
+    if (!data?.prefs) return;
+    const next = editModelList([row], data.prefs, row.id, "favorite");
+    setProblem(next && saveModelList(c.provider, data.raw, next) === "saved" ? "" : t("picker.starError"));
+  }
+
+  async function apply(request: Request, reviewed?: { text?: string }) {
+    const { connection: c, selection, finish } = request;
+    if (saving || busy || c.disabled) return;
+    setProblem("");
+    if (!c.current && !c.entry && canTransfer && include && history && !reviewed) {
+      setReview({ request, text: history(c.provider, locale) });
+      return;
+    }
+    if (c.current && selection && !selection.keep) {
+      if (!sameModel(once.picked, selection.choice)) once.setPicked(selection.choice);
+      if (finish) close();
+      else setFocusLevel(true);
+      return;
+    }
+    setSaving(true);
+    try {
+      if (!c.current) {
+        if (!change) return;
+        const quoted = !c.entry && canTransfer && quote && selectedQuote === quote ? quote : undefined;
+        expected.current = c.key;
+        const changed = await change(c.provider, quoted, reviewed?.text, c.entry, selection);
+        if (!changed) {
+          expected.current = staff.cliProfile ?? staff.provider;
+          return;
+        }
+        setInclude(false);
+        selectQuote(undefined);
+        setReview(undefined);
+      } else {
+        if (!selection || selection.choice.ultrathink || !once.onKeepModel || sameModel(selection.choice, normal)) return;
+        const model = pickerLabel(selection.choice, t);
+        const agent = staff.lead ? PROVIDER_LABELS[staff.provider] : agentName(office, staff);
+        if (!await askUser(t("model.confirm", { name: office.name, model, agent }))) return;
+        const now = latest.current;
+        if (!panel.current?.closest("dialog")?.open || now.office !== office || now.staff !== staff ||
+            now.once.picked !== once.picked || !now.once.onKeepModel) return;
+        const result = await now.once.onKeepModel(selection.choice);
+        if (result !== true) {
+          setProblem(t(result === "windows" ? "model.windows" : "model.notSaved"));
+          return;
+        }
+        showToast(t("model.kept", { model }));
+      }
+      if (finish) close();
+      else setFocusLevel(true);
+    } catch {
+      expected.current = staff.cliProfile ?? staff.provider;
+      setProblem(t("model.notSaved"));
+    } finally { setSaving(false); }
+  }
+
+  function pick(c: Connection, choice: ModelChoice) {
+    if (busy || saving || c.disabled) return;
+    setKey(c.key);
+    edit(choice);
+    const askNext = autoLevelOf(office) === "ask" || (!c.current && (!!c.entry || !!staff.cliProfile));
+    const keep = !restorablePick(c.provider, askNext, c.normal, choice);
+    if (keep && c.current && sameModel(choice, c.normal)) {
+      setFocusLevel(true);
+      return;
+    }
+    void apply({ connection: c, selection: { choice, keep }, finish: false });
+  }
+
+  const pending = review?.request;
+  const allowReview = !!pending && !!change && connections.some(c => !c.disabled && c.key === pending.connection.key) &&
+    (!pending.selection || valid);
+  const title = draft && active ? pickerTitle(active.id, t) : PROVIDER_LABELS[provider];
+  return <fieldset ref={panel} disabled={saving} aria-busy={saving}>
+    {review && <div data-history-review="" tabIndex={-1} className="max-h-[calc(100dvh-20px)] space-y-2 overflow-auto p-3 text-sm">
+      <button type="button" data-model-cancel="" aria-label={t("model.cancel")} onClick={close} className="float-right p-1"><X size={16} /></button>
+      <p>{t("model.historyInfo", { name: review.request.connection.label })}</p>
+      <p className="text-xs">{t("model.historyHelp")}</p>
+      {review.text ? <>
+        <blockquote tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap border-l-2 pl-2 [overflow-wrap:anywhere]">{review.text}</blockquote>
+        <button type="button" data-history-add="" className={primary}
+          disabled={!allowReview || review.text !== history?.(review.request.connection.provider, locale)}
+          onClick={() => void apply(review.request, { text: review.text })}>{t("model.historyAdd")}</button>
+      </> : <p>{t("model.historyNone")}</p>}
+      <button type="button" className={action} disabled={!allowReview} onClick={() => void apply(review.request, {})}>{t("model.historySkip")}</button>
+      <button type="button" className={action} onClick={() => setReview(undefined)}>{t("model.historyBack")}</button>
+    </div>}
+    {!review && <>
+      <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
+        <ModelBrowser connections={connections} selected={favorites ? "favorites" : key} choose={browse}
+          search={search} query={query} filter={setQuery} items={items} checked={draft ? JSON.stringify([key, draft.model]) : undefined}
+          pick={item => pick(item.connection, item.connection === target && draft?.model === item.row.id && valid ? draft : { model: item.row.id })}
+          star={star} close={close} busy={busy || saving}>
+          {!query.trim() && !favorites && <>
+            <div className="space-y-1 px-3 pb-1.5 text-xs [overflow-wrap:anywhere]">
+              <p role="status">{target.label}</p>
+              {current && control.value && catalog.prefs?.hidden.includes(control.value.model) && <p>{t("model.hidden")}</p>}
+            </div>
+            {!canChoose && <p className="px-3 pb-2 text-xs">{t("picker.fixed")}</p>}
+            {canChoose && !target.disabled && <ModelSources {...{ provider, draft, edit, valid, catalog, found, ask }} />}
+          </>}
+          {providers.failed && <p role="alert" className="px-3 py-1 text-xs">{t("profile.unavailable")}</p>}
+          <p className="px-3 pb-2 text-xs">{t(providers.pending ? "model.probing" : !providers.options.length ? "model.none" : "model.more")}</p>
+        </ModelBrowser>
+        <PickerOptions {...{ active, title, draft, edit, valid, remote }} back={() => search.current?.focus()}
+          pick={choice => pick(target, choice)} />
+      </div>
+      <div className="flex max-h-[36dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-t border-[var(--picker-border)] bg-[var(--picker-pane)] px-3 py-2 text-xs [overflow-wrap:anywhere]">
+        {canTransfer && (history || quote) && <div className="flex w-full flex-wrap items-start gap-x-3 gap-y-1">
+          {history && <label className="flex items-center gap-1">
+            <input type="checkbox" data-history-select="" checked={include}
+              onChange={e => { setInclude(e.target.checked); selectQuote(undefined); }} />
+            {t("model.historyOption")}
+          </label>}
+          {quote && <details className="min-w-0">
+            <summary>{t("model.reviewQuote")}</summary>
+            <blockquote tabIndex={0} className="my-1 max-h-32 overflow-auto whitespace-pre-wrap">{quote}</blockquote>
+            <label className="flex items-start gap-1">
+              <input type="checkbox" data-provider-quote="" checked={selectedQuote === quote}
+                onChange={e => { selectQuote(e.target.checked ? quote : undefined); setInclude(false); }} />
+              {t("model.includeQuote")}
+            </label>
+          </details>}
+        </div>}
+        {once.picked && <button type="button" className={action} data-reset-model=""
+          onClick={() => { once.setPicked(null); close(); }}>{t("picker.reset")}</button>}
+        <div className="ml-auto flex flex-wrap justify-end gap-1">
+          {!current && <button type="button" className={action} disabled={target.disabled || !change}
+            onClick={() => void apply({ connection: target, finish: true })}>{t("picker.switch")}</button>}
+          {canChoose && once.onKeepModel && <button type="button" className={action} data-save-model=""
+            disabled={!valid || !!draft?.ultrathink || (current && sameModel(draft, normal))}
+            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: true }, finish: true })}>{t("picker.keep")}</button>}
+          {canChoose && canUseOnce && <button type="button" data-pick-model="" className={primary} disabled={!valid}
+            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: false }, finish: true })}>{t("picker.once")}</button>}
+        </div>
+      </div>
+    </>}
+    {problem && <p role="alert" className="px-3 py-1 text-xs font-semibold">{problem}</p>}
+  </fieldset>;
+}
