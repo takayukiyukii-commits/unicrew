@@ -121,7 +121,7 @@ import { usePreviewTabs } from "./PreviewTabs";
 import { usePullWatches } from "./TopicLinks";
 import { useAfterRequest } from "./AfterRequest";
 import { RoutineWorker, type BackgroundStatus } from "@/lib/office/routine-worker";
-import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
+import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, pruneLegacyRecords, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
 import { officeTheme } from "@/lib/office/themes";
 import type { AutomationControl } from "@/components/ConversationAutomation";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
@@ -393,6 +393,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     localeRef.current = getLocale();
     // 前の版に戻して変えた分は、一覧を読む前に取り込む
     importOlderConversations((name) => officeT("project.earlierName", localeRef.current, { name }));
+    // 「AIオフィスの記録」の画面は外した。いまの会話へ全部写った前の版の記録だけを消す（確かめられない分は残す）
+    pruneLegacyRecords();
     void withRoutineTurn(adoptPreviousRoutines).catch((error) => console.warn("前の版の予定を確認できませんでした", error));
     const list = loadOffices();
     lastSaved.current = list;
@@ -2744,7 +2746,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
               </ChatButton>}/>
           </main> : <>
           <main data-key-region="office" className="crew-main flex min-w-0 flex-1 flex-col" inert={leftOpen || sideOpen}>
-            <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} navigation={navigation} left={layout.left}
+            <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} run={run} navigation={navigation} left={layout.left}
               right={!showingWeb && layout.right} toggleLeft={toggleLeft} sideRef={sideToggleRef} leftRef={leftOpener} slot={setHeaderSlot}
               toggleSide={() => {
                 sideOpener.current = null;

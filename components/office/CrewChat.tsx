@@ -25,6 +25,7 @@ import { subscribePreferences } from "@/lib/project-preferences";
 import { ProjectsDialog, type ProjectActions } from "./ProjectsDialog";
 import { ChatButton, ChatHint } from "./ChatHint";
 import { ConversationList, useChoiceLabel } from "./ConversationList";
+import { ListTitleDialog } from "./ListTitleDialog";
 import { markRead, type ListSettings } from "@/lib/office/conversation-list";
 import { HeaderItems, useProjectLabel, type ChatNavigation } from "./ChatHeader";
 import { useTranslation } from "@/lib/i18n";
@@ -48,9 +49,8 @@ import { WorkTime, lastActivity } from "./WorkStatus";
 import { canResumeTask, canStopTask, lastDelegation } from "@/lib/office/delegated-task";
 import { workSince } from "@/lib/office/work-view";
 import { ChatTimeline, followLatest } from "./ChatTimeline";
-import { ProjectHistory } from "./ProjectHistory";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Archive, ArrowLeft, ArrowRight, CornerUpLeft, FileSearch, FolderKanban, FolderOpen, GitBranch, Hammer, List, PanelLeftClose, Search, Settings2, SquarePen, SquareTerminal, UserPlus } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, CornerUpLeft, FileSearch, FolderKanban, FolderOpen, GitBranch, Hammer, List, PanelLeftClose, Pencil, Search, Settings2, SquarePen, SquareTerminal, UserPlus } from "lucide-react";
 import { ResultInChat } from "./ResultInChat";
 import { Markdown } from "@/components/Markdown";
 import { useReplyActions } from "./ReplyActions";
@@ -78,6 +78,8 @@ import { codexPlaceFor } from "@/lib/office/codex-place";
 import { taskNameId } from "@/lib/display-names/catalog";
 import { nameSearchKey } from "@/lib/display-names/store";
 import { agentName, agentTitle, knownAgent, taskKind, taskLabel } from "@/lib/office/agents";
+import { jobTitle } from "@/lib/office/job-name";
+import { chatTitle, readChatTitles, saveChatTitle } from "@/lib/office/chat-titles";
 
 const ORDER: BoardColumn[] = ["waiting", "working", "idle", "done"];
 const DOT: Record<BoardColumn, string> = {
@@ -282,6 +284,10 @@ export function CrewList({
   const picked = useSyncExternalStore(subscribeScope, readScope, () => "");
   const scope = scopedProject(named, picked)?.key ?? "";
   const [managing, setManaging] = useState(false);
+  // 名前を変える窓を開いた時の、会話・行・保存の文字。保存の時にどれかが変わっていたら上書きしない
+  const [renaming, setRenaming] = useState<{ officeId: string; id: string; raw: string | null | undefined } | null>(null);
+  const titles = useSyncExternalStore(subscribePreferences, () => readChatTitles(office.id) ?? null, () => null);
+  const chatTitleOf = (s: Staff) => chatTitle(titles, s.id);
   const lead = leadOf(office);
   const cols = useMemo(() => boardOf(run, office), [run, office]);
   const waiting = waitingForBoss(run);
@@ -298,40 +304,65 @@ export function CrewList({
     const kind = taskKind(s);
     return kind && (names[taskNameId(kind)] ?? taskLabel(s, locale));
   };
+  // 取りまとめ役が付けた仕事名。無ければ見本で決めた仕事の区分。どちらも無ければ作らない（AI の名前だけ）
+  const jobOf = (s: Staff) => s.id === lead?.id ? "" : run.staff[s.id]?.job || displayTask(s) || "";
   const entries = ORDER.flatMap((col) => cols[col].map((x) => ({ ...x, col })))
     .filter(({ staff: s, col }) => s.id !== lead?.id && (!needle || col === "waiting" ||
-      [agentName(office, s), taskKind(s), taskLabel(s, "en"), displayTask(s), ...(names.member ? [names.member, "担当", "Assignee"] : [])]
+      [chatTitleOf(s) ?? "", agentName(office, s), taskKind(s), taskLabel(s, "en"), displayTask(s), jobOf(s), ...(names.member ? [names.member, "担当", "Assignee"] : [])]
         .some((v) => nameSearchKey(v).includes(needle)) ||
       run.threads?.[s.id]?.some((l) => l.text.toLowerCase().includes(query.trim().toLowerCase()))))
     .map((x) => ({ ...x, group: sectionFor(run, x.staff.id, now, directIdleDays) ?? x.col }))
     .sort((a, b) => (run.threads?.[b.staff.id]?.at(-1)?.at ?? 0) - (run.threads?.[a.staff.id]?.at(-1)?.at ?? 0));
   const showLead = lead && (!needle || waiting > 0 ||
-    [agentName(office, lead), displayTask(lead), taskKind(lead), taskLabel(lead, "en"), names.lead, t("crew.leadSection")]
+    [chatTitleOf(lead) ?? "", agentName(office, lead), displayTask(lead), taskKind(lead), taskLabel(lead, "en"), names.lead, t("crew.leadSection")]
       .some((title) => title && nameSearchKey(title).includes(needle)) ||
     run.log.some((m) => m.text.toLowerCase().includes(query.trim().toLowerCase())));
   const row = (s: Staff, col: BoardColumn, note: string | null) => {
     const isLead = s.id === lead?.id;
     const role = isLead ? names.lead : names.member;
     const active = isLead ? selected === null : selected === s.id;
+    const job = jobOf(s);
+    const aiName = agentName(office, s, t("staff.unset"));
+    const fromKind = !!job && job === displayTask(s);
+    // 本人が付けたチャット名があれば1行目に出し、仕事名と AI の名前は2行目に残す（どの AI か分からなくならないように）
+    const custom = chatTitleOf(s);
+    const full = job ? (locale === "en" ? `${jobTitle(job, locale)} (${aiName})` : `${jobTitle(job, locale)}（${aiName}）`) : aiName;
+    const shown = custom ?? (job ? jobTitle(job, locale) : aiName);
+    const rename = !readOnly ? () => setRenaming({ officeId: office.id, id: s.id, raw: readChatTitles(office.id) }) : undefined;
     return (
-      <button
-        key={s.id}
-        type="button"
-        onClick={() => onSelect(isLead ? null : s.id)}
-        aria-current={active ? "true" : undefined}
-        className="crew-agent-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
-      >
-        <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${DOT[col]}`} aria-hidden="true" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-bold text-slate-800"><AgentIcon provider={s.provider} />{agentName(office, s, t("staff.unset"))}</span>
-          {role && <bdi className="block text-[11.5px] text-slate-600 [overflow-wrap:anywhere]">{role}</bdi>}
-          <span className="block truncate text-[11.5px] text-slate-500" title={displayTask(s) || undefined}>
-            {[displayTask(s), note ?? t(`board.${col}`)].filter(Boolean).join(" · ")}
+      <div key={s.id} className="crew-agent-item">
+        <button
+          type="button"
+          onClick={() => onSelect(isLead ? null : s.id)}
+          onKeyDown={(e) => { if (e.key === "F2" && rename) { e.preventDefault(); rename(); } }}
+          aria-current={active ? "true" : undefined}
+          aria-keyshortcuts={rename ? "F2" : undefined}
+          className="crew-agent-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+        >
+          <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${DOT[col]}`} aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            <span data-agent-title="" className="block truncate text-[13px] font-bold text-slate-800" title={custom ? `${custom} · ${full}` : full}>
+              <AgentIcon provider={s.provider} /><bdi>{shown}</bdi></span>
+            {custom ? <bdi data-agent-ai="" className="block truncate text-[11.5px] text-slate-600">{full}</bdi>
+              : job ? <bdi data-agent-ai="" className="block truncate text-[11.5px] text-slate-600">{aiName}</bdi>
+              : role && <bdi className="block text-[11.5px] text-slate-600 [overflow-wrap:anywhere]">{role}</bdi>}
+            <span className="block truncate text-[11.5px] text-slate-500" title={(!fromKind && displayTask(s)) || undefined}>
+              {[!fromKind && displayTask(s), note ?? t(`board.${col}`)].filter(Boolean).join(" · ")}
+            </span>
           </span>
-        </span>
-      </button>
+        </button>
+        {rename && <button type="button" data-rename-chat="" className="crew-agent-rename" onClick={rename}
+          aria-label={t("crew.renameChatOf", { name: custom ? `${custom} · ${full}` : full })} title={t("crew.renameChat") + " (F2)"}>
+          <Pencil size={13} aria-hidden />
+        </button>}
+      </div>
     );
   };
+  // 会話を移ると一覧ごと作り直す（OfficeView の key）ので窓は閉じ、どちらの会話にも保存しない。
+  // 保存の時にも会話と相手を照合し、合わなければ保存せずに知らせる（ListTitleDialog の知らせ）
+  const renameOffice = renaming ? offices.find((o) => o.id === renaming.officeId) : undefined;
+  const renameTarget = renameOffice?.staff.find((x) => x.id === renaming?.id);
+  const renameSaved = renaming && renameTarget ? chatTitle(renaming.raw ?? null, renameTarget.id) : null;
   return (
     <aside data-key-region="sidebar" className="crew-list" aria-label={t("crew.listTitle")} hidden={!visible} inert={inactive}>
       <div className="crew-list-top">
@@ -401,8 +432,14 @@ export function CrewList({
             onDelete={onDeleteConversation} onDeleteMany={onDeleteMany} onRename={onRenameConversation}
             choose={(id) => id === office.id ? onSelect(null) : onSwitchOffice(id)} onNew={onNew} />}
         </div>
+        {renaming && renameTarget && <ListTitleDialog
+          initial={renameSaved ?? (renameOffice === office && jobOf(renameTarget) ? jobTitle(jobOf(renameTarget), locale) : agentName(renameOffice!, renameTarget, t("staff.unset")))}
+          label={t("crew.renameChat")} note={t("crew.renameNote")}
+          reset={renameSaved ? t("crew.renameReset") : undefined}
+          close={() => setRenaming(null)}
+          save={(name) => renaming.officeId === office.id && office.staff.some((x) => x.id === renaming.id) &&
+            saveChatTitle(renaming.officeId, renaming.id, name, renaming.raw) === "saved"} />}
         {managing && projectActions && <ProjectsDialog offices={offices} actions={projectActions} onNew={readOnly ? undefined : onNew} close={() => setManaging(false)} />}
-        <ProjectHistory active={office.id} />
         {lead && showLead ? (
           <div>
             <div className="mb-1 flex items-center px-1 text-[11.5px] font-bold text-slate-500">

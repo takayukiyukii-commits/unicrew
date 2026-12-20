@@ -48,17 +48,17 @@ export function ReviewSettings({ settings, onChange }: { settings: AppSettings; 
         <code className={reviewStyle(options.colors, false) + " p-2"}>+ 1&nbsp; size = 16</code>
       </div>
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid="setting-reviewIgnore" checked={!!options.ignoreSpaces}
+        <input type="checkbox" role="switch" data-testid="setting-reviewIgnore" checked={!!options.ignoreSpaces}
           onChange={(e) => onChange({ ...settings, reviewIgnore: e.target.checked || undefined })} />
         {t("settingsItem.reviewIgnore")}
       </label>
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid="setting-reviewFold" checked={!options.expand}
+        <input type="checkbox" role="switch" data-testid="setting-reviewFold" checked={!options.expand}
           onChange={(e) => onChange({ ...settings, reviewExpand: !e.target.checked || undefined })} />
         {t("settingsItem.reviewFold")}
       </label>
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid="setting-reviewAuto" checked={!!options.autoOpen} aria-describedby="review-auto-help"
+        <input type="checkbox" role="switch" data-testid="setting-reviewAuto" checked={!!options.autoOpen} aria-describedby="review-auto-help"
           onChange={(e) => onChange({ ...settings, reviewAuto: e.target.checked || undefined })} />
         {t("settingsItem.reviewAuto")}
       </label>

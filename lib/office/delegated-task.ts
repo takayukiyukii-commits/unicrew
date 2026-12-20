@@ -4,6 +4,7 @@ import { agentAddress, agentSessionKey } from "./agents";
 import { findStaffByAddress } from "./protocol";
 import type { Office, OfficeRun, Staff, ThreadLine } from "./types";
 import { canQuote } from "./shareable";
+import { cleanJobName } from "./job-name";
 
 const direction = {
   implementation: "実装を担当します。必要な変更を絞り、動作を確かめてください。",
@@ -29,15 +30,16 @@ export function taskDirection(role?: TaskRole): string {
 }
 
 export function assignment(args: Record<string, unknown>) {
-  const { address, task, role, mode, timeoutMs, runtimeMode } = args;
-  if (Object.keys(args).some(key => !["address","task","role","mode","timeoutMs","runtimeMode"].includes(key)) ||
+  const { address, task, role, mode, timeoutMs, runtimeMode, jobName } = args;
+  if (Object.keys(args).some(key => !["address","task","role","mode","timeoutMs","runtimeMode","jobName"].includes(key)) ||
+      (jobName !== undefined && (typeof jobName !== "string" || jobName.length > 64)) ||
       typeof address !== "string" || !address.trim() || address.length > 256 ||
       typeof task !== "string" || !task.trim() || task.length > 4000 || task.includes("\0") ||
       (role !== undefined && !isTaskRole(role)) || (mode !== undefined && mode !== "async" && mode !== "wait") ||
       (runtimeMode !== undefined && runtimeMode !== "inherit" && runtimeMode !== "approval-required") ||
       (timeoutMs !== undefined && (mode !== "wait" || typeof timeoutMs !== "number" ||
           !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxWait))) return;
-  return { address, task, role, ask: runtimeMode === "approval-required",
+  return { address, task, role, ask: runtimeMode === "approval-required", job: cleanJobName(jobName),
     wait: mode === "wait" ? timeoutMs ?? 30_000 : 0 };
 }
 

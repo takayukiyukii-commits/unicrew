@@ -30,7 +30,6 @@ import { ReadingProvider } from "@/components/ReadingProvider";
 import { TimeProvider } from "@/components/TimeFormat";
 import { ChatProfile } from "@/components/UserAvatar";
 import { PastConversation } from "@/components/PastConversation";
-import { ClassicChat, type ClassicRequest, type ReleaseConversation } from "@/components/ClassicChat";
 import RunnerView from "@/components/RunnerView";
 import { PushToTalk } from "@/components/PushToTalk";
 import { AiGuardModal } from "@/components/AiGuardModal";
@@ -62,7 +61,6 @@ import type { Command } from "@/lib/commands";
 import type { AppSettings, Provider } from "@/lib/types";
 import { PROVIDER_CATEGORY, type ProviderCategory } from "@/lib/providerCategories";
 import { loadLastWorkspace, loadSettings, saveLastWorkspace } from "@/lib/storage";
-import { STOP_SLOW_MS } from "@/lib/classic-sessions";
 import { useClassicThreads } from "@/lib/use-classic-threads";
 import { countUserMessages, markFeedbackShown } from "@/lib/feedback";
 import { sameTarget, type RoutineTarget } from "@/lib/routine-target";
@@ -108,8 +106,8 @@ function Application() {
   const { t: tr, nameSets } = useTranslation();
   const appVersion = useAppVersion();
   const clientReady = useLocaleInit();
-  // 「過去の会話」と「前のチャット」は同じ一覧。読み込みと保存の持ち主はここだけ。
-  const { threads, setThreads, hydrated, remove: removeThread } = useClassicThreads();
+  // 「過去の会話」（読むだけ）の一覧。読み込みと保存の持ち主はここだけ。
+  const { threads, hydrated, remove: removeThread } = useClassicThreads();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>({ authMode: "subscription", showActivity: false });
   const [mainView, setMainView] = useState<MainView>("office");
@@ -141,20 +139,6 @@ function Application() {
   // 端末の `unicrew <フォルダ>` で届いたフォルダ（追補635）。会話の画面に切り替えてから新しい会話の画面に渡す。
   const cliFolder = useRef<OpenRequest | null>(null);
   const [cliTick, setCliTick] = useState(0);
-  // 前のチャット。一度開いたら取り外さず、隠れている間も返事を受け取る。
-  const [classicSeen, setClassicSeen] = useState(false);
-  if (mainView === "classic" && !classicSeen) setClassicSeen(true);
-  const [classicRequest, setClassicRequest] = useState<ClassicRequest | null>(null);
-  const [classicWorkspace, setClassicWorkspace] = useState<string | null>(null);
-  const [classicOverlay, setClassicOverlay] = useState(false);
-  const [classicMenu, setClassicMenu] = useState<HTMLElement | null>(null);
-  const classicCommands = useRef<(() => Command[]) | null>(null);
-  const releaseClassic = useRef<ReleaseConversation | null>(null);
-  const [characterRevision, setCharacterRevision] = useState(0);
-  const askClassic = (request: { kind: "open"; threadId: string } | { kind: "free" }) => {
-    setClassicRequest((current) => ({ ...request, nonce: (current?.nonce ?? 0) + 1 }));
-    setMainView("classic");
-  };
   const [runnerUnseen, setRunnerUnseen] = useState(0);
   // 「この仕事に入る」：ターミナルに続きを開いたら、全体表示のターミナルへ移る。
   useEffect(() => onResumePane(() => { setDockTarget(null); setMainView("terminal"); }), []);
@@ -195,8 +179,7 @@ function Application() {
   const updateName = newVersion ? tr("appmenu.newVersion", { version: newVersion }) : tr("appmenu.checkUpdates");
   const findUpdate = () => void checkForUpdate(appUpdate, openUpdate, appVersion, tr);
   const [freeModeOpen, setFreeModeOpen] = useState(false);
-  const freeFromClassic = useRef(false);
-  const startFreeMode = (classic = false) => { freeFromClassic.current = classic; setFreeModeOpen(true); };
+  const startFreeMode = () => setFreeModeOpen(true);
   const [aiGuardOpen, setAiGuardOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const openFeedback = () => { markFeedbackShown(); setFeedbackOpen(true); };
@@ -278,11 +261,8 @@ function Application() {
   // GitHub のスターのお願い（4.13 の 1）。最初の案内・言語の画面・新着が出ている間は出さない
   useStarPrompt(hydrated && !walkthroughOpen && !whatsNewOpen && !languagePickerOpen);
   const [deleteId, setDeleteId] = useState<string | null>(null);
-  // stopping＝AI が止まるのを待っている（戻れる）／removing＝保存先から消している（戻れない）
-  const [deleting, setDeleting] = useState<false | "stopping" | "removing">(false);
-  /** 止まったことをなかなか確かめられない。理由と強制停止を窓の中に出す */
-  const [deleteStuck, setDeleteStuck] = useState(false);
-  const deleteWait = useRef<AbortController | null>(null);
+  // 保存先から消している間は、取りやめと2回目の削除を受け付けない
+  const [deleting, setDeleting] = useState(false);
   const [deliveryError, setDeliveryError] = useState<Exclude<BossDelivery, "accepted"> | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<RoutineTarget | null>(null);
   const [pendingTerminal, setPendingTerminal] = useState<(TerminalRequest & { id: number; reason: Exclude<BossDelivery, "accepted"> })[]>([]);
@@ -561,7 +541,7 @@ function Application() {
   const askAiGuard = useCallback(() => setAiGuardOpen(true), [setAiGuardOpen]);
   const pageOverlay = devicesOpen || !!activeLookup || settingsOpen || freeModeOpen || uniMcpOpen || routinesOpen || rcOpen ||
     walkthroughOpen || whatsNewOpen || languagePickerOpen || !!trustPrompt || !!deleteId || aiGuardOpen || feedbackOpen;
-  const shortcutOverlay = pageOverlay || classicOverlay;
+  const shortcutOverlay = pageOverlay;
   useDeviceNotices(settings, hydrated && !shortcutOverlay && !paletteOpen && !filesOverlay, (category) => openSetup("setup", category));
   useEffect(() => {
     if (!hydrated || shortcutOverlay || paletteOpen || !shortcutReturn.current) return;
@@ -622,7 +602,6 @@ function Application() {
         case "explorer": setExplorerOpen((v) => !v); break;
         case "office": setMainView("office"); break;
         case "addons": setMainView("addons"); break;
-        case "classic": setMainView("classic"); break;
         case "runner": setMainView("runner"); break;
         case "terminal":
           if (mainView !== "office") setMainView("terminal");
@@ -688,7 +667,7 @@ function Application() {
   };
   // 利用者が選んだときだけ覚える（起動や画面の切り替えでは書かない）。
   const rememberWorkspace = (path: string) => { saveLastWorkspace(path); setLastWorkspace(path); };
-  const explorerPath = explorerWorkspace ?? (mainView === "classic" ? classicWorkspace ?? workspace : workspace);
+  const explorerPath = explorerWorkspace ?? workspace;
   const addFromExplorer = chatShell && member && explorerPath && explorerPath === officeWorkspace
     ? async (path: string) => {
       const relative = projectFileWithin(explorerPath, path);
@@ -715,41 +694,21 @@ function Application() {
   };
 
   const closeDelete = () => {
-    // 後から AI が止まっても、取りやめた会話は消さない
-    deleteWait.current?.abort();
+    if (deleting) return;
     setDeleteId(null);
-    setDeleting(false);
-    setDeleteStuck(false);
   };
-  const handleDelete = async (force = false) => {
+  // 過去の会話は読むだけで、動いている AI はない。本人が確かめた1件だけを消す。
+  const handleDelete = async () => {
     const id = deleteId;
-    if (!id || (deleting && !(force && deleting === "stopping"))) return;
-    deleteWait.current?.abort();
-    const wait = new AbortController();
-    deleteWait.current = wait;
-    setDeleting("stopping");
-    const slow = setTimeout(() => { if (!wait.signal.aborted) setDeleteStuck(true); }, STOP_SLOW_MS);
-    let undo: (() => void) | undefined;
+    if (!id || deleting) return;
+    setDeleting(true);
     try {
-      // 動いている AI と順番待ちを先に止める。止まったと確かめられないうちは消さない。
-      try { undo = await releaseClassic.current?.(id, { force, signal: wait.signal }); }
-      catch (error) {
-        console.warn("会話の AI を止められませんでした", error);
-        if (wait.signal.aborted) return;
-        setDeleteStuck(true);
-        showToast(tr("classic.deleteBusy"), "error");
-        return;
-      } finally { clearTimeout(slow); }
-      if (wait.signal.aborted) return;
-      setDeleting("removing");
       await removeThread(id);
       if (activeId === id) setActiveId(null);
       setDeleteId(null);
-      setDeleteStuck(false);
     } catch {
-      undo?.();
       showToast(tr("past.deleteError"), "error");
-    } finally { if (deleteWait.current === wait && !wait.signal.aborted) setDeleting(false); }
+    } finally { setDeleting(false); }
   };
   const commandName = (key: string, keywords: string[] = [], vars?: Record<string, string>) => ({
     label: tr(key, vars),
@@ -782,11 +741,6 @@ function Application() {
         if (!clientReady || !showExistingPane.current?.(target.id)) return false;
         setDockTarget(null);
         setMainView("terminal");
-        return true;
-      }
-      if (target.kind === "classic") {
-        if (!threads.some((thread) => thread.id === target.id)) return false;
-        askClassic({ kind: "open", threadId: target.id });
         return true;
       }
       setDockTarget(null);
@@ -858,7 +812,6 @@ function Application() {
     { id: "view.office", shortcut: hint("office"), ...commandName("sidebar.office"), category: tr("palette.category.view"), icon: Building2, run: () => setMainView("office") },
     { id: "view.terminal", shortcut: hint("terminal"), ...commandName("sidebar.terminal"), category: tr("palette.category.view"), icon: SquareTerminal, run: () => setMainView("terminal") },
     { id: "view.runner", shortcut: hint("runner"), ...commandName("sidebar.runner", ["runner", "ランナー"]), category: tr("palette.category.view"), icon: Activity, run: () => setMainView("runner") },
-    { id: "view.classic", shortcut: hint("classic"), ...commandName("sidebar.chat", ["classic", "previous", "まえのちゃっと"]), category: tr("palette.category.view"), icon: MessageSquare, run: () => setMainView("classic") },
     { id: "setup.free", label: tr("officeDelivery.freeSetup"), category: tr("palette.category.action"), icon: Sparkles, run: () => startFreeMode() },
     { id: "aiGuard.open", ...commandName("palette.aiGuard.open", ["guard", "safety", "network", "egress", "room", "まもり", "通信"]), category: tr("palette.category.action"), icon: Shield, run: () => setAiGuardOpen(true) },
       {
@@ -1012,8 +965,6 @@ function Application() {
         run: () =>
           void openOutside("https://github.com/takayukiyukii-commits/unicrew/issues"),
       },
-      // 前のチャットは、一度開いていれば隠れていても動いている。止める・探す操作をどの画面からも選べるようにする。
-      ...(paletteOpen ? classicCommands.current?.() ?? [] : []),
     ];
 
 
@@ -1044,7 +995,6 @@ function Application() {
       { label: tr("sidebar.office"), shortcut: hint("office"), onSelect: () => setMainView("office") },
       { label: tr("sidebar.terminal"), shortcut: hint("terminal"), onSelect: () => setMainView("terminal") },
       { label: tr("sidebar.runner"), shortcut: hint("runner"), onSelect: () => setMainView("runner") },
-      { label: tr("sidebar.chat"), shortcut: hint("classic"), onSelect: () => setMainView("classic") },
       { label: tr("sidebar.addons"), shortcut: hint("addons"), onSelect: () => setMainView("addons") },
       { label: tr("sidebar.explorer"), shortcut: hint("explorer"), onSelect: () => setExplorerOpen((value) => !value) },
     ] },
@@ -1063,7 +1013,7 @@ function Application() {
   const sidebar = <Sidebar compactChat={chatShell} threads={threads} activeThreadId={activeId} mainView={mainView}
           onSelect={(id) => { setActiveId(id); setMainView("past"); }}
           onOpenOffice={() => setMainView("office")} onOpenTerminal={() => setMainView("terminal")}
-          onOpenRunner={() => setMainView("runner")} runnerUnseen={runnerUnseen} onOpenClassic={() => setMainView("classic")}
+          onOpenRunner={() => setMainView("runner")} runnerUnseen={runnerUnseen}
           onOpenAddons={() => setMainView("addons")} onOpenSettings={() => openSetup()}
           onDelete={setDeleteId} explorerOpen={explorerOpen} onToggleExplorer={toggleExplorer}
           collapsed={sidebarCollapsed} onExpand={expandSidebar} />;
@@ -1077,8 +1027,7 @@ function Application() {
         mode={settings.confirmQuit} system={system} />
     <div data-chat-active={chatShell} className="h-screen w-screen flex flex-col bg-white overflow-hidden">
       <div inert={shortcutOverlay || paletteOpen} className="flex min-h-0 flex-1 flex-col">
-      {/* 前のチャットのメニューは、その画面の操作を足して同じ場所に出す。 */}
-      {!chatShell && (mainView === "classic" ? <div ref={setClassicMenu} /> : <AppMenuBar menus={menuDefs} />)}
+      {!chatShell && <AppMenuBar menus={menuDefs} />}
       <UpdateBand />
       {pendingTerminal.length > 0 && <div className="max-h-[28vh] shrink-0 overflow-y-auto border-b border-amber-300 bg-amber-50 text-sm text-amber-950">
         {pendingTerminal.map((item) => {
@@ -1111,7 +1060,7 @@ function Application() {
         <button type="button" className="underline" onClick={() => setDeliveryError(null)}>{tr("common.close")}</button>
       </div>}
       <div className="relative flex-1 min-h-0 flex">
-        {!chatShell && mainView !== "classic" && sidebar}
+        {!chatShell && sidebar}
         {filesOverlay && <div aria-hidden className="crew-files-backdrop" onClick={() => setExplorerOpen(false)} />}
         {explorerOpen && <ExplorerPanel overlay={filesOverlay} workspace={explorerPath} restricted={!!explorerPath && restrictedWorkspaces.has(explorerPath)}
           onPickWorkspace={() => void handlePickExplorerFolder()} onClose={() => setExplorerOpen(false)}
@@ -1159,21 +1108,8 @@ function Application() {
         <div data-key-region="runner" className={mainView === "runner" ? "flex min-h-0 min-w-0 flex-1 bg-[#faf9f6]" : "hidden"}>
           <RunnerView active={mainView === "runner"} onUnseenChange={setRunnerUnseen} />
         </div>
-        {(classicSeen || mainView === "classic") && <ClassicChat active={mainView === "classic"} blocked={pageOverlay || paletteOpen}
-          threads={threads} setThreads={setThreads} settings={settings} appVersion={appVersion}
-          onSettings={(patch) => setSettings(updateSettings(patch).settings)}
-          request={classicRequest} onShow={() => setMainView("classic")} onOpenSettings={openSetup} onStartFreeMode={() => startFreeMode(true)}
-          onDelete={setDeleteId} pickFolder={pickTrusted} onRememberWorkspace={rememberWorkspace} onActiveWorkspace={setClassicWorkspace}
-          onOverlay={setClassicOverlay} characterRevision={characterRevision} menus={menuDefs} menuSlot={classicMenu}
-          commands={classicCommands} release={releaseClassic}
-          navigation={{
-            mainView, runnerUnseen, explorerOpen, collapsed: sidebarCollapsed,
-            onOpenOffice: () => setMainView("office"), onOpenTerminal: () => setMainView("terminal"),
-            onOpenRunner: () => setMainView("runner"), onOpenAddons: () => setMainView("addons"),
-            onToggleExplorer: toggleExplorer, onExpand: expandSidebar,
-          }} />}
         {mainView === "past" && <PastConversation format={settings} thread={threads.find((thread) => thread.id === activeId) ?? null}
-          onOpenOffice={() => setMainView("office")} onContinue={(threadId) => askClassic({ kind: "open", threadId })} />}
+          onOpenOffice={() => setMainView("office")} />}
         {mainView === "addons" && <main data-key-region="addons" className="flex-1 min-w-0 min-h-0 overflow-y-auto bg-white">
           <div className="max-w-5xl mx-auto px-6 py-8">
             <header className="mb-6"><h1 className="text-[22px] font-bold">{tr("page.addons.title")}</h1>
@@ -1189,7 +1125,7 @@ function Application() {
       <PushToTalk />
       <SettingsModal activity={{ id: chatShell ? conversationId : null, workspace: officeWorkspace, status: backgroundStatus }}
         automation={automation} showAutomation={settingsView === "automation"} shortcutProject={shortcutProject} open={settingsOpen} showProviders={settingsView === "setup"} showUpdate={settingsView === "update"} appUpdate={appUpdate} settings={settings} onClose={() => setSettingsView("closed")}
-        forceOpenCategory={setupCategory} forceOpenAccordionKey={setupTick} onCharactersChanged={() => setCharacterRevision((n) => n + 1)}
+        forceOpenCategory={setupCategory} forceOpenAccordionKey={setupTick}
         onAddSession={(session) => addSession.current?.(session) ?? "failed" /* plainwords-ok 保存結果の値。画面では AcpSessions が保存できない理由と対処を示す。 */}
         onOpenAiGuard={() => { setSettingsView("closed"); setAiGuardOpen(true); }}
         onOpenRoutines={() => { setSettingsView("closed"); setRoutinesOpen(true); }} onSave={(next, base) => {
@@ -1201,8 +1137,7 @@ function Application() {
       }} />
       <FreeModeWizard open={freeModeOpen} onClose={() => setFreeModeOpen(false)} onCompleted={() => {
         setFreeModeOpen(false);
-        if (freeFromClassic.current) askClassic({ kind: "free" });
-        else setMainView("office");
+        setMainView("office");
       }} />
       <AiGuardModal open={aiGuardOpen} onClose={() => setAiGuardOpen(false)} onAsk={askAiGuard} />
       {feedbackOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label={tr("palette.feedback.open")}>
@@ -1230,7 +1165,7 @@ function Application() {
         onStart={hasOffice ? undefined : (provider) => {
           if (!loadOffices().length) setFirstProvider(provider);
           setMainView("office");
-        }} open={walkthroughOpen} onClose={() => setWalkthroughOpen(false)} onOpenOffice={() => setMainView("office")} onOpenChat={() => setMainView("classic")} />
+        }} open={walkthroughOpen} onClose={() => setWalkthroughOpen(false)} onOpenOffice={() => setMainView("office")} />
       <WhatsNewModal open={whatsNewOpen} onClose={() => setWhatsNewOpen(false)} />
       <NoticeHost />
       <TrustPromptModal open={!!trustPrompt} path={trustPrompt?.path ?? null}
@@ -1239,10 +1174,8 @@ function Application() {
         <div className="bg-white rounded-xl p-6 max-w-md space-y-4">
           <h2 id="past-delete-title" className="font-bold">{tr("past.deleteTitle")}</h2>
           <p className="break-words">{tr("past.deleteConfirm", { title: threads.find((thread) => thread.id === deleteId)?.title ?? "" })}</p>
-          {(deleteStuck || deleting === "stopping") && <p role="status" className="break-words text-sm">{tr(deleteStuck ? "classic.deleteStuck" : "classic.deleteWaiting")}</p>}
           <div className="flex flex-wrap justify-end gap-3">
-            <button type="button" disabled={deleting === "removing"} onClick={closeDelete}>{tr("common.cancel")}</button>
-            {deleteStuck && <button type="button" disabled={deleting === "removing"} onClick={() => void handleDelete(true)} className="rounded border border-red-600 px-3 py-2 text-red-700">{tr("classic.deleteForce")}</button>}
+            <button type="button" disabled={deleting} onClick={closeDelete}>{tr("common.cancel")}</button>
             <button type="button" disabled={!!deleting} onClick={() => void handleDelete()} className="rounded bg-red-600 text-white px-3 py-2 disabled:opacity-40">{tr("sidebar.deleteThread")}</button>
           </div>
         </div>

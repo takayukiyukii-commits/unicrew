@@ -114,7 +114,7 @@ export function BackgroundSettings({ settings, view, save }: Props) {
       <Seconds key={policy.seconds} seconds={policy.seconds} set={(seconds) => set({ ...custom, seconds })} />
       {(["pauseBattery", "pauseSaving"] as const).map((key) => <label key={key} className={row}>
         {t(key === "pauseBattery" ? "background.whenBattery" : "background.whenSaving")}
-        <input type="checkbox" data-pause={key} checked={custom[key]}
+        <input type="checkbox" role="switch" data-pause={key} checked={custom[key]}
           onChange={(event) => set({ ...custom, [key]: event.target.checked })} />
       </label>)}
     </>}

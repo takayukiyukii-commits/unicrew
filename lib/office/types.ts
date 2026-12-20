@@ -101,8 +101,14 @@ export interface StaffRuntime {
   bubble: string | null;
   /** いま持っている仕事の短い題（案件ボードの付箋に出す） */
   task: string | null;
+  /** 取りまとめ役が付けた仕事名（例：コピーライティング）。画面に「〇〇担当」と出すだけ。宛先や照合には使わない */
+  job?: string;
   /** このターンで書いている返事（終わったら報告として使う） */
   draft: string;
+  /** このターンで道具より前に書かれた依頼の合図。返事の終わりで、最後の文の依頼と合わせて届ける。 */
+  carried?: import("./protocol").Delegation[];
+  /** この返事のうちに道具で実際に始めた依頼（宛先の番号と本文）。保存しない */
+  begun?: string[];
   /** 手動の主会話で計画だけを依頼した一往復。次の依頼に引き継がない。 */
   planning?: true;
   /** 本人が会話を短くしている間。通常の回答や委任の合図は受け取らない。 */
@@ -324,6 +330,10 @@ export interface OfficeRun {
   usage: JobUsage;
   /** 取りまとめ役が返事を待っている社員（報告がそろったらまとめて渡す） */
   awaiting: string[];
+  /** 道具の前に書かれ、送っていない依頼の知らせ。次に取りまとめ役へ送る文の頭に付ける。 */
+  unsentNote?: string;
+  /** 利用者の次の発言まで、送っていない依頼を取りまとめ役に聞き直さない。 */
+  unsentAsked?: true;
   /** そろうまで預かっている報告 */
   reports: { staffId: string; text: string; files: string[]; failed: boolean; questionTo?: string; directAttachment?: boolean }[];
   /** 仕事が進行中か（社長の番でない） */
@@ -353,7 +363,7 @@ export interface OfficeRun {
 export type OfficeInput =
   | { t: "goal"; change: import("./local-goal").GoalAction; at: number }
   | { t: "compact"; at: number; idleUntil?: number }
-  | { t: "delegate"; address: string; text: string; at: number; limits?: import("./delegated-task").TaskLimits }
+  | { t: "delegate"; address: string; text: string; at: number; limits?: import("./delegated-task").TaskLimits; job?: string }
   | { t: "task_stop" | "task_resume"; taskId: string; by: "user" | "lead"; at: number }
   | { t: "organize"; staffId: string; choice: import("./organize").Choice; reminders?: import("./organize").Reminders; at: number }
   | { t: "idle_stopped"; staffId: string }
@@ -430,7 +440,9 @@ export type AutoReply =
 
 export type OfficeEffect =
   | { t: "compact"; staffId: string; expected: string; idleUntil?: number }
-  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply }
+  | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply;
+      /** 取りまとめ役へ送るときだけアプリが前後に添える事実（送る直前に本文とつなぐ。本文の照合には使わない） */
+      before?: string; after?: string }
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean; picks?: import("./provider-question").ProviderPick[];
       redirect?: { id: string; text: string; turn?: string } }

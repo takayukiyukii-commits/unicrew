@@ -89,9 +89,9 @@ import { skillKey, skillList } from "../agent-skills";
 import { workflowTeam } from "../workflow-schedule";
 import { sameTarget, targetOf } from "../routine-target";
 import { usageRetention } from "./usage-options";
-import { autoLevelOf, BOSS_PREFIX, canCompact, canDirect, canPlan, failedResult, holdForAuthChange, interruptsJob, step } from "./engine";
+import { autoLevelOf, BOSS_PREFIX, canCompact, canDirect, canPlan, failedResult, fromUser, holdForAuthChange, interruptsJob, step } from "./engine";
 import { userAddress } from "../user-address";
-import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt } from "./protocol";
+import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt, UNCONFIRMED_STOP_NOTE } from "./protocol";
 import { recordsDoneWork, recordTaskDone } from "./run-done";
 import { newControlId } from "./run-view";
 import type { AutoReply, Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun, Staff } from "./types";
@@ -100,6 +100,11 @@ const SID_PREFIX = "office.";
 
 // 裏の担当と表示中の担当を入れ替えても、この窓で停止を確認できなかった会話を忘れない。
 const unconfirmedStops = new Set<string>();
+
+/** 利用者の発言を取りまとめ役へ渡す直前に、終了を確かめられなかった接続があれば注意を添える（記録の「止まった」を断定させない）。 */
+function withStopNote(officeId: string, body: string, userTurn: boolean) {
+  return userTurn && unconfirmedStops.has(officeId) ? `${body}\n\n${UNCONFIRMED_STOP_NOTE}` : body;
+}
 
 /** 起動のときに「会社の決まり（役割・名簿・合図）」を受け取らない AI。最初の伝言の頭に付けて渡す。 */
 export const RULES_IN_MESSAGE = new Set(["goose", "opencode", "codex-acp", "kiro", "qwen", "kimi", "grok", "pi", "antigravity"]);
@@ -592,7 +597,7 @@ export class OfficeRunner {
       if (!target) return denied;
       member = target;
       wait = request.wait;
-      input = { t: "delegate", address: request.address, text: request.task, at,
+      input = { t: "delegate", address: request.address, text: request.task, at, ...(request.job ? { job: request.job } : {}),
         limits: { role: request.role, ...((request.ask || parentAsks) && { approvalRequired: true as const }) } };
     } else {
       if (Object.keys(args).length !== 1 || typeof args.taskId !== "string") return denied;
@@ -602,6 +607,9 @@ export class OfficeRunner {
       const snapshot = taskSnapshot(office, run, member);
       if (!snapshot) return denied;
       if (call.action === "task_status") return [true, JSON.stringify(snapshot)];
+      // 前の接続の終了を確かめられていない。生きていれば同じ仕事が二重に動くので、AI の判断では頼み直さない。
+      if (call.action === "task_resume" && unconfirmedStops.has(office.id))
+        return [false, "In this conversation, an earlier AI connection could not be confirmed as stopped, so work may still be running there. The app will not resend tasks for you until the user checks. Do not resend this task; tell the user and ask them to resume it from the screen if it is still needed."];
       input = { t: call.action === "task_cancel" ? "task_stop" : "task_resume", taskId: args.taskId, by: "lead", at };
     }
     if (!this.advance(office, run, input, false)) return denied;
@@ -773,10 +781,11 @@ export class OfficeRunner {
         if (this.wires.get(sid) !== wire || this.host.getOffice() !== o || !this.canSteer(id)
           || this.host.getRun()?.staff[lead.id]?.tools !== tools) return false;
       }
+      const body = withStopNote(o.id, BOSS_PREFIX + text.trim(), true);
       if (lead.provider === "codex") {
         if (!turn || this.host.getRun()?.staff[lead.id]?.steerTurn !== turn || !this.canSteer(id)) return false;
-        await steerAgent(wire, turn, BOSS_PREFIX + text.trim());
-      } else await agentSend(wire, BOSS_PREFIX + text.trim());
+        await steerAgent(wire, turn, body);
+      } else await agentSend(wire, body);
       return true;
     };
     void send().then(finish, (err) => {
@@ -1127,12 +1136,13 @@ export class OfficeRunner {
     // 本人が選んだ一通にだけ結び付ける。予約・継続中の作業・保留中の別の指示には混ぜない。
     const askShared = !reviewed && input.t === "boss" && !input.routine && !delivery && !run.pending?.length &&
       !run.approval && !run.permissions.length && input.text.trim() === officeT("questionShare.prompt", this.host.getLocale());
+    const routine = input.t === "boss" && !!input.routine;
     for (const e of r.effects) {
       if ((input.t === "stop" || input.t === "task_stop") && e.t === "stop") {
         this.enqueueStop(officeSid(office.id, e.staffId), office);
       } else this.perform(office, e, fixedSubscription || !!r.run.usage.forGoal, initialWait, delivery, prefix, askShared,
         !reviewed && ((input.t === "boss" && !input.routine && !run.pending?.length) || (r.run.usage.forGoal===true && r.run.localGoal?.status==="active")),
-        input.t === "boss" ? input.continueWork : undefined);
+        input.t === "boss" ? input.continueWork : undefined, routine);
     }
     if (input.t === "suspend") {
       // 失敗した AI は started が先に消える。残った宛先に後から届く返事もここで切る。
@@ -1293,7 +1303,7 @@ export class OfficeRunner {
     });
   }
 
-  private perform(office: Office, e: OfficeEffect, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, askShared = false, manual = false, continued?: Continuation): void {
+  private perform(office: Office, e: OfficeEffect, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, askShared = false, manual = false, continued?: Continuation, routine = false): void {
     switch (e.t) {
       case "compact": {
         const sid=officeSid(office.id,e.staffId);
@@ -1320,7 +1330,10 @@ export class OfficeRunner {
         const who = askShared && office.staff.find((s) => s.id === e.staffId);
         const questionId = who ? requestForTurn(office, who) : undefined;
         const auth = this.jobAuth?.mode;
-        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, e.text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued));
+        // アプリが添える事実は、照合を済ませた後のここで本文とつなぐ。終了未確認の注意は送る直前に決める（send）
+        const lead = office.staff.find((s) => s.lead)?.id === e.staffId;
+        const text = [e.before, e.text, e.after].filter((x): x is string => !!x).join("\n\n");
+        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued, lead && fromUser(e, routine)));
         return;
       }
       case "stop":
@@ -1364,11 +1377,15 @@ export class OfficeRunner {
             };
             // Claude では拒否理由を1回の応答で伝える。Codex は拒否と同じ依頼への追送を分ける。
             const attach = !note.turn && current();
-            await agentPermissionResponse(wire, e.requestId, attach ? `deny_with_note:${note.text}` : "deny");
+            // 利用者が書いた代わりの指示なので、取りまとめ役へは終了未確認の注意も添える
+            const toLead = office.staff.find((s) => s.lead)?.id === e.staffId;
+            // Claude 側は 2000 文字（UTF-16）を超える代わりの指示を捨てる。注意を足すと超えるなら本人の文だけを送る
+            const noted = withStopNote(office.id, note.text, toLead);
+            await agentPermissionResponse(wire, e.requestId, attach ? `deny_with_note:${noted.length <= 2000 ? noted : note.text}` : "deny");
             if (attach) delivered = true;
             else if (note.turn && current()) {
               try {
-                await steerAgent(wire, note.turn, BOSS_PREFIX + note.text);
+                await steerAgent(wire, note.turn, withStopNote(office.id, BOSS_PREFIX + note.text, toLead));
                 delivered = true;
               } catch {
                 // 拒否自体は済んだ。遅れて届くかもしれない追加指示を自動で再送しない。
@@ -1422,7 +1439,7 @@ export class OfficeRunner {
     return next;
   }
 
-  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation): Promise<void> {
+  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false): Promise<void> {
     const staff = office.staff.find((s) => s.id === staffId);
     if (!staff) return;
     const sid0 = officeSid(office.id, staffId);
@@ -1773,6 +1790,8 @@ export class OfficeRunner {
         verifyAgents();
         checkTools();
         checkContinue();
+        // 終了未確認の注意は、従量制の確認画面に出す前に本文へ入れる（確認した本文と送る本文を同じにする）
+        body = withStopNote(office.id, body, userTurn);
         if (ultrathink) body = applyUltrathink(body);
         // 従量制の依頼は、決まりと作業場所の情報も足した実際の本文をこの画面だけで確認する。
         if (profile !== undefined && staff.provider === "antigravity") {

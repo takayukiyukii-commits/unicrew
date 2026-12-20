@@ -7,7 +7,7 @@
 
 ## 何ができる？
 
-UNICREW は、AI に仕事を頼む **チャット**（起動時の画面）と、CLI を直接操作する **ターミナル** を備えたデスクトップアプリです。v0.9.3 までのチャットは **前のチャット** として残っていて、保存した会話の続きもそこで書けます。
+UNICREW は、AI に仕事を頼む **チャット**（起動時の画面）と、CLI を直接操作する **ターミナル** を備えたデスクトップアプリです。v0.9.3 までのチャット（前のチャット）は 0.10.2 で外しました。保存した会話は、左の一覧の「過去の会話」で読めます。
 
 **チャット**
 
@@ -25,10 +25,10 @@ UNICREW は、AI に仕事を頼む **チャット**（起動時の画面）と�
 - **予定と手順**　1回限りの予定、曜日ごとの仕事、順に進める仕事を作れます。手順や送り先を確認しておけば、別の会話を開いている間にも実行できます。事前に決めた外部サービスから、開始の合図を受け取ることもできます
 - **相談の受け箱** — 貼り付けた相談に対する返事の下書きを依頼できます。送信は利用者が行います
 
-**前のチャット**（左の一覧の「前のチャット」で開きます）
+**過去の会話**（左の一覧の「過去の会話」で開きます）
 
-- 並列・議論・サイドチャット・チェックポイント・タスクキュー・差分・相互監査・キャラクター人格・スラッシュコマンドが、これまでどおり使えます
-- 保存してある会話はそのまま残ります。「過去の会話」から開いて、続けて書けます
+- 前のチャットで保存した会話を読めます。続きは書けません。続きを頼むときは「チャット」で新しい会話を始めます
+- 確認してから1件ずつ削除できます
 
 **ターミナルと RUNner**
 
@@ -85,10 +85,9 @@ Tauri + Next.js / React
   │                          ├─ ACP または JSON出力: Gemini / Cursor
   │                          ├─ ACP: Goose / OpenCode / Codex-ACP / Kiro / Qwen / Kimi / Grok / Antigravity / fx
   │                          └─ RPC / MSP: Pi / Muse Code
-  ├─ 前のチャット → 選んだCLIのセッション（並列・議論では複数）
   ├─ ターミナル（1ページ6分割×4） → CLIを直接操作 → チャットの一覧に状態を表示
   ├─ RUNnerのローカル記録 → サイドバーの「RUNner」で仕事の進み具合を流す（止める・追加の指示はランナーの受け箱にファイルで置く）
-  └─ 保存した会話（threads/） ⇄ 前のチャット
+  └─ 保存した会話（threads/） → 過去の会話（読むだけ）
 ```
 
 ## 必要環境
@@ -160,14 +159,12 @@ npm run tauri:build
 ```text
 unicrew/
 ├── app/
-│   ├── page.tsx                  # チャット・前のチャット・RUNner・ターミナルの切替
+│   ├── page.tsx                  # チャット・過去の会話・RUNner・ターミナルの切替
 │   ├── editor/                   # 別ウィンドウのエディタ
 │   └── preview/                  # 成果物プレビュー
 ├── components/
 │   ├── office/                   # チャット（会話の一覧・会話・変更の確認・GitHub）
-│   ├── ClassicChat.tsx           # 前のチャットの全体（保存した会話の続きもここで書く）
-│   ├── ClassicSidebar.tsx        # 前のチャットの会話の一覧
-│   ├── ChatPane.tsx              # 前のチャットの会話1つ分
+│   ├── PastConversation.tsx      # 過去の会話（読むだけ）
 │   ├── RunnerView.tsx            # RUNner の仕事の画面
 │   ├── AiGuardModal.tsx          # AIの守り（通信の記録・AI専用の部屋・社内の行き先）
 │   ├── TerminalPanes.tsx         # ターミナル（1ページ6分割×4）
@@ -188,14 +185,14 @@ unicrew/
 │   │   ├── run-link.ts           # RUNnerの記録を読む
 │   │   ├── run-view.ts           # RUNner の画面に流す仕事の中身・受け箱に置くファイル
 │   │   └── run-resume.ts         # 「この仕事に入る」（会話の続きを開く）
-│   ├── storage.ts                # 前のチャットの会話・設定の保存
+│   ├── storage.ts                # 過去の会話・設定の保存
 │   ├── routines.ts               # 定期の仕事
 │   ├── types.ts
 │   └── tauri.ts
 ├── src-tauri/
 │   ├── src/
 │   │   ├── lib.rs
-│   │   ├── thread_store.rs       # 前のチャットの会話ファイル
+│   │   ├── thread_store.rs       # 過去の会話のファイル
 │   │   └── providers/            # CLI subprocess / ACP
 │   └── Cargo.toml
 ├── sidecar/claude-sdk/           # Claude の Agent SDK とのつなぎ役
@@ -300,8 +297,8 @@ Codex は任意です。使う場合は設定で導入・ログインを確認�
 | Linux | `~/.local/share/jp.unilinks.unicrew/` |
 
 - **チャットの会話とプロジェクト**：WebViewのlocalStorage（`unicrew.projects.v1` / `unicrew.projects.active.v1` / `unicrew.projects.run.v1.<会話ID>`）。プロジェクトの名前と場所は `unicrew.project.preferences.v1.projects`。AI ごとの会話は100行まで（1行4,000字まで。超えた分は切る）残します。書きかけの返事は保存しません
-- **前の版の「AIオフィス」の会社**：localStorage（`unicrew.offices.v1` / `unicrew.office.run.v1.<会社ID>`）。チャットの会話として引き継ぎ、元の記録は書き換えません（「AIオフィスの記録」で読めます）。その会話を削除したときは、元の記録も消えます。前の版に戻して進めた分は、次に新しい版で開いたとき「（前の版で進めた分）」という別の会話で足します（取り込んだ控え＝`unicrew.projects.imported.v1`）
-- **前のチャットの会話**：上記アプリ専用フォルダの `threads/<id>.json` に保存し、会話が変わるたびに書き戻します。旧localStorageの `unicrew.threads.v2` は起動時にこのフォルダへ移し、全部移せて控え（`threads-backup/`）も取れたあとで元を消します。削除は確認した会話だけです
+- **前の版の「AIオフィス」の会社**：localStorage（`unicrew.offices.v1` / `unicrew.office.run.v1.<会社ID>`）。チャットの会話として引き継ぎ、元の記録は書き換えません（0.10.2 で「AIオフィスの記録」の画面は外しました。いまの会話へ全部写った前の版の記録は、起動時に消します。写ったと確かめられない記録は残します）。その会話を削除したときは、元の記録も消えます。前の版に戻して進めた分は、次に新しい版で開いたとき「（前の版で進めた分）」という別の会話で足します（取り込んだ控え＝`unicrew.projects.imported.v1`）
+- **過去の会話（前のチャットの会話）**：上記アプリ専用フォルダの `threads/<id>.json` に保存しています。旧localStorageの `unicrew.threads.v2` は起動時にこのフォルダへ移し、全部移せて控え（`threads-backup/`）も取れたあとで元を消します。削除は確認した会話だけです
 - **アプリ設定・定期の仕事・表示言語**：localStorage（`unicrew.settings.v2` / `unicrew.routines.guarded.v1`（一度だけの予定と、実行前に担当の権限や接続先を確かめる予定。0.10.0に戻した間は動きません） / `unicrew.routines.v2`（前の版用に、毎日の予定だけを `unicrew.routines.v1` にも書き、その控えを `unicrew.routines.v1.copy` に残します） / `unicrew.locale`）
 - **知らせの記録**：localStorage（`unicrew.hintsSeen`＝一度だけのヒントを見たか / `unicrew.sendCount`＝AI に送った回数 / `unicrew.starPrompt.done`＝GitHub のスターのお願いを押したか閉じたか）。どれも外へは送りません
 - **作業中にアプリが止まったかの記録**：localStorage の `unicrew.running.<起動ごとのID>`（30秒ごとに書き直し、ふつうに閉じると消えます）と、上記アプリ専用フォルダの `clean_exits/`（ふつうに閉じた起動の ID。新しい50件だけ残します）
@@ -365,7 +362,7 @@ PC の中で完結させたいときは、OpenCode がこの PC の Ollama に�
 <details>
 <summary><b>前の会話の続きを書けますか？</b></summary>
 
-書けます。左の一覧の「過去の会話」か「前のチャット」から会話を開くと、続きを書けます。前のチャットの会話が、新しいチャットの指示に自動で引き継がれることはありません。
+書けません。左の一覧の「過去の会話」で読むことはできます。続きを頼むときは「チャット」で新しい会話を始めてください。前のチャットの会話が、新しいチャットの指示に自動で引き継がれることはありません。
 </details>
 
 <details>

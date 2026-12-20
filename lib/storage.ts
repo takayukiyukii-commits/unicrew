@@ -5,7 +5,6 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { DEFAULT_TERMINAL_FONT_SIZE, loadTerminalFontSize, mirrorTerminalFontSize } from "./terminal-prefs";
 import { normalizeModelId, type AppSettings, type Message, type Thread } from "./types";
-import { DEFAULT_CHARACTER_ID, getCharacter } from "./characters";
 
 const THREADS_KEY = "unicrew.threads.v2";
 export const SETTINGS_KEY = "unicrew.settings.v2";
@@ -320,9 +319,14 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
   const byId = new Map<string, Thread>();
   const saved = new Set<string>(); // ファイルにあると確かめられた会話
   const broken = [...loaded.broken];
+  // JSON として読めなかったファイルがあると、どのファイル名の会話かが分からない。そのときは古い保存をどの番号にも書かない
+  let unknownFile = false;
+  // 読めなかったファイルの番号。同じ番号の古い保存で上書きしない（ファイルに残った発言を失わないため）
+  const unreadable = new Set(loaded.broken.map((name) => name.replace(/\.json$/, "")));
   for (const text of loaded.threads) {
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(text);
+      parsed = JSON.parse(text);
       if (!isThread(parsed)) throw new Error("Unreadable conversation");
       const t = normalizeThread(parsed);
       if (t?.id) {
@@ -331,6 +335,9 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       }
     } catch {
       broken.push("(JSON)");
+      unknownFile = true;
+      const id = parsed && typeof parsed === "object" ? (parsed as { id?: unknown }).id : undefined;
+      if (typeof id === "string" && id) unreadable.add(id);
     }
   }
   let raw: string | null = null;
@@ -377,8 +384,8 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
       let target = t;
       // 外す番号を記録できたか（記録できなかった会話は、取り込み済みにしない。次の読み込みでもう一度数える）
       let noted = true;
-      if (have) {
-        if (JSON.stringify(have) === legacyJson) {
+      if (have || unknownFile || unreadable.has(t.id)) {
+        if (have && JSON.stringify(have) === legacyJson) {
           done.add(doneKey);
           continue;
         }
@@ -406,7 +413,13 @@ async function doLoad(isTauriEnv: boolean): Promise<LoadThreadsResult> {
           if (noted) done.add(doneKey);
           continue;
         }
-        if (prior) restoredId = `${restoredId}-${Date.now().toString(36)}`;
+        // 同じ番号の（復元）が読めなかった・どのファイルか分からないときも、別の番号にする（上書きしない）
+        if (prior || unknownFile || unreadable.has(restoredId)) {
+          // 時刻を足した番号も、読めた会話・読めなかったファイルと重ならない物になるまで進める
+          const base = `${restoredId}-${Date.now().toString(36)}`;
+          restoredId = base;
+          for (let n = 2; byId.has(restoredId) || unreadable.has(restoredId); n++) restoredId = `${base}-${n}`;
+        }
         target = { ...copy, id: restoredId, title: `${t.title}（復元）` };
       }
       byId.set(target.id, target); // 書けなくても画面には出す（次の変更でもう一度書く）
@@ -618,14 +631,13 @@ export function createThread(opts: {
   conferenceMode?: boolean;
   conferenceMaxRounds?: number;
 }): Thread {
-  const charId = opts.characterId || DEFAULT_CHARACTER_ID;
-  const character = getCharacter(charId);
+  // 前の版の会話と同じ形で作る（試験と取り込み用）。キャラクター・人格は使わない。
   return {
     id: nanoid(10),
     title: "新しい会話",
-    characterId: charId,
+    characterId: opts.characterId || "tmpl-claude-normal",
     splitCharacterIds: opts.splitCharacterIds,
-    model: normalizeModelId(character?.defaultModel),
+    model: normalizeModelId(undefined),
     workspace: opts.workspace ?? null,
     messages: [],
     createdAt: Date.now(),
@@ -675,7 +687,7 @@ const DEFAULTS: AppSettings = {
 };
 
 // 以前の設定を一括で書き換えず、読み書きの境界で AI の人物設定だけを除く。
-// defaultCharacterId は「前のチャット」がいまも使うので残す。
+// 前のチャットの defaultCharacterId は使わないが、本人の保存は消さない。
 function activeSettings(value: AppSettings): AppSettings {
   const active = { ...value } as AppSettings & Record<string, unknown>;
   for (const key of ["characterId", "characters", "splitCharacterIds", "personality",
@@ -693,8 +705,6 @@ export function loadSettings(): AppSettings {
       const old = loadTerminalFontSize();
       if (old !== DEFAULT_TERMINAL_FONT_SIZE) merged.terminalSize = old;
     }
-    // 旧デフォルト（秘書）のままの人は、いまの既定に揃える（「前のチャット」で使う）。
-    if (merged.defaultCharacterId === "tmpl-secretary") merged.defaultCharacterId = DEFAULT_CHARACTER_ID;
     return activeSettings(merged);
   } catch {
     return DEFAULTS;

@@ -174,8 +174,8 @@ fn every_deferred_name_and_prefixed_alias_finds_one_complete_tool() {
 fn catalog(settings: bool, workspace_tools: bool) -> Vec<Tool> {
     let text = |n: u32| json!({"type":"string","minLength":1,"maxLength":n});
     let mut tools = vec![
-        Tool{name:"delegate_task",description:"Main AI only. One configured address and one job. Role applies only to this job. Use existing permissions or require approval for prompts. Never include secrets. Default async: finish your turn for automatic reports. Use wait only when you need this result now (default 30s, max 45s). A timeout does not stop the job. Do not duplicate it or poll.",terms:"assign worker delegate task role wait 依頼 役割 分担 並行 待機",advertised:false,properties:json!({
-            "address":text(256),"task":text(4000),
+        Tool{name:"delegate_task",description:"Main AI only. One configured address and one job. Role applies only to this job. Optional jobName: a short job title (up to 20 characters, e.g. Copywriting) shown to the user next to the AI; it never changes the address. Use existing permissions or require approval for prompts. Never include secrets. Default async: finish your turn for automatic reports. Use wait only when you need this result now (default 30s, max 45s). A timeout does not stop the job. Do not duplicate it or poll.",terms:"assign worker delegate task role wait 依頼 役割 分担 並行 待機",advertised:false,properties:json!({
+            "address":text(256),"task":text(4000),"jobName":text(64),
             "role":{"type":"string","enum":["implementation","research","review","design","test","general"]},
             "mode":{"type":"string","enum":["async","wait"]},
             "runtimeMode":{"type":"string","enum":["inherit","approval-required"]},

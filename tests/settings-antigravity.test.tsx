@@ -12,7 +12,6 @@ vi.mock("@/lib/types", async (original) => ({ ...(await original<typeof import("
 vi.mock("@/components/DocumentLicenses", () => ({ DocumentLicenses: () => null }));
 vi.mock("@/components/MicrophoneTest", () => ({ MicrophoneTest: () => null }));
 vi.mock("@/components/VoiceSettings", () => ({ VoiceSettings: () => null }));
-vi.mock("@/components/CharactersSection", () => ({ CharactersSection: () => null }));
 vi.mock("@/components/PaletteSettings", () => ({ PaletteSettings: () => null }));
 vi.mock("@/components/SurfaceSettingsPanel", () => ({ SurfaceSettingsPanel: () => null }));
 vi.mock("@/components/ReadingSettings", () => ({ ReadingSettings: () => null }));

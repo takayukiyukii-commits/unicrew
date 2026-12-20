@@ -39,7 +39,9 @@ def verify(browser, lang, width, fail_once):
             assert page.evaluate("key=>localStorage.getItem(key)", key) == old
             page.reload()
         expect(card).to_have_attribute("data-release-notes", VERSION)
-        expect(card).to_contain_text("いくつかの仕事" if lang == "ja" else "Keep several jobs")
+        # 版ごとに中身が変わるので、出すはずのお知らせの最初の見出しで確かめる（版を上げるたびに書き換えない）
+        notes = (OUT / "whatsnew" / (VERSION + ext)).read_text(encoding="utf-8").splitlines()
+        expect(card).to_contain_text(next(line[3:].strip() for line in notes if line.startswith("## ")))
         assert card.evaluate("(x)=>x.contains(document.activeElement)&&x.scrollWidth<=x.clientWidth+1")
         assert page.evaluate("key=>localStorage.getItem(key)", key) == old
         card.locator("button").last.click()

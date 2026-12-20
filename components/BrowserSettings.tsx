@@ -33,7 +33,7 @@ export function BrowserSettings({ settings, onChange }: {
         </select>
       </label>
       <label className={label}>
-        <input type="checkbox" data-testid="setting-browserPulls" checked={settings.browserPulls === true}
+        <input type="checkbox" role="switch" data-testid="setting-browserPulls" checked={settings.browserPulls === true}
           onChange={(e) => onChange({ browserPulls: e.target.checked || undefined })} />
         {t("settingsItem.browserPulls")}
       </label>
@@ -94,7 +94,7 @@ export function BrowserSettings({ settings, onChange }: {
       <div className="flex flex-wrap gap-x-5 gap-y-2">
         {(["browserShowClicks", "browserShowKeys"] as const).map((key) =>
           <label key={key} className={label}>
-            <input type="checkbox" data-testid={"setting-" + key} checked={settings[key] === true}
+            <input type="checkbox" role="switch" data-testid={"setting-" + key} checked={settings[key] === true}
               onChange={(e) => onChange({ [key]: e.target.checked || undefined })} />
             {t("settingsItem." + key)}
           </label>)}

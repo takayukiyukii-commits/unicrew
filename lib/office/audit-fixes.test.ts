@@ -61,7 +61,11 @@ describe("指示の受け付け", () => {
     expect(w.sends().some((e) => e.staffId === w.lead.id && e.text.includes("A の報告"))).toBe(true);
     expect(w.run.pending).toEqual(["【利用者から】\n追加の指示"]);
     w.say(w.lead.id, "まとめました。");
-    expect(w.sends()[w.sends().length - 1].text).toBe("【利用者から】\n追加の指示");
+    // 本文はそのまま。ほかの AI への依頼の状態（アプリの記録）は別の欄に添え、送る直前につなぐ
+    const last = w.sends()[w.sends().length - 1];
+    expect(last.text).toBe("【利用者から】\n追加の指示");
+    expect(last.t === "send" && last.after).toContain("報告済み");
+    expect(last.t === "send" && last.after).toContain("いま作業中の依頼はありません。");
     void b;
   });
 
@@ -140,7 +144,7 @@ describe("失敗の扱い", () => {
     w.send({ t: "start_failed", staffId: w.lead.id, message: "spawn failed: program not found", at: 2 });
     const last = w.run.log[w.run.log.length - 1].text;
     expect(last).toContain("インストール状況");
-    expect(last).toContain("Claude 1");
+    expect(last).toContain("Orchestrator(Claude)");
   });
 
   it("ログインや更新が要るときは、印ではなく次にすることを出す", () => {

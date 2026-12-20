@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("@/components/DocumentLicenses", () => ({ DocumentLicenses: () => null }));
 vi.mock("@/components/MicrophoneTest", () => ({ MicrophoneTest: () => null }));
 vi.mock("@/components/VoiceSettings", () => ({ VoiceSettings: () => null }));
-vi.mock("@/components/CharactersSection", () => ({ CharactersSection: () => null }));
 vi.mock("@/components/PaletteSettings", () => ({ PaletteSettings: () => null }));
 vi.mock("@/components/SurfaceSettingsPanel", () => ({ SurfaceSettingsPanel: () => null }));
 vi.mock("@/components/ReadingSettings", () => ({ ReadingSettings: () => null }));
@@ -101,12 +100,12 @@ it("鍵を読めなかったとき、空の欄で上書きしない", async () =
   expect(keys.setOpenAiApiKey).not.toHaveBeenCalled();
 });
 
-it("前のチャットのやさしい言葉は、いまの設定から読み、作業の詳細と組で変える", async () => {
+it("前のチャットの設定は画面に出さず、オン・オフはトグルとして読み上げる", async () => {
   await open();
-  const box = find<HTMLInputElement>("beginnerMode");
-  expect(box.checked).toBe(false);
-  await act(async () => box.click());
-  expect(save.mock.calls[0][0]).toEqual({ ...settings, beginnerMode: true, showActivity: false });
+  expect(document.querySelector('[data-testid="setting-beginnerMode"]')).toBeNull();
+  const boxes = [...document.querySelectorAll<HTMLInputElement>('.settings-body input[type="checkbox"]')];
+  expect(boxes.length).toBeGreaterThan(5);
+  expect(boxes.filter((box) => box.getAttribute("role") !== "switch").map((box) => box.outerHTML.slice(0, 80))).toEqual([]);
 });
 
 it("右Alt の短押しは Windows で出し、オフだけを保存する。声を外へ出さない人には出さない", async () => {

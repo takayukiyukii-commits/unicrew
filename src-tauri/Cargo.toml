@@ -1,6 +1,6 @@
 [package]
 name = "unicrew"
-version = "0.10.1"
+version = "0.10.2"
 description = "UNICREW - AIを動かすことに特化したマルチAIデスクトップ。"
 authors = ["uniLinks / ZUBOLAND"]
 edition = "2021"
@@ -28,9 +28,9 @@ open = { version = "5.3.4", features = ["shellexecute-on-windows"] }
 tauri-plugin-store = "2.1"
 tauri-plugin-os = "2.0"
 tauri-plugin-process = "2.0"
-# UNICREW 本体のアップデート（Ed25519 署名済 latest.json を GitHub Releases から取得して
-# msi/nsis インストーラを差し替える）。署名鍵はリポジトリ外の鍵保管フォルダにあり、
-# ビルド時に TAURI_SIGNING_PRIVATE_KEY 経由で読み込まれる。
+# UNICREW 本体のアップデート（GitHub Releases の latest.json から更新ファイルの場所と Ed25519 の署名を読み、
+# 署名を確かめてから msi/nsis インストーラを差し替える。latest.json そのものには署名が無い）。
+# 署名鍵はリポジトリ外の鍵保管フォルダにあり、ビルド時に TAURI_SIGNING_PRIVATE_KEY 経由で読み込まれる。
 tauri-plugin-updater = "2.0"
 keyring = { version = "3.6", features = ["windows-native", "apple-native", "linux-native"] }
 serde = { version = "1.0", features = ["derive"] }

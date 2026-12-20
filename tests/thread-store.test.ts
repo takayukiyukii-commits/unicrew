@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetThreadStoreForTest, checkThreadWrites, createThread, deletePastThread, loadThreadsAsync, saveThreads, shortHash } from "@/lib/storage";
 
 const KEY = "unicrew.threads.v2";
@@ -48,6 +48,73 @@ it("書き込み依頼をまだ渡せない間と失敗後には更新できず�
 });
 
 describe("チャットの保存・旧版との互換性", () => {
+  it("読めなかったファイルと同じ番号の古い保存で、そのファイルを上書きしない", async () => {
+    const fake = fakeTauri();
+    const damaged = '{"id":"a","title":"新しい返事';
+    fake.files.set("a", damaged);
+    const base = fake.invoke;
+    __resetThreadStoreForTest(async <T,>(command: string, args?: Record<string, unknown>) => {
+      if (command === "threads_load_all") {
+        return { threads: [...fake.files.entries()].filter(([id]) => id !== "a").map(([, text]) => text), broken: ["a.json"], exit_errors: [] } as T;
+      }
+      return base<T>(command, args);
+    }, fake.listen);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const result = await loadThreadsAsync(true);
+    expect(fake.files.get("a")).toBe(damaged);
+    expect(result.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+    expect(result.threads[0].id).not.toBe("a");
+  });
+
+  it("中の番号がファイル名と違う、読めないファイルがあっても、古い保存でそのファイルを上書きしない", async () => {
+    const fake = fakeTauri();
+    // a.json の中身は読めるが会話の形ではなく、中の番号は b（ファイル名からは分からない）
+    const odd = '{"id":"b","title":null}';
+    fake.files.set("a", odd);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const result = await loadThreadsAsync(true);
+    expect(fake.files.get("a")).toBe(odd);
+    expect(result.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+    expect(result.threads[0].id).not.toBe("a");
+  });
+
+  it("前に作った（復元）のファイルも読めないときは、それも上書きしない", async () => {
+    const first = fakeTauri();
+    const brokenA = '{"id":"a","title":"新しい返事';
+    first.files.set("a", brokenA);
+    const loadWith = (fake: ReturnType<typeof fakeTauri>, broken: string[]) => __resetThreadStoreForTest(async <T,>(command: string, args?: Record<string, unknown>) => {
+      if (command === "threads_load_all") {
+        return { threads: [...fake.files.entries()].filter(([id]) => !broken.includes(id + ".json")).map(([, text]) => text), broken, exit_errors: [] } as T;
+      }
+      return fake.invoke<T>(command, args);
+    }, fake.listen);
+    loadWith(first, ["a.json"]);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    const restored = (await loadThreadsAsync(true)).threads[0].id;
+    expect(restored).not.toBe("a");
+    // 同じ古い保存がもう一度残っていて、元のファイルも前の（復元）も壊れている
+    localStorage.clear();
+    const second = fakeTauri();
+    const brokenCopy = '{"id":"' + restored + '","title":"復元に書き足した';
+    // 時刻を足した次の番号のファイルも読めない（同じ時刻に前の起動が作った）
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const stamped = restored + "-" + (1000).toString(36);
+    const brokenStamped = '{"id":"' + stamped + '","title":"時刻つきの復元';
+    second.files.set("a", brokenA);
+    second.files.set(restored, brokenCopy);
+    second.files.set(stamped, brokenStamped);
+    loadWith(second, ["a.json", restored + ".json", stamped + ".json"]);
+    localStorage.setItem(KEY, JSON.stringify([thread("a", "古い保存の内容")]));
+    try {
+      const again = await loadThreadsAsync(true);
+      expect(second.files.get("a")).toBe(brokenA);
+      expect(second.files.get(restored)).toBe(brokenCopy);
+      expect(second.files.get(stamped)).toBe(brokenStamped);
+      expect(again.threads.map((item) => item.title)).toEqual(["古い保存の内容（復元）"]);
+      expect([restored, stamped]).not.toContain(again.threads[0].id);
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it("同じIDで内容が異なる記録は別の会話として残し、元ファイルを上書きしない", async () => {
     const fake = fakeTauri();
     const original = JSON.stringify(thread("a", "ファイルの内容"));

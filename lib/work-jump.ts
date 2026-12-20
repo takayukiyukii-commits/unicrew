@@ -5,7 +5,6 @@ import { notify } from "./notices";
 // 行き先はこの窓のメモリだけに置く。本文、フォルダ、入力する命令は持たない。
 export type WorkTarget =
   | { kind: "chat"; id: string; staffId: string }
-  | { kind: "classic"; id: string }
   | { kind: "terminal"; id: string };
 
 const lifetime = 12 * 60 * 60 * 1000;

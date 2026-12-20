@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { summarizeProgress } from "@/lib/progress-text";
 import { agentName } from "@/lib/office/agents";
+import { staffDisplayName } from "@/lib/office/job-name";
 import { toolBlocks } from "@/lib/office/engine";
 import { useOfficeT } from "@/lib/office/i18n";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
@@ -50,7 +51,7 @@ export function lastActivity(run: OfficeRun, staff: Staff) {
 
 /** 依頼を受ける AI が、いま何をしているか・何分たったか・段取りのどこか。 */
 export function WorkStatus({ office, run, lead }: { office: Office; run: OfficeRun; lead: Staff }) {
-  const { t } = useOfficeT();
+  const { t, locale } = useOfficeT();
   const state = run.staff[lead.id];
   const tools = state?.tools;
   const plan = useMemo(() => tools ? summarizeProgress(toolBlocks({ tools })).plan : null, [tools]);
@@ -61,7 +62,7 @@ export function WorkStatus({ office, run, lead }: { office: Office; run: OfficeR
   const oldest = office.staff.flatMap(s => {
     if (!run.awaiting.includes(s.id)) return [];
     const at = lastActivity(run, s);
-    return at === undefined ? [] : [{ at, name: agentName(office, s) }];
+    return at === undefined ? [] : [{ at, name: staffDisplayName(office, run, s, locale) }];
   }).sort((a, b) => a.at - b.at)[0];
   return <span data-work-status="" className="min-w-0 break-words">
     <AgentIcon provider={lead.provider} />{doing ? `${name} · ${doing}` : t("boss.busy", { lead: name })}

@@ -10,9 +10,9 @@ import { AgentIcon } from "./office/AgentIcon";
 import { agentTitle } from "@/lib/office/agents";
 import type { Thread } from "@/lib/types";
 
-/** ここは読むだけ。続きを書くときは「前のチャット」で同じ会話を開く。 */
-export function PastConversation({ thread, format, onOpenOffice, onContinue }: {
-  format?: MarkdownSettings; thread: Thread | null; onOpenOffice: () => void; onContinue?: (threadId: string) => void;
+/** ここは読むだけ。続きは「チャット」の新しい会話で頼む。 */
+export function PastConversation({ thread, format, onOpenOffice }: {
+  format?: MarkdownSettings; thread: Thread | null; onOpenOffice: () => void;
 }) {
   const { t } = useTranslation();
   const clock = useClock();
@@ -26,8 +26,7 @@ export function PastConversation({ thread, format, onOpenOffice, onContinue }: {
           <p className="text-sm">{t("past.continue")}</p>
           {thread && <ConversationCopy key={thread.id} source={{ past: thread }} />}
           <div className="flex flex-wrap gap-2">
-            {thread && onContinue && <button type="button" onClick={() => onContinue(thread.id)} className="rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm text-white">{t("classic.continue")}</button>}
-            <button type="button" onClick={onOpenOffice} className={thread && onContinue ? "rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm" : "rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm text-white"}>{t("past.openOffice")}</button>
+            <button type="button" onClick={onOpenOffice} className="rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm text-white">{t("past.openOffice")}</button>
           </div>
         </header>
         {!thread && <p>{t("past.choose")}</p>}

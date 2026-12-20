@@ -1088,11 +1088,15 @@ export function TerminalPanes({
     setArmedClose(null);
     setActivePageId(page.id);
     setMaximized((prev) => prev[page.id] && prev[page.id] !== key ? { ...prev, [page.id]: null } : prev);
-    requestAnimationFrame(() => {
+    // 画面の切り替え（ターミナルの表示）が次の描画に間に合わないことがあるので、見えるまで数フレーム待って当てる
+    let frames = 0;
+    const focusPane = () => {
       const pane = document.querySelector<HTMLElement>(`[data-pane-key="${CSS.escape(key)}"]`);
       // タイトル側に印を付ける。返事待ちの入力欄には触れない。
       if (pane?.getClientRects().length) pane.focus({ preventScroll: true });
-    });
+      else if (++frames < 30) requestAnimationFrame(focusPane);
+    };
+    requestAnimationFrame(focusPane);
     return true;
   });
   useImperativeHandle(selectTerminal, (): SelectTerminal => (owner) => {

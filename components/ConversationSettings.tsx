@@ -67,12 +67,12 @@ export function ConversationSettings({ settings, change }: {
     </label>
     <div className="space-y-1.5">
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid="setting-chatSettleMerged" checked={settings.chatSettleMerged !== false}
+        <input type="checkbox" role="switch" data-testid="setting-chatSettleMerged" checked={settings.chatSettleMerged !== false}
           onChange={(e) => change({ chatSettleMerged: e.target.checked ? undefined : false })} />
         {t("settingsItem.chatSettleMerged")}
       </label>
       <label className="flex items-center gap-2">
-        <input type="checkbox" data-testid="setting-chatKeepPulls" checked={settings.chatKeepPulls === true}
+        <input type="checkbox" role="switch" data-testid="setting-chatKeepPulls" checked={settings.chatKeepPulls === true}
           onChange={(e) => change({ chatKeepPulls: e.target.checked || undefined })} />
         {t("settingsItem.chatKeepPulls")}
       </label>
@@ -97,7 +97,7 @@ export function ConversationSettings({ settings, change }: {
       <legend className="mb-1 font-medium">{t("settingsItem.chatRowDetails")}</legend>
       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
         {rowDetails.map((id, i) => <label key={id} className="flex items-center gap-2">
-          <input type="checkbox" data-testid={i === 0 ? "setting-chatRowDetails" : undefined}
+          <input type="checkbox" role="switch" data-testid={i === 0 ? "setting-chatRowDetails" : undefined}
             checked={details.includes(id)} onChange={(e) => {
               const next = e.target.checked ? [...details, id] : details.filter((v) => v !== id);
               change({ chatRowDetails: next.length === rowDetails.length ? undefined : next });
@@ -108,7 +108,7 @@ export function ConversationSettings({ settings, change }: {
     </fieldset>
     {(["chatHidePulls", "chatHideIssues", "chatHideUsage"] as const).map((id) => (
       <label className="flex items-center gap-2" key={id}>
-        <input type="checkbox" data-testid={`setting-${id}`} checked={settings[id] === true}
+        <input type="checkbox" role="switch" data-testid={`setting-${id}`} checked={settings[id] === true}
           onChange={(e) => change({ [id]: e.target.checked || undefined })} />
         {t(`settingsItem.${id}`)}
       </label>
@@ -117,7 +117,7 @@ export function ConversationSettings({ settings, change }: {
       <legend className="mb-1 font-medium">{t("settingsItem.chatHiddenTags")}</legend>
       {tags.length ? <div className="flex max-h-40 flex-wrap gap-x-4 gap-y-1.5 overflow-auto">
         {tags.map((tag) => <label className="flex min-w-0 items-center gap-1.5" key={tag}>
-          <input type="checkbox" checked={hiding.has(tagKey(tag))} disabled={hidden.length >= 128 && !hiding.has(tagKey(tag))}
+          <input type="checkbox" role="switch" checked={hiding.has(tagKey(tag))} disabled={hidden.length >= 128 && !hiding.has(tagKey(tag))}
             onChange={(e) => {
               const next = e.target.checked ? [...hidden, tag] : hidden.filter((v) => tagKey(v) !== tagKey(tag));
               change({ chatHiddenTags: next.length ? next : undefined });

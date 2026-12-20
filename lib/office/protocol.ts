@@ -1,6 +1,7 @@
 import { unaskedNames } from "../provider-registry";
 import { projectLabel, safeBranch } from "./turn-context";
 import { agentAddress, agentName, taskKind } from "./agents";
+import { splitRecipient } from "./job-name";
 /**
  * 依頼を受ける AI（lead）と UNICREW の間の「合図」の決まり。
  *
@@ -8,18 +9,21 @@ import { agentAddress, agentName, taskKind } from "./agents";
  * AIに仕事を渡す／利用者に聞く／利用者に見せる／仕事を終える、を行う。
  * 合図は普通の文字なので、どの会社の AI でも書ける（道具の名前に頼らない）。
  *
- *   [[依頼:宛先ID]] 頼む内容 [[/依頼]]      … AIに仕事を渡す（1回の返事に何人分でも）
+ *   [[依頼:宛先ID|仕事名]] 頼む内容 [[/依頼]] … AIに仕事を渡す（1回の返事に何人分でも。仕事名は画面に出すだけで省ける）
  *   [[質問]] 聞きたいこと [[/質問]]        … 利用者に聞く
  *   [[確認:題名]] 説明（ファイル: 場所） [[/確認]] … 利用者に見せて OK をもらう
  *   [[返事]] お客さんへの返事の下書き [[/返事]] … 相談の受け箱に出す（送るのは利用者）
  *   [[完了]]                               … この仕事は終わり
  */
 import type { Office, Staff } from "./types";
+import type { TaskState } from "./delegated-task";
 
 export interface Delegation {
-  /** 合図に書かれた宛先ID（そのまま） */
+  /** 合図に書かれた宛先ID（| より前をそのまま） */
   to: string;
   text: string;
+  /** 画面に出す仕事名（| の後ろ・整えた物）。宛先の照合には使わない */
+  job?: string;
 }
 
 export interface LeadDirectives {
@@ -80,7 +84,7 @@ export function parseLeadDirectives(text: string): LeadDirectives {
   const back = fences.restore;
   return {
     plain: back(d.plain),
-    delegations: d.delegations.map((g) => ({ to: g.to, text: back(g.text) })),
+    delegations: d.delegations.map((g) => ({ ...g, text: back(g.text) })),
     question: d.question === null ? null : back(d.question),
     approval: d.approval ? { ...d.approval, body: back(d.approval.body) } : null,
     reply: d.reply === null ? null : back(d.reply),
@@ -105,10 +109,10 @@ function parseMasked(text: string): LeadDirectives {
   let rest = text;
   const delegations: Delegation[] = [];
   rest = rest.replace(block("依頼", true), (_m, to: string | undefined, body: string) => {
-    const name = (to ?? "").trim();
+    const { to: name, job } = splitRecipient(to ?? "");
     const t = body.trim();
     // 宛名が空でも捨てない（依頼を受ける AIに「誰に頼むのか」を言い直してもらう）
-    if (t) delegations.push({ to: name || "（宛名なし）", text: t });
+    if (t) delegations.push({ to: name || "（宛名なし）", text: t, ...(job ? { job } : {}) });
     return "";
   });
 
@@ -203,8 +207,8 @@ export function leadSystemPrompt(office: Office, lead: Staff): string {
     "## 進め方の決まり",
     "あなたの返事の中に、次の合図を書くと、UNICREW が処理します。合図を書いたら、その返事はそこで終えてください。",
     "",
-    "1. ほかの AI に仕事を頼む（宛先IDを正確に転記。複数の依頼は同時に進む）",
-    "[[依頼:宛先ID]]",
+    "1. ほかの AI に仕事を頼む（宛先IDを正確に転記。複数の依頼は同時に進む。| の後ろに20文字以内の仕事名を書くと、利用者の画面に「〇〇担当」と出る）",
+    "[[依頼:宛先ID|コピーライティング]]",
     "頼む内容。依頼先はこの文しか読めないので、目的・材料の場所・作る物・置き場所を省かずに書く。",
     "[[/依頼]]",
     "",
@@ -232,6 +236,8 @@ export function leadSystemPrompt(office: Office, lead: Staff): string {
     "",
     "- 小さな依頼は直接進めます。独立した仕事は同じ返事に複数の依頼を書き、同じファイルへの変更や前の結果が必要な作業は順番に進めてください。",
     "- 依頼には成功条件と確認方法を含めてください。結果は自動で届きます。待つための操作や同じ依頼の再送は不要です。",
+    "- 依頼の合図は返事の最後（最後に道具を使ったあと）に書いてください。道具より前に書いた合図は送られません。",
+    "- ほかの AI が作業中かどうかは、アプリの記録（【アプリの記録】）と task_status で確かめた範囲だけを書いてください。確かめていないことを「いま作業中」と書かず、「確認できていない」と書いてください。",
     "- 報告がそろったら実際の成果物と成功条件を照合し、不足分だけを直してください。同じ失敗が続いたら原因と必要な判断を伝えてください。",
     "- 利用者が決めること（方針・好み・お金・外に出すこと）は、勝手に決めずに質問か確認を出してください。",
     "- 合図の外に書いた文は、そのまま利用者に届きます。短く、何がどうなったかを書いてください。",
@@ -288,6 +294,43 @@ export function reportsMessage(
 export function unknownStaffMessage(office: Office): string {
   return `宛先IDを確認できないため、その依頼は送っていません。別の宛先を推測せず、必要なら利用者に確認してください。現在の依頼先:\n${destinations(office) || "（なし）"}`;
 }
+
+/** 道具を使う前に書かれ、送っていない依頼を取りまとめ役に知らせる文。 */
+export function unsentDelegationMessage(items: { name: string; text: string }[]): string {
+  const list = items.map((x) => `- 宛先 ${x.name}：「${x.text.replace(/\s+/g, " ").trim().slice(0, 60)}${x.text.trim().length > 60 ? "…" : ""}」`);
+  return "【アプリから】あなたが書いた次の依頼は、誰にも送っていません。" +
+    "送るのは、返事の最後（最後に道具を使ったあと）に書いた依頼の合図だけです。ほかの AI の報告を待っている間に書いた依頼も送りません。\n" +
+    list.join("\n") + "\n" +
+    "まだ頼むなら、返事の最後にもう一度 [[依頼:宛先ID]] … [[/依頼]] を書いてください。頼まないなら、送らなかったことを利用者に伝えてください。" +
+    "前の返事で「頼んだ」「いま作業中」と書いていたら、送っていなかったと訂正してください。";
+}
+
+const STATE_WORDS: Record<TaskState, string> = {
+  working: "作業中（報告を待っています）",
+  reported: "報告済み",
+  question: "質問を返して止まっています",
+  failed: "失敗で止まりました",
+  interrupted: "途中で止まりました",
+  stopped: "止めました",
+  denied: "許可を断られて止まりました",
+  withheld: "報告を渡せませんでした",
+};
+
+/** 利用者の発言に添える、ほかの AI への依頼の状態（アプリの記録）。依頼が1件も無ければ空。 */
+export function delegationStateNote(items: { name: string; state: TaskState }[]): string {
+  if (items.length === 0) return "";
+  const working = items.filter((x) => x.state === "working").length;
+  return [
+    "【アプリの記録：ほかの AI への最後の依頼の状態（新しい順）】",
+    ...items.map((x) => `- ${x.name}：${STATE_WORDS[x.state]}`),
+    working ? `いま作業中の依頼は${working}件です。` : "いま作業中の依頼はありません。",
+    "ほかの AI が動いているかを書くときは、この記録と task_status で確かめた範囲だけを書き、確かめられないことは「確認できていない」と書いてください。",
+  ].join("\n");
+}
+
+/** 終了を確かめられなかった接続がある会話で、取りまとめ役への利用者の発言に添える（記録の「止まった」を断定させない）。 */
+export const UNCONFIRMED_STOP_NOTE = "【アプリの記録】この会話には、終了を確かめられなかった AI の接続があります。" +
+  "「止まりました」と記録された AI も、まだ動いているかもしれません。その AI について聞かれたら「動いているかは確認できていない」と答え、画面で確かめるよう利用者に伝えてください。";
 
 /** お客さんからの相談を、依頼を受ける AIに渡す文。 */
 export function inquiryMessage(text: string): string {

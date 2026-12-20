@@ -70,7 +70,7 @@ describe("宛先IDと表示名", () => {
     const previous = repaired.threads![member.id][0];
     lead.provider = "gemini";
     member.provider = "claude";
-    expect(requestSender(previous)).toBe("Codex 1");
+    expect(requestSender(previous)).toBe("Orchestrator(Codex)");
     expect(memberAt(previous, "Claude")).toBe("Codex 2");
     expect(previous.text).toBe(line.text);
     expect(stampedName(repaired.autoLog?.[0].agent)).toBe("Codex 2");
@@ -105,7 +105,7 @@ describe("宛先IDと表示名", () => {
     const restored = repairRun(JSON.parse(JSON.stringify(saved)), o)!;
     expect(restored.notices.map((n) => n.text)).toEqual(text);
     expect(restored.notices.map((n) => n.display)).toEqual([
-      "Codex 1 が Codex 2 に仕事を渡しました", "Codex 2 reported to Codex 1",
+      "Orchestrator(Codex) が Codex 2 に仕事を渡しました", "Codex 2 reported to Orchestrator(Codex)",
       "Codex 2 が 旧B.md を納品しました", "Automatically allowed Codex 2's action: Read 旧B.txt", undefined,
     ]);
     expect(restored.notices.map((n) => n.agent?.number)).toEqual([1, 2, 2, 2, 2]);

@@ -31,13 +31,6 @@ vi.mock("@/components/PushToTalk", () => ({ PushToTalk: off }));
 vi.mock("@/components/AiGuardModal", () => ({ AiGuardModal: off }));
 vi.mock("@/components/TerminalPanes", () => ({ TerminalPanes: off }));
 vi.mock("@/components/RunnerView", () => ({ default: off }));
-// 前のチャットは、上のメニューを自分で出す約束だけを再現する。
-vi.mock("@/components/ClassicChat", async () => {
-  const { createPortal } = await import("react-dom");
-  const { AppMenuBar } = await import("@/components/AppMenuBar");
-  return { ClassicChat: ({ active, menus, menuSlot }: { active: boolean; menus: import("@/components/AppMenuBar").MenuDef[]; menuSlot: HTMLElement | null }) =>
-    active && menuSlot ? createPortal(<AppMenuBar menus={menus} />, menuSlot) : null };
-});
 // 会話が開いている画面：一覧を広げたとき（tools）と、たたんだとき（menu だけ）を切り替える。
 const list = vi.hoisted(() => ({ open: true }));
 vi.mock("@/components/office/OfficeView", () => ({
@@ -159,7 +152,7 @@ describe("新しい版の知らせ", () => {
     await act(async () => [...visible("[data-update-band]")!.querySelectorAll("button")].at(-1)!.click());
     expect(visible("[data-update-band]")).toBeUndefined();
     expect(host.querySelectorAll('[data-testid="office"] [data-update-dot]')).toHaveLength(2);
-    for (const name of ["ターミナル", "RUNner", "前のチャット"]) {
+    for (const name of ["ターミナル", "RUNner"]) {
       const target = visible(`button[aria-label^="${name}"]`);
       expect(target, name).toBeDefined();
       await act(async () => target!.click());
@@ -263,7 +256,7 @@ describe("更新の入れ替え", () => {
     expect(calls()).toEqual([1,1,1]);
   });
 
-  it("前のチャットの保存失敗や確認中の新しい書き込みで更新を止め、次回は保存を再確認する", async () => {
+  it("過去の会話の保存失敗や確認中の新しい書き込みで更新を止め、次回は保存を再確認する", async () => {
     await ready();
     const store = await import("@/lib/storage");
     const previous = native.invoke.getMockImplementation()!;

@@ -44,7 +44,7 @@ export function SideTabsSettings({ settings, change }: {
         return <li key={id} className="flex items-center gap-2">
           {keyboard.handle(i,name)}
           <label className="flex min-w-0 flex-1 items-center gap-2">
-            <input type="checkbox" data-testid={i === 0 ? "setting-sideTabs" : undefined} checked={shown} disabled={keyboard.active || (shown && lastShown)}
+            <input type="checkbox" role="switch" data-testid={i === 0 ? "setting-sideTabs" : undefined} checked={shown} disabled={keyboard.active || (shown && lastShown)}
               onChange={(e) => change({ sideTabs: showSideTab(settings.sideTabs, id, e.target.checked) })} />
             <span className="truncate">{name}</span>
           </label>

@@ -60,13 +60,13 @@ export function WorktreeSettings({ settings, onChange }: {
     {invalid !== null && <p role="alert">{t("worktree.invalid")}</p>}
     <BranchNamingSettings settings={settings} onChange={onChange} />
     <label className="flex items-center gap-2 font-medium">
-      <input type="checkbox" data-testid="setting-worktreeOrigin" checked={settings.worktreeOrigin === true}
+      <input type="checkbox" role="switch" data-testid="setting-worktreeOrigin" checked={settings.worktreeOrigin === true}
         aria-describedby="worktree-origin-hint" onChange={(e) => onChange({ worktreeOrigin: e.target.checked || undefined })} />
       {t("settingsItem.worktreeOrigin")}
     </label>
     <p id="worktree-origin-hint" className="text-[var(--color-muted)]">{t("worktree.originHint")}</p>
     <label className="flex items-center gap-2 font-medium">
-      <input type="checkbox" data-testid="setting-fastWorktreeCheckout" checked={settings.fastWorktreeCheckout === true}
+      <input type="checkbox" role="switch" data-testid="setting-fastWorktreeCheckout" checked={settings.fastWorktreeCheckout === true}
         aria-describedby="worktree-parallel-hint" onChange={(e) => onChange({ fastWorktreeCheckout: e.target.checked || undefined })} />
       {t("settingsItem.fastWorktreeCheckout")}
     </label>

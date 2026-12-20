@@ -470,7 +470,7 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
         : !matching.length && noResults && <p className="py-1">{tr("sort.bodyNone")}</p>}
       {!body.searching && body.unreadable > 0 && <p className="py-1">{tr("sort.bodyUnreadable", { n: body.unreadable })}</p>}
     </div>
-    {renaming && onRename && !readOnly && <ListTitleDialog office={renaming.office} close={() => setRenaming(undefined)}
+    {renaming && onRename && !readOnly && <ListTitleDialog initial={renaming.office.name} close={() => setRenaming(undefined)}
       save={async (name) => sameRow(renaming) && readyForListChange([renaming], current, run) && onRename(renaming.office, name)} />}
     {editing && focus && !readOnly && <ChatOrganization row={editing} settings={settings}
       topics={rows.map(row=>row.revision.value)}

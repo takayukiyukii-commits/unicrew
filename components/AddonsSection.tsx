@@ -812,7 +812,7 @@ export function AddonsSection({
       <div className="border-t border-[var(--color-border)] pt-3 mt-3">
         <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer select-none">
           <input
-            type="checkbox"
+            type="checkbox" role="switch"
             checked={advancedMode}
             onChange={(e) => onAdvancedModeChange?.(e.target.checked)}
             className="accent-[var(--color-accent)]"

@@ -26,7 +26,6 @@ vi.mock("@/components/PushToTalk", () => ({ PushToTalk: off }));
 vi.mock("@/components/AiGuardModal", () => ({ AiGuardModal: off }));
 vi.mock("@/components/TerminalPanes", () => ({ TerminalPanes: off }));
 vi.mock("@/components/RunnerView", () => ({ default: off }));
-vi.mock("@/components/ClassicChat", () => ({ ClassicChat: off }));
 // 会話が0件の画面：本物の「プロジェクトを始める」の窓だけを出す。
 vi.mock("@/components/office/OfficeView", async () => {
   const { OfficeSetup } = await import("@/components/office/OfficeDialogs");

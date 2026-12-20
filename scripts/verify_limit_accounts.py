@@ -38,7 +38,7 @@ def verify(browser, lang, width):
         rows = section.locator("[data-limit-row]")
         expect(rows).to_have_count(3)
         for name, value in [("いつもの接続" if lang == "ja" else "Default connection", 70),
-                            ("Claude 1", 0), ("Claude 2", 59)]:
+                            ("Orchestrator(Claude)", 0), ("Claude 2", 59)]:
             meter = rows.filter(has_text=name).locator("progress")
             expect(meter).to_be_visible()
             expect(meter).to_have_attribute("value", str(value))

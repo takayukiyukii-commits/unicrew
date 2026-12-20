@@ -1617,9 +1617,8 @@ export async function listenCodexInstallProgress(
 
 // ---------- Agent CLI Conductor bridge ----------
 //
-// Rust 側の providers/ レイヤと話すブリッジ。SDK ではなく公式 claude / codex CLI を
-// subprocess として spawn し、stream-json を NormalizedEvent に変換した結果を
-// agent:event イベントで購読する。
+// Rust 側の providers/ レイヤと話すブリッジ。各 AI の CLI（Claude は claudeConnection の指定で SDK の経路もある）を
+// Rust 側で動かし、出力を NormalizedEvent に変換した結果を agent:event イベントで購読する。
 
 export type AuthMode = "subscription" | "apikey";
 
@@ -1735,10 +1734,10 @@ export interface AgentStartParams {
   authMode: AuthMode;
   provider?: Provider;
   /**
-   * 既存 CLI セッションを再開するための CLI 側 session_id。
+   * 既存 CLI の会話を続けるための CLI 側 session_id。
    * Claude: `--resume <sid>` / Codex: `exec resume <sid>` に渡される。
-   * thread.claudeSessionId / thread.codexSessionId から拾って渡す想定。
-   * 値が無効・期限切れだった場合 CLI 側がエラーを返すので、上位で再起動を判断する。
+   * 前のチャットでは、その席の会話の番号だと持ち主の控え（thread.resumeFor）で確かめられた時だけ渡す（lib/participants.ts の resumeIdOf）。
+   * 続けられなかった時は `resume_lost` が届く。AIオフィスは lib/office/engine.ts で新しい会話に切り替える。前のチャットはこの出来事を使わない（ClassicChat.tsx の KNOWN_EVENTS に無い）。
    */
   resumeCliSessionId?: string | null;
   /** その番号が、この PC の中の AI だけで話した会話の物か（cli_session_id の on_this_pc）。 */
@@ -1888,8 +1887,8 @@ export type AgentEvent =
   | {
       /**
        * CLI（Claude / Codex）が割り当てた本物のセッションID。
-       * フロント側で thread.claudeSessionId / thread.codexSessionId に保存し、
-       * 将来 `--resume` / `exec resume` で再起動後の継続会話に使う。
+       * フロント側で thread.claudeSessionId / thread.codexSessionId に持ち主の控えと一緒に保存し、
+       * 次に起動するとき `--resume` / `exec resume` で続きから始めるのに使う。
        */
       kind: "cli_session_id";
       session_id: string;

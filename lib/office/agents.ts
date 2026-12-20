@@ -31,17 +31,24 @@ export function numberAgents(office: Office): Office {
   return { ...office, staff, agentNumbers: counters };
 }
 
-export type AgentStamp = { provider: Provider; number?: number };
+/** lead＝その時の取りまとめ役（名前の出し方だけに使う。照合は provider と number で行う） */
+export type AgentStamp = { provider: Provider; number?: number; lead?: true };
 
 export function agentStamp(office: Office, s: Staff): AgentStamp {
   const duplicate = office.staff.some((other) => other.id !== s.id && other.provider === s.provider);
   const number = duplicate ? s.assignment?.number ?? office.staff.filter((p) => p.provider === s.provider)
     .findIndex((p) => p.id === s.id) + 1 : undefined;
-  return { provider: s.provider, ...(number ? { number } : {}) };
+  return { provider: s.provider, ...(number ? { number } : {}), ...(s.lead ? { lead: true as const } : {}) };
+}
+
+/** 取りまとめ役の表示名。AI の正式な名前を括弧に入れる（例：Orchestrator(Claude)）。番号は付けない（1人だけ）。 */
+export function leadTitle(provider: unknown, unknown = "—"): string {
+  return knownAgent(provider) ? `Orchestrator(${agentTitle(provider)})` : unknown;
 }
 
 export function stampedName(stamp: AgentStamp | undefined, unknown = "—") {
   if (!stamp || !knownAgent(stamp.provider)) return unknown;
+  if (stamp.lead === true) return leadTitle(stamp.provider, unknown);
   const n = stamp.number;
   return agentTitle(stamp.provider) + (n && Number.isSafeInteger(n) && n > 0 ? " " + n : "");
 }

@@ -18,7 +18,7 @@ const labels: Record<ShortcutAction, string> = {
   back: "keys.back", forward: "keys.forward", worktree: "keys.worktree", previousAI: "keys.previousAI",
   nextAI: "keys.nextAI", copyReference: "keys.copyReference", branch: "keys.branch", modelPicker: "keys.modelPicker",
   threadFind: "find.chat", projectFind: "find.project",
-  regenerateTitle: "title.regenerate", capture: "settingsItem.windowCapture", dictation: "settingsItem.voiceInput", routines: "palette.routines.open", addons: "sidebar.addons", classic: "sidebar.chat", runner: "sidebar.runner", focus: "keys.focus",
+  regenerateTitle: "title.regenerate", capture: "settingsItem.windowCapture", dictation: "settingsItem.voiceInput", routines: "palette.routines.open", addons: "sidebar.addons", runner: "sidebar.runner", focus: "keys.focus",
 };
 const field = "max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-xs text-[var(--color-text)]";
 const btn = field + " hover:bg-slate-50 disabled:opacity-50";
