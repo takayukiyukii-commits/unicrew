@@ -154,11 +154,15 @@ export function goalDoneBody(key: string, summary: string): string | null {
   return fit({ kind: "goal_done", goal_key: key.toLowerCase(), summary: s });
 }
 
+/** 受け箱に置く題。前の版が送り待ちに残した題も、置く直前に確かめる（鍵らしい文字があれば題に出さない） */
+export function doneTitle(title: string): string {
+  const said = title.replace(/\s+/g, " ");
+  return trimTo(said.trim() && !shareable(said) ? officeT("work.privateTool", getLocale()) : said, DONE_TITLE_MAX);
+}
+
 /** 受け箱に置く中身（B）。題が空なら null */
 export function taskDoneBody(title: string, summary: string, at: number): string | null {
-  // 前の版が送り待ちに残した題も、置く直前に確かめる（鍵らしい文字があれば題に出さない）
-  const said = title.replace(/\s+/g, " ");
-  const t = trimTo(said.trim() && !shareable(said) ? officeT("work.privateTool", getLocale()) : said, DONE_TITLE_MAX);
+  const t = doneTitle(title);
   if (!t) return null;
   return fit({ kind: "task_done", title: t, summary: trimTo(summary, DONE_SUMMARY_MAX), at: new Date(at).toISOString() });
 }

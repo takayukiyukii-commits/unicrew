@@ -553,8 +553,11 @@ const TITLE_MAX = 200;
 
 /** 仕事の題は最初の指示。途中の相談や返事では変えない（新しい仕事を数え直すと消える）。 */
 function titleJob(run: OfficeRun, text: string): OfficeRun {
-  const title = text.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
-  return run.usage.title || !title ? run : { ...run, usage: { ...run.usage, title } };
+  const said = text.replace(/\s+/g, " ").trim();
+  const title = said.slice(0, TITLE_MAX);
+  if (run.usage.title || !title) return run;
+  // 切る前の全体で確かめた結果を残す（預かった指示は、終わるときに会話の記録から拾えないため）
+  return { ...run, usage: { ...run.usage, title, ...(!shareable(said) && { titlePrivate: true as const }) } };
 }
 
 /** 契約を切り替えた後で、先に預かった依頼を次の仕事や質問への答えに混ぜない。 */
@@ -1949,7 +1952,7 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       const said = (run.usage.title ?? first?.text ?? run.staff[who.id]?.task ?? "").replace(/\s+/g, " ").trim();
       // 題は PC の外（RUNner）へ出る。最初の指示に鍵らしい文字が貼られていたら、題には出さない（会話の発言は変えない）。
       // 題は200字で切ってあるので、切る前の指示の全体でも確かめる（切れ目にかかった鍵の頭を出さない）
-      const risky = !shareable(said) || (first !== undefined && !shareable(first.text));
+      const risky = !shareable(said) || run.usage.titlePrivate === true || (first !== undefined && !shareable(first.text));
       const title = said && risky ? t("work.privateTool") : said;
       if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
     }

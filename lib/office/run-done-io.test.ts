@@ -47,6 +47,17 @@ it("送り待ちに残っている分も、オフなら送らずに捨てる。�
   expect(disk.files.get(box + "u2_b.json")).toContain("次の返事");
 });
 
+it("前の版が送り待ちに残した題に鍵らしい文字があれば、受け箱にも知らせにも置き換えた題を出す（値は作り物）", async () => {
+  const q = await queue();
+  choose(true);
+  q.queueTaskDone("o:3", "u3_c", "Bearer SYNTHETIC_TEST_VALUE_0001 で呼んで", "呼びました");
+  const sent = await q.sendQueuedTasks("D:/work");
+  expect(sent).toHaveLength(1);
+  expect(sent[0].title).toMatch(/^(入力の内容を伏せた作業|Action with private input)$/);
+  expect(disk.files.get(box + "u3_c.json")).not.toContain("SYNTHETIC");
+  expect(disk.files.get(box + "u3_c.json")).toContain("呼びました");
+});
+
 it("置き場が分からなくても、オフにしたら捨てる（あとでオンにして置き場が見えても送らない）", async () => {
   const q = await queue();
   q.queueTaskDone("o:1", "u1_a", "前の仕事", "前の返事");

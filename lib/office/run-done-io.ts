@@ -6,7 +6,7 @@
  */
 import { fileTail, fsDelete, fsRename, listDirectory, pathExists, writeTextFile } from "@/lib/tauri";
 import { newControlId, runLogView } from "./run-view";
-import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, dropWaitingTasks, doneDir, doneHowto, donePath, doneResults, forgetDone, goalDoneBody, loadTaskQueue, markTaskSent, parseDoneNote, recordsDoneWork, runBaseOf, runStartedSince, taskDoneBody, type DoneResult, type Entered } from "./run-done";
+import { acceptDoneNote, DONE_DIR_NAME, DONE_HOWTO_NAME, DONE_LOG_NAME, DONE_NOTE_NAME, dropWaitingTasks, doneDir, doneHowto, donePath, doneResults, doneTitle, forgetDone, goalDoneBody, loadTaskQueue, markTaskSent, parseDoneNote, recordsDoneWork, runBaseOf, runStartedSince, taskDoneBody, type DoneResult, type Entered } from "./run-done";
 import { RUN_ENTER_MAX_BYTES } from "./run-resume";
 
 /**
@@ -215,7 +215,7 @@ export async function sendQueuedTasks(runBase: string, now = Date.now()): Promis
     const id = await placeDone(runBase, body, x.id, allowed);
     if (!id) break; // 一時的に書けない：次の回にまとめて送り直す
     markTaskSent(x.key, now);
-    out.push({ id, title: x.title });
+    out.push({ id, title: doneTitle(x.title) }); // 知らせにも、受け箱に置いた題を出す
   }
   // 途中で取り消したら、置いた分も引き取っている。結果を待たない
   return recordsDoneWork() ? out : [];

@@ -50,20 +50,21 @@ function saveTarget(t: Target) {
   localStorage.setItem(TARGET_STORAGE_KEY, t);
 }
 
-function loadKeys(): KeysMap {
+/** 読めない形のときは null（消さずに残す） */
+function loadKeys(): KeysMap | null {
   if (typeof window === "undefined") return {};
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const out: KeysMap = {};
     for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof val === "string") out[k] = val;
     }
     return out;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -73,6 +74,7 @@ function loadKeys(): KeysMap {
  */
 function takeSavedKeys(): KeysMap {
   const keys = loadKeys();
+  if (!keys) return {};
   try {
     if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
   } catch {
