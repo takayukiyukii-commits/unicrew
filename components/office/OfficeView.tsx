@@ -121,7 +121,7 @@ import { usePreviewTabs } from "./PreviewTabs";
 import { usePullWatches } from "./TopicLinks";
 import { useAfterRequest } from "./AfterRequest";
 import { RoutineWorker, type BackgroundStatus } from "@/lib/office/routine-worker";
-import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, pruneLegacyRecords, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
+import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, pruneLegacyRecords, maskSavedSecrets, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
 import { officeTheme } from "@/lib/office/themes";
 import type { AutomationControl } from "@/components/ConversationAutomation";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
@@ -395,6 +395,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     importOlderConversations((name) => officeT("project.earlierName", localeRef.current, { name }));
     // 「AIオフィスの記録」の画面は外した。いまの会話へ全部写った前の版の記録だけを消す（確かめられない分は残す）
     pruneLegacyRecords();
+    // 0.10.2 までが保存に残した道具の引数の鍵を伏せる（会話の発言は変えない）
+    maskSavedSecrets();
     void withRoutineTurn(adoptPreviousRoutines).catch((error) => console.warn("前の版の予定を確認できませんでした", error));
     const list = loadOffices();
     lastSaved.current = list;

@@ -67,9 +67,18 @@ function loadKeys(): KeysMap {
   }
 }
 
-function saveKeys(keys: KeysMap) {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(keys));
+/**
+ * 鍵は画面を開いている間だけメモリに持ち、PC には保存しない（接続すると CLI の MCP 設定に入る）。
+ * 0.10.2 までが localStorage に残した鍵は、開いたときに読み込んでから消す。
+ */
+function takeSavedKeys(): KeysMap {
+  const keys = loadKeys();
+  try {
+    if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* 消せなくても画面は使える */
+  }
+  return keys;
 }
 
 export function UniMcpModal({ open, onClose }: Props) {
@@ -89,7 +98,7 @@ export function UniMcpModal({ open, onClose }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    setKeysState(loadKeys());
+    setKeysState((prev) => ({ ...takeSavedKeys(), ...prev }));
     setTargetState(loadTarget());
     void refreshInstalled();
   }, [open]);
@@ -110,9 +119,7 @@ export function UniMcpModal({ open, onClose }: Props) {
 
   const setKey = (id: string, value: string) => {
     setKeysState((prev) => {
-      const next = { ...prev, [id]: value };
-      saveKeys(next);
-      return next;
+      return { ...prev, [id]: value };
     });
   };
 
@@ -121,7 +128,6 @@ export function UniMcpModal({ open, onClose }: Props) {
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
-      saveKeys(next);
       return next;
     });
   };

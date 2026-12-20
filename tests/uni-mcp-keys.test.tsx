@@ -1,0 +1,49 @@
+// UNI MCP の接続画面に入れた鍵を、PC の保存（localStorage）に残さない。前の版が残した鍵は、開いたときに読んでから消す。値は試験用の作り物。
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { UniMcpModal } from "@/components/UniMcpModal";
+import { UNI_MCP_ENDPOINTS } from "@/lib/uni-mcp-endpoints";
+
+const SECRET = "SYNTHETIC_TEST_VALUE_0001";
+const KEY = "unicrew.uni_mcp_keys.v1";
+let host: HTMLElement;
+let root: Root;
+
+const type = (input: HTMLInputElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const stored = () => Object.keys(localStorage).map((k) => localStorage.getItem(k) ?? "").join("\n");
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  localStorage.setItem("unicrew.locale", "ja");
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+it("入れた鍵は画面にだけ持ち、PC には保存しない", () => {
+  act(() => root.render(<UniMcpModal open onClose={() => {}} />));
+  const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+  expect(input).not.toBeNull();
+  act(() => type(input, SECRET));
+  expect(input.value).toBe(SECRET);
+  expect(stored()).not.toContain(SECRET);
+});
+
+it("前の版が保存した鍵は、開いたときに画面へ読み込んでから PC から消す", () => {
+  const id = UNI_MCP_ENDPOINTS.find((e) => !e.noAuth)!.id;
+  localStorage.setItem(KEY, JSON.stringify({ [id]: SECRET }));
+  act(() => root.render(<UniMcpModal open onClose={() => {}} />));
+  expect([...host.querySelectorAll<HTMLInputElement>('input[type="password"]')].some((i) => i.value === SECRET)).toBe(true);
+  expect(localStorage.getItem(KEY)).toBeNull();
+  expect(stored()).not.toContain(SECRET);
+});

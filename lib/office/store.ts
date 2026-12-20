@@ -25,7 +25,7 @@ import { readClaudeBaseline } from "./claude-counts";
 import { canSeparate, groupProjects, type Project } from "./projects";
 import type { Locale } from "../i18n";
 import { ASK_DETAIL_MAX } from "./ask-text";
-import { shareable } from "./shareable";
+import { maskAutoNotice, maskStoredAutoText } from "./secret-mask";
 import { restoreImportedChat } from "./imported-chat";
 import { BOSS_PREFIX, emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, MAX_THREAD_LINES, MAX_WORK_TOOLS, reconcileRun } from "./engine";
 import { ordinaryQuestion } from "./ordinary-question";
@@ -426,8 +426,8 @@ function autoLogOf(v: unknown, office: Office): NonNullable<OfficeRun["autoLog"]
     seen.add(x.id);
     const member = office.staff.find((s) => s.id === x.staffId);
     const agent = isRecord(x.agent) ? x.agent as import("./agents").AgentStamp : member && agentStamp(office, member);
-    // 前の版が鍵らしい文字ごと残した記録は、本文を空にして読む（画面は「入力の内容を伏せた作業」と出す）
-    out.push({ id: x.id, staffId: x.staffId, at: x.at, agent, text: shareable(x.text) ? x.text.slice(0, ASK_DETAIL_MAX + 400) : "" });
+    // 鍵らしい文字ごと残っていた記録は、本文を空にして読む（画面は「入力の内容を伏せた作業」と出す）
+    out.push({ id: x.id, staffId: x.staffId, at: x.at, agent, text: maskStoredAutoText(x.text).slice(0, ASK_DETAIL_MAX + 400) });
   }
   return out;
 }
@@ -509,9 +509,9 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
       const author = office.staff.find((m) => m.id === d.staffId);
       return author && !d.agent ? { ...d, agent: agentStamp(office, author) } : d;
     }),
-    // 自動で通した道具の知らせに、前の版が鍵らしい文字ごと残した分は読まない
-    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string" && (!notice.text.trim() || shareable(notice.text)))
-      .map((notice) => noticeView(office, notice)),
+    // 「自動で許可しました」の知らせに鍵らしい文字ごと残っていた分は、本文を伏せて読む（ほかの知らせは変えない）
+    notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string")
+      .map((notice) => noticeView(office, { ...notice, text: maskAutoNotice(notice.text) })),
     inbox: arr(s.inbox, base.inbox),
     cheerAt: typeof s.cheerAt === "number" ? s.cheerAt : 0,
     usage,
@@ -732,13 +732,13 @@ export function saveRun(run: OfficeRun, recovery = false): boolean {
 function serializeRun(run: OfficeRun) {
   // 書きかけの返事と道具の中身は保存しない。
   const staff: OfficeRun["staff"] = {};
-  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, begun: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined };
+  // 吹き出し（いま使っている道具の短い説明）も保存しない。開き直すと空にする表示で、引数の値が入ることがある。
+  for (const [id, s] of Object.entries(run.staff)) staff[id] = { ...s, draft: "", carried: undefined, begun: undefined, tools: {}, providerTasks: undefined, steerTurn: undefined, bubble: null };
   // 送っていない依頼の知らせはその場かぎり（依頼の抜粋を保存に残さない・再起動で聞き直さない）
   const permissions = run.permissions.map(p => {
     if (p.questions) return { ...p, questions: undefined };
-    // 道具の引数は本人が今開いている許可の札だけに出す。再起動で許可を復活させない。
-    if (p.toolName.startsWith("mcp__")) return { ...p, text: "", complete: undefined };
-    return p;
+    // 道具の引数は本人が今開いている許可の札だけに出し、保存しない（開き直すと札は消える。再起動で許可を復活させない）。
+    return { ...p, text: "", complete: undefined, private: undefined };
   });
   return JSON.stringify({ ...run, log:markPaused(run), staff, permissions, unsentNote: undefined, unsentAsked: undefined });
 }
@@ -995,6 +995,52 @@ function stableJson(v: unknown): string {
   return JSON.stringify(v ?? null);
 }
 
+/**
+ * 0.10.2 までが会話の保存に残した、道具の引数の鍵を伏せる（起動時に1回。読み込む前に呼ぶ）。
+ * 対象は「自動で通した記録」「自動で許可しました の知らせ」「許可の札の本文」「吹き出し」だけで、会話の発言は変えない。
+ * 0.9.3 までの形の記録も対象。読めない保存・控えを書けなかった保存（guarded）・壊れた控え（.broken）には触らない。変わる物だけ書き戻す。
+ */
+export function maskSavedSecrets(): number {
+  if (typeof window === "undefined" || removingWorktree()) return 0;
+  const keys: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      // 0.9.3 までの形の記録（RUN_PREFIX）も、同じ欄だけ伏せる（古い記録の片付けは伏せた形どうしで比べる）
+      if (key && (key.startsWith(PROJECT_RUN) || key.startsWith(RUN_PREFIX)) && !key.endsWith(".broken") && !guarded.has(key)) keys.push(key);
+    }
+  } catch {
+    return 0;
+  }
+  const part = (v: unknown): unknown => {
+    if (!isRecord(v)) return v;
+    const out: Record<string, unknown> = { ...v };
+    if (Array.isArray(v.autoLog)) out.autoLog = v.autoLog.map((x) => isRecord(x) && typeof x.text === "string" ? { ...x, text: maskStoredAutoText(x.text) } : x);
+    if (Array.isArray(v.notices)) out.notices = v.notices.map((x) => isRecord(x) && typeof x.text === "string" ? { ...x, text: maskAutoNotice(x.text) } : x);
+    if (Array.isArray(v.permissions)) out.permissions = v.permissions.map((x) => isRecord(x) && !x.questions && typeof x.text === "string" && x.text ? { ...x, text: "", complete: undefined } : x);
+    if (isRecord(v.staff)) out.staff = Object.fromEntries(Object.entries(v.staff).map(([id, s]) => [id, isRecord(s) && s.bubble ? { ...s, bubble: null } : s]));
+    return out;
+  };
+  let changed = 0;
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      const run: unknown = JSON.parse(raw);
+      if (!isRecord(run)) continue;
+      const next = part(run) as Record<string, unknown>;
+      if (isRecord(run.rewind) && isRecord(run.rewind.before)) next.rewind = { ...run.rewind, before: part(run.rewind.before) };
+      const text = JSON.stringify(next);
+      if (text === JSON.stringify(run)) continue;
+      localStorage.setItem(key, text);
+      changed++;
+    } catch (error) {
+      console.warn("保存した会話の鍵を伏せられませんでした", error);
+    }
+  }
+  return changed;
+}
+
 export function pruneLegacyRecords(): { removed: string[]; kept: number } | null {
   if (typeof window === "undefined" || removingWorktree() || guarded.has(PROJECTS_KEY) || guarded.has(OFFICES_KEY)) return null;
   try {
@@ -1011,10 +1057,12 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
       isRecord(x.artifact) ? x.artifact.target ?? x.artifact.name ?? null : null]);
     const sigs = (v: unknown, field: string, skipSystem = false) => (Array.isArray(v) ? v.filter(isRecord)
       .filter((x) => !(skipSystem && x.kind === "system")).map((x) => sig(x, field)) : []);
+    // 自動で通した記録は、新しい保存と同じく鍵らしい文字を伏せた形で比べる（伏せたことで「写っていない」と読まない）
+    const masked = (v: unknown) => (Array.isArray(v) ? v.map((x) => isRecord(x) && typeof x.text === "string" ? { ...x, text: maskStoredAutoText(x.text) } : x) : v);
     const contentOf = (run: Record<string, unknown> | object | undefined) => {
       const r = (run ?? {}) as Record<string, unknown>;
       const threads = isRecord(r.threads) ? Object.entries(r.threads).flatMap(([who, lines]) => sigs(lines, "thread:" + who)) : [];
-      return [...sigs(r.log, "log", true), ...sigs(r.inbox, "inbox"), ...sigs(r.deliveries, "deliveries"), ...sigs(r.autoLog, "autoLog"), ...threads];
+      return [...sigs(r.log, "log", true), ...sigs(r.inbox, "inbox"), ...sigs(r.deliveries, "deliveries"), ...sigs(masked(r.autoLog), "autoLog"), ...threads];
     };
     // 確認の依頼は、見せるファイル・頼んだ AI・時刻まで同じときだけ「写った」とみなす
     const sameApproval = (a: unknown, b: unknown) => !isRecord(a) ||

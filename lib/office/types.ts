@@ -221,6 +221,8 @@ export interface PermissionAsk {
   questions?: import("./provider-question").ProviderQuestion[];
   /** 依頼の中身がすべて表示できたときだけ別端末からも回答できる。 */
   complete?: true;
+  /** 道具の引数に鍵らしい文字がある（自動で通した記録には本文を残さない）。保存はしない */
+  private?: true;
   id: string;
   staffId: string;
   requestId: string;
