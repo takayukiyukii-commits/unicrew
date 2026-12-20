@@ -34,8 +34,12 @@ it("入れた鍵は画面にだけ持ち、PC には保存しない", () => {
   act(() => root.render(<UniMcpModal open onClose={() => {}} />));
   const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
   expect(input).not.toBeNull();
+  const enabled = () => host.querySelectorAll("button:not([disabled])").length;
+  const before = enabled();
   act(() => type(input, SECRET));
   expect(input.value).toBe(SECRET);
+  // 画面の状態に入った（接続のボタンが押せるようになった）
+  expect(enabled()).toBeGreaterThan(before);
   expect(stored()).not.toContain(SECRET);
 });
 

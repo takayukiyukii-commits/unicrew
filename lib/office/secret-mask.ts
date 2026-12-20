@@ -7,10 +7,15 @@ import { shareable } from "./shareable";
 /** 道具の名前として残してよい形（ACP では引数を含む題名が来ることがあるので、短い識別子だけ） */
 const SAFE_TOOL = /^[\w.:-]{1,64}$/;
 
-/** 「入力の内容を伏せた作業（道具の名前）」 */
+/** 「入力の内容を伏せた作業（道具の名前）」。名前そのものが鍵らしいときは名前も出さない */
 export function privateToolLabel(toolName: string, locale: Locale): string {
   const label = officeT("work.privateTool", locale);
-  return SAFE_TOOL.test(toolName) ? `${label}（${toolName}）` : label;
+  return SAFE_TOOL.test(toolName) && shareable(toolName) ? `${label}（${toolName}）` : label;
+}
+
+/** 保存する道具の名前。名前に鍵らしい文字があれば空にする（ACP では引数を含む題が名前として来る） */
+export function maskStoredToolName(toolName: string): string {
+  return shareable(toolName) ? toolName : "";
 }
 
 /** 道具の引数そのもの（JSON）に鍵らしい文字があるか */
@@ -44,6 +49,13 @@ const noticeForms = ([
   const [mid, post = ""] = rest.split("{text}");
   return { locale, template, re: new RegExp(`^${esc(pre)}([\\s\\S]*?)${esc(mid)}([\\s\\S]*)${esc(post)}$`) };
 });
+
+/** 保存済みの知らせ。本文（text）と、前の版から読み直したときに作る表示用の文（display）の両方を伏せる */
+export function maskStoredNotice<T extends { text: string; display?: unknown }>(notice: T): T {
+  const text = maskAutoNotice(notice.text);
+  const display = typeof notice.display === "string" ? maskAutoNotice(notice.display) : notice.display;
+  return text === notice.text && display === notice.display ? notice : { ...notice, text, ...(display === undefined ? {} : { display }) };
+}
 
 /** 保存済みの「自動で許可しました」の知らせのうち、本文に鍵らしい文字があるものだけ本文を伏せる。ほかの知らせは変えない */
 export function maskAutoNotice(text: string): string {

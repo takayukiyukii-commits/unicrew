@@ -25,7 +25,7 @@ import { readClaudeBaseline } from "./claude-counts";
 import { canSeparate, groupProjects, type Project } from "./projects";
 import type { Locale } from "../i18n";
 import { ASK_DETAIL_MAX } from "./ask-text";
-import { maskAutoNotice, maskStoredAutoText } from "./secret-mask";
+import { maskStoredAutoText, maskStoredNotice, maskStoredToolName } from "./secret-mask";
 import { restoreImportedChat } from "./imported-chat";
 import { BOSS_PREFIX, emptyRun, emptyStaffRuntime, MAX_AUTO_LOG, MAX_THREAD_LINES, MAX_WORK_TOOLS, reconcileRun } from "./engine";
 import { ordinaryQuestion } from "./ordinary-question";
@@ -511,7 +511,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     }),
     // 「自動で許可しました」の知らせに鍵らしい文字ごと残っていた分は、本文を伏せて読む（ほかの知らせは変えない）
     notices: arr(s.notices, base.notices).filter((notice) => typeof notice.text === "string")
-      .map((notice) => noticeView(office, { ...notice, text: maskAutoNotice(notice.text) })),
+      .map((notice) => noticeView(office, maskStoredNotice(notice))),
     inbox: arr(s.inbox, base.inbox),
     cheerAt: typeof s.cheerAt === "number" ? s.cheerAt : 0,
     usage,
@@ -738,7 +738,8 @@ function serializeRun(run: OfficeRun) {
   const permissions = run.permissions.map(p => {
     if (p.questions) return { ...p, questions: undefined };
     // 道具の引数は本人が今開いている許可の札だけに出し、保存しない（開き直すと札は消える。再起動で許可を復活させない）。
-    return { ...p, text: "", complete: undefined, private: undefined };
+    // ACP では道具の名前に引数が入ることがあるので、名前も鍵らしければ残さない。
+    return { ...p, toolName: maskStoredToolName(p.toolName), text: "", complete: undefined, private: undefined };
   });
   return JSON.stringify({ ...run, log:markPaused(run), staff, permissions, unsentNote: undefined, unsentAsked: undefined });
 }
@@ -1016,8 +1017,12 @@ export function maskSavedSecrets(): number {
     if (!isRecord(v)) return v;
     const out: Record<string, unknown> = { ...v };
     if (Array.isArray(v.autoLog)) out.autoLog = v.autoLog.map((x) => isRecord(x) && typeof x.text === "string" ? { ...x, text: maskStoredAutoText(x.text) } : x);
-    if (Array.isArray(v.notices)) out.notices = v.notices.map((x) => isRecord(x) && typeof x.text === "string" ? { ...x, text: maskAutoNotice(x.text) } : x);
-    if (Array.isArray(v.permissions)) out.permissions = v.permissions.map((x) => isRecord(x) && !x.questions && typeof x.text === "string" && x.text ? { ...x, text: "", complete: undefined } : x);
+    if (Array.isArray(v.notices)) out.notices = v.notices.map((x) => isRecord(x) && typeof x.text === "string" ? maskStoredNotice(x as Record<string, unknown> & { text: string }) : x);
+    if (Array.isArray(v.permissions)) out.permissions = v.permissions.map((x) => {
+      if (!isRecord(x) || x.questions) return x;
+      const named = typeof x.toolName === "string" ? { ...x, toolName: maskStoredToolName(x.toolName) } : x;
+      return typeof x.text === "string" && x.text ? { ...named, text: "", complete: undefined } : named;
+    });
     if (isRecord(v.staff)) out.staff = Object.fromEntries(Object.entries(v.staff).map(([id, s]) => [id, isRecord(s) && s.bubble ? { ...s, bubble: null } : s]));
     return out;
   };
@@ -1027,7 +1032,9 @@ export function maskSavedSecrets(): number {
       const raw = localStorage.getItem(key);
       if (raw === null) continue;
       const run: unknown = JSON.parse(raw);
-      if (!isRecord(run)) continue;
+      // 会話として読めない形は書き換えない（読み込みが壊れた控えを取るとき、元の中身を残すため）
+      if (!isRecord(run) || typeof run.officeId !== "string" || (key !== PROJECT_RUN + run.officeId && key !== RUN_PREFIX + run.officeId) || !isRecord(run.staff) ||
+        (run.deviceMove !== undefined && !restoreDeviceMove(run.deviceMove))) continue;
       const next = part(run) as Record<string, unknown>;
       if (isRecord(run.rewind) && isRecord(run.rewind.before)) next.rewind = { ...run.rewind, before: part(run.rewind.before) };
       const text = JSON.stringify(next);

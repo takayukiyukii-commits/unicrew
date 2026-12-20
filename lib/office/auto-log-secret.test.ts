@@ -70,6 +70,13 @@ describe("自動で通した操作の記録に鍵を残さない", () => {
     expect(JSON.stringify(run)).not.toContain(SECRET);
   });
 
+  it("道具の名前そのものが鍵の形でも、名前を出さない", () => {
+    const o = office(true);
+    const run = drive(o, emptyRun(o), [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", "", 20, `sk-${SECRET}`)]);
+    expect(run.autoLog![0].text).toBe(LABEL);
+    expect(JSON.stringify(run)).not.toContain(SECRET);
+  });
+
   it("鍵らしい文字の無い操作は、これまでどおり中身ごと残す", () => {
     const o = office(true);
     const run = drive(o, emptyRun(o), [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", "npm test", 20)]);
@@ -82,6 +89,13 @@ describe("毎回聞く設定でも、保存には鍵を残さない", () => {
     const o = office(false);
     const { run, raw } = savedAfter(o, [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", withKey, 20)]);
     expect(run.permissions[0].text).toContain(SECRET);
+    expect(raw).not.toContain(SECRET);
+  });
+
+  it("道具の名前に引数が入る形（ACP）の札も、保存には名前を残さない", () => {
+    const o = office(false);
+    const { run, raw } = savedAfter(o, [{ t: "boss", text: "作って", at: 10 }, ask(leadId(o), "req-1", "", 20, `Run ${withKey}`)]);
+    expect(run.permissions[0].toolName).toContain(SECRET);
     expect(raw).not.toContain(SECRET);
   });
 
@@ -101,7 +115,8 @@ describe("前の版が残した鍵を伏せる", () => {
   const notices = (lead: string) => [
     { id: "n1", staffId: lead, at: 5, text: `リード の操作を自動で許可しました：${withKey}` },
     { id: "n2", staffId: lead, at: 6, text: "リード の操作を自動で許可しました：Bash: npm test" },
-    { id: "n3", staffId: lead, at: 7, text: `リードさんの操作を自動で許可しました：${withKey}` },
+    // 0.9.3 の形を 0.10.x で読み直して保存すると、表示用の文（display）にも同じ本文が入る
+    { id: "n3", staffId: lead, at: 7, text: `リードさんの操作を自動で許可しました：${withKey}`, display: `リード の操作を自動で許可しました：${withKey}` },
     { id: "n4", staffId: lead, at: 8, text: `Automatically allowed Lead's action: ${withKey}` },
     { id: "n5", staffId: lead, at: 9, text: "設定ファイル .env.example を作りました" },
   ];
@@ -115,7 +130,10 @@ describe("前の版が残した鍵を伏せる", () => {
         { id: "g2", staffId: lead, at: 6, text: "Bash: npm test" },
       ],
       notices: notices(lead),
-      permissions: [{ id: "p1", staffId: lead, requestId: "r1", toolName: "Bash", text: withKey, at: 4 }],
+      permissions: [
+        { id: "p1", staffId: lead, requestId: "r1", toolName: "Bash", text: withKey, at: 4 },
+        { id: "p2", staffId: lead, requestId: "r2", toolName: `Run ${withKey}`, text: "", at: 4 },
+      ],
       staff: { ...emptyRun(o).staff, [lead]: { ...emptyRun(o).staff[lead], bubble: `コマンドを実行しています（${withKey}）` } },
     } as OfficeRun;
   };
@@ -141,7 +159,10 @@ describe("前の版が残した鍵を伏せる", () => {
     put(PROJECT_RUN + o.id, { ...run, rewind: { at: 3, before: run } });
     put(RUN_PREFIX + o.id, run);
     put(PROJECT_RUN + "x.broken", run);
+    // 会話として読めない形（担当の欄が無い）は、壊れた控えに元の中身を残せるよう書き換えない
+    put(PROJECT_RUN + "bad", { officeId: "bad", autoLog: [{ id: "g9", staffId: "x", at: 1, text: withKey }] });
     expect(maskSavedSecrets()).toBe(2);
+    expect(localStorage.getItem(PROJECT_RUN + "bad")).toContain(SECRET);
     for (const key of [PROJECT_RUN + o.id, RUN_PREFIX + o.id]) {
       const saved = JSON.parse(localStorage.getItem(key)!) as OfficeRun & { rewind?: { before: OfficeRun } };
       for (const r of [saved, saved.rewind?.before].filter(Boolean) as OfficeRun[]) {
@@ -149,7 +170,8 @@ describe("前の版が残した鍵を伏せる", () => {
         expect(JSON.stringify({ ...r, log: [], rewind: undefined })).not.toContain(SECRET);
         expect(r.notices.map((n) => n.id)).toEqual(["n1", "n2", "n3", "n4", "n5"]);
         expect(r.notices[1].text).toContain("npm test");
-        expect(r.permissions[0].id).toBe("p1");
+        expect(r.permissions.map((p) => p.id)).toEqual(["p1", "p2"]);
+        expect(r.permissions[0].toolName).toBe("Bash");
       }
     }
     expect(localStorage.getItem(PROJECT_RUN + "x.broken")).toContain(SECRET);
