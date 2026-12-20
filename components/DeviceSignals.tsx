@@ -8,7 +8,7 @@ import { ownerContext, ownerStatus, refreshOwner } from "@/lib/office/owner-link
 import { assignSignal, bindingOf, disableSignal, listSignals, optionsFor, receiveSignal, signalEnabled, type Signal } from "@/lib/office/remote-signal";
 import { openExternal } from "@/lib/preview-window";
 
-const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs hover:bg-[var(--color-surface)] disabled:opacity-50";
+const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-3 py-2 text-xs hover:bg-[var(--color-surface)] disabled:opacity-50";
 
 // 画面が閉じていても最新の一覧が来た時に確認する。担当の作業中は次の確認に回す。
 export function useSignals(profile:unknown,open:boolean){
@@ -65,7 +65,7 @@ function SignalRow({entry}:{entry:Signal}){
       t("signals.active",{name:assigned.item.label})}</p>:enabled&&rows.length>0?<label className="block">
         {t("signals.choose")}
         <select value={selected?.stamp??""} disabled={busy} onChange={e=>choose(e.target.value)}
-          className="mt-1 min-h-10 w-full rounded-lg border border-[var(--color-border)] bg-white px-2">
+          className="mt-1 min-h-10 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-2">
           <option value="">{t("signals.none")}</option>
           {rows.map(row=><option key={row.stamp} value={row.stamp}>{row.item.label}</option>)}
         </select>

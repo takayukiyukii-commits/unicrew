@@ -601,7 +601,7 @@ export function AddonsSection({
         <button
           onClick={() => void checkUpdates(false)}
           disabled={checkingUpdates || bulkUpdating || pendingUpdate !== null}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-md border border-[var(--color-border)] hover:bg-white transition disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-panel,var(--color-bg))] transition disabled:opacity-50"
           title={tr("addons.updates.checkTooltip")}
         >
           {checkingUpdates ? (
@@ -625,7 +625,7 @@ export function AddonsSection({
                 "px-2.5 py-1 transition",
                 locale === l
                   ? "bg-[var(--color-accent)] text-white"
-                  : "bg-white hover:bg-[var(--color-surface)] text-[var(--color-muted)]",
+                  : "bg-[var(--color-panel,var(--color-bg))] hover:bg-[var(--color-surface)] text-[var(--color-muted)]",
               )}
               title={l === "ja" ? tr("addons.langTitleJa") : tr("addons.langTitleEn")}
             >
@@ -636,7 +636,7 @@ export function AddonsSection({
         <button
           onClick={() => void reload()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-md border border-[var(--color-border)] hover:bg-white transition disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-panel,var(--color-bg))] transition disabled:opacity-50"
           title={tr("addons.reloadTooltip")}
         >
           {loading ? (
@@ -666,7 +666,7 @@ export function AddonsSection({
                 "inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] rounded-md border transition",
                 isActive
                   ? "bg-[var(--color-accent)] text-white border-transparent"
-                  : "border-[var(--color-border)] hover:bg-white",
+                  : "border-[var(--color-border)] hover:bg-[var(--color-panel,var(--color-bg))]",
               )}
             >
               <Icon size={13} />
@@ -880,7 +880,7 @@ function InstalledRow({
       ? describePlugin(item.id, item.description, locale)
       : { description: item.description ?? "" };
   return (
-    <li className="flex items-start justify-between gap-3 px-3 py-2 rounded-md border border-[var(--color-border)] bg-white">
+    <li className="flex items-start justify-between gap-3 px-3 py-2 rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]">
       <PluginAvatar
         name={item.name}
         category={item.category ?? item.kind}
@@ -1115,7 +1115,7 @@ function MarketplaceCatalogPanel({
                 return (
                   <li
                     key={it.id}
-                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-md border border-[var(--color-border)] bg-white"
+                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]"
                   >
                     <PluginAvatar
                       name={it.name}
@@ -1149,7 +1149,7 @@ function MarketplaceCatalogPanel({
                             href={it.homepage ?? undefined}
                             target="_blank"
                             rel="noreferrer"
-                            className="text-[10px] text-[var(--color-accent)] hover:underline inline-flex items-center gap-0.5"
+                            className="text-[10px] text-[var(--color-panel-accent)] hover:underline inline-flex items-center gap-0.5"
                             title={tr("addons.marketplaceHomepage")}
                           >
                             {tr("addons.marketplaceHomepageShort")}
@@ -1220,7 +1220,7 @@ function UniSeriesPanel({ locale }: { locale: Locale }) {
   ];
   return (
     <div className="space-y-4">
-      <div className="rounded-md border border-amber-200 bg-amber-50/60 px-3 py-2.5 text-[12px] text-amber-900 leading-relaxed">
+      <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900 leading-relaxed">
         <div className="font-semibold mb-0.5 inline-flex items-center gap-1.5">
           <Puzzle size={13} />
           {tr("addons.uni.bannerTitle")}
@@ -1244,7 +1244,7 @@ function UniSeriesPanel({ locale }: { locale: Locale }) {
               {liveItems.map((p) => (
                 <li
                   key={p.id}
-                  className="flex items-start justify-between gap-3 px-3 py-2 rounded-md border border-[var(--color-border)] bg-white"
+                  className="flex items-start justify-between gap-3 px-3 py-2 rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -1261,7 +1261,7 @@ function UniSeriesPanel({ locale }: { locale: Locale }) {
                       href={withTracking(p.url, "addons_uni")}
                       target="_blank"
                       rel="noreferrer"
-                      className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-accent)] mt-0.5"
+                      className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-panel-accent)] mt-0.5"
                       title={tr("addons.uni.openLink", { url: p.url })}
                     >
                       <ExternalLink size={13} />
@@ -1299,14 +1299,14 @@ function UniLinksBand() {
       href={withTracking(UNILINKS.url, "addons_membership")}
       target="_blank"
       rel="noreferrer"
-      className="block rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]/50 px-4 py-3 hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]/40 transition group"
+      className="block rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]/50 px-4 py-3 hover:border-[var(--color-accent)] hover:bg-[var(--color-picked)]/40 transition group"
     >
       <div className="flex items-center gap-2 flex-wrap">
         <span className="font-semibold text-[13px]">uniLinks</span>
         <span className="text-[11px] text-[var(--color-muted)]">
           {tr("addons.uni.membershipLead")}
         </span>
-        <span className="ml-auto inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--color-accent)] group-hover:underline shrink-0">
+        <span className="ml-auto inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--color-panel-accent)] group-hover:underline shrink-0">
           {tr("addons.uni.membershipCta")}
           <ExternalLink size={11} />
         </span>
@@ -1339,7 +1339,7 @@ function RecommendationRow({
   const description = localized.description || item.description;
   const benefit = locale === "ja" ? (localized.benefit ?? item.benefit) : null;
   return (
-    <li className="flex items-start gap-3 px-3 py-2.5 rounded-md border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-accent)_4%,white)]">
+    <li className="flex items-start gap-3 px-3 py-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-picked)]">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="font-semibold text-[13px]">{item.label}</span>
@@ -1424,7 +1424,7 @@ function CustomMarketplaceForm({
     }
   };
   return (
-    <div className="p-3 rounded-md bg-amber-50/60 border border-amber-200 text-[12px] space-y-2">
+    <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-[12px] space-y-2">
       <div className="font-semibold text-amber-800 flex items-center gap-1.5">
         <ShieldCheck size={13} />
         {tr("addons.market.heading")}
@@ -1438,14 +1438,14 @@ function CustomMarketplaceForm({
           value={id}
           onChange={(e) => setId(e.target.value)}
           placeholder={tr("addons.market.idPlaceholder")}
-          className="border border-amber-300 rounded-md px-2 py-1.5 text-[12px] bg-white"
+          className="border border-amber-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]"
         />
         <input
           type="text"
           value={repo}
           onChange={(e) => setRepo(e.target.value)}
           placeholder={tr("addons.market.repoPlaceholder")}
-          className="border border-amber-300 rounded-md px-2 py-1.5 text-[12px] bg-white"
+          className="border border-amber-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]"
         />
       </div>
       <button
@@ -1532,7 +1532,7 @@ function CustomMcpForm({
   };
 
   return (
-    <div className="p-3 rounded-md bg-sky-50/60 border border-sky-200 text-[12px] space-y-2">
+    <div className="p-3 rounded-md bg-sky-50 border border-sky-200 text-[12px] space-y-2">
       <div className="font-semibold text-sky-800 flex items-center gap-1.5">
         <Blocks size={13} />
         {tr("addons.mcp.heading")}
@@ -1546,14 +1546,14 @@ function CustomMcpForm({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={tr("addons.mcp.namePlaceholder")}
-          className="border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-white sm:col-span-2"
+          className="border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] sm:col-span-2"
         />
         <select
           value={kind}
           onChange={(e) =>
             setKind(e.target.value as "stdio" | "sse" | "http")
           }
-          className="border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-white"
+          className="border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]"
         >
           <option value="stdio">{tr("addons.mcp.stdioOption")}</option>
           <option value="sse">sse</option>
@@ -1567,14 +1567,14 @@ function CustomMcpForm({
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             placeholder={tr("addons.mcp.commandPlaceholder")}
-            className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-white font-mono"
+            className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] font-mono"
           />
           <input
             type="text"
             value={args}
             onChange={(e) => setArgs(e.target.value)}
             placeholder={tr("addons.mcp.argsPlaceholder")}
-            className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-white font-mono"
+            className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] font-mono"
           />
         </>
       ) : (
@@ -1583,7 +1583,7 @@ function CustomMcpForm({
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           placeholder={tr("addons.mcp.urlPlaceholder")}
-          className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-white font-mono"
+          className="w-full border border-sky-300 rounded-md px-2 py-1.5 text-[12px] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] font-mono"
         />
       )}
       <button

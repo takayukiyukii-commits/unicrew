@@ -145,7 +145,7 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
             key={r.key}
             className={clsx(
               "group flex items-start gap-1 rounded-md px-2 py-1.5 text-sm cursor-pointer",
-              selected === r.key ? "bg-white shadow-sm border border-[var(--color-border)]" : "hover:bg-white",
+              selected === r.key ? "bg-[var(--color-picked)] shadow-sm border border-[var(--color-border)]" : "hover:bg-[var(--color-surface)]",
             )}
             onClick={() => setSelected(r.key)}
           >

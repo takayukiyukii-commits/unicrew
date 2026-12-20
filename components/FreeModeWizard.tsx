@@ -303,7 +303,7 @@ export function FreeModeWizard({ open, onClose, onCompleted }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col">
+      <div className="bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col">
         <header className="px-5 py-4 border-b border-[var(--color-border)] flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-[var(--color-accent)] text-white flex items-center justify-center shrink-0">
             <Sparkles size={18} />
@@ -360,7 +360,7 @@ export function FreeModeWizard({ open, onClose, onCompleted }: Props) {
 
         <footer className="px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center gap-2">
           {hasError && (
-            <p className="text-[11.5px] text-rose-600 flex-1">
+            <p className="text-[11.5px] bg-rose-50 text-rose-800 flex-1">
               {t("freeMode.hasError")}
             </p>
           )}
@@ -370,7 +370,7 @@ export function FreeModeWizard({ open, onClose, onCompleted }: Props) {
             </p>
           )}
           {!hasError && allDone && (
-            <p className="text-[11.5px] text-emerald-600 flex-1 font-semibold">
+            <p className="text-[11.5px] bg-emerald-50 text-emerald-800 flex-1 font-semibold">
               {t("freeMode.allDone")}
             </p>
           )}
@@ -406,12 +406,12 @@ function StepRow({
     switch (state.status) {
       case "pending":
         return (
-          <span className="w-5 h-5 rounded-full bg-gray-100 text-[var(--color-muted)] text-[10px] flex items-center justify-center">
+          <span className="w-5 h-5 rounded-full bg-[var(--color-surface)] text-[var(--color-muted)] text-[10px] flex items-center justify-center">
             {index}
           </span>
         );
       case "running":
-        return <Loader2 size={16} className="text-[var(--color-accent)] animate-spin" />;
+        return <Loader2 size={16} className="text-[var(--color-panel-accent)] animate-spin" />;
       case "ok":
         return <CheckCircle2 size={16} className="text-emerald-500" />;
       case "skipped":
@@ -422,7 +422,7 @@ function StepRow({
   })();
 
   return (
-    <li className="flex items-start gap-3 p-3 rounded-xl border border-[var(--color-border)] bg-white">
+    <li className="flex items-start gap-3 p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]">
       <div className="shrink-0 mt-0.5">{statusIcon}</div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
@@ -460,7 +460,7 @@ function StepRow({
           </p>
         )}
         {state.error && (
-          <p className="text-[10.5px] text-rose-600 mt-1 leading-relaxed">
+          <p className="text-[10.5px] bg-rose-50 text-rose-800 mt-1 leading-relaxed">
             {state.error}
           </p>
         )}

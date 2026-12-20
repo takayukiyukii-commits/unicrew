@@ -286,9 +286,9 @@ export function UniMcpModal({ open, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+      <div className="bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col">
         <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
-          <PlugZap size={16} className="text-[var(--color-accent)]" />
+          <PlugZap size={16} className="text-[var(--color-panel-accent)]" />
           <h2 className="font-bold text-[15px] flex-1">
             {t("mcp.title")}
           </h2>
@@ -321,7 +321,7 @@ export function UniMcpModal({ open, onClose }: Props) {
               className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition ${
                 target === kind
                   ? "bg-[var(--color-accent)] text-white border-[var(--color-accent)]"
-                  : "bg-white text-[var(--color-muted)] border-[var(--color-border)] hover:bg-[var(--color-surface)]"
+                  : "bg-[var(--color-panel,var(--color-bg))] text-[var(--color-muted)] border-[var(--color-border)] hover:bg-[var(--color-surface)]"
               }`}
             >
               {kind === "claude" ? "🟠 Claude" : kind === "codex" ? "🟢 Codex" : t("mcp.targetBoth")}
@@ -373,8 +373,8 @@ export function UniMcpModal({ open, onClose }: Props) {
                 key={e.id}
                 className={`border rounded-lg px-3 py-2.5 ${
                   isOn
-                    ? "border-emerald-200 bg-emerald-50/40"
-                    : "border-[var(--color-border)] bg-white"
+                    ? "border-emerald-200 bg-[var(--color-picked)]"
+                    : "border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]"
                 }`}
               >
                 <div className="flex items-center gap-2 mb-1.5">
@@ -394,7 +394,7 @@ export function UniMcpModal({ open, onClose }: Props) {
                     href={withTracking(e.apiKeyPath, "mcp_apikey")}
                     target="_blank"
                     rel="noreferrer"
-                    className="ml-auto text-[10.5px] text-[var(--color-accent)] hover:underline inline-flex items-center gap-0.5"
+                    className="ml-auto text-[10.5px] text-[var(--color-panel-accent)] hover:underline inline-flex items-center gap-0.5"
                   >
                     {t("mcp.apiKeyIssue")}
                     <ExternalLink size={9} />
@@ -423,7 +423,7 @@ export function UniMcpModal({ open, onClose }: Props) {
                       type="button"
                       onClick={() => disconnectOne(e)}
                       disabled={isBusy}
-                      className="shrink-0 px-2.5 py-1 rounded border border-red-200 text-[11px] text-red-600 hover:bg-red-50 disabled:opacity-30 inline-flex items-center gap-1"
+                      className="shrink-0 px-2.5 py-1 rounded border border-red-200 text-[11px] bg-red-50 text-red-800 hover:bg-red-100 disabled:opacity-30 inline-flex items-center gap-1"
                     >
                       {isBusy ? (
                         <Loader2 size={11} className="animate-spin" />

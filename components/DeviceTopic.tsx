@@ -8,7 +8,7 @@ import {ownerContext,ownerStatus,type LinkedPC} from "@/lib/office/owner-link";
 import {arrangement} from "@/lib/office/conversation-list";
 
 const useTopics=()=>useSyncExternalStore(watchTopics,topics,topics);
-const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
+const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
 const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
 const muted="text-xs leading-5 text-[var(--color-muted)]";
 
@@ -24,7 +24,7 @@ export function TopicEntry({peer}:{peer:LinkedPC}){
     <div className="grid gap-2 pt-2">
       <p className={muted}>{t("deviceTopic.hint")}</p>
       <label>{t("deviceTopic.name")}
-        <input autoComplete="off" maxLength={32} className="mt-1 block min-h-9 w-full rounded-lg border bg-white px-2 text-sm"
+        <input autoComplete="off" maxLength={32} className="mt-1 block min-h-9 w-full rounded-lg border bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-2 text-sm"
           value={name} disabled={busy} onChange={e=>{setName(e.target.value);fail(false)}}/>
       </label>
       {failed&&<p role="alert">{t("deviceTopic.why")}</p>}

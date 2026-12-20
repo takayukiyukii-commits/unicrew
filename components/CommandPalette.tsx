@@ -31,7 +31,7 @@ function HighlightedLabel({
         <span
           key={i}
           className={clsx(
-            set.has(i) && "text-[var(--color-accent)] font-semibold",
+            set.has(i) && "text-[var(--color-panel-accent)] font-semibold",
           )}
         >
           {ch}
@@ -128,9 +128,9 @@ export function CommandPalette({ open, onClose, commands }: Props) {
       data-command-palette
       aria-label={t("palette.dialogLabel")}
     >
-      <div className="w-full max-w-xl bg-white rounded-xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col">
+      <div className="w-full max-w-xl bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col">
         <div className="flex items-center gap-2 px-3 py-2.5 border-b border-[var(--color-border)]">
-          <Search size={15} className="text-[var(--color-muted)] shrink-0" />
+          <Search size={15} className="text-[var(--color-secondary-text)] shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -153,9 +153,9 @@ export function CommandPalette({ open, onClose, commands }: Props) {
               }
             }}
             placeholder={t("palette.placeholder")}
-            className="flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-muted)]"
+            className="flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-secondary-text)]"
           />
-          <kbd className="hidden md:inline-block text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-muted)]">
+          <kbd className="hidden md:inline-block text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-secondary-text)]">
             Esc
           </kbd>
         </div>
@@ -165,7 +165,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
           className="max-h-[55vh] overflow-y-auto unicrew-scroll py-1"
         >
           {filtered.length === 0 && (
-            <div className="px-4 py-8 text-center text-[12px] text-[var(--color-muted)]">
+            <div className="px-4 py-8 text-center text-[12px] text-[var(--color-secondary-text)]">
               {t("palette.empty")}
             </div>
           )}
@@ -181,7 +181,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                 onClick={() => runAt(idx)}
                 className={clsx(
                   "w-full text-left px-3 py-2 flex items-center gap-2.5",
-                  isActive ? "bg-[var(--color-accent-soft)]" : "hover:bg-[var(--color-surface)]",
+                  isActive ? "bg-[var(--color-picked)] shadow-[inset_3px_0_var(--color-panel-accent)]" : "hover:bg-[var(--color-surface)]",
                 )}
               >
                 {Icon ? (
@@ -190,12 +190,12 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                     className={clsx(
                       "shrink-0",
                       isActive
-                        ? "text-[var(--color-accent)]"
-                        : "text-[var(--color-muted)]",
+                        ? "text-[var(--color-panel-accent)]"
+                        : "text-[var(--color-secondary-text)]",
                     )}
                   />
                 ) : (
-                  <ChevronRight size={15} className="shrink-0 text-[var(--color-muted)]" />
+                  <ChevronRight size={15} className="shrink-0 text-[var(--color-secondary-text)]" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] text-[var(--color-text)] truncate">
@@ -205,17 +205,17 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                     />
                   </div>
                   {item.description && (
-                    <div className="text-[11px] text-[var(--color-muted)] truncate">
+                    <div className="text-[11px] text-[var(--color-secondary-text)] truncate">
                       {item.description}
                     </div>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] text-[var(--color-muted)]">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] text-[var(--color-secondary-text)]">
                     {item.category}
                   </span>
                   {item.shortcut && (
-                    <kbd className="hidden md:inline-block text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-muted)]">
+                    <kbd className="hidden md:inline-block text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-secondary-text)]">
                       {item.shortcut}
                     </kbd>
                   )}
@@ -225,7 +225,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
           })}
         </div>
 
-        <div className="flex items-center justify-between px-3 py-1.5 border-t border-[var(--color-border)] bg-[var(--color-surface)] text-[10.5px] text-[var(--color-muted)]">
+        <div className="flex items-center justify-between px-3 py-1.5 border-t border-[var(--color-border)] bg-[var(--color-surface)] text-[10.5px] text-[var(--color-secondary-text)]">
           <div className="flex items-center gap-2">
             <span>{t("palette.hint.select")}</span>
             <span>{t("palette.hint.enter")}</span>

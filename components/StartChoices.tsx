@@ -28,7 +28,7 @@ export function StartChoices({ list, choose, prepare, free }: {
     {choose && !!found.length && <div className="space-y-2">
       <label className="block text-[13px] font-medium">
         {t("walkthrough.firstAgent")}
-        <select data-start-ready="" className="mt-1 block w-full rounded-lg border border-[var(--color-border)] bg-white p-2.5"
+        <select data-start-ready="" className="mt-1 block w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] p-2.5"
           value={current?.id ?? ""} onChange={(e) => setSelected(found.find((item) => item.id === e.target.value)?.id)}>
           {!current && <option value="" disabled>{t("walkthrough.chooseAgain")}</option>}
           {found.map((item) => <option key={item.id} value={item.id}>

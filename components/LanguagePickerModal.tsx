@@ -35,7 +35,7 @@ export function LanguagePickerModal({ open, onClose }: Props) {
       aria-modal="true"
       aria-label="Language / 言語"
     >
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden">
+      <div className="w-full max-w-md bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden">
         <div className="px-6 py-5 border-b border-[var(--color-border)] flex items-center gap-2">
           <Globe size={20} className="text-[var(--color-accent)]" aria-hidden />
           <div>
@@ -55,7 +55,7 @@ export function LanguagePickerModal({ open, onClose }: Props) {
               type="button"
               autoFocus={i === 0}
               onClick={() => pick(c.code as Locale)}
-              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[var(--color-border)] bg-white text-left transition hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-left transition hover:border-[var(--color-accent)] hover:bg-[var(--color-picked)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
             >
               <div>
                 <div className="text-[14px] font-semibold text-[var(--color-text)]">{c.nativeName}</div>

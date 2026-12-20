@@ -517,7 +517,7 @@ export function StaffThread({
   stopKey,
   onTask,
   onDirect,
-  settings, picked, setPicked, onKeepModel, onProvider,
+  settings, picked, setPicked, onKeepModel, onProvider, onPrepareAi,
   onAttach,
   onOrganize,
   draft,
@@ -541,6 +541,7 @@ export function StaffThread({
   setPicked: (value: ModelChoice | null) => void;
   onKeepModel?: KeepModel;
   onProvider?: ChangeProvider;
+  onPrepareAi?: () => void;
   onAttach?: (text: string, files: readonly Attachment[], pick?: TurnPick) => boolean;
   stopping?: boolean;
   /** 止める。確かめるのは受け取る側。 */
@@ -604,7 +605,7 @@ export function StaffThread({
   const liveTools = rt ? Object.values(rt.tools) : [];
   const logRef = useRef<HTMLDivElement | null>(null);
   return (
-    <section ref={pttFrame} data-ptt-id="office" className="flex min-h-0 w-full min-w-0 flex-1 flex-col bg-white" aria-label={t("crew.threadOf", { name })}>
+    <section ref={pttFrame} data-ptt-id="office" className="flex min-h-0 w-full min-w-0 flex-1 flex-col bg-[var(--crew-canvas)] text-[var(--crew-ink)]" aria-label={t("crew.threadOf", { name })}>
       <HeaderItems>
         {lead && <ChatButton label={t("crew.parentBar", { lead: agentName(office, lead) })} onClick={onBackToLead}>
           <CornerUpLeft size={16} aria-hidden />
@@ -718,7 +719,7 @@ export function StaffThread({
               return true;
             } : undefined} />}
           model={<ProviderModelPicker office={office} staff={staff} settings={settings}
-            control={control} once={{ picked, setPicked, onKeepModel }} change={onProvider}
+            control={control} once={{ picked, setPicked, onKeepModel }} change={onProvider} onPrepareAi={onPrepareAi}
             history={onProvider && !draft && !run.importedChat ? (next, lang) => historyDraft(office, run, staff, next, lang) : undefined}
             quote={onProvider && !draft ? providerQuote(office, run, staff) : undefined} />}>
           <textarea value={draft} rows={2} placeholder={t("crew.direct", { name })}

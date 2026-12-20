@@ -59,7 +59,7 @@ export function WhatsNewModal({ open, onClose }: Props) {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col max-h-[85vh]">
+      <div className="w-full max-w-2xl bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col max-h-[85vh]">
         <div className="px-6 py-4 border-b border-[var(--color-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles size={18} className="text-[var(--color-accent)]" />

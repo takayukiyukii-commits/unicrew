@@ -22,7 +22,7 @@ import {
 import { cancelSchedule, offerSchedule, setSchedule, workflowTeam, WORKFLOW_CHANGED as changed } from "@/lib/workflow-schedule";
 
 const checkResults = "unicrew:workflow-check";
-const button = "rounded-md border border-slate-300 bg-white px-3 py-2 font-medium hover:bg-slate-50 disabled:opacity-50";
+const button = "rounded-md border border-slate-300 bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-3 py-2 font-medium hover:bg-[var(--color-picked)] disabled:opacity-50";
 const primary = "rounded-md bg-indigo-700 px-3 py-2 font-semibold text-white hover:bg-indigo-800 disabled:opacity-50";
 
 // 会話に残る最近の履歴から消える前に、手順側には段ごとの結果だけを残す。
@@ -73,11 +73,11 @@ function Steps({ spec, run }: { spec: Workflow; run?: WorkflowRun }) {
   const clock = useClock();
   return <ol className="list-decimal space-y-2 pl-6">
     {spec.steps.map((step, i) => <li key={i} aria-current={i === run?.position ? "step" : undefined}
-      className="whitespace-pre-wrap rounded p-2 aria-[current=step]:bg-indigo-50">
+      className="whitespace-pre-wrap rounded p-2 aria-[current=step]:bg-[var(--color-picked)]">
       <strong>{t(`workflow.${step.kind}`)} </strong>
       {step.kind === "wait" ? clock.date(step.until) : step.kind === "code" ? <code>{step.script}</code> : step.text}
       {step.kind === "wait" && step.repeat && <p>{t("workflow.suggest", { ...step.repeat })}</p>}
-      {run?.answers[i] && <p className="mt-1 text-indigo-900">{t("workflow.answer")} {run.answers[i]}</p>}
+      {run?.answers[i] && <p className="mt-1 text-[var(--color-panel-accent)]">{t("workflow.answer")} {run.answers[i]}</p>}
       {run && <SeriesSummary run={run} step={i} />}
       {run?.codeAttempts?.filter((a) => a.step === i).map((a) => <ActionLine key={a.jobId} record={a} />)}
       {run?.attempts.filter((a) => a.step === i).map((a) =>
@@ -90,7 +90,7 @@ function Steps({ spec, run }: { spec: Workflow; run?: WorkflowRun }) {
 function SeriesSummary({ run, step }: { run: WorkflowRun; step: number }) {
   const { t } = useTranslation();
   const summary = interruptedSeries(run, step);
-  return summary && <p className="text-amber-900">{t("workflow.partial", { sent: summary.sent, total: summary.total })} {t(summary.reason)}</p>;
+  return summary && <p className="bg-amber-50 text-amber-900">{t("workflow.partial", { sent: summary.sent, total: summary.total })} {t(summary.reason)}</p>;
 }
 
 function RepeatControls({ suggested, disabled, schedule }: {
@@ -284,14 +284,14 @@ export function WorkflowPanel({ target, deliver, stop }: Props) {
   ] };
   return <section className="min-w-0 space-y-3 break-words p-4 text-xs leading-relaxed [overflow-wrap:anywhere]">
     <p>{t("workflow.intro")}</p>
-    {to && <p className="rounded-md bg-slate-100 p-2">{t("workflow.destination")} <bdi>{to.name} · #{to.id.slice(-6)}</bdi>
+    {to && <p className="rounded-md bg-[var(--color-surface)] p-2">{t("workflow.destination")} <bdi>{to.name} · #{to.id.slice(-6)}</bdi>
       <br /><bdi>{to.workspace}</bdi> <bdi>{to.localBranch ?? to.branch}</bdi></p>}
     {!here && <p role="alert">{t("workflow.wrongTarget")}</p>}
     {notice && <p role="alert" className="rounded bg-amber-50 p-2 text-amber-950">{notice}</p>}
     {runs && !run && <>
       <details><summary className="cursor-pointer underline">{t("workflow.format")}</summary>
         <p className="my-2">{t("workflow.formatHint")}</p>
-        <pre className="whitespace-pre-wrap rounded bg-slate-100 p-2" dir="ltr">{JSON.stringify(sample, null, 2)}</pre>
+        <pre className="whitespace-pre-wrap rounded bg-[var(--color-surface)] p-2" dir="ltr">{JSON.stringify(sample, null, 2)}</pre>
         <p className="my-2">{t("workflow.codeHint")}</p>
         <ProjectExample />
       </details>

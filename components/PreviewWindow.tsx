@@ -396,7 +396,7 @@ export function PreviewWindow() {
         )}
 
         {/* 本体 */}
-        <div className="flex-1 min-w-0 min-h-0 relative bg-white">
+        <div className="flex-1 min-w-0 min-h-0 relative bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]">
           {target && "file" in target && documentType(target.file) ? (
             <FileDocument key={JSON.stringify([target.file, reloadKey])} file={target.file} workspace={null} onDirty={noteEdits} />
           ) : error ? (
@@ -429,7 +429,7 @@ export function PreviewWindow() {
           ) : doc?.sep ? (
             <TablePreview key={current} text={doc.text} sep={doc.sep} clipped={!!doc.clipped} />
           ) : doc ? (
-            <div className="h-full overflow-auto" data-reading-doc="" data-testid="preview-doc">
+            <div className="h-full overflow-auto bg-white text-neutral-800" data-reading-doc="" data-testid="preview-doc">
               {doc.clipped && <p className="p-2 text-xs text-amber-900">{t("previewPane.limit")}</p>}
               {doc.markdown && doc.text.length > MAX_MARKDOWN &&
                 <p className="p-2 text-xs">{t("previewPane.markdownLimit")}</p>}

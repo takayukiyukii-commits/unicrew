@@ -11,12 +11,13 @@ import { forgetWslCatalogs } from "@/lib/office/wsl-catalog";
 import { agentConnectedModels, agentModelCatalog, agentNamedModels, cliProfiles, namedModelLevels, type CliEntry } from "@/lib/tauri";
 import { handleComposerKey } from "@/lib/office/composer-shortcut";
 import { modelKey } from "@/lib/office/composer-drafts";
+import { agentTitle } from "@/lib/office/agents";
 import { emptyRun } from "@/lib/office/engine";
 import { modelPrefsKey } from "@/lib/office/model-preferences";
 import { staffChoice, type ModelChoice } from "@/lib/office/model-options";
 import { switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
-import type { AppSettings, Provider } from "@/lib/types";
+import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
 
 vi.mock("@/lib/ask-user", () => ({ askUser: vi.fn(async () => true) }));
 vi.mock("@/lib/provider-probe", () => ({
@@ -41,11 +42,13 @@ const pick = vi.fn();
 const keep = vi.fn(async (_model: ModelChoice) => true);
 const change = vi.fn(async (_provider: Provider, _quote?: string, _history?: string, _entry?: CliEntry, _selection?: ProviderSelection) => true);
 const history = vi.fn(() => "引き継ぎの下書き");
+const prepareAi = vi.fn();
 let root: Root;
 let box: HTMLDivElement;
 const find = (selector: string) => box.querySelector<HTMLButtonElement>(selector)!;
 const click = (selector: string) => act(async () => find(selector).click());
-const open = () => click("[data-model-trigger]");
+const open = async () => { await click("[data-model-trigger]"); };
+const confirmSwitch = () => click("[data-switch-provider]");
 const key = (key: string, init?: KeyboardEventInit) => act(async () => {
   document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
 });
@@ -66,7 +69,7 @@ function Composer({ disabled = false, personal = false, authMode = "subscription
   return <div data-chat-composer="">
     <ProviderModelPicker office={office} staff={staff} settings={config} control={control} disabled={disabled}
       once={{ picked, setPicked: value => { pick(value); setPicked(value); }, onKeepModel: keep }}
-      quote="前の回答" history={history}
+      quote="前の回答" history={history} onPrepareAi={prepareAi}
       change={async (...args) => {
         if (!await change(...args)) return false;
         const [provider, , , entry, selection] = args;
@@ -114,43 +117,58 @@ it("入口は1つ。開くと左にお気に入りと AI、右にモデルが並
   expect(find("[data-provider-id=gemini]").disabled).toBe(true);
   expect(find("[data-provider-id=pi]").disabled).toBe(false);
   expect(find("[role=listbox] [data-model-id=opus]")).toBeTruthy();
+  expect(find("[data-history-select]")).toBeNull();
+  expect(find("[data-provider-quote]")).toBeNull();
+  expect(find("[data-model-id=sonnet]").getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(find("[role=combobox]"));
   await click("[data-provider-id=codex]");
   expect(change).not.toHaveBeenCalled();
   expect(find("[data-model-id=opus]")).toBeNull();
+  expect(find('[role=option][aria-selected="true"]')).toBeNull();
+  expect(find("[data-model-picker-effort] h3").textContent).toContain("Codex");
+  expect(find("[data-history-select]").parentElement!.textContent).toBe("Codex に、これまでの会話の要点を渡す（渡す前に中身を見せます）");
+  expect(find("[data-pick-model], [data-save-model], [data-reset-model]")).toBeNull();
+  expect(find("[data-switch-provider]").textContent).toBe("Codex に替える（この会話でずっと）");
   await click('[data-model-id="gpt-5.5"]');
-  expect(change).toHaveBeenCalledWith("codex", undefined, undefined, undefined, { choice: { model: "gpt-5.5" }, keep: false });
-  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "codex", normal: { model: "codex-default" }, picked: { model: "gpt-5.5" } });
   expect(document.activeElement).toBe(find("[data-effort=default]"));
   await click("[data-effort=high]");
+  expect(change).not.toHaveBeenCalled();
+  expect(find('[role=option][aria-selected="true"]')).toBeNull();
+  await confirmSwitch();
   expect(change).toHaveBeenCalledTimes(1);
-  expect(pick).toHaveBeenCalledWith({ model: "gpt-5.5", effort: "high" });
+  expect(change).toHaveBeenCalledWith("codex", undefined, undefined, undefined, { choice: { model: "gpt-5.5", effort: "high" }, keep: true });
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "codex", normal: { model: "gpt-5.5", effort: "high" }, picked: null });
   expect(find("[data-effort-bars]")).toBeTruthy();
 });
 
 it("個別の会話でも引き継ぎを確認してからモデルを渡す。断った場合はどちらも変えない", async () => {
   await act(async () => root.render(<Composer personal />));
   await open();
-  await click("[data-history-select]");
   await click("[data-provider-id=codex]");
+  await click("[data-history-select]");
   await click('[data-model-id="gpt-5.4"]');
+  expect(find("[data-history-review]")).toBeNull();
+  await confirmSwitch();
   expect(change).not.toHaveBeenCalled();
   expect(find("[data-history-review]").textContent).toContain("引き継ぎの下書き");
   change.mockResolvedValueOnce(false);
   await click("[data-history-add]");
-  expect(change).toHaveBeenCalledWith("codex", undefined, "引き継ぎの下書き", undefined, { choice: { model: "gpt-5.4" }, keep: false });
+  expect(change).toHaveBeenCalledWith("codex", undefined, "引き継ぎの下書き", undefined, { choice: { model: "gpt-5.4" }, keep: true });
   expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "claude", picked: null });
   await click("[data-history-add]");
-  expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "codex", picked: { model: "gpt-5.4" } });
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "codex", normal: { model: "gpt-5.4" }, picked: null });
 });
 
 it("同じ AI では切り替えず、今回だけの指定、戻す、確認して保存ができる", async () => {
   await open();
   await click("[data-model-id=haiku]");
+  expect(pick).not.toHaveBeenCalled();
   await click("[data-pick-model]");
   expect(pick).toHaveBeenCalledTimes(1);
   expect(pick).toHaveBeenCalledWith({ model: "haiku" });
+  expect(find("[data-model-trigger]").textContent).toContain("この1回だけ使う");
   await open();
+  expect(find("[data-reset-model]").textContent).toBe("「この1回だけ使う」をやめる");
   await click("[data-reset-model]");
   expect(pick).toHaveBeenLastCalledWith(null);
   await open();
@@ -158,11 +176,138 @@ it("同じ AI では切り替えず、今回だけの指定、戻す、確認し
   vi.mocked(askUser).mockResolvedValueOnce(false);
   await click("[data-save-model]");
   expect(keep).not.toHaveBeenCalled();
+  expect(JSON.parse(find("output").textContent!).picked).toBeNull();
   await click("[data-save-model]");
   expect(askUser).toHaveBeenCalledTimes(2);
   expect(keep).toHaveBeenCalledTimes(1);
   expect(keep).toHaveBeenCalledWith({ model: "opus" });
   expect(change).not.toHaveBeenCalled();
+});
+
+it.each(["×", "Esc", "外側"])("%s で閉じたら、指定なしでも指定済みでも次の送信は開く前のまま", async method => {
+  for (const previous of [null, { model: "haiku" }]) {
+    if (previous) {
+      await open();
+      await click("[data-model-id=haiku]");
+      await click("[data-pick-model]");
+    }
+    pick.mockClear();
+    const before = find("[data-model-trigger]").textContent;
+    await open();
+    await click('[data-model-id="claude-opus-5-5"]');
+    await click("[data-effort=high]");
+    expect(find('[role=option][aria-selected="true"]').dataset.modelId).toBe(previous?.model ?? "sonnet");
+    expect(find("[data-model-trigger]").textContent).toBe(before);
+    expect(find("[data-model-cancel]").getAttribute("aria-label")).toBe("取り消す");
+    if (method === "×") await click("[data-model-cancel]");
+    else if (method === "Esc") await key("Escape");
+    else await act(async () => {
+      const dialog = find("dialog");
+      vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 20, 554, 400));
+      dialog.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 5, clientY: 5 }));
+    });
+    expect(find("dialog").hasAttribute("open")).toBe(false);
+    expect(document.activeElement).toBe(find("[data-model-trigger]"));
+    expect(find("[data-model-trigger]").textContent).toBe(before);
+    expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "sonnet" }, picked: previous });
+    expect(pick).not.toHaveBeenCalled();
+    expect(keep).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["needs_login", "unknown", "確認中", "失敗"] as const)("接続の確認が %s でも、いまの Codex でモデルと強さを選べる", async status => { // plainwords-ok
+  await open();
+  await click("[data-provider-id=codex]");
+  await confirmSwitch();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await vi.mocked(probeForChat).withImplementation(async id => {
+    if (id !== "codex") return "needs_login";
+    if (status === "確認中") return new Promise<never>(() => {});
+    if (status === "失敗") throw Error("offline"); // plainwords-ok
+    return status;
+  }, open);
+  expect(find("[data-provider-id=codex]").disabled).toBe(false);
+  expect(find("[data-provider-id=claude]").disabled).toBe(true);
+  await click('[data-model-id="gpt-5.5"]');
+  await click("[data-effort=high]");
+  expect(pick).not.toHaveBeenCalled();
+  await click("[data-pick-model]");
+  expect(pick).toHaveBeenCalledWith({ model: "gpt-5.5", effort: "high" });
+});
+
+it("すべての AI の一覧、見出し、変更ボタンをほかの画面と同じ名前にする", async () => {
+  await vi.mocked(probeForChat).withImplementation(async () => "ready" as const, open);
+  for (const id of SELECTABLE_PROVIDERS) {
+    const button = find(`[data-provider-id="${id}"]`);
+    expect(button.getAttribute("aria-label")).toBe(agentTitle(id));
+    expect(button.textContent).toBe(agentTitle(id));
+    expect(button.querySelector("[data-agent-icon],svg")).toBeTruthy();
+    await act(async () => button.click());
+    expect(find("[data-picker-heading]").textContent).toBe(agentTitle(id));
+    expect(find("[data-model-picker-effort] h3").textContent).toContain(agentTitle(id));
+    if (id !== "claude") {
+      expect(find("[data-switch-provider]").textContent).toContain(agentTitle(id));
+      expect(find("[data-pick-model]")).toBeNull();
+      if (id !== "codex") expect(find("[role=option] .truncate").textContent).toContain(agentTitle(id));
+    }
+  }
+});
+
+it("別の AI への変更を断ったら、前の一時指定を保ち、変更を確定したときだけ外す", async () => {
+  await open();
+  await click("[data-model-id=haiku]");
+  await click("[data-pick-model]");
+  await open();
+  await click("[data-provider-id=codex]");
+  expect(find("[data-reset-model], [data-pick-model], [data-save-model]")).toBeNull();
+  change.mockResolvedValueOnce(false);
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "claude", picked: { model: "haiku" } });
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "codex", picked: null });
+});
+
+it("AI を選び直したら引き継ぎの指定を外し、別の相手に送らない", async () => {
+  await open();
+  await click("[data-provider-id=codex]");
+  await click("[data-history-select]");
+  await click("[data-provider-id=claude]");
+  expect(find("[data-history-select]")).toBeNull();
+  await click("[data-provider-id=pi]");
+  expect(box.querySelector<HTMLInputElement>("[data-history-select]")!.checked).toBe(false);
+  await confirmSwitch();
+  expect(history).not.toHaveBeenCalled();
+  expect(change).toHaveBeenCalledWith("pi", undefined, undefined, undefined, expect.anything());
+});
+
+it("普段は説明を省き、番号つきの検索で見つからないときだけ知らせ、設定を開ける", async () => {
+  vi.mocked(agentModelCatalog).mockResolvedValueOnce(null);
+  await open();
+  expect(find("[data-fetch-models]").textContent).toBe("モデルの一覧を新しくする（質問は送りません）");
+  expect(find("dialog").textContent).not.toMatch(/端末内の候補|番号つき|版を指定|もう一度読む|ほかの AI は設定/);
+  expect(find("[data-model-picker-effort] > div:last-child").textContent).toBe("このモデルでは、どれだけ考えるかは AI が決めます。");
+  await input("missing");
+  expect(find("dialog").textContent).not.toContain("番号つき");
+  await input("opus 99");
+  expect(find("dialog").textContent).toContain("番号つきのモデルは見つかりませんでした");
+  expect(find("[data-picker-settings]").textContent).toBe("使いたい AI が無いときは設定を開く");
+  await click("[data-picker-settings]");
+  expect(prepareAi).toHaveBeenCalledOnce();
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+});
+
+it("右矢印や強さの選択だけでは決めず、Enter で確定する", async () => {
+  await open();
+  await input("opus 5.5");
+  await key("ArrowRight");
+  expect(document.activeElement).toBe(find("[data-effort=default]"));
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(find("[data-effort=low]"));
+  expect(pick).not.toHaveBeenCalled();
+  await key("Enter");
+  expect(pick).toHaveBeenCalledWith({ model: "claude-opus-5-5", effort: "low" });
+  expect(find("dialog").hasAttribute("open")).toBe(false);
 });
 
 it("ショートカット、左右で AI と行き来、検索、上下、変換中の Enter、決定、Esc で元のボタンへ", async () => {
@@ -186,6 +331,9 @@ it("ショートカット、左右で AI と行き来、検索、上下、変換
   expect(change).not.toHaveBeenCalled();
   await key("Enter");
   expect(change).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "codex", normal: { model: "gpt-5.5" }, picked: null });
+  expect(document.activeElement).toBe(trigger);
+  await open();
   await key("Escape");
   expect(find("dialog").hasAttribute("open")).toBe(false);
   expect(document.activeElement).toBe(trigger);
@@ -204,6 +352,7 @@ it("星の追加と解除、隠したモデルの除外、AI から読み直し�
   expect(agentConnectedModels).not.toHaveBeenCalled();
   await click("[data-fetch-models]");
   await click('[data-model-id="live:fable"]');
+  await click("[data-pick-model]");
   expect(pick).toHaveBeenCalledWith({ model: "live:fable" });
 });
 
@@ -216,8 +365,10 @@ it("Claude の文脈と特別な強さは今回だけ使う", async () => {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await click("[data-ultrathink]");
-  expect(pick).toHaveBeenLastCalledWith({ model: "claude-opus-5-5", contextWindow: "1m", ultrathink: true });
+  expect(pick).not.toHaveBeenCalled();
   expect(find("[data-save-model]").disabled).toBe(true);
+  await click("[data-pick-model]");
+  expect(pick).toHaveBeenLastCalledWith({ model: "claude-opus-5-5", contextWindow: "1m", ultrathink: true });
 });
 
 it("名前で指定し、AI から強さを読んで会話に保存。今回だけにできない AI には出さない", async () => {
@@ -235,6 +386,7 @@ it("名前で指定し、AI から強さを読んで会話に保存。今回だ�
   expect(namedModelLevels).toHaveBeenCalledWith("pi", "D:/work", "team/one");
   expect(find("[data-pick-model]")).toBeNull();
   await click("[data-effort=high]");
+  await confirmSwitch();
   expect(change).toHaveBeenCalledWith("pi", undefined, undefined, undefined, { choice: { model: "pi:team/one", effort: "high" }, keep: true });
   expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "pi", normal: { model: "pi:team/one", effort: "high" }, picked: null });
 });
@@ -245,14 +397,17 @@ it("登録名と料金、引用と登録の排他、指定した登録先から�
   vi.mocked(cliProfiles).mockResolvedValue([profile, billed]);
   await open();
   expect(find("[data-cli-entry=antigravity]").getAttribute("aria-label")).toContain("料金がかかります");
+  await click("[data-provider-id=codex]");
   await click("[data-provider-quote]");
   expect(find("[data-cli-entry=codex]").disabled).toBe(true);
-  await click("[data-provider-id=codex]");
   await click('[data-model-id="gpt-5.4"]');
+  await confirmSwitch();
   expect(change).toHaveBeenCalledWith("codex", "前の回答", undefined, undefined, expect.anything());
+  await open();
   await click("[data-cli-entry=codex]");
   expect(agentModelCatalog).toHaveBeenCalledWith("codex", undefined, undefined, profile.id);
   await click('[data-model-id="gpt-5.5"]');
+  await confirmSwitch();
   expect(change).toHaveBeenLastCalledWith("codex", undefined, undefined, profile, expect.anything());
   expect(find("[data-model-trigger]").textContent).toContain(profile.name);
 });
@@ -292,6 +447,7 @@ it("Claude のモデルが固定の接続でも別の AI は選べる", async ()
   expect(find("dialog").textContent).toContain("今の接続方法では");
   await click("[data-provider-id=codex]");
   await click('[data-model-id="gpt-5.4"]');
+  await confirmSwitch();
   expect(change).toHaveBeenCalledTimes(1);
 });
 
@@ -311,6 +467,7 @@ it("WSL の一覧が読めないときは案内から読み直すまで別の場
 it("別の AI の指定、今回だけに戻せない指定、特別な強さの保存は拒否する", () => {
   const lead = initial.staff.find(s => s.lead)!;
   expect(switchProvider(initial, lead, "codex", undefined, settings, { choice: { model: "opus" }, keep: true })).toBeNull();
+  expect(switchProvider(initial, lead, "codex", undefined, settings, { choice: { model: "gpt-5.5" }, keep: false })).toBeNull();
   expect(switchProvider(initial, lead, "pi", undefined, settings, { choice: { model: "pi:team/one" }, keep: false })).toBeNull();
   expect(switchProvider(initial, lead, "claude", "c".repeat(64), settings,
     { choice: { model: "claude-opus-5-5", ultrathink: true }, keep: true })).toBeNull();

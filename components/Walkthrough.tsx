@@ -202,11 +202,11 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
       role="dialog"
       data-walkthrough={step} aria-modal="true" aria-label={t("walkthrough.dialogLabel")}
     >
-      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="w-full max-w-2xl bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col max-h-[90vh]">
         {/* ヘッダー */}
         <div className="px-6 py-4 border-b border-[var(--color-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Sparkles size={18} className="text-[var(--color-accent)]" />
+            <Sparkles size={18} className="text-[var(--color-panel-accent)]" />
             <div>
               <div className="text-[15px] font-bold tracking-tight">
                 {t("walkthrough.title")}
@@ -217,7 +217,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
               </div>
             </div>
           </div>
-          <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-accent)] hover:bg-[var(--color-surface)]"
+          <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-panel-accent)] hover:bg-[var(--color-surface)]"
             onClick={()=>void showDevices()}>{t("devices.entry")}</button>
           <button
             onClick={finish}
@@ -308,7 +308,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
           {step === 3 && (
             <div className="space-y-4">
               <h3 className="text-[15px] font-semibold flex items-center gap-2">
-                <Sparkles size={15} className="text-[var(--color-accent)]" />
+                <Sparkles size={15} className="text-[var(--color-panel-accent)]" />
                 {t("walkthrough.step3Title")}
               </h3>
               <p className="text-[12.5px] text-[var(--color-muted)] leading-relaxed">
@@ -335,7 +335,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
             <button
               type="button" data-start-skip="" disabled={claudeBusy === "installing" || codexBusy === "installing"}
               onClick={() => setStep(3)}
-              className="text-[var(--color-accent)] hover:underline"
+              className="text-[var(--color-panel-accent)] hover:underline"
             >
               {t(step === 0 ? "walkthrough.step3Label" : "walkthrough.skipNext")}
             </button>
@@ -429,24 +429,24 @@ function ProviderStep({
       {!loggedIn && login.pending && (
         <div role="status" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 space-y-1 text-[12px]">
           <div className="flex items-center gap-2">
-            <Loader2 size={12} className="animate-spin text-[var(--color-accent)]" />
+            <Loader2 size={12} className="animate-spin text-[var(--color-panel-accent)]" />
             {t(`settings.${product}.${login.stage === "waiting_browser" ? "waitBrowser" : login.stage === "polling" ? "confirmingLogin" : "preparing"}`)}
           </div>
           {login.url && (
             <div className="text-[11px] break-all">
               {t(`settings.${product}.openUrlHint`)}{" "}
-              <a href={login.url} target="_blank" rel="noopener noreferrer" className="font-mono text-[var(--color-accent)] underline">{login.url}</a>
+              <a href={login.url} target="_blank" rel="noopener noreferrer" className="font-mono text-[var(--color-panel-accent)] underline">{login.url}</a>
             </div>
           )}
         </div>
       )}
-      {!loggedIn && login.stage === "failed" && <p role="alert" className="text-[12px] text-red-700">{t(`settings.${product}.loginFailed`)}</p>}
+      {!loggedIn && login.stage === "failed" && <p role="alert" className="text-[12px] bg-red-50 text-red-800">{t(`settings.${product}.loginFailed`)}</p>}
 
       {/* インストール進捗（押しっぱなしに見えないよう、必ず何か出す） */}
       {busy === "installing" && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 space-y-1">
           <div className="flex items-center gap-2 text-[11.5px] text-[var(--color-text)]">
-            <Loader2 size={12} className="animate-spin text-[var(--color-accent)]" />
+            <Loader2 size={12} className="animate-spin text-[var(--color-panel-accent)]" />
             {t("walkthrough.installRunning")}
           </div>
           <div className="font-mono text-[10.5px] text-[var(--color-muted)] break-all line-clamp-2 leading-relaxed">
@@ -497,7 +497,7 @@ function CheckRow({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-white">
+    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]">
       <div className="flex items-center gap-2 min-w-0">
         <div
           className={clsx(

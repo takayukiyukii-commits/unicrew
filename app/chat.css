@@ -274,7 +274,8 @@
 .crew-shell .crew-list :is(select,input):not([type=search]) { color: var(--crew-ink); background-color: var(--crew-canvas); }
 .crew-shell .crew-list select { max-width: 100%; }
 .crew-shell .crew-list :where(button,summary):hover:not([aria-current],:disabled,[class*="bg-amber"]) { background-color: var(--crew-hover); color: var(--crew-ink); }
-.crew-shell[data-crew-default=false] :is(.crew-project[aria-current],.crew-agent-row[aria-current]) { box-shadow: inset 3px 0 var(--crew-ring); }
+.crew-shell[data-crew-default=false] :is(.crew-project[aria-current],.crew-agent-row[aria-current]),
+:root[data-rail-marker] .crew-shell :is(.crew-project[aria-current],.crew-agent-row[aria-current]) { box-shadow: inset 3px 0 var(--crew-ring); }
 @container crew-main (max-width: 760px) {
   .crew-header { padding: 5px 8px; gap: 4px; }
   .crew-breadcrumb { gap: 6px; }

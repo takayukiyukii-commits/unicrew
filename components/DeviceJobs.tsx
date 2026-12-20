@@ -8,8 +8,8 @@ import { acceptJob, assignJob, checkJob, chooseWeight, clearDelivery, declineJob
   findPCs, jobs, maintainJobs, watchJobs, weightHere } from "@/lib/office/device-jobs";
 import { ownerContext, ownerStatus } from "@/lib/office/owner-link";
 
-const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs hover:bg-[var(--color-surface)] disabled:opacity-50";
-const input="block w-full min-h-10 mt-1 rounded-lg border border-[var(--color-border)] bg-white p-2 text-sm";
+const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-3 py-2 text-xs hover:bg-[var(--color-surface)] disabled:opacity-50";
+const input="block w-full min-h-10 mt-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] p-2 text-sm";
 const hint="text-xs leading-5 text-[var(--color-muted)]";
 const choice=["deviceJob.off","deviceJob.low","deviceJob.normal","deviceJob.high"];
 const ai=(home:Home)=>[home.provider==="codex"?"Codex":"Claude",home.model].join(" · ");

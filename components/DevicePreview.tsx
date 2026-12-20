@@ -5,7 +5,7 @@ import { activePeer } from "@/lib/office/device-move";
 import { clearPage,localPages,maintainPages,pageState,preparePage,publishPage,requestPage,watchPage,type Picture } from "@/lib/office/device-preview";
 import type { Grant,LinkedPC } from "@/lib/office/owner-link";
 
-const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
+const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
 const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
 const hint="text-xs leading-5 text-[var(--color-muted)]";
 function usePage(){return useSyncExternalStore(watchPage,pageState,pageState)}
@@ -52,7 +52,7 @@ export function PageSource({grant}:{grant:Grant}){
       </>:page||received?<p className={hint}>{t("pageShare.other")}</p>:<>
         <p className={hint}>{t("pageShare.hint")}</p>
         {origins.length?<><label className="grid gap-1">{t("pageShare.which")}
-          <select data-page-origin="" className="min-h-9 w-full min-w-0 rounded-lg border bg-white px-2" disabled={!!busy}
+          <select data-page-origin="" className="min-h-9 w-full min-w-0 rounded-lg border bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-2" disabled={!!busy}
             value={chosen} onChange={e=>choose(e.target.value)}>
             <option value="">{t("pageShare.choose")}</option>
             {origins.map(site=><option value={site} key={site}>{site}/</option>)}

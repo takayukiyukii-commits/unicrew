@@ -1397,7 +1397,7 @@ export function TerminalPanes({
               className={`inline-flex items-center rounded-md border text-[11px] transition ${
                 isActive
                   ? "bg-[var(--color-accent)] text-white border-[var(--color-accent)]"
-                  : "bg-white text-[var(--color-muted)] border-[var(--color-border)] hover:bg-[var(--color-surface)]"
+                  : "bg-[var(--color-panel,var(--color-bg))] text-[var(--color-muted)] border-[var(--color-border)] hover:bg-[var(--color-surface)]"
               }`}
             >
               <button

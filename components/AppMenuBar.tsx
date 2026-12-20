@@ -64,7 +64,7 @@ export function AppMenuBar({ menus }: Props) {
   return (
     <div
       ref={wrapRef}
-      className="shrink-0 flex items-stretch bg-white text-[12.5px] select-none"
+      className="shrink-0 flex items-stretch bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] text-[12.5px] select-none"
       style={{ height: 32 }}
     >
       <div className="px-3 flex items-center font-bold tracking-tight text-[13px] text-[var(--color-text)]">
@@ -95,7 +95,7 @@ export function AppMenuBar({ menus }: Props) {
               </button>
               {isOpen && (
                 <div
-                  className="absolute left-0 top-full min-w-[220px] rounded-md border border-[var(--color-border)] bg-white shadow-lg z-50 py-1"
+                  className="absolute left-0 top-full min-w-[220px] rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-lg z-50 py-1"
                   role="menu"
                 >
                   {menu.items.map((item, i) =>

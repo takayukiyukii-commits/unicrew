@@ -229,9 +229,9 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
           : "hidden"
       }
     >
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[92vh]">
+      <div className="bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[92vh]">
         <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
-          <Smartphone size={16} className="text-[var(--color-accent)]" />
+          <Smartphone size={16} className="text-[var(--color-panel-accent)]" />
           <h2 className="font-bold text-[15px] flex-1">{t("rc.title")}</h2>
           {(started && !exited) || codexPhase === "ready" ? (
             <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
@@ -283,7 +283,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
           {started && (
             <>
               {exited ? (
-                <div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-[12px] text-amber-900 leading-relaxed flex items-start gap-2">
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[12px] text-amber-900 leading-relaxed flex items-start gap-2">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                   <div>
                     {t("rc.exited")}
@@ -293,7 +293,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
                   </div>
                 </div>
               ) : url ? (
-                <div className="rounded-xl border-2 border-emerald-200 bg-white p-4 flex flex-col items-center gap-2">
+                <div className="rounded-xl border-2 border-emerald-200 bg-[var(--color-panel,var(--color-bg))] p-4 flex flex-col items-center gap-2">
                   {qrDataUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -362,7 +362,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
               <button
                 type="button"
                 onClick={handleStop}
-                className="w-full h-9 rounded-md border border-red-200 text-red-600 text-[13px] font-semibold hover:bg-red-50 transition inline-flex items-center justify-center gap-1.5"
+                className="w-full h-9 rounded-md border border-red-200 bg-red-50 text-red-800 text-[13px] font-semibold hover:bg-red-100 transition inline-flex items-center justify-center gap-1.5"
               >
                 <Power size={13} />
                 {exited ? t("rc.reset") : t("rc.stop")}
@@ -382,7 +382,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
           </p>
 
           {isWindows ? (
-            <div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-[12px] text-amber-900 leading-relaxed flex items-start gap-2">
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[12px] text-amber-900 leading-relaxed flex items-start gap-2">
               <AlertTriangle size={14} className="shrink-0 mt-0.5" />
               <div>{t("rc.codex.winUnsupported")}</div>
             </div>
@@ -413,7 +413,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
 
               {codexPhase === "ready" && codexPair && (
                 <>
-                  <div className="rounded-xl border-2 border-emerald-200 bg-white p-4 flex flex-col items-center gap-2">
+                  <div className="rounded-xl border-2 border-emerald-200 bg-[var(--color-panel,var(--color-bg))] p-4 flex flex-col items-center gap-2">
                     <p className="text-[11.5px] text-[var(--color-muted)]">
                       {t("rc.codex.codeLabel")}
                     </p>
@@ -457,7 +457,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
                       type="button"
                       onClick={() => void codexStop()}
                       disabled={codexBusy}
-                      className="flex-1 h-9 rounded-md border border-red-200 text-red-600 text-[12.5px] font-semibold hover:bg-red-50 transition inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      className="flex-1 h-9 rounded-md border border-red-200 bg-red-50 text-red-800 text-[12.5px] font-semibold hover:bg-red-100 transition inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
                     >
                       <Power size={13} />
                       {t("rc.codex.stop")}
@@ -471,7 +471,7 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
 
               {codexPhase === "error" && (
                 <>
-                  <div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-[12px] text-amber-900 leading-relaxed">
+                  <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[12px] text-amber-900 leading-relaxed">
                     <div className="font-semibold mb-1 flex items-center gap-1.5">
                       <AlertTriangle size={12} />
                       {t("rc.codex.errorHead")}

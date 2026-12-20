@@ -77,7 +77,7 @@ export function ExplorerPanel({
         event.stopPropagation();
         onClose();
       }}
-      className="w-64 shrink-0 border-r border-[var(--color-border)] bg-white flex flex-col">
+      className="w-64 shrink-0 border-r border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] flex flex-col">
       <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--color-border)]">
         <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--color-muted)]">
           {t("explorer.title")}
@@ -105,7 +105,7 @@ export function ExplorerPanel({
       <button
         type="button"
         onClick={onPickWorkspace}
-        className="mx-3 my-2 flex items-center justify-center gap-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-white py-1.5 text-[12px] text-[var(--color-text)]"
+        className="mx-3 my-2 flex items-center justify-center gap-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-panel,var(--color-bg))] py-1.5 text-[12px] text-[var(--color-text)]"
         title={t("explorer.pickWorkspaceTitle")}
       >
         <FolderOpen size={13} />

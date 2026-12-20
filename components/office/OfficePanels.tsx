@@ -1031,7 +1031,7 @@ export function BossDesk({
             }}><Archive size={16} aria-hidden /></ChatButton>}
           </>}
           model={lead && <ProviderModelPicker office={office} staff={lead} settings={settings} buttonRef={modelRef}
-            control={modelControl} once={{ picked, setPicked, onKeepModel }} change={onProvider}
+            control={modelControl} once={{ picked, setPicked, onKeepModel }} change={onProvider} onPrepareAi={onPrepareAi}
             history={onProvider && !text && !run.importedChat ? (next, lang) => historyDraft(office, run, lead, next, lang) : undefined}
             quote={onProvider && !text ? providerQuote(office, run, lead) : undefined} />}>
           <textarea

@@ -5,7 +5,7 @@ import {useTranslation} from "@/lib/i18n";
 import {boardState,cancelGuest,declineComment,inviteGuest,latestReport,maintainBoard,publishBoard,watchBoard} from "@/lib/office/guest-board";
 import {onOwnerChange,ownerStatus,type Grant} from "@/lib/office/owner-link";
 
-const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
+const button="min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] disabled:opacity-50";
 const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
 const muted="text-xs leading-5 text-[var(--color-muted)]";
 const content="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[13px] leading-5 select-text";
@@ -69,7 +69,7 @@ export function GuestBoard({grant}:{grant:Grant}){
       </li>)}
     </ol>}
     <label className="block">{t("guest.enter")}
-      <textarea className="mt-1 block w-full rounded-lg border bg-white p-2" rows={4} maxLength={4000}
+      <textarea className="mt-1 block w-full rounded-lg border bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] p-2" rows={4} maxLength={4000}
         value={draft} autoComplete="off" onChange={e=>write(e.target.value)} disabled={locked} data-guest-draft=""/>
     </label>
     {problem&&<p role="alert">{t(problem)}</p>}

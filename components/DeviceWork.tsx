@@ -15,7 +15,7 @@ import { agentName } from "@/lib/office/agents";
 import { leadOf } from "@/lib/office/engine";
 import type { Office, OfficeRun } from "@/lib/office/types";
 
-const action="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-medium hover:bg-[var(--color-surface)] disabled:opacity-50";
+const action="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-3 py-2 text-xs font-medium hover:bg-[var(--color-surface)] disabled:opacity-50";
 const primary=action+" !border-transparent !bg-[var(--color-accent)] !text-white";
 const muted="text-xs leading-5 text-[var(--color-muted)]";
 const pre="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-5 select-text";
@@ -31,7 +31,7 @@ function Contents({review}:{review:ReviewedMove}) {
     <p className={muted}>{t("devices.moveNote")}</p>
     <p className={pre}>{transfer.summary}</p>
     <p className={muted}>{t("devices.contents",{n:chat.messages.length})}</p>
-    {omitted>0&&<p className="text-xs text-amber-800">{t("devices.skipped",{n:omitted})}</p>}
+    {omitted>0&&<p className="text-xs bg-amber-50 text-amber-800">{t("devices.skipped",{n:omitted})}</p>}
     <div tabIndex={0} className="max-h-52 divide-y divide-[var(--color-border)] overflow-auto rounded-lg bg-[var(--color-surface)] px-3">
       {chat.messages.map((msg,i)=><div key={i} className="py-2">
         <div className={muted}>{msg.role==="user"?t("devices.you"):"AI"} · {msg.createdAt&&new Date(msg.createdAt).toLocaleString()}</div>
@@ -115,7 +115,7 @@ export function MoveEntry({peer}:{peer:LinkedPC}){
       <label className={check}><input type="checkbox" data-transfer-checked="" checked={checked} disabled={disabled}
         onChange={e=>setChecked(e.target.checked)}/>{t("devices.moveRead")}</label>
     </>}
-    {error&&<p role="alert" className="break-words text-xs text-red-800">{error}</p>}
+    {error&&<p role="alert" className="break-words text-xs bg-red-50 text-red-800">{error}</p>}
     <div className="flex flex-wrap gap-2">
       <button className={action} disabled={disabled||!summary.trim()} data-transfer-review="" onClick={()=>void preview()}>{t("devices.previewMove")}</button>
       {review&&<button data-transfer-submit="" className={primary} disabled={disabled||!checked}
@@ -186,7 +186,7 @@ export function MovedConversation({office,run,side,create}:{office:Office;run:Of
     <div className="space-y-2 rounded-xl bg-[var(--color-surface)] p-3">
       <p role="status">{t(move.state==="received"?"devices.moveDone":"devices.movePending",{peer:move.peer})}</p>
       {unknown&&<>
-        <p className="text-amber-900">{t("devices.notConfirmed")}</p>
+        <p className="bg-amber-50 text-amber-800">{t("devices.notConfirmed")}</p>
         {outgoing===move.receipt&&<button className={action} onClick={()=>void checkDelivery(move.receipt)}>{t("devices.retryReceipt")}</button>}
         <button className={action} onClick={async()=>{
           if(await askUser(t("devices.confirmUnlock")))setError(!releaseUnknown(move.receipt));

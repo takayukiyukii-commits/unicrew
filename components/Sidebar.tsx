@@ -79,7 +79,7 @@ export function Sidebar({ threads, activeThreadId, onSelect, onOpenOffice, onDel
       </div>
     </div>
   );
-  const buttonClass = (active: boolean) => clsx("w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition [overflow-wrap:anywhere] [&_svg]:shrink-0", collapsed && "justify-center px-1", active ? "bg-[var(--color-accent)] text-white" : "text-[var(--color-text)] hover:bg-white");
+  const buttonClass = (active: boolean) => clsx("w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition [overflow-wrap:anywhere] [&_svg]:shrink-0", collapsed && "justify-center px-1", active ? "bg-[var(--color-accent)] text-white" : "text-[var(--color-text)] hover:bg-[var(--color-panel,var(--color-bg))]");
   return (
     <aside data-key-region="sidebar" className={clsx("shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col", collapsed ? "w-12" : "w-64")}>
       {collapsed ? <button type="button" onClick={onExpand} className="py-3 font-bold border-b border-[var(--color-border)]" aria-label={t("sidebar.expandShort")} title={t("sidebar.expand")}>U</button>
@@ -97,7 +97,7 @@ export function Sidebar({ threads, activeThreadId, onSelect, onOpenOffice, onDel
       </button>}
       <div className="flex-1 min-h-0 overflow-y-auto unicrew-scroll px-2 py-3 space-y-1">
         {!collapsed && showPast && sorted.map(({ thread, depth }) => (
-          <div key={thread.id} className={clsx("flex items-center rounded-md border", depth > 0 && "ml-4", thread.archived && "opacity-60", mainView === "past" && thread.id === activeThreadId ? "bg-white border-[var(--color-border)]" : "border-transparent hover:bg-white/60")}>
+          <div key={thread.id} className={clsx("flex items-center rounded-md border", depth > 0 && "ml-4", thread.archived && "opacity-60", mainView === "past" && thread.id === activeThreadId ? "bg-[var(--color-picked)] border-[var(--color-border)]" : "border-transparent hover:bg-[var(--color-picked)]")}>
             <button type="button" onClick={() => onSelect(thread.id)} className="flex-1 min-w-0 text-left px-2 py-2 text-sm break-words">{thread.title || t("sidebar.pastConversations")}</button>
             <button type="button" onClick={() => onDelete(thread.id)} className="p-2 text-red-500 rounded hover:bg-red-50" title={t("sidebar.deleteThread")} aria-label={t("sidebar.deleteThread")}><Trash2 size={13} /></button>
           </div>

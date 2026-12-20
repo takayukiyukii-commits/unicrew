@@ -252,6 +252,8 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
   const ink = soft ? CHAT_DEFAULT.text : v.text;
   if (soft) set("--standard-picked", soft);
   else root.style.removeProperty("--standard-picked");
+  // 標準の左欄は選択色と明るさが近いときだけ、印を補う。
+  root.toggleAttribute("data-rail-marker", !!soft && contrastRatio(soft, CHAT_DEFAULT.rail) < 1.1);
   set("--standard-focus", soft ? readableOnSurfaces(chat.accent, chatSurfaces, ink, minimum) : CHAT_DEFAULT.accent);
   // 枠に文字用の補正をかけると中間色の背景で色味が消えるため、枠は 3:1 を確保する。
   if (!a?.themeId && a?.contrast !== "high" && (color(a?.bg) || color(a?.accent))) {

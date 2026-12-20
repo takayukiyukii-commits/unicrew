@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { agentTitle } from "@/lib/office/agents";
 import { useOfficeT } from "@/lib/office/i18n";
 import { initialAgent } from "@/lib/office/new-chat";
 import { initialList, parseModelList, pickerModels, readModelList, watchModelLists } from "@/lib/office/model-preferences";
@@ -8,7 +9,7 @@ import { isModelChoice, isModelProvider, namedProvider, selectable, type ModelCh
 import { pickerTitle } from "@/lib/office/provider-switch";
 import { isSetUp } from "@/lib/provider-registry";
 import type { Office, Staff } from "@/lib/office/types";
-import { PROVIDER_LABELS, SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
+import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
 import type { CliEntry } from "@/lib/tauri";
 import type { useChatProviders } from "./ComposerProvider";
 import type { Connection, PickerItem } from "./ModelBrowser";
@@ -26,13 +27,13 @@ export function usePickerConnections({ staff, settings, control, providers, allo
   const { entries, states } = providers;
   function connection(provider: Provider, entry?: CliEntry): Connection {
     const current = provider === staff.provider && entry?.id === staff.cliProfile;
-    const name = PROVIDER_LABELS[provider];
+    const name = agentTitle(provider);
     const billed = entry?.billing ? " · " + (entry.billing === "gemini" ? "Gemini" : "Google Cloud") + " · " + t("picker.charged") : "";
     const restricted = entry && (settings.authMode !== "subscription" || (provider === "codex" && settings.codexWsl !== undefined));
-    const ready = entry || isSetUp(states[provider] ?? "unknown");
+    const ready = current || entry || isSetUp(states[provider] ?? "unknown");
     const label = [name, entry?.name ?? (entries.some(e => e.provider === provider) ? t("profile.default") : ""),
       restricted ? t("profile.mode") : !ready ? t(states[provider] ? "picker.ready" : "model.probing") :
-        !entry && states[provider] === "installed" ? t("model.installed") : ""].filter(Boolean).join(" · ") + billed;
+        !current && !entry && states[provider] === "installed" ? t("model.installed") : ""].filter(Boolean).join(" · ") + billed;
     return { key: entry?.id ?? provider, provider, entry, label, current,
       disabled: !ready || !!restricted || (!current && !allowChange) || (transferring && !!entry),
       normal: provider === staff.provider ? control.normal : initialAgent(provider).choice ?? null };
@@ -93,7 +94,7 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     for (const row of candidates) {
       const favorite = preferences?.prefs?.favorites.includes(row.id);
       if (!terms.length && favorites && !favorite) continue;
-      const name = PROVIDER_LABELS[c.provider];
+      const name = agentTitle(c.provider);
       const title = pickerTitle(row.id, t);
       const haystack = [name, c.entry?.name, title, row.id].join(" ").toLowerCase();
       if (!terms.every(term => haystack.includes(term))) continue;

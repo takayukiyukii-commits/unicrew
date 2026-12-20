@@ -73,7 +73,7 @@ export function PasteGuardHost() {
   const btn = "px-3 py-1.5 rounded-lg text-[13px] font-semibold";
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="paste-guard-title">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden">
+      <div className="w-full max-w-md bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-start gap-2">
           <ShieldAlert size={20} className={strong ? "text-red-600 mt-0.5" : "text-amber-600 mt-0.5"} aria-hidden />
           <div>
@@ -93,11 +93,11 @@ export function PasteGuardHost() {
           )}
         </div>
         <div className="px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-wrap justify-end gap-2">
-          <button type="button" className={`${btn} hover:bg-white`} onClick={() => done("cancel")}>{t("pasteGuard.cancel")}</button>
+          <button type="button" className={`${btn} hover:bg-[var(--color-panel,var(--color-bg))]`} onClick={() => done("cancel")}>{t("pasteGuard.cancel")}</button>
           <button
             type="button"
             autoFocus={primary === "keep"}
-            className={primary === "keep" ? `${btn} bg-[var(--color-accent)] text-white` : `${btn} border border-[var(--color-border)] bg-white`}
+            className={primary === "keep" ? `${btn} bg-[var(--color-accent)] text-white` : `${btn} border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]`}
             onClick={() => done("keep")}
           >
             {t("pasteGuard.keep")}
@@ -105,7 +105,7 @@ export function PasteGuardHost() {
           <button
             type="button"
             autoFocus={primary === "strip"}
-            className={primary === "strip" ? `${btn} bg-[var(--color-accent)] text-white` : `${btn} border border-[var(--color-border)] bg-white`}
+            className={primary === "strip" ? `${btn} bg-[var(--color-accent)] text-white` : `${btn} border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]`}
             onClick={() => done("strip")}
           >
             {t("pasteGuard.strip")}

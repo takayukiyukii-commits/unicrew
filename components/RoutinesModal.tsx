@@ -351,9 +351,9 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
 
   return (
     <div data-routines="" role="dialog" aria-modal="true" aria-label={tr("routines.title")} className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-      <div inert={creating} aria-busy={creating} className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-y-auto">
+      <div inert={creating} aria-busy={creating} className="bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-y-auto">
         <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
-          <Calendar size={16} className="text-[var(--color-accent)]" />
+          <Calendar size={16} className="text-[var(--color-panel-accent)]" />
           <h2 ref={heading} tabIndex={-1} className="font-bold text-[15px] flex-1">
             {tr("routines.title")}
           </h2>
@@ -373,7 +373,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
         <div className="flex shrink-0 flex-wrap gap-2 border-b px-4 py-2 text-xs">
           {(["schedules", "history", "workflow"] as const).map((name) => (name !== "workflow" || workflows) && <button key={name} type="button"
             data-routine-tab={name} aria-pressed={tab === name} onClick={() => { setShowResult(undefined); setTab(name); }}
-            className={tab === name ? "rounded-md bg-indigo-50 px-3 py-1.5 font-bold text-indigo-800" : "rounded-md px-3 py-1.5 hover:bg-slate-100"}>
+            className={tab === name ? "rounded-md bg-indigo-50 px-3 py-1.5 font-bold text-indigo-800" : "rounded-md px-3 py-1.5 hover:bg-[var(--color-picked)]"}>
             {tr(name === "history" ? "routines.history" : name === "workflow" ? "workflow.title" : "routines.schedules")}
           </button>)}
         </div>
@@ -388,7 +388,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
           {!editing && routines.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
             <span className="text-[var(--color-muted)]">{tr("routines.templates")}</span>
             {ROUTINE_TEMPLATES.map((tpl) => (
-              <button key={tpl.id} type="button" onClick={() => applyTemplate(tpl.id)} className="px-2 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]">
+              <button key={tpl.id} type="button" onClick={() => applyTemplate(tpl.id)} className="px-2 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-accent)] hover:bg-[var(--color-picked)]">
                 {tr(tpl.labelKey)}
               </button>
             ))}
@@ -408,7 +408,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
               value={draft.type}
               onChange={(e) => setDraft({ ...draft, type: e.target.value as RoutineScheduleType })}
               aria-label={tr("routines.typeLabel")}
-              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-[var(--color-panel,var(--color-bg))]"
             >
               <option value="daily">{tr("routines.type.daily")}</option>
               <option value="once">{tr("routines.type.once")}</option>
@@ -427,7 +427,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                 value={draft.everyHours}
                 onChange={(e) => setDraft({ ...draft, everyHours: parseInt(e.target.value, 10) })}
                 aria-label={tr("routines.type.interval")}
-                className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+                className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-[var(--color-panel,var(--color-bg))]"
               >
                 {Array.from({ length: INTERVAL_HOURS_MAX }).map((_, i) => (
                   <option key={i + 1} value={i + 1}>{tr("routines.everyHoursOption", { n: i + 1 })}</option>
@@ -437,7 +437,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
             <select
               value={draft.hour} data-routine-hour="" aria-label={tr("routines.hour")}
               onChange={(e) => setDraft({ ...draft, hour: e.target.value })}
-              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-[var(--color-panel,var(--color-bg))]"
             >
               {Array.from({ length: 24 }).map((_, i) => (
                 <option key={i} value={String(i).padStart(2, "0")}>
@@ -451,7 +451,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
               onChange={(e) =>
                 setDraft({ ...draft, minute: e.target.value })
               }
-              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-white"
+              className="border border-[var(--color-border)] rounded-md px-1 py-1 text-[12px] bg-[var(--color-panel,var(--color-bg))]"
             >
               {minutes.map((m) => <option key={m} value={two(m)}>{two(m)}</option>)}
             </select>
@@ -467,7 +467,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                     type="button"
                     aria-pressed={on}
                     onClick={() => setDraft({ ...draft, days: on ? draft.days.filter((x) => x !== d) : [...draft.days, d] })}
-                    className={`w-8 py-0.5 rounded-md border text-[12px] ${on ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] font-semibold" : "border-[var(--color-border)] bg-white"}`}
+                    className={`w-8 py-0.5 rounded-md border text-[12px] ${on ? "border-[var(--color-accent)] bg-[var(--color-picked)] font-semibold" : "border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]"}`}
                   >
                     {name}
                   </button>
@@ -499,8 +499,8 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
             {tr("routines.dedicated")}
           </label>}
           {dedicated && <p className="text-[11.5px] leading-relaxed">{tr(canCreate ? "routines.dedicatedHint" : "routines.unavailable")}</p>}
-          {moduleError && <p role="alert" className="text-xs text-amber-900">{tr("modules.schedule")}</p>}
-          {workspaceError && <p role="alert" className="text-xs text-amber-900">{tr(target?.root && !available(target) ? "routines.workspaceRetry" : "routines.workspaceError")}</p>}
+          {moduleError && <p role="alert" className="text-xs bg-amber-50 text-amber-800">{tr("modules.schedule")}</p>}
+          {workspaceError && <p role="alert" className="text-xs bg-amber-50 text-amber-800">{tr(target?.root && !available(target) ? "routines.workspaceRetry" : "routines.workspaceError")}</p>}
           {target && !dedicated && <p className="break-all text-[11.5px]">{targetLabel(target)} — {tr("routines.fixedHint")}</p>}
           </>}
           <div className="text-[11px] text-[var(--color-muted)]">{tr("routines.onlyWhileOpen")}</div>
@@ -509,7 +509,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
             onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
             rows={2}
             placeholder={tr("routines.promptPlaceholder")}
-            className="w-full resize-none border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] bg-white outline-none focus:border-[var(--color-accent)]"
+            className="w-full resize-none border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] bg-[var(--color-panel,var(--color-bg))] outline-none focus:border-[var(--color-accent)]"
           />
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -528,7 +528,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
 
         <div className="min-h-32 flex-1 overflow-y-auto unicrew-scroll px-3 py-2 space-y-1.5">
           {routines.length === 0 && !routinesReadable() ? (
-            <p role="alert" data-routines-unreadable="" className="py-4 text-center text-[12px] text-red-700">{tr("routines.unreadable")}</p>
+            <p role="alert" data-routines-unreadable="" className="py-4 text-center text-[12px] bg-red-50 text-red-800">{tr("routines.unreadable")}</p>
           ) : routines.length === 0 ? (
             <div className="text-[12px] text-[var(--color-muted)] py-4 text-center">
               <p>{tr("routines.chooseExample")}</p>
@@ -554,12 +554,12 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                   key={r.id} data-routine-row=""
                   className={`border rounded-md p-2 ${
                     r.enabled
-                      ? "border-[var(--color-border)] bg-white"
-                      : "border-gray-200 bg-gray-50/60 opacity-60"
+                      ? "border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))]"
+                      : "border-[var(--color-border)] bg-[var(--color-surface)] opacity-60"
                   }`}
                 >
                   <div className="flex items-start gap-2 text-[12.5px]">
-                    <span className="max-w-[40%] break-words text-[var(--color-accent)] tabular-nums shrink-0 text-[11.5px] font-medium">
+                    <span className="max-w-[40%] break-words text-[var(--color-panel-accent)] tabular-nums shrink-0 text-[11.5px] font-medium">
                       {scheduleText(r)}
                     </span>
                     {/* 【2026-08-28 修正】truncate でラベルと送り先が切れていた。
@@ -568,7 +568,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                       <span className="font-medium break-words">{r.label}</span>
                       <span className="ml-2 text-[10.5px] text-[var(--color-muted)] break-words">
                         {r.target ? targetLabel(r.target) : tr("routines.destination")}
-                        {r.target && !available(r.target) && <strong className="block text-amber-800">{tr("routines.unavailable")}</strong>}
+                        {r.target && !available(r.target) && <strong className="block bg-amber-50 text-amber-800">{tr("routines.unavailable")}</strong>}
                       </span>
                     </span>
                     {onRunNow && (
@@ -626,7 +626,7 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                         onChange={(e) => setBackground(r, e.target.checked)} />
                       {tr("routines.background")}
                     </label>
-                    <p className="mt-1 leading-relaxed text-slate-600">{!isTauri() || !navigator.locks ? tr("routines.backgroundUnavailable")
+                    <p className="mt-1 leading-relaxed text-[var(--color-secondary-text)]">{!isTauri() || !navigator.locks ? tr("routines.backgroundUnavailable")
                       : unasked[r.target.id] ? tr("routines.backgroundUnasked", { names: unasked[r.target.id] }) : tr("routines.backgroundHint")}</p>
                   </div>}
                   {(() => {
@@ -641,8 +641,8 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
                     className="mt-1 flex flex-wrap items-center gap-x-1.5 rounded-md px-1 py-1 text-start text-[11.5px] hover:underline"
                     onClick={() => { setShowResult({conversation:result.conversation,id:r.id}); setTab("history"); }}>
                     <span>{tr(r.target ? "routines.lastRun" : "routines.lastHere")} · {clock.date(row.startedAt)}</span>
-                    <strong className={row.state === "reported" ? "text-emerald-800" :
-                      ["failed","stopped","waiting"].includes(row.state) ? "text-amber-800" : "text-slate-700"}>
+                    <strong className={row.state === "reported" ? "bg-emerald-50 text-emerald-800" :
+                      ["failed","stopped","waiting"].includes(row.state) ? "bg-amber-50 text-amber-800" : "text-[var(--color-text)]"}>
                       {tr("routines.state." + row.state)}
                     </strong>
                     <span className="underline">{tr("routines.viewResult")}</span>

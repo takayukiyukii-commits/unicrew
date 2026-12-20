@@ -73,7 +73,7 @@ export function FeedbackCard({
   }
 
   return (
-    <div className="my-4 mx-auto max-w-2xl rounded-xl border border-[var(--color-border)] bg-white shadow-sm overflow-hidden">
+    <div className="my-4 mx-auto max-w-2xl rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-sm overflow-hidden">
       <div className="flex items-start justify-between px-5 pt-4 pb-2">
         <div>
           <div className="text-[13.5px] font-semibold text-[var(--color-text)]">

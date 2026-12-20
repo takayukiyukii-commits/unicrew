@@ -205,9 +205,9 @@ export function AiGuardModal({ open: opened, onClose, onAsk }: Props) {
 
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-labelledby="ai-guard-title">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl flex flex-col max-h-[92vh]">
+      <div className="bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-xl shadow-2xl w-full max-w-3xl flex flex-col max-h-[92vh]">
         <div className="shrink-0 px-5 py-3 border-b border-[var(--color-border)] flex items-center gap-2">
-          <Shield size={16} className="text-[var(--color-accent)]" />
+          <Shield size={16} className="text-[var(--color-panel-accent)]" />
           <h2 id="ai-guard-title" className="font-bold text-[15px] flex-1">{t("aiGuard.title")}</h2>
           <button type="button" onClick={close} className="p-1 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]" aria-label={t("aiGuard.close")}>
             <X size={16} />
@@ -338,10 +338,10 @@ export function AiGuardModal({ open: opened, onClose, onAsk }: Props) {
             <p className="rounded-lg bg-[var(--color-surface)] px-3 py-2">
               {installDone ? t("aiGuard.installed") : room ? room.message : statusFailed ? t("aiGuard.statusFailed") : t("aiGuard.checking")}
               {statusFailed && !room && (
-                <button type="button" className="ml-2 px-2 py-0.5 rounded border border-[var(--color-border)] bg-white" onClick={checkRoom}>{t("aiGuard.retry")}</button>
+                <button type="button" className="ml-2 px-2 py-0.5 rounded border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]" onClick={checkRoom}>{t("aiGuard.retry")}</button>
               )}
             </p>
-            {progress && <p className="flex items-center gap-2 text-[var(--color-accent)]"><Loader2 size={14} className="animate-spin" />{progress}</p>}
+            {progress && <p className="flex items-center gap-2 text-[var(--color-panel-accent)]"><Loader2 size={14} className="animate-spin" />{progress}</p>}
             <div className="flex flex-wrap gap-2">
               {room && room.supported && !room.wsl_ok && (
                 <button type="button" className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-white" disabled={roomBusy} onClick={() => void installWsl()}>{t("aiGuard.install")}</button>
@@ -356,11 +356,11 @@ export function AiGuardModal({ open: opened, onClose, onAsk }: Props) {
               )}
             </div>
             {confirmRemove && (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3 space-y-2" role="alertdialog">
+              <div className="rounded-lg border border-red-200 bg-red-50 text-red-900 p-3 space-y-2" role="alertdialog">
                 <p>{t("aiGuard.removeConfirm")}</p>
                 <div className="flex gap-2">
                   <button type="button" className="px-3 py-1 rounded bg-red-600 text-white" onClick={() => void removeRoom()}>{t("aiGuard.remove")}</button>
-                  <button type="button" className="px-3 py-1 rounded border border-[var(--color-border)] bg-white" onClick={() => setConfirmRemove(false)}>{t("aiGuard.close")}</button>
+                  <button type="button" className="px-3 py-1 rounded border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)]" onClick={() => setConfirmRemove(false)}>{t("aiGuard.close")}</button>
                 </div>
               </div>
             )}
@@ -395,7 +395,7 @@ export function AiGuardModal({ open: opened, onClose, onAsk }: Props) {
                 />
                 <button type="submit" disabled={!lanInput.trim()} className="px-3 py-1 rounded-md bg-[var(--color-accent)] text-white disabled:opacity-40">{t("aiGuard.lanAdd")}</button>
               </form>
-              {lanNote && <p className="text-[11.5px] text-emerald-700" role="status">{lanNote}</p>}
+              {lanNote && <p className="text-[11.5px] bg-emerald-50 text-emerald-800" role="status">{lanNote}</p>}
               {lanList.length === 0 ? (
                 <p className="text-[11.5px] text-[var(--color-muted)]">{t("aiGuard.lanEmpty")}</p>
               ) : (

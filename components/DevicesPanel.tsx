@@ -19,10 +19,10 @@ import {
 } from "@/lib/office/owner-link";
 import { fileCandidates, ownerTarget, RemoteView } from "@/lib/office/owner-view";
 
-const button="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] disabled:opacity-50";
+const button="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] disabled:opacity-50";
 const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
 const muted="text-xs leading-5 text-[var(--color-muted)]";
-const input="w-full min-h-9 rounded-lg border border-[var(--color-border)] bg-white px-2.5 py-2 text-sm focus:outline-[var(--color-accent)]";
+const input="w-full min-h-9 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-2.5 py-2 text-sm focus:outline-[var(--color-accent)]";
 const code="rounded-xl bg-[var(--color-surface)] p-3 text-center font-mono text-2xl tracking-widest";
 const address="https://hub.uni-core.jp/connect/unicrew";
 
@@ -125,8 +125,8 @@ function Connected() {
   </div>;
   return <div className="space-y-3">
     <div className="flex items-center justify-between gap-2">
-      <strong className={retrying?"text-amber-900":"text-emerald-800"}>{t(retrying?"devices.reconnect":"devices.live")}</strong>
-      <button data-device-stop="" className={button+" !text-red-700"} onClick={()=>void disconnect(false)}>{t("devices.stop")}</button>
+      <strong className={retrying?"bg-amber-50 text-amber-800":"bg-emerald-50 text-emerald-800"}>{t(retrying?"devices.reconnect":"devices.live")}</strong>
+      <button data-device-stop="" className={button+" !bg-red-50 !text-red-700"} onClick={()=>void disconnect(false)}>{t("devices.stop")}</button>
     </div>
     <p className={muted}>{t(retrying?"devices.retrying":"devices.open")}</p>
     <div className="flex flex-wrap items-center gap-2">
@@ -207,9 +207,9 @@ export function DevicesPanel(){
       onClick={()=>void showDevices()}><MonitorSmartphone size={16}/>{share?t(retrying?"devices.reconnect":profile?.phase==="live"?"devices.live":"devices.starting"):notice||t(signalWarning?"signals.warning":"devices.ended")}</button>}
     <dialog ref={panel} aria-modal="true" aria-labelledby="device-title" data-device-panel=""
       onCancel={e=>{e.preventDefault();hideDevices()}} onClose={()=>{if(ownerStatus().open&&!panel.current?.open)hideDevices()}}
-      className="m-auto max-h-[92dvh] w-[min(480px,94vw)] overflow-auto rounded-2xl border border-[var(--color-border)] bg-white text-[var(--color-text)] shadow-2xl backdrop:bg-black/45">
+      className="m-auto max-h-[92dvh] w-[min(480px,94vw)] overflow-auto rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-2xl backdrop:bg-black/45">
       {open&&<>
-        <header className="sticky top-0 flex items-center gap-2 border-b border-[var(--color-border)] bg-white px-5 py-3">
+        <header className="sticky top-0 flex items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] px-5 py-3">
           <MonitorSmartphone size={18}/><h2 id="device-title" className="flex-1 text-[15px] font-semibold">{t("devices.title")}</h2>
           <button className={button} data-owner-close="" aria-label={t("common.close")} onClick={hideDevices}><X size={16}/></button>
         </header>
@@ -238,7 +238,7 @@ export function DevicesPanel(){
             {(!profile?.limits||profile.limits.remote==="control")&&<LinkedComputers suggested={!!suggested}/>}
             {profile?.limits?.remote==="control"&&<DeviceJobs key={"jobs-"+source?.target}/>}
             {!share&&<DeviceSignals/>}
-            <button className={button+" w-full !text-red-700"} data-device-revoke-all="" onClick={()=>void removeAll()}>{t("devices.all")}</button>
+            <button className={button+" w-full !bg-red-50 !text-red-700"} data-device-revoke-all="" onClick={()=>void removeAll()}>{t("devices.all")}</button>
           </>:<Pairing/>}
         </div>
       </>}

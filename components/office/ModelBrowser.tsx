@@ -4,10 +4,12 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefO
 import { Bot, Braces, Check, EyeOff, Feather, Flower2, Gem, Ghost, Layers, Moon, MousePointer2, Music, Orbit, Pi, Search, Sparkles, SquareFunction, Star, WandSparkles, X, Zap } from "lucide-react";
 import { colorOf } from "@/lib/providerCategories";
 import { PROVIDER_MARK } from "@/lib/provider-registry";
+import { agentTitle } from "@/lib/office/agents";
 import { useOfficeT } from "@/lib/office/i18n";
 import type { ModelChoice, ModelRow } from "@/lib/office/model-options";
 import type { CliEntry } from "@/lib/tauri";
 import type { Provider } from "@/lib/types";
+import { AgentIcon } from "./AgentIcon";
 import type { useModelCatalog } from "./useModelCatalog";
 
 export type Connection = {
@@ -32,7 +34,8 @@ const marks = { Bot, Braces, Feather, Flower2, Gem, Ghost, Layers, Moon, MousePo
 
 export function ProviderMark({ provider, size = 16 }: { provider: Provider; size?: number }) {
   const Icon = marks[PROVIDER_MARK[provider]] ?? Bot;
-  return <Icon size={size} className="shrink-0" color={colorOf(provider)} aria-hidden />;
+  return <AgentIcon provider={provider} size={size}
+    fallback={<Icon size={size} className="shrink-0" color={colorOf(provider)} aria-hidden />} />;
 }
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerSidebar.tsx と ui/tooltip.tsx。
@@ -76,16 +79,16 @@ function Sidebar({ connections, selected, search, choose }: {
       <button type="button" aria-label={label} aria-pressed={key === selected} disabled={c?.disabled}
         data-provider-id={c && !c.entry ? c.provider : undefined} data-cli-entry={c?.entry?.provider}
         tabIndex={key === selected ? 0 : -1}
-        className="relative flex aspect-square w-full items-center justify-center rounded-md transition-colors enabled:hover:bg-[var(--picker-hover)] focus-visible:bg-[var(--picker-hover)] disabled:opacity-50"
+        className="relative flex aspect-square w-full flex-col items-center justify-center rounded-md transition-colors enabled:hover:bg-[var(--picker-hover)] focus-visible:bg-[var(--picker-hover)] disabled:opacity-50"
         onFocus={e => show(e.currentTarget)} onBlur={() => setTip(undefined)} onClick={e => {
           choose(key);
           setTip(undefined);
           if (!e.currentTarget.ownerDocument.defaultView?.matchMedia?.("(pointer: coarse)").matches) search.current?.focus();
         }}>
         {c ? <><ProviderMark provider={c.provider} size={20} />
-          {c.entry && <span aria-hidden className="absolute right-1 bottom-px max-w-7 truncate rounded bg-[var(--color-surface)] px-0.5 text-[10px] leading-3">
-            {c.entry.name}
-          </span>}</> : <Star size={20} fill="currentColor" aria-hidden />}
+          <span aria-hidden className="max-w-full truncate text-[10px] leading-3">
+            {c.entry?.name ?? agentTitle(c.provider)}
+          </span></> : <Star size={20} fill="currentColor" aria-hidden />}
       </button>
     </div>;
   }
@@ -109,10 +112,10 @@ function Sidebar({ connections, selected, search, choose }: {
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、ModelListRow.tsx と ui/combobox.tsx、button.tsx。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-export function ModelBrowser({ connections, selected, choose, search, query, filter, items, checked, pick, star, close, busy, children }: {
-  connections: Connection[]; selected: string; choose: (key: string) => void;
+export function ModelBrowser({ connections, selected, heading, choose, search, query, filter, items, checked, pick, star, close, busy, children }: {
+  connections: Connection[]; selected: string; heading: string; choose: (key: string) => void;
   search: RefObject<HTMLInputElement | null>; query: string; filter: (text: string) => void;
-  items: PickerItem[]; checked?: string; pick: (item: PickerItem) => void; star: (item: PickerItem) => void;
+  items: PickerItem[]; checked?: string; pick: (item: PickerItem, confirm: boolean) => void; star: (item: PickerItem) => void;
   close: () => void; busy: boolean; children: React.ReactNode;
 }) {
   const { t } = useOfficeT();
@@ -141,9 +144,9 @@ export function ModelBrowser({ connections, selected, choose, search, query, fil
       if (items.length) setHighlight(items[(at + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length].key);
     } else if (event.key === "Enter" || (event.key === "ArrowRight" && !event.shiftKey && input.selectionStart === query.length)) {
       event.preventDefault();
-      if (event.key === "ArrowRight" && (!active || active.key === checked)) {
+      if (event.key === "ArrowRight" && !active) {
         input.closest("dialog")?.querySelector<HTMLButtonElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled')?.focus();
-      } else if (active && !event.repeat) pick(active);
+      } else if (active && !event.repeat) pick(active, event.key === "Enter");
     }
   }
 
@@ -159,9 +162,11 @@ export function ModelBrowser({ connections, selected, choose, search, query, fil
             className="h-6.5 min-w-0 flex-1 bg-transparent ps-5 text-sm leading-6.5 outline-none!"
             placeholder={t("picker.search")} value={query} onChange={e => { filter(e.target.value); setHighlight(undefined); }}
             onKeyDown={navigate} />
-          <button type="button" data-model-cancel="" aria-label={t("model.cancel")} onClick={close}
+          <button type="button" data-model-cancel="" aria-label={t("model.cancel")} title={t("model.cancel")} onClick={close}
             className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-[var(--picker-hover)]"><X size={14} /></button>
         </div>
+        {!searching && selected !== "favorites" &&
+          <p data-picker-heading="" role="status" className="pt-1.5 text-xs font-semibold [overflow-wrap:anywhere]">{heading}</p>}
       </div>
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
         <div id={list} role="listbox" aria-label={t("staff.model")} className="flex flex-col gap-0.5 py-2.5 pr-px pl-2">
@@ -174,10 +179,10 @@ export function ModelBrowser({ connections, selected, choose, search, query, fil
               data-highlighted={index === at ? "" : undefined} onPointerMove={() => setHighlight(key)}>
               <button type="button" role="option" aria-selected={marked} id={list + "-" + index}
                 data-model-id={row.id} tabIndex={-1} className="flex h-6 min-w-0 flex-1 items-center gap-2 text-left text-sm leading-snug"
-                onClick={() => pick(item)}>
+                onClick={() => { setHighlight(key); pick(item, false); }}>
                 <ProviderMark provider={connection.provider} />
                 <span className="truncate" title={title}>{title}</span>
-                <span className="sr-only">{connection.label}</span>
+                <span className={searching || selected === "favorites" ? "ml-auto truncate text-xs" : "sr-only"}>{connection.label}</span>
                 {marked && <Check size={14} aria-hidden className="shrink-0" />}
                 {catalog?.prefs?.hidden.includes(row.id) && <EyeOff size={13} aria-label={t("model.hidden")} />}
               </button>
@@ -191,7 +196,10 @@ export function ModelBrowser({ connections, selected, choose, search, query, fil
             </div>;
           })}
         </div>
-        {!items.length && !busy && <p role="status" className="px-3 py-2 text-xs">{t(!searching && selected === "favorites" ? "picker.noStars" : "picker.empty")}</p>}
+        {!items.length && !busy && searching && <p role="status" className="px-3 py-2 text-xs">
+          {t(/[0-9０-９]|番号|版|バージョン|version/i.test(query) ? "picker.noCatalog" : "picker.empty")}
+        </p>}
+        {!items.length && !busy && !searching && selected === "favorites" && <p role="status" className="px-3 py-2 text-xs">{t("picker.noStars")}</p>}
         {children}
       </div>
     </div>

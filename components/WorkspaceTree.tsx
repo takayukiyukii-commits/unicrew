@@ -111,7 +111,7 @@ function TreeNode({
       <button
         onClick={onClick}
         onContextMenu={(e) => onContext(e, entry)}
-        className="w-full flex items-center gap-1 py-1 px-1.5 hover:bg-white/60 rounded text-[12px] text-left truncate"
+        className="w-full flex items-center gap-1 py-1 px-1.5 hover:bg-[var(--color-picked)] rounded text-[12px] text-left truncate"
         style={{ paddingLeft: 8 + depth * 12 }}
         title={entry.path}
       >
@@ -379,7 +379,7 @@ export function WorkspaceTree({ workspace, onSelectFile, onAddToChat, refreshVer
       {/* ---------- コンテキストメニュー ---------- */}
       {menu && (
         <div
-          data-file-actions="" className="fixed z-50 min-w-[180px] rounded-md border border-[var(--color-border)] bg-white shadow-lg py-1"
+          data-file-actions="" className="fixed z-50 min-w-[180px] rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-lg py-1"
           style={{
             left: Math.min(menu.x, window.innerWidth - 200),
             top: Math.min(menu.y, window.innerHeight - 240),
@@ -451,7 +451,7 @@ export function WorkspaceTree({ workspace, onSelectFile, onAddToChat, refreshVer
                   </button>
                   <button
                     type="button"
-                    className={`${menuItemCls} text-red-600`}
+                    className={`${menuItemCls} !bg-red-50 text-red-800 hover:underline`}
                     onClick={() => {
                       setMenu(null);
                       setDialog({ mode: "delete", entry: menu.entry });
@@ -504,7 +504,7 @@ export function WorkspaceTree({ workspace, onSelectFile, onAddToChat, refreshVer
           onClick={() => !dialogBusy && setDialog(null)}
         >
           <div
-            className="w-[320px] rounded-lg border border-[var(--color-border)] bg-white shadow-xl p-4"
+            className="w-[320px] rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-xl p-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="text-[13px] font-semibold text-[var(--color-text)] mb-2">
@@ -528,7 +528,7 @@ export function WorkspaceTree({ workspace, onSelectFile, onAddToChat, refreshVer
               />
             )}
             {dialogError && (
-              <div className="mb-3 text-[11px] text-red-600">{dialogError}</div>
+              <div className="mb-3 text-[11px] bg-red-50 text-red-800">{dialogError}</div>
             )}
             <div className="flex justify-end gap-2">
               <button

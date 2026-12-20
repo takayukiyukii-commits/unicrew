@@ -38,7 +38,7 @@ export function TrustPromptModal({
         if (e.target === e.currentTarget) onCancel();
       }}
     >
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col">
+      <div className="w-full max-w-md bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-2xl border border-[var(--color-border)] overflow-hidden flex flex-col">
         <div className="px-5 py-3.5 border-b border-[var(--color-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldAlert size={16} className="text-amber-600" />
@@ -75,7 +75,7 @@ export function TrustPromptModal({
           </button>
           <button
             onClick={onRestricted}
-            className="w-full flex items-center justify-center gap-1.5 rounded-md bg-white border border-[var(--color-border)] text-[var(--color-text)] py-2 text-[13px] hover:bg-[var(--color-surface)]"
+            className="w-full flex items-center justify-center gap-1.5 rounded-md bg-[var(--color-panel,var(--color-bg))] border border-[var(--color-border)] text-[var(--color-text)] py-2 text-[13px] hover:bg-[var(--color-surface)]"
           >
             <Lock size={14} />
             {t("trust.restrictedCta")}

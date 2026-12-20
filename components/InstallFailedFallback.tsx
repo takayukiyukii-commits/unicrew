@@ -104,7 +104,7 @@ export function InstallFailedFallback({
 
   return (
     <div className="pt-2 border-t border-[var(--color-border)] space-y-2.5">
-      <div className="flex items-start gap-2 text-[12px] text-red-600">
+      <div className="flex items-start gap-2 text-[12px] bg-red-50 text-red-800">
         <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
         <span className="leading-relaxed">
           {tr("settings.installFail.banner")}
@@ -115,7 +115,7 @@ export function InstallFailedFallback({
         <div className="text-[11px] text-[var(--color-muted)] font-medium">
           {tr("settings.installFail.manualHeader", { os: osLabel })}
         </div>
-        <div className="bg-white border border-[var(--color-border)] rounded p-2 flex items-start gap-2">
+        <div className="bg-[var(--color-panel,var(--color-bg))] border border-[var(--color-border)] rounded p-2 flex items-start gap-2">
           <span className="flex-1 font-mono text-[11px] text-[var(--color-text)] break-all select-all leading-relaxed">
             {command}
           </span>
@@ -147,7 +147,7 @@ export function InstallFailedFallback({
         <button
           type="button"
           onClick={sendSupport}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11.5px] bg-white border border-[var(--color-border)] rounded-md hover:bg-[var(--color-surface)] text-[var(--color-text)] font-medium"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11.5px] bg-[var(--color-panel,var(--color-bg))] border border-[var(--color-border)] rounded-md hover:bg-[var(--color-surface)] text-[var(--color-text)] font-medium"
         >
           <Mail size={12} />
           {tr("settings.installFail.sendSupport")}
@@ -156,7 +156,7 @@ export function InstallFailedFallback({
           href={helpUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11.5px] bg-white border border-[var(--color-border)] rounded-md hover:bg-[var(--color-surface)] text-[var(--color-text)] font-medium"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11.5px] bg-[var(--color-panel,var(--color-bg))] border border-[var(--color-border)] rounded-md hover:bg-[var(--color-surface)] text-[var(--color-text)] font-medium"
         >
           <HelpCircle size={12} />
           {tr("settings.installFail.openHelp")}

@@ -112,7 +112,7 @@ export function ConversationPair({ office, initial, onSelect, list, open, onQuot
         {choices.length > 1 ? <label className="flex min-w-0 items-center gap-1">
           <Columns2 size={14} aria-hidden="true" />
           <select value={other?.id ?? ""} onChange={(e) => setSelected(e.target.value)} aria-label={t("pair.show")}
-            className="min-w-0 max-w-44 rounded border border-slate-300 bg-white p-1">
+            className="min-w-0 max-w-44 rounded border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] p-1">
             <option value="">{t("pair.show")}</option>
             {choices.map(({ other }) => <option key={other.id} value={other.id}>{other.name}</option>)}
           </select>

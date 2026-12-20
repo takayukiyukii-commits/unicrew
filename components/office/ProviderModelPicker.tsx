@@ -7,8 +7,8 @@ import type { Locale } from "@/lib/i18n";
 import { ariaBinding, shortcutFor } from "@/lib/shortcuts";
 import { showToast } from "@/lib/toast";
 import { useShortcuts } from "@/lib/use-shortcuts";
-import { PROVIDER_LABELS, type AppSettings, type Provider } from "@/lib/types";
-import { agentName } from "@/lib/office/agents";
+import type { AppSettings, Provider } from "@/lib/types";
+import { agentName, agentTitle } from "@/lib/office/agents";
 import { glyphHeight, resolveEffortGlyph } from "@/lib/office/effort-display";
 import { autoLevelOf } from "@/lib/office/engine";
 import { useOfficeT } from "@/lib/office/i18n";
@@ -32,6 +32,7 @@ type Props = {
   buttonRef?: RefObject<HTMLButtonElement | null>;
   once: ModelSetting;
   change?: ChangeProvider;
+  onPrepareAi?: () => void;
   history?: (next: Provider, locale: Locale) => string | undefined;
   quote?: string;
   disabled?: boolean;
@@ -54,8 +55,8 @@ export function ProviderModelPicker(props: Props) {
   const shortcut = shortcutFor(bindings, "modelPicker", "office");
   const disabled = props.disabled || (enabled ? !choice : !change);
   const glyph = resolveEffortGlyph(settings.effortDisplay, value, catalog.allRows);
-  const annotation = once.picked ? t("model.override") : choice?.until ? t("model.fallback") : "";
-  const name = PROVIDER_LABELS[staff.provider] ?? t("staff.unset");
+  const annotation = once.picked ? t("picker.once") : choice?.until ? t("model.fallback") : "";
+  const name = agentTitle(staff.provider, t("staff.unset"));
   const label = [t("picker.choose"), name + providers.suffix, value && enabled && pickerLabel(value, t), annotation,
     disabled && t("picker.wait")].filter(Boolean).join(" · ");
   const source = JSON.stringify([office.id, office.createdAt, office.workspace, office.folderVisit, office.worktree?.branch,
@@ -130,7 +131,7 @@ export function ProviderModelPicker(props: Props) {
   </>;
 }
 
-type Request = { connection: Connection; selection?: ProviderSelection; finish: boolean };
+type Request = { connection: Connection; selection?: ProviderSelection };
 type Review = { request: Request; text?: string };
 const action = "rounded-md px-2 py-1.5 text-xs hover:bg-[var(--picker-hover)]";
 const primary = "rounded-md bg-[var(--color-text)] px-2 py-1.5 text-xs text-[var(--color-surface)] hover:underline";
@@ -162,9 +163,9 @@ function PickerContent(props: Props & {
   const { provider, current, entry, normal } = target;
   const { items, catalog, found, active, remote, valid, busy, canChoose } =
     usePickerCatalogs(sources, connections, target, draft, query, favorites);
-  const ask = autoLevelOf(office) === "ask" || (!current && (!!entry || !!staff.cliProfile));
-  const canUseOnce = restorablePick(provider, ask, normal, draft);
-  const canTransfer = !!change && !staff.cliProfile && !entry;
+  const ask = autoLevelOf(office) === "ask";
+  const canUseOnce = current && restorablePick(provider, ask, normal, draft);
+  const canTransfer = !current && !!change && !staff.cliProfile && !entry;
   const latest = useRef(props);
   useLayoutEffect(() => { latest.current = props; });
   useLayoutEffect(() => {
@@ -183,13 +184,20 @@ function PickerContent(props: Props & {
     setProblem("");
     setDraft(next);
   }
+  function selectConnection(id: string) {
+    if (id !== key) {
+      setInclude(false);
+      selectQuote(undefined);
+      setKey(id);
+    }
+  }
   function browse(id: string) {
     setProblem("");
     setFavorites(id === "favorites");
     if (id === "favorites") return;
     const c = connections.find(item => item.key === id);
     if (!c || c.disabled) return;
-    setKey(id);
+    selectConnection(id);
     setDraft(c.current ? control.value && copyModelChoice(control.value) : c.normal);
   }
   function star(item: PickerItem) {
@@ -200,37 +208,34 @@ function PickerContent(props: Props & {
   }
 
   async function apply(request: Request, reviewed?: { text?: string }) {
-    const { connection: c, selection, finish } = request;
+    const { connection: c, selection } = request;
     if (saving || busy || c.disabled) return;
     setProblem("");
-    if (!c.current && !c.entry && canTransfer && include && history && !reviewed) {
+    const transfer = canTransfer && c.key === key;
+    if (transfer && include && history && !reviewed) {
       setReview({ request, text: history(c.provider, locale) });
       return;
     }
     if (c.current && selection && !selection.keep) {
       if (!sameModel(once.picked, selection.choice)) once.setPicked(selection.choice);
-      if (finish) close();
-      else setFocusLevel(true);
+      close();
       return;
     }
     setSaving(true);
     try {
       if (!c.current) {
         if (!change) return;
-        const quoted = !c.entry && canTransfer && quote && selectedQuote === quote ? quote : undefined;
+        const quoted = transfer && quote && selectedQuote === quote ? quote : undefined;
         expected.current = c.key;
         const changed = await change(c.provider, quoted, reviewed?.text, c.entry, selection);
         if (!changed) {
           expected.current = staff.cliProfile ?? staff.provider;
           return;
         }
-        setInclude(false);
-        selectQuote(undefined);
-        setReview(undefined);
       } else {
         if (!selection || selection.choice.ultrathink || !once.onKeepModel || sameModel(selection.choice, normal)) return;
         const model = pickerLabel(selection.choice, t);
-        const agent = staff.lead ? PROVIDER_LABELS[staff.provider] : agentName(office, staff);
+        const agent = staff.lead ? agentTitle(staff.provider) : agentName(office, staff);
         if (!await askUser(t("model.confirm", { name: office.name, model, agent }))) return;
         const now = latest.current;
         if (!panel.current?.closest("dialog")?.open || now.office !== office || now.staff !== staff ||
@@ -242,34 +247,34 @@ function PickerContent(props: Props & {
         }
         showToast(t("model.kept", { model }));
       }
-      if (finish) close();
-      else setFocusLevel(true);
+      close();
     } catch {
       expected.current = staff.cliProfile ?? staff.provider;
       setProblem(t("model.notSaved"));
     } finally { setSaving(false); }
   }
 
-  function pick(c: Connection, choice: ModelChoice) {
+  function pick(c: Connection, choice: ModelChoice, confirm: boolean) {
     if (busy || saving || c.disabled) return;
-    setKey(c.key);
+    selectConnection(c.key);
     edit(choice);
-    const askNext = autoLevelOf(office) === "ask" || (!c.current && (!!c.entry || !!staff.cliProfile));
-    const keep = !restorablePick(c.provider, askNext, c.normal, choice);
-    if (keep && c.current && sameModel(choice, c.normal)) {
+    if (!confirm) {
       setFocusLevel(true);
       return;
     }
-    void apply({ connection: c, selection: { choice, keep }, finish: false });
+    const keep = !c.current || !restorablePick(c.provider, ask, c.normal, choice);
+    void apply({ connection: c, selection: { choice, keep } });
   }
 
   const pending = review?.request;
   const allowReview = !!pending && !!change && connections.some(c => !c.disabled && c.key === pending.connection.key) &&
     (!pending.selection || valid);
-  const title = draft && active ? pickerTitle(active.id, t) : PROVIDER_LABELS[provider];
+  const name = agentTitle(provider);
+  const title = draft ? pickerTitle(draft.model, t) : "";
+  const checked = control.value && JSON.stringify([staff.cliProfile ?? staff.provider, control.value.model]);
   return <fieldset ref={panel} disabled={saving} aria-busy={saving}>
     {review && <div data-history-review="" tabIndex={-1} className="max-h-[calc(100dvh-20px)] space-y-2 overflow-auto p-3 text-sm">
-      <button type="button" data-model-cancel="" aria-label={t("model.cancel")} onClick={close} className="float-right p-1"><X size={16} /></button>
+      <button type="button" data-model-cancel="" aria-label={t("model.cancel")} title={t("model.cancel")} onClick={close} className="float-right p-1"><X size={16} /></button>
       <p>{t("model.historyInfo", { name: review.request.connection.label })}</p>
       <p className="text-xs">{t("model.historyHelp")}</p>
       {review.text ? <>
@@ -283,30 +288,28 @@ function PickerContent(props: Props & {
     </div>}
     {!review && <>
       <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
-        <ModelBrowser connections={connections} selected={favorites ? "favorites" : key} choose={browse}
-          search={search} query={query} filter={setQuery} items={items} checked={draft ? JSON.stringify([key, draft.model]) : undefined}
-          pick={item => pick(item.connection, item.connection === target && draft?.model === item.row.id && valid ? draft : { model: item.row.id })}
+        <ModelBrowser connections={connections} selected={favorites ? "favorites" : key} choose={browse} heading={target.label}
+          search={search} query={query} filter={setQuery} items={items} checked={checked ?? undefined}
+          pick={(item, confirm) => pick(item.connection, item.connection === target && draft?.model === item.row.id && valid ? draft : { model: item.row.id }, confirm)}
           star={star} close={close} busy={busy || saving}>
           {!query.trim() && !favorites && <>
-            <div className="space-y-1 px-3 pb-1.5 text-xs [overflow-wrap:anywhere]">
-              <p role="status">{target.label}</p>
-              {current && control.value && catalog.prefs?.hidden.includes(control.value.model) && <p>{t("model.hidden")}</p>}
-            </div>
+            {current && control.value && catalog.prefs?.hidden.includes(control.value.model) && <p className="px-3 pb-1.5 text-xs">{t("model.hidden")}</p>}
             {!canChoose && <p className="px-3 pb-2 text-xs">{t("picker.fixed")}</p>}
-            {canChoose && !target.disabled && <ModelSources {...{ provider, draft, edit, valid, catalog, found, ask }} />}
+            {canChoose && !target.disabled && <ModelSources {...{ provider, draft, edit, valid, catalog, found }} />}
           </>}
           {providers.failed && <p role="alert" className="px-3 py-1 text-xs">{t("profile.unavailable")}</p>}
-          <p className="px-3 pb-2 text-xs">{t(providers.pending ? "model.probing" : !providers.options.length ? "model.none" : "model.more")}</p>
+          {props.onPrepareAi && <button type="button" data-picker-settings="" className="px-3 pb-2 text-left text-xs underline"
+            onClick={() => { close(); props.onPrepareAi?.(); }}>{t("picker.settings")}</button>}
         </ModelBrowser>
-        <PickerOptions {...{ active, title, draft, edit, valid, remote }} back={() => search.current?.focus()}
-          pick={choice => pick(target, choice)} />
+        <PickerOptions {...{ active, name, title, draft, edit, valid, remote, current }} back={() => search.current?.focus()}
+          pick={(choice, confirm) => pick(target, choice, confirm)} />
       </div>
       <div className="flex max-h-[36dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-t border-[var(--picker-border)] bg-[var(--picker-pane)] px-3 py-2 text-xs [overflow-wrap:anywhere]">
         {canTransfer && (history || quote) && <div className="flex w-full flex-wrap items-start gap-x-3 gap-y-1">
           {history && <label className="flex items-center gap-1">
             <input type="checkbox" data-history-select="" checked={include}
               onChange={e => { setInclude(e.target.checked); selectQuote(undefined); }} />
-            {t("model.historyOption")}
+            {t("picker.historyOption", { name })}
           </label>}
           {quote && <details className="min-w-0">
             <summary>{t("model.reviewQuote")}</summary>
@@ -318,16 +321,18 @@ function PickerContent(props: Props & {
             </label>
           </details>}
         </div>}
-        {once.picked && <button type="button" className={action} data-reset-model=""
+        {current && once.picked && <button type="button" className={action} data-reset-model=""
           onClick={() => { once.setPicked(null); close(); }}>{t("picker.reset")}</button>}
         <div className="ml-auto flex flex-wrap justify-end gap-1">
-          {!current && <button type="button" className={action} disabled={target.disabled || !change}
-            onClick={() => void apply({ connection: target, finish: true })}>{t("picker.switch")}</button>}
-          {canChoose && once.onKeepModel && <button type="button" className={action} data-save-model=""
-            disabled={!valid || !!draft?.ultrathink || (current && sameModel(draft, normal))}
-            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: true }, finish: true })}>{t("picker.keep")}</button>}
+          {!current && <button type="button" className={primary} data-switch-provider=""
+            disabled={target.disabled || !change || (canChoose && (!valid || !!draft?.ultrathink))}
+            onClick={() => void apply({ connection: target, selection: canChoose && draft ? { choice: draft, keep: true } : undefined })}>
+            {t("picker.switch", { name })}</button>}
+          {current && canChoose && once.onKeepModel && <button type="button" className={action} data-save-model=""
+            disabled={!valid || !!draft?.ultrathink || sameModel(draft, normal)}
+            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: true } })}>{t("picker.keep")}</button>}
           {canChoose && canUseOnce && <button type="button" data-pick-model="" className={primary} disabled={!valid}
-            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: false }, finish: true })}>{t("picker.once")}</button>}
+            onClick={() => draft && void apply({ connection: target, selection: { choice: draft, keep: false } })}>{t("picker.once")}</button>}
         </div>
       </div>
     </>}

@@ -101,7 +101,7 @@ import { ConversationPair } from "./ConversationPair";
 import { quoteIntoDraft } from "@/lib/office/side-history";
 import { prepareReturn, returnTarget, sameReply, transferReplies } from "@/lib/office/thread-merge";
 import { commandInput } from "@/lib/office/composer-command";
-import { pickerLabel, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
+import { pickerLabel, providerChangeText, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
 import { saveConversationModel } from "@/lib/office/conversation-model";
 import { CompareWork } from "./CompareWork";
 import { compareBase, comparisonMark, planCurrent, prepared, runComparison, unchangedStart, type ComparisonPlan } from "@/lib/office/launch-compare";
@@ -130,7 +130,7 @@ import { fileDestination, openChosenFile } from "@/lib/document-open";
 import { loadLastWorkspace, loadSettings, saveLastWorkspace } from "@/lib/storage";
 import { availableCliEntries } from "@/lib/office/cli-profile";
 import { cliProfiles, type CliEntry, fileTail, isTauri, listDirectory, pathExists, pickWorkspace, revealInFileManager } from "@/lib/tauri";
-import { PROVIDER_LABELS, type AppSettings, type Provider } from "@/lib/types";
+import type { AppSettings, Provider } from "@/lib/types";
 import type { ModelChoice } from "@/lib/office/model-options";
 import type { KeepModel } from "./ModelPicker";
 import { markHintSeen, notifyOnce } from "@/lib/notices";
@@ -2411,12 +2411,10 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     try {
       const draftId = draftKey(office, recipient);
       const quoted = history ?? (quote ? t("model.quotedReply") + "\n" + quote.replace(/^/gm, "> ") + "\n\n" : "");
-      const target = PROVIDER_LABELS[provider] + (switching ? " · " + (entry?.name ?? t("profile.default")) : "");
-      const model = selection ? "\n" + t(selection.keep ? "picker.changeKeep" : "picker.changeOnce",
-        { model: pickerLabel(selection.choice, t) }) : "";
-      if (officeRef.current !== office || runRef.current !== run || !await askUser(t("model.changeProvider", {
-        name: office.name, agent: recipient.lead ? PROVIDER_LABELS[recipient.provider] : agentName(office, recipient), next: target,
-      }) + model + (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
+      const prompt = providerChangeText(office, recipient, provider, entry?.name, t);
+      const model = selection ? "\n" + t("picker.changeKeep", { model: pickerLabel(selection.choice, t) }) : "";
+      if (officeRef.current !== office || runRef.current !== run || !await askUser(prompt + model +
+          (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
       return await withRoutineTurn((ids) => {
         if (ids?.filter((id) => id === office.id).length !== 1) return showToast(t("model.windows"), "error");
         if (history && (quote || !history.trim() || draftsRef.current[draftId] || historyDraft(office,run,recipient,provider,localeRef.current) !== history))
@@ -2534,7 +2532,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         if (officeRef.current !== office || runRef.current !== run || handing.current) return;
         dispatch({ t: "organize", staffId: selectedStaff.id, choice, reminders: settings.chatReminders, at: Date.now() });
       }}
-      settings={settings} picked={picked} setPicked={setPicked} onKeepModel={onKeepModel} onProvider={onProvider}
+      settings={settings} picked={picked} setPicked={setPicked} onKeepModel={onKeepModel} onProvider={onProvider} onPrepareAi={onPrepareAi}
       onDirect={(text, pick) => {
         const current = officeRef.current;
         const state = runRef.current;
