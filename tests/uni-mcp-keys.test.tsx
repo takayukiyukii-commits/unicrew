@@ -62,7 +62,7 @@ it("前の版が保存した鍵は、開いたときに画面へ読み込んで�
 });
 
 it("前の版の保存が読めない形なら、消さずに残す（元の中身を失わない）", () => {
-  for (const broken of ["{壊れた", "[1]"]) {
+  for (const broken of ["{壊れた", "[1]", JSON.stringify({ a: SECRET, b: 1 })]) {
     localStorage.setItem(KEY, broken);
     act(() => root.render(<UniMcpModal open onClose={() => {}} />));
     expect(localStorage.getItem(KEY)).toBe(broken);

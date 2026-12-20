@@ -340,7 +340,8 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
   it("作業中に預けた指示が次の仕事になったときも、切る前の全体で確かめる", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const said = `${"あ".repeat(190)} Bearer SYNTHETIC_TEST_VALUE_0001`;
+    // 鍵を200字の切れ目より後ろに置く（切った題だけを見ても見つからない）
+    const said = `${"あ".repeat(250)} Bearer SYNTHETIC_TEST_VALUE_0001`;
     const r = drive(o, emptyRun(o), [
       { t: "boss", text: "一つ目", at: 10 },
       { t: "boss", text: said, at: 15 },
@@ -352,13 +353,13 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     expect(all.every((x) => !x.includes("Bearer"))).toBe(true);
   });
 
-  it("自社 UNI のキーの形も題に出さない。名前の一部（ureach_contact_tags）は伏せない", () => {
+  it("UNI の製品名で始まる普通の名前は伏せない（テーブル名・変数名・URL）", () => {
     const o = office();
     const lead = o.staff.find((s) => s.lead)!;
-    const key = drive(o, emptyRun(o), [{ t: "boss", text: "ureach_SYNTHETIC0TEST0VALUE0001 でつないで", at: 1 }, ...say(lead.id, "[[完了]]", 2)]);
-    expect(key.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title)).toEqual(["入力の内容を伏せた作業"]);
-    const name = drive(o, emptyRun(o), [{ t: "boss", text: "ureach_contact_tags の列を足して", at: 1 }, ...say(lead.id, "[[完了]]", 2)]);
-    expect(name.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title)).toEqual(["ureach_contact_tags の列を足して"]);
+    for (const said of ["ureach_contact_tags の列を足して", "ureach_contactPreferences_v2 を調べて", "https://example.com/ucore_settingsPanelLayout を開いて"]) {
+      const r = drive(o, emptyRun(o), [{ t: "boss", text: said, at: 1 }, ...say(lead.id, "[[完了]]", 2)]);
+      expect(r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title)).toEqual([said]);
+    }
   });
 });
 

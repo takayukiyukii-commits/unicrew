@@ -60,7 +60,9 @@ function loadKeys(): KeysMap | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const out: KeysMap = {};
     for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof val === "string") out[k] = val;
+      // 1つでも読めない値があれば、全体を消さずに残す
+      if (typeof val !== "string") return null;
+      out[k] = val;
     }
     return out;
   } catch {

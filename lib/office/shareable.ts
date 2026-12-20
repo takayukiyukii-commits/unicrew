@@ -6,7 +6,7 @@ import { findHiddenChars } from "../hidden-chars";
 export function shareable(value: unknown, max = 200_000): value is string {
   if (typeof value !== "string" || !value.trim() || value.length > max ||
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) return false;
-  if (/(?:\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AIza|AQ\.|AKIA|eyJ)[\w-]{8,}|\bu(?:reach|core|desk|post|step|hk)_[A-Za-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:(?:password|passphrase|passwd|secret|token|api[ _-]?key|credential|authorization|cookie)|パスワード|秘密鍵|認証情報|署名鍵|暗証番号)\s*["']?\s*[:=：]|\bbearer\s+\S+|:\/\/[^/\s]+@|[?&](?:key|code|sig)=|(?:^|[/\\])(?:\.env(?:\.|$)|\.ssh[/\\]|secrets[/\\]))/im.test(value)) return false;
+  if (/(?:\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AIza|AQ\.|AKIA|eyJ)[\w-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:(?:password|passphrase|passwd|secret|token|api[ _-]?key|credential|authorization|cookie)|パスワード|秘密鍵|認証情報|署名鍵|暗証番号)\s*["']?\s*[:=：]|\bbearer\s+\S+|:\/\/[^/\s]+@|[?&](?:key|code|sig)=|(?:^|[/\\])(?:\.env(?:\.|$)|\.ssh[/\\]|secrets[/\\]))/im.test(value)) return false;
   return !findHiddenChars(value).length;
 }
 
