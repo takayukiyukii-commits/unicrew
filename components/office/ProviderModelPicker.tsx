@@ -133,6 +133,7 @@ export function ProviderModelPicker(props: Props) {
 
 type Input = PickerItem | ModelChoice | "once" | "keep";
 type Request = { connection: Connection; selection?: ProviderSelection };
+type Reselect = { connection: Connection; reselect: ModelChoice };
 type Review = { request: Request; text?: string };
 const action = "rounded-md px-2 py-1.5 text-xs hover:bg-[var(--picker-hover)]";
 const primary = "rounded-md bg-[var(--color-text)] px-2 py-1.5 text-xs text-[var(--color-surface)] hover:underline";
@@ -162,8 +163,9 @@ function PickerContent(props: Props & {
     key, provider: staff.provider, label: t("profile.missing"), disabled: true, current: false, normal: null,
   };
   const { provider, current, entry } = target;
-  const { items, catalog, found, active, remote, draft, valid, validChoice, busy, canChoose } =
+  const { items, catalog, found, active, remote, draft, valid, validChoice, unavailableEffort, busy, canChoose } =
     usePickerCatalogs(sources, connections, target, edited, query, favorites);
+  const invalidEffort = unavailableEffort(draft);
   const ask = autoLevelOf(office) === "ask";
   const canTransfer = !current && !!change && !staff.cliProfile && !entry;
   const latest = useRef(props);
@@ -175,10 +177,11 @@ function PickerContent(props: Props & {
   }, [review]);
   useLayoutEffect(() => {
     if (!focusLevel || saving || review || catalog.loading) return;
-    const level = panel.current?.querySelector<HTMLButtonElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled');
+    const level = panel.current?.querySelector<HTMLButtonElement>(invalidEffort && remote.row
+      ? '[data-effort=default]' : '[data-effort][aria-checked="true"], [data-named-levels]:enabled');
     (level ?? search.current)?.focus();
     setFocusLevel(false);
-  }, [focusLevel, saving, review, catalog.loading]);
+  }, [focusLevel, saving, review, catalog.loading, invalidEffort, remote.row]);
 
   function edit(next: ModelChoice) {
     setProblem("");
@@ -238,18 +241,26 @@ function PickerContent(props: Props & {
       canUseOnce(c, choice);
   }
 
-  function resolveAction(input: Input): Request | "close" | undefined {
+  function resolveAction(input: Input): Request | Reselect | "close" | undefined {
     const fromRow = typeof input === "object" && "row" in input;
     const connection = fromRow ? input.connection : target;
     let choice = canChoose ? draft : null;
     if (fromRow) choice = choiceFor(input);
     else if (typeof input === "object") choice = input;
-    const unchanged = connection.current && choice && sameModel(control.value, choice);
+    // 上限で自動表示したモデルも、本人が選んだら今回だけの指定として残す。
+    const unchanged = connection.current && choice && sameModel(once.picked ?? connection.normal, choice);
     // 使用中の行は、保存済みの詳細が今は使えなくてもそのまま閉じられる。
     if (fromRow && unchanged) return "close";
     const keep = input === "keep" || (input !== "once" && !canUseOnce(connection, choice));
     const request = { connection, selection: choice ? { choice, keep } : undefined };
-    if (!canApply(request)) return;
+    if (!canApply(request)) {
+      if (fromRow && choice && unavailableEffort(choice, input)) return { connection, reselect: choice };
+      // 使えない強さからの選び直しは下書きにとどめ、次の確定で再検査する。
+      if (!fromRow && typeof input === "object" && invalidEffort && remote.row && validChoice(input)) {
+        return { connection, reselect: input };
+      }
+      return;
+    }
     return unchanged && !keep ? "close" : request;
   }
 
@@ -258,6 +269,12 @@ function PickerContent(props: Props & {
     const request = reviewed ? input.request : resolveAction(input);
     if (!request) return;
     if (request === "close") return close();
+    if ("reselect" in request) {
+      selectConnection(request.connection.key);
+      edit(request.reselect);
+      if (typeof input === "object" && "row" in input) setFocusLevel(true);
+      return;
+    }
     if (reviewed && !canApply(request)) return;
     const { connection: c, selection } = request;
     setProblem("");
@@ -352,7 +369,7 @@ function PickerContent(props: Props & {
           {props.onPrepareAi && <button type="button" data-picker-settings="" className="px-3 pb-2 text-left text-xs underline"
             onClick={() => { close(); props.onPrepareAi?.(); }}>{t("picker.settings")}</button>}
         </ModelBrowser>
-        <PickerOptions {...{ active, name, title, draft, edit, valid, remote, current, pick }} back={() => search.current?.focus()} />
+        <PickerOptions {...{ active, name, title, draft, edit, valid, invalidEffort, remote, current, pick }} back={() => search.current?.focus()} />
       </div>
       <div className="flex max-h-[36dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-t border-[var(--picker-border)] bg-[var(--picker-pane)] px-3 py-2 text-xs [overflow-wrap:anywhere]">
         {canTransfer && (history || quote) && <div className="flex w-full flex-wrap items-start gap-x-3 gap-y-1">

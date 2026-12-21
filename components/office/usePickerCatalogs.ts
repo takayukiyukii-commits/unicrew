@@ -74,14 +74,15 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   const saved = current ? control.value : normal;
   const candidate = edited ?? (saved && copyModelChoice(saved));
   const levels = useRemoteLevels(provider, source, office.workspace, candidate, !target.disabled, entry?.id);
-  // この窓で別の候補を見ても、接続先とモデルごとに確認した強さを忘れない。
-  const [checkedLevels, setCheckedLevels] = useState(() => new Map<string, ModelRow>());
+  // null は確認失敗。未確認と区別し、別の候補を見た後も古い強さを使わせない。
+  const [checkedLevels, setCheckedLevels] = useState(() => new Map<string, ModelRow | null>());
+  const model = candidate?.model;
+  const result = levels.status === "failed" ? null : levels.row;
   useEffect(() => {
-    const row = levels.row;
-    if (row) setCheckedLevels(prev => new Map(prev).set(JSON.stringify([target.key, row.id]), row));
-  }, [target.key, levels.row]);
+    if (model && result !== undefined) setCheckedLevels(prev => new Map(prev).set(JSON.stringify([target.key, model]), result));
+  }, [target.key, model, result]);
   function levelsFor(c: Connection, model: string) {
-    if (c === target && levels.row?.id === model) return levels.row;
+    if (c === target && candidate?.model === model && result !== undefined) return result;
     return checkedLevels.get(JSON.stringify([c.key, model]));
   }
   const checked = candidate ? levelsFor(target, candidate.model) : undefined;
@@ -97,19 +98,25 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     ? unlisted || (checked && normal.effort && !checked.efforts.includes(normal.effort))
     : !catalog.loading && !selectable(rows, normal));
   const draft = missing ? initialAgent(provider).choice ?? null : candidate;
-  const remote = missing ? { ...levels, enabled: false, row: undefined, status: undefined } : { ...levels, row: checked };
+  const remote: typeof levels = missing ? { ...levels, enabled: false, row: undefined, status: undefined } :
+    { ...levels, row: checked ?? undefined, status: levels.status ?? (checked === null ? "failed" : undefined) };
   if (missing && draft && !rows.some(row => row.id === draft.model)) {
     const fallback = catalog.allRows.find(row => row.id === draft.model);
     if (fallback) rows.push(fallback);
   }
   const active = remote.row ?? rows.find(row => row.id === draft?.model);
   const busy = found.status === "loading" || levels.status === "loading";
+  function unavailableEffort(choice: ModelChoice | null, item?: PickerItem) {
+    if (!choice?.effort) return false;
+    const c = item?.connection ?? target;
+    const row = namedProvider(c.provider) ? levelsFor(c, choice.model) : item?.row ?? rows.find(r => r.id === choice.model);
+    return row === null || (!!row && !row.efforts.includes(choice.effort));
+  }
   function validChoice(choice: ModelChoice | null, item?: PickerItem) {
     const c = item?.connection ?? target;
     if (c.disabled || !choice || busy) return false;
-    const row = levelsFor(c, choice.model);
-    if (row && choice.effort && !row.efforts.includes(choice.effort)) return false;
-    return namedProvider(c.provider) ? isModelChoice(choice, c.provider) : selectable(item ? [item.row] : rows, choice);
+    return namedProvider(c.provider) ? isModelChoice(choice, c.provider) && !unavailableEffort(choice, item) :
+      selectable(item ? [item.row] : rows, choice);
   }
   const valid = validChoice(draft);
   const items: PickerItem[] = [];
@@ -136,5 +143,5 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     }
   }
   if (terms.length) items.sort((a, b) => Number(!!b.catalog?.prefs?.favorites.includes(b.row.id)) - Number(!!a.catalog?.prefs?.favorites.includes(a.row.id)));
-  return { items, catalog, found, active, remote, draft, valid, validChoice, busy, canChoose: enabled(provider) };
+  return { items, catalog, found, active, remote, draft, valid, validChoice, unavailableEffort, busy, canChoose: enabled(provider) };
 }

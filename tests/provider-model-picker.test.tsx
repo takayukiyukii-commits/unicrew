@@ -18,6 +18,7 @@ import { cliSelection, setStaffChoice, staffChoice, type ModelChoice } from "@/l
 import { previousModel, providerChangeText, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
 import { officeT } from "@/lib/office/i18n";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
+import type { Limit } from "@/lib/office/usage";
 import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
 
 vi.mock("@/lib/ask-user", () => ({ askUser: vi.fn(async () => true) }));
@@ -59,14 +60,16 @@ const input = (value: string, selector = "[role=combobox]") => act(async () => {
   el.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-function Composer({ disabled = false, personal = false, authMode = "subscription", start = initial }: {
-  disabled?: boolean; personal?: boolean; authMode?: AppSettings["authMode"]; start?: typeof initial;
+function Composer({ disabled = false, personal = false, authMode = "subscription", start = initial, limit }: {
+  disabled?: boolean; personal?: boolean; authMode?: AppSettings["authMode"]; start?: typeof initial; limit?: Limit;
 }) {
   const [office, setOffice] = useState(start);
   const [picked, setPicked] = useState<ModelChoice | null>(null);
   const staff = office.staff.find(s => !!s.lead !== personal)!;
-  const config = { ...settings, authMode };
-  const control = useTurnModel(office, emptyRun(office), config, staff, picked);
+  const config: AppSettings = { ...settings, authMode, limitFallbackModel: limit ? "haiku" : undefined };
+  const run = emptyRun(office);
+  if (limit) run.limits = [limit];
+  const control = useTurnModel(office, run, config, staff, picked);
   return <div data-chat-composer="">
     <ProviderModelPicker office={office} staff={staff} settings={config} control={control} disabled={disabled}
       once={{ picked, setPicked: value => { pick(value); setPicked(value); }, onKeepModel: keep }}
@@ -320,6 +323,42 @@ it("開いた直後は使用中の行を強調し、Enter で今回だけの指�
     expect(keep).not.toHaveBeenCalled();
     expect(change).not.toHaveBeenCalled();
   }
+});
+
+it.each(["ボタン", "Enter"])("上限時の Haiku を%sで今回だけ選ぶと、上限が解けても指定が残る", async route => {
+  const at = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(at);
+  const limit: Limit = { source: "claude", window: "five_hour", utilization: 1, at, resetsAt: at + 60_000 };
+  const render = () => act(async () => root.render(<Composer limit={limit} />));
+  await render();
+  expect(find("[data-model-trigger]").textContent).toContain("上限時の代替");
+  await open();
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("haiku");
+  if (route === "Enter") await key("Enter");
+  else await click("[data-pick-model]");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  now.mockReturnValue(limit.resetsAt);
+  await render();
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "sonnet" }, picked: { model: "haiku" } });
+  expect(find("[data-model-trigger]").textContent).toContain("Claude Haiku");
+  expect(find("[data-model-trigger]").textContent).toContain("この1回だけ使う");
+  await open();
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick.mock.calls).toEqual([[{ model: "haiku" }]]);
+  expect(keep).not.toHaveBeenCalled();
+});
+
+it("上限が解けたあとの Sonnet で Enter を押しても一時指定は作らない", async () => {
+  const resetsAt = Date.now();
+  const limit: Limit = { window: "five_hour", utilization: 1, at: resetsAt - 60_000, resetsAt };
+  await act(async () => root.render(<Composer limit={limit} />));
+  await open();
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("sonnet");
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick).not.toHaveBeenCalled();
+  expect(keep).not.toHaveBeenCalled();
 });
 
 it("右矢印は開いた直後も検索後も強さの欄に移るだけ。行を選んでから強さを Enter で確定する", async () => {
@@ -773,6 +812,123 @@ it("Pi の強さを確かめて別の AI を見た後も、拒否された強さ
   expect(change.mock.calls[0][4]).toEqual({ choice: piHigh, keep: true });
 });
 
+it.each(["Enter", "ボタン"])("Pi の強さの再確認が失敗したら、成功するまで前の候補を%sで保存できない", async route => {
+  await act(async () => root.render(<Composer key="pi" start={withPi()} />));
+  await open();
+  await click("[data-named-levels]");
+  await click("[data-effort=low]");
+  expect(find("[data-save-model]").disabled).toBe(false);
+  vi.mocked(namedModelLevels).mockRejectedValueOnce("FAILED");
+  await click("[data-named-levels]");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できなかった");
+  expect(find("[data-effort=low]")).toBeNull();
+  expect(find("[data-save-model]").disabled).toBe(true);
+  const confirm = async () => {
+    if (route === "ボタン") return click("[data-save-model]");
+    find("[role=combobox]").focus();
+    expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(piHigh.model);
+    await key("Enter");
+  };
+  await confirm();
+  expect(find("dialog").hasAttribute("open")).toBe(true);
+  expect(askUser).not.toHaveBeenCalled();
+  expect(keep).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+  await click("[data-named-levels]");
+  expect(find("[data-model-picker-effort] [role=alert]")).toBeNull();
+  expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
+  await confirm();
+  expect(askUser).toHaveBeenCalledOnce();
+  expect(keep.mock.calls).toEqual([[{ ...piHigh, effort: "low" }]]);
+});
+
+it("Pi の強さの確認に失敗したモデルだけ、別の AI から検索し直しても古い強さを使えない", async () => {
+  const pi = withPi();
+  const start = switchProvider(pi, pi.staff.find(s => s.lead)!, "claude", undefined, settings)!.next;
+  localStorage.setItem(modelPrefsKey + "pi", JSON.stringify({ hidden: [], favorites: [piHigh.model], order: [] }));
+  await act(async () => root.render(<Composer key="return" start={start} />));
+  await open();
+  await click("[data-provider-id=pi]");
+  await click("[data-named-levels]");
+  expect(find("[data-effort=low]")).toBeTruthy();
+  vi.mocked(namedModelLevels).mockRejectedValueOnce("FAILED");
+  await click("[data-named-levels]");
+  expect(find("[data-effort=low]")).toBeNull();
+  await input("team/two", "[data-model-name]");
+  await click("[data-named-levels]");
+  await click("[data-effort=low]");
+  expect(find("[data-switch-provider]").disabled).toBe(false);
+  await click("[data-provider-id=claude]");
+  await input("team/one");
+  await key("Enter");
+  expect(change).not.toHaveBeenCalled();
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できなかった");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  await click("[data-named-levels]");
+  await click("[data-effort=low]");
+  await confirmSwitch();
+  expect(change.mock.calls[0][4]).toEqual({ choice: { ...piHigh, effort: "low" }, keep: true });
+});
+
+it("同じモデル名でも、強さの再確認に失敗した登録先と成功した登録先を分ける", async () => {
+  const profile = { provider: "antigravity", billing: "platform", custom: false } as const;
+  vi.mocked(cliProfiles).mockResolvedValue([
+    { ...profile, name: "登録先1", id: "a".repeat(64) },
+    { ...profile, name: "登録先2", id: "b".repeat(64) },
+  ]);
+  await open();
+  const browse = async (name: string) => {
+    await click(`[data-cli-entry=antigravity][aria-label*="${name}"]`);
+    await input("team/one", "[data-model-name]");
+  };
+  await browse("登録先1");
+  await click("[data-named-levels]");
+  await browse("登録先2");
+  await click("[data-named-levels]");
+  vi.mocked(namedModelLevels).mockRejectedValueOnce("FAILED");
+  await click("[data-named-levels]");
+  await browse("登録先1");
+  expect(find("[data-model-picker-effort] [role=alert]")).toBeNull();
+  await click("[data-effort=low]");
+  expect(find("[data-switch-provider]").disabled).toBe(false);
+  await browse("登録先2");
+  expect(find("[data-effort=low]")).toBeNull();
+  expect(find("[data-model-picker-effort] [role=alert]")).toBeTruthy();
+});
+
+it.each(["キー", "ボタン"])("検索した行の強さが使えないときは Enter で理由と詳細を表示し、%sで選び直して決められる", async route => {
+  const pi = withPi();
+  const start = switchProvider(pi, pi.staff.find(s => s.lead)!, "claude", undefined, settings)!.next;
+  localStorage.setItem(modelPrefsKey + "pi", JSON.stringify({ hidden: [], favorites: [piHigh.model], order: [] }));
+  await act(async () => root.render(<Composer key="return" start={start} />));
+  await open();
+  await click("[data-provider-id=pi]");
+  vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+  await click("[data-named-levels]");
+  await click("[data-provider-id=claude]");
+  await input("team/one");
+  await key("Enter");
+  expect(change).not.toHaveBeenCalled();
+  expect(askUser).not.toHaveBeenCalled();
+  expect(find("[data-model-picker-effort]").textContent).toContain("team/one");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("この強さは使えない");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  expect(find("[data-effort=high]")).toBeNull();
+  if (route === "キー") {
+    expect(document.activeElement).toBe(find("[data-effort=default]"));
+    await key("ArrowDown");
+    expect(document.activeElement).toBe(find("[data-effort=low]"));
+    await key("Enter");
+  } else await click("[data-effort=low]");
+  expect(find("[data-model-picker-effort] [role=alert]")).toBeNull();
+  expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
+  expect(change).not.toHaveBeenCalled();
+  if (route === "キー") await key("Enter");
+  else await confirmSwitch();
+  expect(change).toHaveBeenCalledOnce();
+  expect(change.mock.calls[0][4]).toEqual({ choice: { ...piHigh, effort: "low" }, keep: true });
+});
+
 it.each(["Enter", "ボタン"])("Pi の下書きの強さを%sで確定すると、会話に保存する確認を通る", async route => {
   await act(async () => root.render(<Composer key="pi" start={withPi()} />));
   await open();
@@ -802,6 +958,19 @@ it("一覧にない Pi のモデル名を手入力したとき、使用中の行
   expect(askUser).not.toHaveBeenCalled();
   await click("[data-save-model]");
   expect(keep).toHaveBeenCalledWith({ model: "pi:team/two", effort: "low" });
+});
+
+it("手入力した Gemini のモデルに強調行がないときは、検索欄の Enter では決まらず下のボタンで決まる", async () => {
+  const gemini = switchProvider(initial, initial.staff.find(s => s.lead)!, "gemini", undefined, settings)!.next;
+  await act(async () => root.render(<Composer key="gemini" start={{ ...gemini, autoLevel: "tools" }} />));
+  await open();
+  await input("next", "[data-model-name]");
+  expect(find("[data-highlighted]")).toBeNull();
+  find("[role=combobox]").focus();
+  await key("Enter");
+  expect(pick).not.toHaveBeenCalled();
+  await click("[data-pick-model]");
+  expect(pick).toHaveBeenCalledWith({ model: "gemini:next" });
 });
 
 it.each(["gemini", "cursor"] as const)("%s の「毎回聞く」では、元と次の両方にモデル名があれば今回だけ使える", async provider => {
@@ -935,6 +1104,7 @@ it("Claude のモデルが固定の接続でも別の AI は選べる", async ()
   await act(async () => root.render(<Composer authMode="apikey" />));
   await open();
   expect(find("[data-model-id=opus]")).toBeNull();
+  expect(find("[data-pick-model], [data-save-model]")).toBeNull();
   expect(find("dialog").textContent).toContain("今の接続方法では");
   await click("[data-provider-id=codex]");
   await click('[data-model-id="gpt-5.4"]');

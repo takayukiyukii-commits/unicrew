@@ -46,9 +46,9 @@ export function ModelSources({ provider, draft, edit, valid, found, catalog }: E
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ComposerModelEffort.tsx と TraitsPicker.tsx。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-export function PickerOptions({ active, name, title, draft, edit, valid, remote, back, pick, current }: Edit & {
+export function PickerOptions({ active, name, title, draft, edit, valid, invalidEffort, remote, back, pick, current }: Edit & {
   active?: ModelRow; name: string; title: string; remote: ReturnType<typeof useRemoteLevels>; back: () => void;
-  pick: (choice: ModelChoice, confirm: boolean) => void; current: boolean;
+  pick: (choice: ModelChoice, confirm: boolean) => void; current: boolean; invalidEffort: boolean;
 }) {
   const { t } = useOfficeT();
   const details = active?.details;
@@ -77,7 +77,8 @@ export function PickerOptions({ active, name, title, draft, edit, valid, remote,
         onClick={remote.read} disabled={remote.status === "loading"}>
         {t(remote.status === "loading" ? "model.loading" : "model.piLevels")}
       </button>}
-      {remote.status === "failed" && <p role="alert" className="p-2">{t("model.piFail")}</p>}
+      {remote.status === "failed" ? <p role="alert" className="p-2">{t("picker.levelsFailed")}</p> :
+        invalidEffort && remote.status !== "loading" && <p role="alert" className="p-2">{t("picker.chooseEffort")}</p>}
       {controls && draft ? <div role="radiogroup" aria-label={t("model.effort")} className="flex flex-col gap-0.5" onKeyDown={moveBetweenRows}>
         {(["default", ...levels, ...(ultra ? ["ultrathink" as const] : [])] as const).map(level => {
           const selected = level === (draft.ultrathink ? "ultrathink" : draft.effort ?? "default");

@@ -735,6 +735,8 @@
   "picker.historyOption": "{name} に、これまでの会話の要点を渡す（渡す前に中身を見せます）",
   "picker.settings": "使いたい AI が無いときは設定を開く",
   "picker.autoEffort": "このモデルでは、どれだけ考えるかは AI が決めます。",
+  "picker.levelsFailed": "強さを確認できなかったので、保存する前にもう一度確認してください。",
+  "picker.chooseEffort": "この強さは使えないので、別の強さを選んでください。",
   "picker.changeKeep": "この会話のモデルを {model} にします。",
   "picker.charged": "利用量に応じて料金がかかります。",
   "picker.ready": "設定でこの AI の接続を確認してください。",

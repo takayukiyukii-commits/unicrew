@@ -735,6 +735,8 @@
   "picker.historyOption": "Share key points from this chat with {name} (you’ll review them first)",
   "picker.settings": "Open Settings if you can’t find the AI you want",
   "picker.autoEffort": "For this model, the AI decides how much to think.",
+  "picker.levelsFailed": "We couldn’t check the available effort levels, so please check again before saving.",
+  "picker.chooseEffort": "This effort level is unavailable, so please choose another one.",
   "picker.changeKeep": "Set {model} for this chat.",
   "picker.charged": "Usage charges apply.",
   "picker.ready": "Check this AI’s connection in Settings.",
