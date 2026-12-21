@@ -122,11 +122,12 @@ export function ModelBrowser({ connections, selected, heading, choose, search, q
   const { t } = useOfficeT();
   const list = useId();
   const [highlight, setHighlight] = useState<string>();
-  const at = [highlight, checked, draftKey].map(key => items.findIndex(item => item.key === key)).find(i => i >= 0) ?? 0;
+  const searching = !!query.trim();
+  const at = [highlight, checked, draftKey].map(key => items.findIndex(item => item.key === key))
+    .find(i => i >= 0) ?? (searching ? 0 : -1);
   const active = items[at];
   const activeKey = active?.key;
   const rowId = list + "-" + at;
-  const searching = !!query.trim();
   useLayoutEffect(() => {
     if (activeKey) search.current?.ownerDocument.getElementById(rowId)?.scrollIntoView({ block: "nearest" });
   }, [search, activeKey, rowId]);
@@ -142,15 +143,16 @@ export function ModelBrowser({ connections, selected, heading, choose, search, q
       if (button) { event.preventDefault(); button.focus(); }
     } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       event.preventDefault();
-      if (items.length) setHighlight(items[(at + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length].key);
+      if (!items.length) return;
+      const next = event.key === "ArrowUp" ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length;
+      setHighlight(items[next].key);
     } else if (event.key === "Enter" || (event.key === "ArrowRight" && !event.shiftKey && input.selectionStart === query.length)) {
       event.preventDefault();
       if (event.key === "ArrowRight") {
         const panel = input.closest("dialog")?.querySelector<HTMLElement>("[data-model-picker-effort]");
         (panel?.querySelector<HTMLElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled') ?? panel)?.focus();
       } else if (active && !event.repeat) {
-        if (active.key === checked) close();
-        else pick(active, true);
+        pick(active, true);
       }
     }
   }

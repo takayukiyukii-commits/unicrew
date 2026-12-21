@@ -2395,6 +2395,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     const switching = entry !== undefined || recipient.cliProfile !== undefined;
     if (!knownAgent(provider) || (provider === recipient.provider && entry?.id === recipient.cliProfile) ||
         (switching && (quote !== undefined || history !== undefined))) return;
+    const single = (ids?: readonly string[]) => ids?.filter(id => id === office.id).length === 1;
+    if (!await withRoutineTurn(single).catch(() => false)) return "windows" as const;
     if (entry) {
       if (entry.provider !== provider || settingsRef.current.authMode !== "subscription" ||
           (provider === "codex" && settingsRef.current.codexWsl !== undefined))
@@ -2415,7 +2417,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       if (officeRef.current !== office || runRef.current !== run || !await askUser(prompt +
           (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
       return await withRoutineTurn((ids) => {
-        if (ids?.filter((id) => id === office.id).length !== 1) return showToast(t("model.windows"), "error");
+        if (!single(ids)) return "windows" as const;
         if (history && (quote || !history.trim() || draftsRef.current[draftId] || historyDraft(office,run,recipient,provider,localeRef.current) !== history))
           return showToast(t("model.notSaved"), "error");
         if (quote && (quoted.length > 4000 || draftsRef.current[draftId] || providerQuote(office, run, recipient) !== quote))

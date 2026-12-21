@@ -349,6 +349,125 @@ function withLeadChoice(choice: ModelChoice) {
   return { ...initial, staff: initial.staff.map(s => s.lead ? setStaffChoice(s, choice) : s) };
 }
 
+it("強さを変えずに検索欄で Enter なら閉じ、変えてから戻って Enter ならその強さを使う", async () => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick).not.toHaveBeenCalled();
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ normal: opus, picked: null });
+
+  await open();
+  await click("[data-effort=low]");
+  await key("ArrowLeft");
+  expect(document.activeElement).toBe(find("[role=combobox]"));
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick.mock.calls).toEqual([[{ ...opus, effort: "low" }]]);
+  expect(keep).not.toHaveBeenCalled();
+});
+
+it("一覧が読めず使用中の行がなければ Enter では決めず、下キーで先頭から選べる", async () => {
+  await vi.mocked(agentModelCatalog).withImplementation(async () => null, async () => {
+    await act(async () => root.render(<Composer key="missing" start={withLeadChoice(opus)} />));
+    await open();
+    expect(find("[data-highlighted]")).toBeNull();
+    expect(find("[role=combobox]").hasAttribute("aria-activedescendant")).toBe(false);
+    await key("Enter");
+    expect(find("dialog").hasAttribute("open")).toBe(true);
+    expect(pick).not.toHaveBeenCalled();
+    expect(JSON.parse(find("output").textContent!)).toMatchObject({ normal: opus, picked: null });
+    await key("ArrowDown");
+    expect(find("[data-highlighted] [role=option]")).toBe(find("[role=option]"));
+    await key("Enter");
+    expect(pick.mock.calls).toEqual([[{ model: "opus" }]]);
+  });
+});
+
+it("使用中の行がないときは上キーで末尾に移り、検索すると先頭の結果を Enter で選べる", async () => {
+  await vi.mocked(agentModelCatalog).withImplementation(async () => null, async () => {
+    await act(async () => root.render(<Composer key="missing" start={withLeadChoice(opus)} />));
+    await open();
+    await key("ArrowUp");
+    expect(find("[data-highlighted] [role=option]")).toBe(find("[data-model-id=haiku]"));
+    await input("sonnet");
+    await key("Enter");
+    expect(pick.mock.calls).toEqual([[{ model: "sonnet" }]]);
+  });
+});
+
+it.each(["検索", "お気に入り"])("Codex から%sで Claude Opus に戻すと強さと文脈の長さも戻る", async route => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  if (route === "お気に入り") await click('[data-model-star="claude-opus-5-5"]');
+  await click("[data-provider-id=codex]");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!).provider).toBe("codex");
+  await open();
+  if (route === "検索") {
+    await input("opus 5.5");
+    await key("Enter");
+  } else {
+    await click("[role=toolbar] button");
+    await click('[data-model-id="claude-opus-5-5"]');
+    expect(find("[data-effort=high]").getAttribute("aria-checked")).toBe("true");
+    expect(box.querySelector<HTMLSelectElement>("[data-model-context]")!.value).toBe("1m");
+    expect(change).toHaveBeenCalledTimes(1);
+    await confirmSwitch();
+  }
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: opus, picked: null });
+});
+
+it("検索で前と違うモデルを選んだら前の強さや文脈の長さを引き継がない", async () => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  await click("[data-provider-id=codex]");
+  await confirmSwitch();
+  await open();
+  await input("haiku");
+  await key("Enter");
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "haiku" }, picked: null });
+});
+
+it("検索で追加モデルの Thinking オフも復元し、Thinking だけ変えた場合も Enter で決める", async () => {
+  const choice = { model: "custom:claude-opus-5", contextWindow: "200k", thinking: false } as const;
+  localStorage.setItem(modelPrefsKey + "claude", JSON.stringify({ extra: choice.model, hidden: [], favorites: [], order: [] }));
+  const start = withLeadChoice(choice);
+  const changed = switchProvider(start, start.staff.find(s => s.lead)!, "codex", undefined, settings)!.next;
+  await vi.mocked(agentModelCatalog).withImplementation(async () => ({
+    version: "2.1.400", claude_details: { one_million: true, thinking: true }, models: [{ id: "claude-opus-5", efforts: [] }],
+  }), async () => {
+    await act(async () => root.render(<Composer key="thinking" start={changed} />));
+    await open();
+    await input("claude-opus-5");
+    await key("Enter");
+    expect(JSON.parse(find("output").textContent!).normal).toEqual(choice);
+    await open();
+    await act(async () => {
+      const select = box.querySelector<HTMLSelectElement>("[data-model-thinking]")!;
+      select.value = "true";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    find("[role=combobox]").focus();
+    await key("Enter");
+    expect(pick).toHaveBeenCalledWith({ ...choice, thinking: true });
+  });
+});
+
+it("強さを別に読み込む AI も、お気に入りから戻したら前の指定を使う", async () => {
+  const choice = { model: "pi:team/one", effort: "high" } as const;
+  localStorage.setItem(modelPrefsKey + "pi", JSON.stringify({ hidden: [], favorites: [choice.model], order: [] }));
+  const first = switchProvider(initial, initial.staff.find(s => s.lead)!, "pi", undefined, settings, { choice, keep: true })!.next;
+  const changed = switchProvider(first, first.staff.find(s => s.lead)!, "codex", undefined, settings)!.next;
+  await act(async () => root.render(<Composer key="named" start={changed} />));
+  await open();
+  await click("[role=toolbar] button");
+  await key("ArrowDown");
+  await key("Enter");
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "pi", normal: choice, picked: null });
+  expect(namedModelLevels).not.toHaveBeenCalled();
+});
+
 it("強さを指定済みなら右矢印でその段に移り、下書きも送信の指定も変えない", async () => {
   await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
   await open();

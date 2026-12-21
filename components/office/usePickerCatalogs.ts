@@ -92,10 +92,11 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   }
   const active = remote.row ?? rows.find(row => row.id === draft?.model);
   const busy = found.status === "loading" || remote.status === "loading";
-  function validChoice(choice: ModelChoice | null) {
-    return !target.disabled && !!choice && !busy &&
-      (remote.row?.id !== choice.model || !choice.effort || remote.row.efforts.includes(choice.effort)) &&
-      (namedProvider(provider) ? isModelChoice(choice, provider) : selectable(rows, choice));
+  function validChoice(choice: ModelChoice | null, item?: PickerItem) {
+    const c = item?.connection ?? target;
+    return !c.disabled && !!choice && !busy &&
+      (c !== target || remote.row?.id !== choice.model || !choice.effort || remote.row.efforts.includes(choice.effort)) &&
+      (namedProvider(c.provider) ? isModelChoice(choice, c.provider) : selectable(item ? [item.row] : rows, choice));
   }
   const valid = validChoice(draft);
   const items: PickerItem[] = [];

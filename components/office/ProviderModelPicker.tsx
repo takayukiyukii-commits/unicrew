@@ -12,7 +12,7 @@ import { agentTitle } from "@/lib/office/agents";
 import { glyphHeight, resolveEffortGlyph } from "@/lib/office/effort-display";
 import { autoLevelOf } from "@/lib/office/engine";
 import { useOfficeT } from "@/lib/office/i18n";
-import { copyModelChoice, restorablePick, sameModel, selectable, type ModelChoice } from "@/lib/office/model-options";
+import { copyModelChoice, restorablePick, sameModel, type ModelChoice } from "@/lib/office/model-options";
 import { editModelList, saveModelList } from "@/lib/office/model-preferences";
 import { modelChangeText, pickerLabel, pickerTitle, switchLabel, type ProviderSelection } from "@/lib/office/provider-switch";
 import type { Office, Staff } from "@/lib/office/types";
@@ -217,7 +217,7 @@ function PickerContent(props: Props & {
     } else {
       // 横断検索から直接決めるときは、表示中の AI ではなく選んだ行で確かめる。
       const item = items.find(item => item.connection.key === c.key && item.row.id === choice.model);
-      if (!item || !selectable([item.row], choice)) return false;
+      if (!item || !validChoice(choice, item)) return false;
     }
     return keep ? !choice.ultrathink && (!c.current || (!!once.onKeepModel && !sameModel(choice, c.normal))) :
       c.current && restorablePick(c.provider, ask, c.normal, choice);
@@ -249,8 +249,9 @@ function PickerContent(props: Props & {
         expected.current = c.key;
         const changed = await change(c.provider, quoted, reviewed?.text, c.entry, selection,
           ...(providers.selected ? [providers.selected.name] : []));
-        if (!changed) {
+        if (changed !== true) {
           expected.current = staff.cliProfile ?? staff.provider;
+          if (changed === "windows") setProblem(t("model.windows"));
           return;
         }
       } else {
@@ -286,6 +287,17 @@ function PickerContent(props: Props & {
     void apply({ connection: c, selection: { choice, keep } });
   }
 
+  function pickItem(item: PickerItem, confirm: boolean) {
+    const { connection: c, row } = item;
+    const saved = c.current ? control.value : c.normal;
+    let choice: ModelChoice = { model: row.id };
+    // Enter では無効な下書きもそのまま検査し、既定値で確定しない。
+    if (c === target && draft?.model === row.id && (valid || confirm)) choice = draft;
+    else if (saved?.model === row.id && validChoice(saved, item)) choice = copyModelChoice(saved);
+    if (confirm && c.current && sameModel(control.value, choice)) return close();
+    pick(c, choice, confirm);
+  }
+
   const allowReview = !!review && canApply(review.request);
   const saveRequest = { connection: target, selection: canChoose && draft ? { choice: draft, keep: true } : undefined };
   const onceRequest = { connection: target, selection: draft ? { choice: draft, keep: false } : undefined };
@@ -310,7 +322,7 @@ function PickerContent(props: Props & {
       <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
         <ModelBrowser connections={connections} selected={favorites ? "favorites" : key} choose={browse} heading={target.label}
           search={search} query={query} filter={setQuery} items={items} checked={checked ?? undefined}
-          pick={(item, confirm) => pick(item.connection, item.connection === target && draft?.model === item.row.id && valid ? draft : { model: item.row.id }, confirm)}
+          pick={pickItem}
           draftKey={draft ? JSON.stringify([key, draft.model]) : undefined}
           star={star} close={close} busy={busy || saving || (catalog.loading && !active && !query.trim())}>
           {!query.trim() && !favorites && <>

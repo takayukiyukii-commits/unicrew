@@ -28,7 +28,7 @@ vi.mock("@/lib/office/demo", async original => {
   } };
 });
 
-it.each(["Sonnet", "Opus 5.5"])("会話画面で Codex に替えて1回送り、Claude %s に戻して同じ設定で送れる", async name => {
+async function openChat() {
   sent.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
@@ -42,8 +42,9 @@ it.each(["Sonnet", "Opus 5.5"])("会話画面で Codex に替えて1回送り、
   const office = soloOffice("相談", "D:/work", initialAgent("claude"), "ask");
   expect(saveOffices([office])).toBe(true);
   saveActiveOfficeId(office.id);
+  const opened = [office.id];
   Object.defineProperty(navigator, "locks", { configurable: true, value: {
-    query: async () => ({ held: [{ name: "unicrew.open-conversation." + office.id }] }),
+    query: async () => ({ held: opened.map(id => ({ name: "unicrew.open-conversation." + id })) }),
     request: async (_name: string, options: unknown, run?: () => unknown) => ((run ?? options) as () => unknown)(),
   } });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -65,9 +66,37 @@ it.each(["Sonnet", "Opus 5.5"])("会話画面で Codex に替えて1回送り、
     await click('button[aria-label="送る"]');
     await wait(150);
   };
+  const close = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (navigator as unknown as { locks?: unknown }).locks;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  };
+  await act(async () => root.render(<OfficeView active settings={loadSettings()} />));
+  await wait(450);
+  return { host, button, click, confirm, lead, send, close, openAnother: () => opened.push(office.id) };
+}
+
+it.each(["押す前", "確認中"])("同じ会話を別の窓で開いたら、切り替えを止めて理由を示す（%s）", async when => {
+  const { button, click, confirm, lead, close, openAnother } = await openChat();
   try {
-    await act(async () => root.render(<OfficeView active settings={loadSettings()} />));
-    await wait(450);
+    await click("[data-model-trigger]");
+    await click("[data-provider-id=codex]");
+    if (when === "押す前") openAnother();
+    else confirm.mockImplementationOnce(() => { openAnother(); return true; });
+    await click("[data-switch-provider]");
+    expect(confirm).toHaveBeenCalledTimes(when === "押す前" ? 0 : 1);
+    expect(button("[data-model-menu] [role=alert]").textContent).toContain("この会話を開いている窓が一つか確認できませんでした");
+    expect(lead().provider).toBe("claude");
+  } finally {
+    await close();
+  }
+});
+
+it.each(["Sonnet", "Opus 5.5"])("会話画面で Codex に替えて1回送り、Claude %s に戻して同じ設定で送れる", async name => {
+  const { host, button, click, confirm, lead, send, close } = await openChat();
+  try {
     expect(loadOffices()[0].previousModels).toBeUndefined();
     const expected = name === "Sonnet" ? { model: "sonnet" } :
       { model: "claude-opus-5-5", effort: "high", contextWindow: "1m" };
@@ -131,10 +160,6 @@ it.each(["Sonnet", "Opus 5.5"])("会話画面で Codex に替えて1回送り、
     await send("戻りましたか？");
     expect(sent).toHaveBeenLastCalledWith("claude", expect.stringContaining("戻りましたか？"), expected);
   } finally {
-    await act(async () => root.unmount());
-    host.remove();
-    delete (navigator as unknown as { locks?: unknown }).locks;
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+    await close();
   }
 });
