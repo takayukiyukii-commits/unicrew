@@ -349,6 +349,59 @@ function withLeadChoice(choice: ModelChoice) {
   return { ...initial, staff: initial.staff.map(s => s.lead ? setStaffChoice(s, choice) : s) };
 }
 
+it.each(["Enter", "行を押してから Enter"])("別の AI から使用中の行を探して%sでも、使えない詳細を外した一時指定を作らない", async route => {
+  await vi.mocked(agentModelCatalog).withImplementation(async () => ({
+    version: "2.1.400", claude_details: { one_million: false }, models: [{ id: opus.model, efforts: ["high"] }],
+  }), async () => {
+    await act(async () => root.render(<Composer key="unavailable" start={withLeadChoice(opus)} />));
+    await open();
+    await click("[data-provider-id=codex]");
+    await input("opus 5.5");
+    const checked = '[role=option][aria-selected="true"]';
+    expect(find(checked).dataset.modelId).toBe(opus.model);
+    if (route !== "Enter") {
+      await click(checked);
+      expect(find("[data-pick-model]").disabled).toBe(true);
+      find("[role=combobox]").focus();
+    }
+    await key("Enter");
+    expect(find("dialog").hasAttribute("open")).toBe(false);
+    expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: opus, picked: null });
+    expect(pick).not.toHaveBeenCalled();
+    expect(keep).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+    expect(askUser).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["Enter", "ボタン"])("強さを変えて検索し直したら使用中の行より下書きを優先し、%sでその強さを次の1回に使う", async route => {
+  await open();
+  await input("opus 5.5");
+  await click('[data-model-id="claude-opus-5-5"]');
+  await click("[data-effort=low]");
+  await key("ArrowLeft");
+  await input("claude");
+  expect(find('[aria-selected="true"]').dataset.modelId).toBe("sonnet");
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(opus.model);
+  if (route === "Enter") await key("Enter");
+  else await click("[data-pick-model]");
+  expect(pick.mock.calls).toEqual([[{ model: opus.model, effort: "low" }]]);
+  expect(keep).not.toHaveBeenCalled();
+  expect(askUser).not.toHaveBeenCalled();
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+});
+
+it.each(["Enter", "ボタン"])("下書きに変更がなければ%sで閉じるだけで、一時指定を作らない", async route => {
+  await act(async () => root.render(<Composer key="same" start={withLeadChoice(opus)} />));
+  await open();
+  if (route === "Enter") await key("Enter");
+  else await click("[data-pick-model]");
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick).not.toHaveBeenCalled();
+  expect(keep).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+});
+
 it("強さを変えずに検索欄で Enter なら閉じ、変えてから戻って Enter ならその強さを使う", async () => {
   await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
   await open();
@@ -660,6 +713,117 @@ it.each(["モデル", "強さ"])("名前で指定した AI に戻すとき、再
   await confirmSwitch();
   expect(JSON.parse(find("output").textContent!).normal).toEqual({ model: "pi:" });
 });
+
+const piHigh = { model: "pi:team/one", effort: "high" } as const;
+function withPi() {
+  return switchProvider(initial, initial.staff.find(s => s.lead)!, "pi", undefined, settings, { choice: piHigh, keep: true })!.next;
+}
+
+it.each(["Enter", "ボタン"])("Pi で使えないと分かった強さは、同じモデルを検索して%sで決め直せない", async route => {
+  const pi = withPi();
+  const start = switchProvider(pi, pi.staff.find(s => s.lead)!, "claude", undefined, settings)!.next;
+  await act(async () => root.render(<Composer key="return" start={start} />));
+  await open();
+  await click("[data-provider-id=pi]");
+  vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+  await click("[data-named-levels]");
+  expect(find("[data-switch-provider]").textContent).toContain("おまかせ");
+  await input("team/one");
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(piHigh.model);
+  if (route === "Enter") await key("Enter");
+  else {
+    await click('[data-model-id="pi:team/one"]');
+    expect(find("[data-switch-provider]").disabled).toBe(true);
+    await confirmSwitch();
+  }
+  expect(change).not.toHaveBeenCalled();
+  expect(keep).not.toHaveBeenCalled();
+  expect(askUser).not.toHaveBeenCalled();
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "sonnet" }, picked: null });
+  expect(find("dialog").hasAttribute("open")).toBe(true);
+  await click('[data-model-id="pi:team/one"]');
+  await click("[data-effort=low]");
+  if (route === "Enter") {
+    await key("ArrowLeft");
+    await key("Enter");
+  } else await confirmSwitch();
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(change.mock.calls[0][4]).toEqual({ choice: { ...piHigh, effort: "low" }, keep: true });
+});
+
+it("Pi の強さを確かめて別の AI を見た後も、拒否された強さを検索やボタンから保存できない", async () => {
+  const pi = withPi();
+  const start = switchProvider(pi, pi.staff.find(s => s.lead)!, "claude", undefined, settings)!.next;
+  localStorage.setItem(modelPrefsKey + "pi", JSON.stringify({ hidden: [], favorites: [piHigh.model], order: [] }));
+  await act(async () => root.render(<Composer key="return" start={start} />));
+  await open();
+  await click("[data-provider-id=pi]");
+  vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+  await click("[data-named-levels]");
+  await click("[data-provider-id=claude]");
+  await input("team/one");
+  await key("Enter");
+  expect(change).not.toHaveBeenCalled();
+  await click('[data-model-id="pi:team/one"]');
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  expect(find("[data-effort=low]")).toBeTruthy();
+  await click("[data-named-levels]");
+  expect(find("[data-switch-provider]").disabled).toBe(false);
+  await confirmSwitch();
+  expect(change.mock.calls[0][4]).toEqual({ choice: piHigh, keep: true });
+});
+
+it.each(["Enter", "ボタン"])("Pi の下書きの強さを%sで確定すると、会話に保存する確認を通る", async route => {
+  await act(async () => root.render(<Composer key="pi" start={withPi()} />));
+  await open();
+  await click("[data-named-levels]");
+  await click("[data-effort=low]");
+  await key("ArrowLeft");
+  expect(find("[data-pick-model]")).toBeNull();
+  if (route === "Enter") await key("Enter");
+  else await click("[data-save-model]");
+  expect(askUser).toHaveBeenCalledTimes(1);
+  expect(keep.mock.calls).toEqual([[{ ...piHigh, effort: "low" }]]);
+  expect(pick).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("一覧にない Pi のモデル名を手入力したとき、使用中の行の Enter で下書きを捨てない", async () => {
+  await act(async () => root.render(<Composer key="pi" start={withPi()} />));
+  await open();
+  await input("team/two", "[data-model-name]");
+  await click("[data-named-levels]");
+  await click("[data-effort=low]");
+  await key("ArrowLeft");
+  expect(find("[data-highlighted]")).toBeNull();
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(true);
+  expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
+  expect(askUser).not.toHaveBeenCalled();
+  await click("[data-save-model]");
+  expect(keep).toHaveBeenCalledWith({ model: "pi:team/two", effort: "low" });
+});
+
+it.each(["gemini", "cursor"] as const)("%s の「毎回聞く」では、元と次の両方にモデル名があれば今回だけ使える", async provider => {
+  const lead = initial.staff.find(s => s.lead)!;
+  const unnamed = switchProvider(initial, lead, provider, undefined, settings)!.next;
+  for (const autoLevel of ["ask", "tools"] as const) {
+    await act(async () => root.render(<Composer key={autoLevel} start={{ ...unnamed, autoLevel }} />));
+    await open();
+    await input("next", "[data-model-name]");
+    expect(!!find("[data-pick-model]")).toBe(autoLevel !== "ask");
+  }
+  const choice: ModelChoice = { model: `${provider}:previous` };
+  const named = switchProvider(initial, lead, provider, undefined, settings, { choice, keep: true })!.next;
+  await act(async () => root.render(<Composer key="named" start={{ ...named, autoLevel: "ask" }} />));
+  await open();
+  await input("", "[data-model-name]");
+  expect(find("[data-pick-model]")).toBeNull();
+  await input("next", "[data-model-name]");
+  await click("[data-pick-model]");
+  expect(pick).toHaveBeenCalledWith({ model: `${provider}:next` });
+});
+
 it("登録名と料金、引用と登録の排他、指定した登録先からの候補取得", async () => {
   const profile = { id: "a".repeat(64), provider: "codex" as const, name: "仕事用", custom: true };
   const billed = { id: "b".repeat(64), provider: "antigravity" as const, name: "確認用", custom: false, billing: "platform" as const };

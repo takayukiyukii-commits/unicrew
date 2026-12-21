@@ -113,18 +113,20 @@ function Sidebar({ connections, selected, search, choose }: {
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、ModelListRow.tsx と ui/combobox.tsx、button.tsx。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-export function ModelBrowser({ connections, selected, heading, choose, search, query, filter, items, checked, draftKey, pick, star, close, busy, children }: {
+export function ModelBrowser({ connections, selected, heading, choose, search, query, filter, items, checked, draftKey, edited, pick, star, close, busy, children }: {
   connections: Connection[]; selected: string; heading: string; choose: (key: string) => void;
   search: RefObject<HTMLInputElement | null>; query: string; filter: (text: string) => void;
-  items: PickerItem[]; checked?: string; draftKey?: string; pick: (item: PickerItem, confirm: boolean) => void; star: (item: PickerItem) => void;
+  items: PickerItem[]; checked?: string; draftKey?: string; edited: boolean; pick: (item: PickerItem, confirm: boolean) => void; star: (item: PickerItem) => void;
   close: () => void; busy: boolean; children: React.ReactNode;
 }) {
   const { t } = useOfficeT();
   const list = useId();
   const [highlight, setHighlight] = useState<string>();
   const searching = !!query.trim();
-  const at = [highlight, checked, draftKey].map(key => items.findIndex(item => item.key === key))
-    .find(i => i >= 0) ?? (searching ? 0 : -1);
+  // 手入力などで下書きの行がないときも、使用中の行に勝手に戻さない。
+  const first = searching && (!edited || items[0]?.key !== checked) ? 0 : -1;
+  const at = [highlight, draftKey, edited ? undefined : checked].map(key => items.findIndex(item => item.key === key))
+    .find(i => i >= 0) ?? first;
   const active = items[at];
   const activeKey = active?.key;
   const rowId = list + "-" + at;

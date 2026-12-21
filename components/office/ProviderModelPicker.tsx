@@ -12,7 +12,7 @@ import { agentTitle } from "@/lib/office/agents";
 import { glyphHeight, resolveEffortGlyph } from "@/lib/office/effort-display";
 import { autoLevelOf } from "@/lib/office/engine";
 import { useOfficeT } from "@/lib/office/i18n";
-import { copyModelChoice, restorablePick, sameModel, type ModelChoice } from "@/lib/office/model-options";
+import { copyModelChoice, namedProvider, restorablePick, sameModel, type ModelChoice } from "@/lib/office/model-options";
 import { editModelList, saveModelList } from "@/lib/office/model-preferences";
 import { modelChangeText, pickerLabel, pickerTitle, switchLabel, type ProviderSelection } from "@/lib/office/provider-switch";
 import type { Office, Staff } from "@/lib/office/types";
@@ -131,6 +131,7 @@ export function ProviderModelPicker(props: Props) {
   </>;
 }
 
+type Input = PickerItem | ModelChoice | "once" | "keep";
 type Request = { connection: Connection; selection?: ProviderSelection };
 type Review = { request: Request; text?: string };
 const action = "rounded-md px-2 py-1.5 text-xs hover:bg-[var(--picker-hover)]";
@@ -147,7 +148,7 @@ function PickerContent(props: Props & {
   const search = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLFieldSetElement>(null);
   const [key, setKey] = useState(staff.cliProfile ?? staff.provider);
-  const [edited, setEdited] = useState<ModelChoice | null>(() => control.value && copyModelChoice(control.value));
+  const [edited, setEdited] = useState<ModelChoice | null>(null);
   const [favorites, setFavorites] = useState(() => !!control.value && !!control.catalog.prefs?.favorites.includes(control.value.model));
   const [query, setQuery] = useState("");
   const [include, setInclude] = useState(false);
@@ -160,11 +161,10 @@ function PickerContent(props: Props & {
   const target = connections.find(c => c.key === key) ?? {
     key, provider: staff.provider, label: t("profile.missing"), disabled: true, current: false, normal: null,
   };
-  const { provider, current, entry, normal } = target;
+  const { provider, current, entry } = target;
   const { items, catalog, found, active, remote, draft, valid, validChoice, busy, canChoose } =
     usePickerCatalogs(sources, connections, target, edited, query, favorites);
   const ask = autoLevelOf(office) === "ask";
-  const canUseOnce = current && restorablePick(provider, ask, normal, draft);
   const canTransfer = !current && !!change && !staff.cliProfile && !entry;
   const latest = useRef(props);
   useLayoutEffect(() => { latest.current = props; });
@@ -198,13 +198,28 @@ function PickerContent(props: Props & {
     const c = connections.find(item => item.key === id);
     if (!c || c.disabled) return;
     selectConnection(id);
-    setEdited(c.current && control.value ? copyModelChoice(control.value) : null);
+    setEdited(null);
   }
   function star(item: PickerItem) {
     const { catalog: data, connection: c, row } = item;
     if (!data?.prefs) return;
     const next = editModelList([row], data.prefs, row.id, "favorite");
     setProblem(next && saveModelList(c.provider, data.raw, next) === "saved" ? "" : t("picker.starError"));
+  }
+
+  function canUseOnce(c: Connection, choice: ModelChoice | null) {
+    return c.current && restorablePick(c.provider, ask, c.normal, choice);
+  }
+
+  function choiceFor(item: PickerItem): ModelChoice {
+    const { connection: c, row } = item;
+    if (c === target && draft?.model === row.id) return draft;
+    const saved = c.current ? control.value : c.normal;
+    // 使用中の指定や個別に確認した強さは、無効でも外さずに確定前の検査に渡す。
+    if (saved?.model === row.id && (c.current || namedProvider(c.provider) || validChoice(saved, item))) {
+      return copyModelChoice(saved);
+    }
+    return { model: row.id };
   }
 
   function canApply({ connection: c, selection }: Request) {
@@ -220,11 +235,30 @@ function PickerContent(props: Props & {
       if (!item || !validChoice(choice, item)) return false;
     }
     return keep ? !choice.ultrathink && (!c.current || (!!once.onKeepModel && !sameModel(choice, c.normal))) :
-      c.current && restorablePick(c.provider, ask, c.normal, choice);
+      canUseOnce(c, choice);
   }
 
-  async function apply(request: Request, reviewed?: { text?: string }) {
+  function resolveAction(input: Input): Request | "close" | undefined {
+    const fromRow = typeof input === "object" && "row" in input;
+    const connection = fromRow ? input.connection : target;
+    let choice = canChoose ? draft : null;
+    if (fromRow) choice = choiceFor(input);
+    else if (typeof input === "object") choice = input;
+    const unchanged = connection.current && choice && sameModel(control.value, choice);
+    // 使用中の行は、保存済みの詳細が今は使えなくてもそのまま閉じられる。
+    if (fromRow && unchanged) return "close";
+    const keep = input === "keep" || (input !== "once" && !canUseOnce(connection, choice));
+    const request = { connection, selection: choice ? { choice, keep } : undefined };
     if (!canApply(request)) return;
+    return unchanged && !keep ? "close" : request;
+  }
+
+  async function apply(input: Input | Review) {
+    const reviewed = typeof input === "object" && "request" in input;
+    const request = reviewed ? input.request : resolveAction(input);
+    if (!request) return;
+    if (request === "close") return close();
+    if (reviewed && !canApply(request)) return;
     const { connection: c, selection } = request;
     setProblem("");
     if (!reviewed && selection) {
@@ -237,7 +271,7 @@ function PickerContent(props: Props & {
       return;
     }
     if (c.current && selection && !selection.keep) {
-      if (!sameModel(once.picked, selection.choice)) once.setPicked(selection.choice);
+      once.setPicked(selection.choice);
       close();
       return;
     }
@@ -247,7 +281,7 @@ function PickerContent(props: Props & {
         if (!change) return;
         const quoted = transfer && quote && selectedQuote === quote ? quote : undefined;
         expected.current = c.key;
-        const changed = await change(c.provider, quoted, reviewed?.text, c.entry, selection,
+        const changed = await change(c.provider, quoted, reviewed ? input.text : undefined, c.entry, selection,
           ...(providers.selected ? [providers.selected.name] : []));
         if (changed !== true) {
           expected.current = staff.cliProfile ?? staff.provider;
@@ -275,32 +309,16 @@ function PickerContent(props: Props & {
     } finally { setSaving(false); }
   }
 
-  function pick(c: Connection, choice: ModelChoice, confirm: boolean) {
+  function pick(input: PickerItem | ModelChoice, confirm: boolean) {
+    const c = "row" in input ? input.connection : target;
     if (busy || saving || c.disabled) return;
-    if (!confirm) {
-      selectConnection(c.key);
-      edit(choice);
-      setFocusLevel(true);
-      return;
-    }
-    const keep = !c.current || !restorablePick(c.provider, ask, c.normal, choice);
-    void apply({ connection: c, selection: { choice, keep } });
-  }
-
-  function pickItem(item: PickerItem, confirm: boolean) {
-    const { connection: c, row } = item;
-    const saved = c.current ? control.value : c.normal;
-    let choice: ModelChoice = { model: row.id };
-    // Enter では無効な下書きもそのまま検査し、既定値で確定しない。
-    if (c === target && draft?.model === row.id && (valid || confirm)) choice = draft;
-    else if (saved?.model === row.id && validChoice(saved, item)) choice = copyModelChoice(saved);
-    if (confirm && c.current && sameModel(control.value, choice)) return close();
-    pick(c, choice, confirm);
+    if (confirm) return void apply(input);
+    selectConnection(c.key);
+    edit("row" in input ? choiceFor(input) : input);
+    setFocusLevel(true);
   }
 
   const allowReview = !!review && canApply(review.request);
-  const saveRequest = { connection: target, selection: canChoose && draft ? { choice: draft, keep: true } : undefined };
-  const onceRequest = { connection: target, selection: draft ? { choice: draft, keep: false } : undefined };
   const name = agentTitle(provider);
   const title = draft ? pickerTitle(draft.model, t) : "";
   const checked = control.value && JSON.stringify([staff.cliProfile ?? staff.provider, control.value.model]);
@@ -313,17 +331,17 @@ function PickerContent(props: Props & {
         <blockquote tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap border-l-2 pl-2 [overflow-wrap:anywhere]">{review.text}</blockquote>
         <button type="button" data-history-add="" className={primary}
           disabled={!allowReview || review.text !== history?.(review.request.connection.provider, locale)}
-          onClick={() => void apply(review.request, { text: review.text })}>{t("model.historyAdd")}</button>
+          onClick={() => void apply(review)}>{t("model.historyAdd")}</button>
       </> : <p>{t("model.historyNone")}</p>}
-      <button type="button" className={action} disabled={!allowReview} onClick={() => void apply(review.request, {})}>{t("model.historySkip")}</button>
+      <button type="button" className={action} disabled={!allowReview} onClick={() => void apply({ request: review.request })}>{t("model.historySkip")}</button>
       <button type="button" className={action} onClick={() => setReview(undefined)}>{t("model.historyBack")}</button>
     </div>}
     {!review && <>
       <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
         <ModelBrowser connections={connections} selected={favorites ? "favorites" : key} choose={browse} heading={target.label}
           search={search} query={query} filter={setQuery} items={items} checked={checked ?? undefined}
-          pick={pickItem}
-          draftKey={draft ? JSON.stringify([key, draft.model]) : undefined}
+          pick={pick}
+          draftKey={draft ? JSON.stringify([key, draft.model]) : undefined} edited={!!edited}
           star={star} close={close} busy={busy || saving || (catalog.loading && !active && !query.trim())}>
           {!query.trim() && !favorites && <>
             {current && control.value && catalog.prefs?.hidden.includes(control.value.model) && <p className="px-3 pb-1.5 text-xs">{t("model.hidden")}</p>}
@@ -334,8 +352,7 @@ function PickerContent(props: Props & {
           {props.onPrepareAi && <button type="button" data-picker-settings="" className="px-3 pb-2 text-left text-xs underline"
             onClick={() => { close(); props.onPrepareAi?.(); }}>{t("picker.settings")}</button>}
         </ModelBrowser>
-        <PickerOptions {...{ active, name, title, draft, edit, valid, remote, current }} back={() => search.current?.focus()}
-          pick={(choice, confirm) => pick(target, choice, confirm)} />
+        <PickerOptions {...{ active, name, title, draft, edit, valid, remote, current, pick }} back={() => search.current?.focus()} />
       </div>
       <div className="flex max-h-[36dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-t border-[var(--picker-border)] bg-[var(--picker-pane)] px-3 py-2 text-xs [overflow-wrap:anywhere]">
         {canTransfer && (history || quote) && <div className="flex w-full flex-wrap items-start gap-x-3 gap-y-1">
@@ -358,12 +375,12 @@ function PickerContent(props: Props & {
           onClick={() => { once.setPicked(null); close(); }}>{t("picker.reset")}</button>}
         <div className="ml-auto flex flex-wrap justify-end gap-1">
           {!current && <button type="button" className={primary} data-switch-provider=""
-            disabled={!canApply(saveRequest)} onClick={() => void apply(saveRequest)}>
+            disabled={!resolveAction("keep")} onClick={() => void apply("keep")}>
             {switchLabel(provider, entry?.name, target.returning && canChoose ? draft?.model : undefined, t)}</button>}
           {current && canChoose && once.onKeepModel && <button type="button" className={action} data-save-model=""
-            disabled={!canApply(saveRequest)} onClick={() => void apply(saveRequest)}>{t("picker.keep")}</button>}
-          {canChoose && canUseOnce && <button type="button" data-pick-model="" className={primary} disabled={!canApply(onceRequest)}
-            onClick={() => void apply(onceRequest)}>{t("picker.once")}</button>}
+            disabled={!resolveAction("keep")} onClick={() => void apply("keep")}>{t("picker.keep")}</button>}
+          {canChoose && canUseOnce(target, draft) && <button type="button" data-pick-model="" className={primary} disabled={!resolveAction("once")}
+            onClick={() => void apply("once")}>{t("picker.once")}</button>}
         </div>
       </div>
     </>}

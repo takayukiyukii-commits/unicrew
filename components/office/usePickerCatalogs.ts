@@ -5,7 +5,7 @@ import { agentTitle } from "@/lib/office/agents";
 import { useOfficeT } from "@/lib/office/i18n";
 import { initialAgent } from "@/lib/office/new-chat";
 import { initialList, parseModelList, pickerModels, readModelList, watchModelLists } from "@/lib/office/model-preferences";
-import { isModelChoice, isModelProvider, namedProvider, selectable, type ModelChoice, type ModelRow } from "@/lib/office/model-options";
+import { copyModelChoice, isModelChoice, isModelProvider, namedProvider, selectable, type ModelChoice, type ModelRow } from "@/lib/office/model-options";
 import { connectionName, pickerTitle, previousModel } from "@/lib/office/provider-switch";
 import { isSetUp } from "@/lib/provider-registry";
 import type { Office, Staff } from "@/lib/office/types";
@@ -71,8 +71,20 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   const found = useNamedModels(office, provider, staff.id, enabled(provider) && !target.disabled, catalog.place, { profile: entry?.id });
   const source = JSON.stringify([office.id, office.createdAt, office.workspace, office.folderVisit, office.worktree?.branch,
     office.localBranch?.current, staff.id, provider, catalog.place, entry?.id]);
-  const candidate = edited ?? (current ? null : normal);
+  const saved = current ? control.value : normal;
+  const candidate = edited ?? (saved && copyModelChoice(saved));
   const levels = useRemoteLevels(provider, source, office.workspace, candidate, !target.disabled, entry?.id);
+  // この窓で別の候補を見ても、接続先とモデルごとに確認した強さを忘れない。
+  const [checkedLevels, setCheckedLevels] = useState(() => new Map<string, ModelRow>());
+  useEffect(() => {
+    const row = levels.row;
+    if (row) setCheckedLevels(prev => new Map(prev).set(JSON.stringify([target.key, row.id]), row));
+  }, [target.key, levels.row]);
+  function levelsFor(c: Connection, model: string) {
+    if (c === target && levels.row?.id === model) return levels.row;
+    return checkedLevels.get(JSON.stringify([c.key, model]));
+  }
+  const checked = candidate ? levelsFor(target, candidate.model) : undefined;
   const connected = isModelProvider(provider) && found.status === "loaded";
   // 名前を手で入力できる AI は、本人が一覧を取得したら保存名の候補よりそちらを優先する。
   const unlisted = target.returning && namedProvider(provider) && normal && normal.model !== provider + ":" &&
@@ -82,21 +94,22 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     [...local, ...found.ids.filter(row => !local.some(known => known.id === row.id))];
   // 一覧の読み込み中に既定に戻したり、読み込み後に本人の編集を上書きしたりしない。
   const missing = target.returning && !edited && normal && (namedProvider(provider)
-    ? unlisted || (levels.row && normal.effort && !levels.row.efforts.includes(normal.effort))
+    ? unlisted || (checked && normal.effort && !checked.efforts.includes(normal.effort))
     : !catalog.loading && !selectable(rows, normal));
   const draft = missing ? initialAgent(provider).choice ?? null : candidate;
-  const remote = missing ? { ...levels, enabled: false, row: undefined, status: undefined } : levels;
+  const remote = missing ? { ...levels, enabled: false, row: undefined, status: undefined } : { ...levels, row: checked };
   if (missing && draft && !rows.some(row => row.id === draft.model)) {
     const fallback = catalog.allRows.find(row => row.id === draft.model);
     if (fallback) rows.push(fallback);
   }
   const active = remote.row ?? rows.find(row => row.id === draft?.model);
-  const busy = found.status === "loading" || remote.status === "loading";
+  const busy = found.status === "loading" || levels.status === "loading";
   function validChoice(choice: ModelChoice | null, item?: PickerItem) {
     const c = item?.connection ?? target;
-    return !c.disabled && !!choice && !busy &&
-      (c !== target || remote.row?.id !== choice.model || !choice.effort || remote.row.efforts.includes(choice.effort)) &&
-      (namedProvider(c.provider) ? isModelChoice(choice, c.provider) : selectable(item ? [item.row] : rows, choice));
+    if (c.disabled || !choice || busy) return false;
+    const row = levelsFor(c, choice.model);
+    if (row && choice.effort && !row.efforts.includes(choice.effort)) return false;
+    return namedProvider(c.provider) ? isModelChoice(choice, c.provider) : selectable(item ? [item.row] : rows, choice);
   }
   const valid = validChoice(draft);
   const items: PickerItem[] = [];
