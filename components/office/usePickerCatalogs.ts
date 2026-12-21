@@ -6,7 +6,7 @@ import { useOfficeT } from "@/lib/office/i18n";
 import { initialAgent } from "@/lib/office/new-chat";
 import { initialList, parseModelList, pickerModels, readModelList, watchModelLists } from "@/lib/office/model-preferences";
 import { isModelChoice, isModelProvider, namedProvider, selectable, type ModelChoice, type ModelRow } from "@/lib/office/model-options";
-import { pickerTitle } from "@/lib/office/provider-switch";
+import { connectionName, pickerTitle, previousModel } from "@/lib/office/provider-switch";
 import { isSetUp } from "@/lib/provider-registry";
 import type { Office, Staff } from "@/lib/office/types";
 import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
@@ -22,21 +22,22 @@ type Sources = {
   providers: ReturnType<typeof useChatProviders>; allowChange: boolean; transferring: boolean;
 };
 
-export function usePickerConnections({ staff, settings, control, providers, allowChange, transferring }: Sources) {
+export function usePickerConnections({ office, staff, settings, control, providers, allowChange, transferring }: Sources) {
   const { t } = useOfficeT();
   const { entries, states } = providers;
   function connection(provider: Provider, entry?: CliEntry): Connection {
     const current = provider === staff.provider && entry?.id === staff.cliProfile;
-    const name = agentTitle(provider);
+    const saved = !current ? previousModel(office, staff, provider, entry?.id) : undefined;
+    const name = connectionName(provider, entry?.name ?? (entries.some(e => e.provider === provider) ? t("profile.default") : undefined));
     const billed = entry?.billing ? " · " + (entry.billing === "gemini" ? "Gemini" : "Google Cloud") + " · " + t("picker.charged") : "";
     const restricted = entry && (settings.authMode !== "subscription" || (provider === "codex" && settings.codexWsl !== undefined));
     const ready = current || entry || isSetUp(states[provider] ?? "unknown");
-    const label = [name, entry?.name ?? (entries.some(e => e.provider === provider) ? t("profile.default") : ""),
+    const label = [name,
       restricted ? t("profile.mode") : !ready ? t(states[provider] ? "picker.ready" : "model.probing") :
         !current && !entry && states[provider] === "installed" ? t("model.installed") : ""].filter(Boolean).join(" · ") + billed;
     return { key: entry?.id ?? provider, provider, entry, label, current,
       disabled: !ready || !!restricted || (!current && !allowChange) || (transferring && !!entry),
-      normal: provider === staff.provider ? control.normal : initialAgent(provider).choice ?? null };
+      returning: !!saved, normal: current ? control.normal : saved ?? initialAgent(provider).choice ?? null };
   }
   // 登録した接続先は通常の接続と同じ AI でも分けて扱う。
   return [...entries.map(entry => connection(entry.provider, entry)), ...SELECTABLE_PROVIDERS.map(id => connection(id))];
@@ -52,7 +53,7 @@ function namedLists() {
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、modelPickerKeys.ts。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 export function usePickerCatalogs({ office, staff, control, settings }: Sources, connections: Connection[],
-  target: Connection, draft: ModelChoice | null, query: string, favorites: boolean) {
+  target: Connection, edited: ModelChoice | null, query: string, favorites: boolean) {
   const { t } = useOfficeT();
   const { provider, entry, current, normal } = target;
   const [lists, setLists] = useState(namedLists);
@@ -70,14 +71,33 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   const found = useNamedModels(office, provider, staff.id, enabled(provider) && !target.disabled, catalog.place, { profile: entry?.id });
   const source = JSON.stringify([office.id, office.createdAt, office.workspace, office.folderVisit, office.worktree?.branch,
     office.localBranch?.current, staff.id, provider, catalog.place, entry?.id]);
-  const remote = useRemoteLevels(provider, source, office.workspace, draft, !target.disabled, entry?.id);
+  const candidate = edited ?? (current ? null : normal);
+  const levels = useRemoteLevels(provider, source, office.workspace, candidate, !target.disabled, entry?.id);
   const connected = isModelProvider(provider) && found.status === "loaded";
+  // 名前を手で入力できる AI は、本人が一覧を取得したら保存名の候補よりそちらを優先する。
+  const unlisted = target.returning && namedProvider(provider) && normal && normal.model !== provider + ":" &&
+    (found.status === "loaded" || found.status === "empty") && !found.ids.some(row => row.id === normal.model);
+  const local = unlisted ? catalog.rows.filter(row => row.id !== normal.model) : catalog.rows;
   const rows = connected ? pickerModels(found.ids, catalog.prefs ?? initialList(), current ? control.value?.model : undefined) :
-    [...catalog.rows, ...found.ids.filter(row => !catalog.rows.some(known => known.id === row.id))];
+    [...local, ...found.ids.filter(row => !local.some(known => known.id === row.id))];
+  // 一覧の読み込み中に既定に戻したり、読み込み後に本人の編集を上書きしたりしない。
+  const missing = target.returning && !edited && normal && (namedProvider(provider)
+    ? unlisted || (levels.row && normal.effort && !levels.row.efforts.includes(normal.effort))
+    : !catalog.loading && !selectable(rows, normal));
+  const draft = missing ? initialAgent(provider).choice ?? null : candidate;
+  const remote = missing ? { ...levels, enabled: false, row: undefined, status: undefined } : levels;
+  if (missing && draft && !rows.some(row => row.id === draft.model)) {
+    const fallback = catalog.allRows.find(row => row.id === draft.model);
+    if (fallback) rows.push(fallback);
+  }
   const active = remote.row ?? rows.find(row => row.id === draft?.model);
   const busy = found.status === "loading" || remote.status === "loading";
-  const valid = !target.disabled && !!draft && !busy && (!remote.row || !draft.effort || remote.row.efforts.includes(draft.effort)) &&
-    (namedProvider(provider) ? isModelChoice(draft, provider) : selectable(rows, draft));
+  function validChoice(choice: ModelChoice | null) {
+    return !target.disabled && !!choice && !busy &&
+      (remote.row?.id !== choice.model || !choice.effort || remote.row.efforts.includes(choice.effort)) &&
+      (namedProvider(provider) ? isModelChoice(choice, provider) : selectable(rows, choice));
+  }
+  const valid = validChoice(draft);
   const items: PickerItem[] = [];
   for (const c of connections) {
     if (c.disabled || !enabled(c.provider) || (!across && c !== target)) continue;
@@ -102,5 +122,5 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     }
   }
   if (terms.length) items.sort((a, b) => Number(!!b.catalog?.prefs?.favorites.includes(b.row.id)) - Number(!!a.catalog?.prefs?.favorites.includes(a.row.id)));
-  return { items, catalog, found, active, remote, valid, busy, canChoose: enabled(provider) };
+  return { items, catalog, found, active, remote, draft, valid, validChoice, busy, canChoose: enabled(provider) };
 }

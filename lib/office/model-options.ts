@@ -132,7 +132,7 @@ export function copyModelChoice(choice: ModelChoice): ModelChoice {
     ...(choice.ultrathink ? { ultrathink: true } : {}) };
 }
 
-export function modelTitle(id: ChatModel): string {
+export function modelTitle(id: ChatModel, compact = false): string {
   if (namedModel(id)) {
     const provider = id.slice(0, id.indexOf(":"));
     return id.slice(provider.length + 1) || officeT(acpProvider(provider) ? "model.session" : "model.titleDefault", getLocale(), { name: agentTitle(provider) });
@@ -141,7 +141,10 @@ export function modelTitle(id: ChatModel): string {
   if (id === "codex-default") return officeT("model.titleDefault", getLocale(), { name: "Codex" });
   if (id === "live:default") return officeT("model.titleDefault", getLocale(), { name: "Claude" });
   if (connectedClaude(id)) return "Claude " + id[5].toUpperCase() + id.slice(6);
-  if (isAlias(id)) return officeT("model.titleLatest", getLocale(), { name: `Claude ${id[0].toUpperCase()}${id.slice(1)}` });
+  if (isAlias(id)) {
+    const name = `Claude ${id[0].toUpperCase()}${id.slice(1)}`;
+    return compact ? name : officeT("model.titleLatest", getLocale(), { name });
+  }
   if (isCodexModel(id)) {
     const [, version, ...family] = id.split("-");
     return [`GPT-${version}`, ...family.map((v) => v[0].toUpperCase() + v.slice(1))].join(" ");

@@ -11,10 +11,12 @@ import {
 import { claudeDetails } from "@/lib/office/claude-details";
 import { codexPlaceFor, placeBlock } from "@/lib/office/codex-place";
 import { turnChoice, turnPick } from "@/lib/office/turn-model";
+import { modelChangeText } from "@/lib/office/provider-switch";
 import { autoLevelOf } from "@/lib/office/engine";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
 import type { AppSettings, Provider } from "@/lib/types";
 import { askUser } from "@/lib/ask-user";
+import { loadSettings } from "@/lib/storage";
 import { showToast } from "@/lib/toast";
 import { ariaBinding, shortcutFor } from "@/lib/shortcuts";
 import { useShortcuts } from "@/lib/use-shortcuts";
@@ -164,7 +166,7 @@ export function ModelPicker({ effortDisplay, normal, value, catalog, buttonRef, 
     setSaving(true);
     setProblem("");
     try {
-      if (!await askUser(t("model.confirm", { name: office.name, model, agent }))) return;
+      if (!await askUser(modelChangeText(office, staff, draft, loadSettings(), t))) return;
       // 答えを待つ間に別の会話や別の担当へ移っていたら、そちらには保存しない。
       const now = latest.current;
       const same = dialog.current?.open && sourceRef.current === source && "office" in now.target &&

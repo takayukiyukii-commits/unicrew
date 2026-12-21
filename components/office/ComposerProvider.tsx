@@ -12,7 +12,7 @@ import { useOfficeT } from "@/lib/office/i18n";
 import { AgentIcon } from "./AgentIcon";
 
 export type ChangeProvider = (next: Provider, quote?: string, history?: string, entry?: CliEntry,
-  selection?: import("@/lib/office/provider-switch").ProviderSelection) => Promise<boolean | void>;
+  selection?: import("@/lib/office/provider-switch").ProviderSelection, previousName?: string) => Promise<boolean | void>;
 
 export function useChatProviders(value: Provider, profile: string | undefined, open: boolean) {
   const { t } = useOfficeT();

@@ -71,6 +71,8 @@ export interface Office {
   autoMode?: boolean;
   departments: Department[];
   staff: Staff[];
+  /** 担当を別の会話にコピーしても、以前の接続先での選択は引き継がない。 */
+  previousModels?: Record<string, import("./model-options").ModelChoice>;
   createdAt: number;
   updatedAt: number;
 }

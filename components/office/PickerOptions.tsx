@@ -57,7 +57,7 @@ export function PickerOptions({ active, name, title, draft, edit, valid, remote,
   const controls = !!levels.length || !!ultra || (!!remote.enabled && !!draft?.effort);
   const showDetails = details && (controls || details.windows.length > 0 || details.thinking === "toggle");
   const select = "max-w-full rounded-md border border-[var(--picker-border)] bg-[var(--color-surface)] p-1";
-  return <div data-model-picker-effort=""
+  return <div data-model-picker-effort="" tabIndex={-1}
     className="flex min-h-0 w-48 flex-col border-l border-[var(--picker-border)] bg-[var(--picker-pane)] max-sm:h-64 max-sm:w-full max-sm:border-t max-sm:border-l-0 sm:shrink-0"
     onKeyDown={e => {
       if (e.key !== "ArrowLeft" || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing ||

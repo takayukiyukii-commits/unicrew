@@ -101,7 +101,7 @@ import { ConversationPair } from "./ConversationPair";
 import { quoteIntoDraft } from "@/lib/office/side-history";
 import { prepareReturn, returnTarget, sameReply, transferReplies } from "@/lib/office/thread-merge";
 import { commandInput } from "@/lib/office/composer-command";
-import { pickerLabel, providerChangeText, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
+import { providerChangeText, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
 import { saveConversationModel } from "@/lib/office/conversation-model";
 import { CompareWork } from "./CompareWork";
 import { compareBase, comparisonMark, planCurrent, prepared, runComparison, unchangedStart, type ComparisonPlan } from "@/lib/office/launch-compare";
@@ -2391,7 +2391,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const picked = draftModels[modelId] ?? null;
   const setPicked = (value: ModelChoice | null) => setDraftModels((prev) => ({ ...prev, [modelId]: value }));
   const onProvider = office && recipient && run && navigationEnabled && !conflicts.length &&
-    (!run.limitWait || !!run.limitWait.claimedAt) ? async (provider: Provider, quote?: string, history?: string, entry?: CliEntry, selection?: ProviderSelection) => {
+    (!run.limitWait || !!run.limitWait.claimedAt) ? async (provider: Provider, quote?: string, history?: string, entry?: CliEntry, selection?: ProviderSelection, previousName?: string) => {
     const switching = entry !== undefined || recipient.cliProfile !== undefined;
     if (!knownAgent(provider) || (provider === recipient.provider && entry?.id === recipient.cliProfile) ||
         (switching && (quote !== undefined || history !== undefined))) return;
@@ -2411,9 +2411,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     try {
       const draftId = draftKey(office, recipient);
       const quoted = history ?? (quote ? t("model.quotedReply") + "\n" + quote.replace(/^/gm, "> ") + "\n\n" : "");
-      const prompt = providerChangeText(office, recipient, provider, entry?.name, t);
-      const model = selection ? "\n" + t("picker.changeKeep", { model: pickerLabel(selection.choice, t) }) : "";
-      if (officeRef.current !== office || runRef.current !== run || !await askUser(prompt + model +
+      const prompt = providerChangeText(office, recipient, provider, entry, t, previousName, selection);
+      if (officeRef.current !== office || runRef.current !== run || !await askUser(prompt +
           (entry?.billing ? "\n" + t("profile.attended") : "") + (switching ? "\n" + t("profile.switch") : quoted ? "\n" + t("model.includeQuote") : ""))) return;
       return await withRoutineTurn((ids) => {
         if (ids?.filter((id) => id === office.id).length !== 1) return showToast(t("model.windows"), "error");

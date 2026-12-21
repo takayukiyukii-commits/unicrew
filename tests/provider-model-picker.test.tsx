@@ -14,8 +14,9 @@ import { modelKey } from "@/lib/office/composer-drafts";
 import { agentTitle } from "@/lib/office/agents";
 import { emptyRun } from "@/lib/office/engine";
 import { modelPrefsKey } from "@/lib/office/model-preferences";
-import { staffChoice, type ModelChoice } from "@/lib/office/model-options";
-import { switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
+import { cliSelection, setStaffChoice, staffChoice, type ModelChoice } from "@/lib/office/model-options";
+import { previousModel, providerChangeText, switchProvider, type ProviderSelection } from "@/lib/office/provider-switch";
+import { officeT } from "@/lib/office/i18n";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
 import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
 
@@ -40,7 +41,7 @@ const settings: AppSettings = { authMode: "subscription", showActivity: true, ef
 const initial = buildOffice({ name: "相談", workspace: "D:/work", template: OFFICE_TEMPLATES[0], now: 1 });
 const pick = vi.fn();
 const keep = vi.fn(async (_model: ModelChoice) => true);
-const change = vi.fn(async (_provider: Provider, _quote?: string, _history?: string, _entry?: CliEntry, _selection?: ProviderSelection) => true);
+const change = vi.fn(async (_provider: Provider, _quote?: string, _history?: string, _entry?: CliEntry, _selection?: ProviderSelection, _previousName?: string) => true);
 const history = vi.fn(() => "引き継ぎの下書き");
 const prepareAi = vi.fn();
 let root: Root;
@@ -58,10 +59,10 @@ const input = (value: string, selector = "[role=combobox]") => act(async () => {
   el.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-function Composer({ disabled = false, personal = false, authMode = "subscription" }: {
-  disabled?: boolean; personal?: boolean; authMode?: AppSettings["authMode"];
+function Composer({ disabled = false, personal = false, authMode = "subscription", start = initial }: {
+  disabled?: boolean; personal?: boolean; authMode?: AppSettings["authMode"]; start?: typeof initial;
 }) {
-  const [office, setOffice] = useState(initial);
+  const [office, setOffice] = useState(start);
   const [picked, setPicked] = useState<ModelChoice | null>(null);
   const staff = office.staff.find(s => !!s.lead !== personal)!;
   const config = { ...settings, authMode };
@@ -297,10 +298,43 @@ it("普段は説明を省き、番号つきの検索で見つからないとき�
   expect(find("dialog").hasAttribute("open")).toBe(false);
 });
 
-it("右矢印や強さの選択だけでは決めず、Enter で確定する", async () => {
+it("開いた直後は使用中の行を強調し、Enter で今回だけの指定を増やさない", async () => {
+  localStorage.setItem(modelPrefsKey + "claude", JSON.stringify({ hidden: [], favorites: ["opus"], order: [] }));
+  for (const previous of [null, { model: "haiku" }]) {
+    if (previous) {
+      await open();
+      await click("[data-model-id=haiku]");
+      await click("[data-pick-model]");
+    }
+    const before = find("[data-model-trigger]").textContent;
+    pick.mockClear();
+    await open();
+    const checked = find('[role=option][aria-selected="true"]');
+    expect(checked.dataset.modelId).toBe(previous?.model ?? "sonnet");
+    expect(find("[role=combobox]").getAttribute("aria-activedescendant")).toBe(checked.id);
+    await key("Enter");
+    expect(find("dialog").hasAttribute("open")).toBe(false);
+    expect(find("[data-model-trigger]").textContent).toBe(before);
+    expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "sonnet" }, picked: previous });
+    expect(pick).not.toHaveBeenCalled();
+    expect(keep).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+  }
+});
+
+it("右矢印は開いた直後も検索後も強さの欄に移るだけ。行を選んでから強さを Enter で確定する", async () => {
   await open();
+  await key("ArrowRight");
+  expect(document.activeElement).toBe(find("[data-model-picker-effort]"));
+  expect(find("[data-model-picker-effort] p").textContent).toContain("Claude Sonnet");
+  expect(find("[data-save-model]").disabled).toBe(true);
+  await key("ArrowLeft");
   await input("opus 5.5");
   await key("ArrowRight");
+  expect(find("[data-model-picker-effort] p").textContent).toContain("Claude Sonnet");
+  expect(find("[data-save-model]").disabled).toBe(true);
+  await key("ArrowLeft");
+  await click('[data-model-id="claude-opus-5-5"]');
   expect(document.activeElement).toBe(find("[data-effort=default]"));
   await key("ArrowDown");
   expect(document.activeElement).toBe(find("[data-effort=low]"));
@@ -308,6 +342,97 @@ it("右矢印や強さの選択だけでは決めず、Enter で確定する", a
   await key("Enter");
   expect(pick).toHaveBeenCalledWith({ model: "claude-opus-5-5", effort: "low" });
   expect(find("dialog").hasAttribute("open")).toBe(false);
+});
+
+const opus = { model: "claude-opus-5-5", effort: "high", contextWindow: "1m" } as const;
+function withLeadChoice(choice: ModelChoice) {
+  return { ...initial, staff: initial.staff.map(s => s.lead ? setStaffChoice(s, choice) : s) };
+}
+
+it("強さを指定済みなら右矢印でその段に移り、下書きも送信の指定も変えない", async () => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  await key("ArrowRight");
+  expect(document.activeElement).toBe(find("[data-effort=high]"));
+  expect(box.querySelector<HTMLSelectElement>("[data-model-context]")!.value).toBe("1m");
+  expect(find("[data-save-model]").disabled).toBe(true);
+  await key("Escape");
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ normal: opus, picked: null });
+});
+
+it("文脈の長さが使えないときは、無効な確定ボタンと同じく強さの Enter でも確定しない", async () => {
+  await vi.mocked(agentModelCatalog).withImplementation(async () => ({
+    version: "2.1.330", claude_details: null, models: [{ id: opus.model, efforts: ["low", "high"] }],
+  }), async () => {
+    await act(async () => root.render(<Composer key="old" start={withLeadChoice(opus)} />));
+    await open();
+    expect(find("[data-save-model]").disabled).toBe(true);
+    expect(find("[data-pick-model]").disabled).toBe(true);
+    find("[data-effort=low]").focus();
+    await key("Enter");
+    expect(find("dialog").hasAttribute("open")).toBe(true);
+    expect(find("[data-effort=high]").getAttribute("aria-checked")).toBe("true");
+    expect(pick).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+    expect(keep).not.toHaveBeenCalled();
+    expect(askUser).not.toHaveBeenCalled();
+  });
+});
+
+it("別の AI の一覧を読み直して下書きの強さが無効になったときも、Enter で切り替えない", async () => {
+  await open();
+  await click("[data-provider-id=codex]");
+  await click('[data-model-id="gpt-5.5"]');
+  await click("[data-effort=high]");
+  vi.mocked(agentConnectedModels).mockResolvedValueOnce({ version: "1.0.0", models: [{ id: "gpt-5.5", efforts: ["low"] }] });
+  await click("[data-fetch-models]");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  find("[data-effort=low]").focus();
+  await key("Enter");
+  expect(change).not.toHaveBeenCalled();
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  await click("[data-effort=low]");
+  await confirmSwitch();
+  expect(change).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { reason: "一覧にない", models: [] },
+  { reason: "強さが使えない", models: [{ id: opus.model, efforts: ["low"] }] },
+  { reason: "文脈の長さが使えない", models: [{ id: opus.model, efforts: ["high"] }] },
+])("前のモデルが $reason 場合は、戻す前に既定の Sonnet を表示して確定する", async ({ models }) => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  await click("[data-provider-id=codex]");
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("codex-default");
+  await confirmSwitch();
+  await open();
+  vi.mocked(agentModelCatalog).mockResolvedValueOnce({ version: "2.1.400", claude_details: { one_million: false }, models });
+  await click("[data-provider-id=claude]");
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("sonnet");
+  expect(find('[aria-selected="true"]')).toBeNull();
+  expect(find("[data-switch-provider]").textContent).toBe("Claude（Claude Sonnet）に替える（この会話でずっと）");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ normal: { model: "sonnet" }, picked: null });
+});
+
+it("一覧を待つ間は前のモデルを確定せず、自分で別の行を選ぶと後から届いた結果で戻さない", async () => {
+  await act(async () => root.render(<Composer key="opus" start={withLeadChoice(opus)} />));
+  await open();
+  await click("[data-provider-id=codex]");
+  await confirmSwitch();
+  await open();
+  let finish!: (value: unknown) => void;
+  vi.mocked(agentModelCatalog).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click("[data-provider-id=claude]");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  await key("Enter");
+  expect(change).toHaveBeenCalledTimes(1);
+  await click("[data-model-id=haiku]");
+  await act(async () => finish({ version: "2.1.400", models: [] }));
+  expect(find("[data-switch-provider]").textContent).toContain("Claude Haiku");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!).normal).toEqual({ model: "haiku" });
 });
 
 it("ショートカット、左右で AI と行き来、検索、上下、変換中の Enter、決定、Esc で元のボタンへ", async () => {
@@ -391,6 +516,31 @@ it("名前で指定し、AI から強さを読んで会話に保存。今回だ�
   expect(JSON.parse(find("output").textContent!)).toMatchObject({ provider: "pi", normal: { model: "pi:team/one", effort: "high" }, picked: null });
 });
 
+it.each(["モデル", "強さ"])("名前で指定した AI に戻すとき、再取得した一覧に前の%sがなければ既定にする", async missing => {
+  await open();
+  await click("[data-provider-id=pi]");
+  await input("team/one", "[data-model-name]");
+  await click("[data-named-levels]");
+  await click("[data-effort=high]");
+  await confirmSwitch();
+  await open();
+  await click("[data-provider-id=claude]");
+  await confirmSwitch();
+  await open();
+  await click("[data-provider-id=pi]");
+  expect(find("[data-switch-provider]").textContent).toContain("team/one");
+  if (missing === "モデル") {
+    vi.mocked(agentNamedModels).mockResolvedValueOnce(["team/two"]);
+    await click("[data-fetch-models]");
+    expect(find('[data-model-id="pi:team/one"]')).toBeNull();
+  } else {
+    vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+    await click("[data-named-levels]");
+  }
+  expect(find("[data-switch-provider]").textContent).toContain("おまかせ");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!).normal).toEqual({ model: "pi:" });
+});
 it("登録名と料金、引用と登録の排他、指定した登録先からの候補取得", async () => {
   const profile = { id: "a".repeat(64), provider: "codex" as const, name: "仕事用", custom: true };
   const billed = { id: "b".repeat(64), provider: "antigravity" as const, name: "確認用", custom: false, billing: "platform" as const };
@@ -410,6 +560,64 @@ it("登録名と料金、引用と登録の排他、指定した登録先から�
   await confirmSwitch();
   expect(change).toHaveBeenLastCalledWith("codex", undefined, undefined, profile, expect.anything());
   expect(find("[data-model-trigger]").textContent).toContain(profile.name);
+});
+
+it("通常の Claude と仕事用は別に覚え、今回だけのモデルは覚えない。戻し方も左欄と同じ登録名にする", async () => {
+  const profile = { id: "a".repeat(64), provider: "claude" as const, name: "仕事用", custom: true };
+  vi.mocked(cliProfiles).mockResolvedValue([profile]);
+  const start = withLeadChoice(opus);
+  const lead = start.staff.find(s => s.lead)!;
+  await act(async () => root.render(<Composer key="profiles" start={start} />));
+  await open();
+  await click("[data-model-id=haiku]");
+  await click("[data-pick-model]");
+  await open();
+  const label = find("[data-cli-entry=claude]").getAttribute("aria-label");
+  expect(label).toBe("Claude · 仕事用");
+  await click("[data-cli-entry=claude]");
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("sonnet");
+  await click("[data-model-id=opus]");
+  await confirmSwitch();
+  const work = switchProvider(start, lead, "claude", profile.id, settings, change.mock.calls[0][4])!.next;
+  const member = work.staff.find(s => s.lead)!;
+  expect(previousModel(work, member, "claude")).toEqual(opus);
+  expect(previousModel(work, work.staff.find(s => !s.lead)!, "claude")).toBeUndefined();
+  expect(previousModel(initial, lead, "claude")).toBeUndefined();
+  await open();
+  await click("[data-provider-id=codex]");
+  await confirmSwitch();
+  const [provider, , , entry, , previousName] = change.mock.calls[1];
+  const prompt = providerChangeText(work, member, provider, entry, (key, vars) => officeT(key, "ja", vars), previousName);
+  expect(prompt).toContain(`元の ${label} に戻すときは、もう一度ここで ${label} を選びます`);
+  expect(providerChangeText(work, member, provider, entry, (key, vars) => officeT(key, "ja", vars))).not.toContain("元の Claude");
+  await open();
+  await click("[data-provider-id=claude]");
+  expect(find("[data-effort=high]").getAttribute("aria-checked")).toBe("true");
+  expect(box.querySelector<HTMLSelectElement>("[data-model-context]")!.value).toBe("1m");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!)).toMatchObject({ normal: opus, picked: null });
+  await open();
+  await click("[data-cli-entry=claude]");
+  expect(find("[data-switch-provider]").textContent).toContain("Claude · 仕事用（Claude Opus）");
+  await confirmSwitch();
+  expect(JSON.parse(find("output").textContent!).normal).toEqual({ model: "opus" });
+});
+
+it("追加したモデルの Thinking オフも、登録先に対応する一覧を読んで復元する", async () => {
+  const choice = { model: "custom:claude-opus-5", contextWindow: "200k", thinking: false } as const;
+  const start = withLeadChoice(choice);
+  const changed = switchProvider(start, start.staff.find(s => s.lead)!, "codex", undefined, settings)!.next;
+  const saved = JSON.parse(JSON.stringify(changed)) as typeof initial;
+  await act(async () => root.render(<Composer key="custom" start={saved} />));
+  await open();
+  vi.mocked(agentModelCatalog).mockResolvedValueOnce({
+    version: "2.1.400", claude_details: { one_million: true, thinking: true }, models: [{ id: "claude-opus-5", efforts: [] }],
+  });
+  await click("[data-provider-id=claude]");
+  expect(box.querySelector<HTMLSelectElement>("[data-model-thinking]")!.value).toBe("false");
+  await confirmSwitch();
+  const result = switchProvider(saved, saved.staff.find(s => s.lead)!, "claude", undefined, settings, change.mock.calls[0][4])!;
+  expect(cliSelection(result.next.staff.find(s => s.lead)!)).toEqual({ ...choice, model: "claude-opus-5" });
 });
 
 it("無効中は理由を示し、作業が始まれば閉じる", async () => {

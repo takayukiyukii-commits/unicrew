@@ -19,6 +19,7 @@ export type Connection = {
   label: string;
   current: boolean;
   disabled: boolean;
+  returning?: boolean;
   normal: ModelChoice | null;
 };
 
@@ -112,16 +113,16 @@ function Sidebar({ connections, selected, search, choose }: {
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、ModelListRow.tsx と ui/combobox.tsx、button.tsx。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-export function ModelBrowser({ connections, selected, heading, choose, search, query, filter, items, checked, pick, star, close, busy, children }: {
+export function ModelBrowser({ connections, selected, heading, choose, search, query, filter, items, checked, draftKey, pick, star, close, busy, children }: {
   connections: Connection[]; selected: string; heading: string; choose: (key: string) => void;
   search: RefObject<HTMLInputElement | null>; query: string; filter: (text: string) => void;
-  items: PickerItem[]; checked?: string; pick: (item: PickerItem, confirm: boolean) => void; star: (item: PickerItem) => void;
+  items: PickerItem[]; checked?: string; draftKey?: string; pick: (item: PickerItem, confirm: boolean) => void; star: (item: PickerItem) => void;
   close: () => void; busy: boolean; children: React.ReactNode;
 }) {
   const { t } = useOfficeT();
   const list = useId();
   const [highlight, setHighlight] = useState<string>();
-  const at = Math.max(0, items.findIndex(item => item.key === highlight));
+  const at = [highlight, checked, draftKey].map(key => items.findIndex(item => item.key === key)).find(i => i >= 0) ?? 0;
   const active = items[at];
   const activeKey = active?.key;
   const rowId = list + "-" + at;
@@ -144,9 +145,13 @@ export function ModelBrowser({ connections, selected, heading, choose, search, q
       if (items.length) setHighlight(items[(at + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length].key);
     } else if (event.key === "Enter" || (event.key === "ArrowRight" && !event.shiftKey && input.selectionStart === query.length)) {
       event.preventDefault();
-      if (event.key === "ArrowRight" && !active) {
-        input.closest("dialog")?.querySelector<HTMLButtonElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled')?.focus();
-      } else if (active && !event.repeat) pick(active, event.key === "Enter");
+      if (event.key === "ArrowRight") {
+        const panel = input.closest("dialog")?.querySelector<HTMLElement>("[data-model-picker-effort]");
+        (panel?.querySelector<HTMLElement>('[data-effort][aria-checked="true"], [data-named-levels]:enabled') ?? panel)?.focus();
+      } else if (active && !event.repeat) {
+        if (active.key === checked) close();
+        else pick(active, true);
+      }
     }
   }
 
