@@ -21,7 +21,7 @@ import { useChatProviders, type ChangeProvider } from "./ComposerProvider";
 import { ModelBrowser, ProviderMark, type Connection, type PickerItem } from "./ModelBrowser";
 import type { ModelSetting, useTurnModel } from "./ModelPicker";
 import { ModelSources, PickerOptions } from "./PickerOptions";
-import { usePickerCatalogs, usePickerConnections } from "./usePickerCatalogs";
+import { glimmerReady, usePickerCatalogs, usePickerConnections } from "./usePickerCatalogs";
 import styles from "./ProviderModelPicker.module.css";
 
 type Props = {
@@ -166,7 +166,7 @@ function PickerContent(props: Props & {
   const { items, catalog, found, active, remote, draft, glimmer, valid, validChoice, unavailableEffort, busy, canChoose } =
     usePickerCatalogs(sources, connections, target, edited, query, favorites);
   const pendingEnter = useRef<{ choice: ModelChoice; query: string } | null>(null);
-  const glimmerBlocked = glimmer?.status === "checking" || glimmer?.status === "missing";
+  const glimmerBlocked = !!glimmer && !glimmerReady(glimmer);
   const invalidEffort = unavailableEffort(draft);
   const ask = autoLevelOf(office) === "ask";
   const canTransfer = !current && !!change && !staff.cliProfile && !entry;

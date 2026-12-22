@@ -7093,6 +7093,7 @@ pub fn run() {
             acp_cli_status,
             install_acp_cli,
             providers::opencode_local::ollama_local_models,
+            providers::opencode_local::opencode_model_is_set,
             ollama_pull,
             cli_versions,
             cli_profile::cli_profiles,

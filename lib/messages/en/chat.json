@@ -738,6 +738,8 @@
   "picker.glimmer": "Muse Glimmer 1.5",
   "picker.glimmerChecking": "Checking whether this model is installed on this computer.",
   "picker.glimmerMissing": "This model isn’t installed yet. Run ollama pull muse-glimmer-1.5 in Ollama to install it.",
+  "picker.glimmerUnlisted": "This model isn’t in the list of models OpenCode can use. If OpenCode’s settings name a different model, use that model or review the settings.",
+  "picker.glimmerConfigured": "OpenCode’s settings already name the model to use. To see whether you can use this model, press “{button}”.",
   "picker.glimmerUnknown": "We couldn’t check whether this model is installed. Start Ollama to check again.",
   "picker.glimmerRetry": "Check again",
   "picker.levelsFailed": "We couldn’t check the available effort levels. To save a specific level, check again first. You can save “Default” without checking.",

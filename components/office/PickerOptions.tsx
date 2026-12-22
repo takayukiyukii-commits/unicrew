@@ -76,9 +76,11 @@ export function PickerOptions({ active, name, title, draft, glimmer, edit, valid
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5 text-xs leading-snug [overflow-wrap:anywhere]">
       {glimmer && glimmer.status !== "installed" && <div className="p-2">
-        <p role={glimmer.status === "missing" ? "alert" : "status"}>
+        <p role={glimmer.status === "checking" || glimmer.status === "unknown" ? "status" : "alert"}>
           {t(glimmer.status === "checking" ? "picker.glimmerChecking" :
-            glimmer.status === "missing" ? "picker.glimmerMissing" : "picker.glimmerUnknown")}
+            glimmer.status === "missing" ? "picker.glimmerMissing" :
+            glimmer.status === "unlisted" ? "picker.glimmerUnlisted" :
+            glimmer.status === "configured" ? "picker.glimmerConfigured" : "picker.glimmerUnknown", { button: t("picker.fetch") })}
         </p>
         {glimmer.status !== "checking" && <button type="button" className="mt-1 py-1 underline"
           onClick={glimmer.retry}>{t("picker.glimmerRetry")}</button>}

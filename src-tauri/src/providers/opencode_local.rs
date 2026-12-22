@@ -431,6 +431,12 @@ pub(crate) async fn ollama_local_models() -> Option<Vec<String>> {
     local_model_names(&response.text().await.ok()?)
 }
 
+/// 利用者が OpenCode の設定でモデルを決めているか。決めていれば、UNICREW は手元の一覧を OpenCode に渡さない（choose と同じ判定）。
+#[tauri::command]
+pub(crate) fn opencode_model_is_set(workspace: Option<String>) -> bool {
+    user_model(workspace.as_deref().map(Path::new)).is_some()
+}
+
 /// 起動のたびに決める。
 pub async fn choose(workspace: Option<&Path>) -> LocalChoice {
     if let Some(model) = user_model(workspace) {

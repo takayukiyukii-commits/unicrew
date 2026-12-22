@@ -1285,6 +1285,17 @@ export async function ollamaLocalModels(): Promise<string[] | null> {
   }
 }
 
+/** 利用者が OpenCode の設定でモデルを決めているか。決めていると、手元の一覧は OpenCode に渡らない。 */
+export async function opencodeModelIsSet(workspace: string | null | undefined): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const invoke = await loadInvoke();
+    return await invoke<boolean>("opencode_model_is_set", { workspace: workspace ?? null });
+  } catch {
+    return false;
+  }
+}
+
 export interface OllamaPullLineEvent {
   model: string;
   line: string;

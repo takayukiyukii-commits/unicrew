@@ -10,7 +10,7 @@ import { connectionName, GLIMMER_ID, GLIMMER_NAME, pickerTitle, previousModel } 
 import { isSetUp } from "@/lib/provider-registry";
 import type { Office, Staff } from "@/lib/office/types";
 import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
-import { ollamaLocalModels, type CliEntry } from "@/lib/tauri";
+import { ollamaLocalModels, opencodeModelIsSet, type CliEntry } from "@/lib/tauri";
 import type { useChatProviders } from "./ComposerProvider";
 import type { Connection, PickerItem } from "./ModelBrowser";
 import type { useTurnModel } from "./ModelPicker";
@@ -50,9 +50,11 @@ function namedLists() {
   }));
 }
 
-type GlimmerStatus = "checking" | "installed" | "missing" | "unknown";
+// unlisted＝OpenCode の一覧にない。configured＝OpenCode の設定でモデルが決めてあり、一覧を見ないと使えるか分からない。
+type GlimmerStatus = "checking" | "installed" | "missing" | "unknown" | "unlisted" | "configured";
 
-function useGlimmerCheck(selected: boolean) {
+/** 送るときに OpenCode が受け付けるのは、OpenCode の一覧にある ID だけ。手元に入っていても、それだけでは送れるとは限らない。 */
+function useGlimmerCheck(selected: boolean, workspace: string | null | undefined, listed: boolean | undefined) {
   const [status, setStatus] = useState<GlimmerStatus>("checking");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -60,14 +62,22 @@ function useGlimmerCheck(selected: boolean) {
       setStatus("checking");
       return;
     }
+    if (listed) {
+      setStatus("installed");
+      return;
+    }
+    setStatus("checking");
     let active = true;
-    void ollamaLocalModels().then(names => {
+    void Promise.all([ollamaLocalModels(), listed === undefined ? opencodeModelIsSet(workspace) : false]).then(([names, set]) => {
       if (!active) return;
-      setStatus(names === null ? "unknown" :
-        names.includes(GLIMMER_NAME) || names.includes(GLIMMER_NAME + ":latest") ? "installed" : "missing");
+      const here = names?.includes(GLIMMER_NAME) || names?.includes(GLIMMER_NAME + ":latest");
+      if (names && !here) setStatus("missing");
+      else if (listed === false) setStatus("unlisted");
+      else if (set) setStatus("configured");
+      else setStatus(names === null ? "unknown" : "installed");
     });
     return () => { active = false; };
-  }, [selected, attempt]);
+  }, [selected, attempt, workspace, listed]);
   function retry() {
     setStatus("checking");
     setAttempt(n => n + 1);
@@ -76,6 +86,11 @@ function useGlimmerCheck(selected: boolean) {
 }
 
 export type GlimmerCheck = ReturnType<typeof useGlimmerCheck>;
+
+/** 確かめ終わって、送れないと分かっていない（確かめられなかったときは案内だけ出して保存を許す）。 */
+export function glimmerReady(check: GlimmerCheck) {
+  return !!check && (check.status === "installed" || check.status === "unknown");
+}
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、modelPickerKeys.ts。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
@@ -118,15 +133,18 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   const unlisted = target.returning && namedProvider(provider) && normal && normal.model !== provider + ":" &&
     (found.status === "loaded" || found.status === "empty") && !found.ids.some(row => row.id === normal.model);
   const local = unlisted ? catalog.rows.filter(row => row.id !== normal.model) : catalog.rows;
-  // Glimmer の既定タグは、一覧を取り直してもおすすめと同じ1行にまとめる。保存済みの名前はそのまま残す。
+  // OpenCode の一覧を読んだあとは、送るときと同じ一覧に Glimmer がちょうどその ID であるかで決める。
+  const listed = provider === "opencode" && (found.status === "loaded" || found.status === "empty")
+    ? found.ids.some(row => row.id === GLIMMER_ID) : undefined;
+  // Glimmer の既定タグは、タグなしの ID も一覧にあるときだけ、おすすめと同じ1行にまとめる。保存済みの名前はそのまま残す。
   const rows = connected ? pickerModels(found.ids, catalog.prefs ?? initialList(), current ? control.value?.model : undefined) :
-    [...local, ...found.ids.filter(row => row.id !== GLIMMER_ID + ":latest" && !local.some(known => known.id === row.id))];
+    [...local, ...found.ids.filter(row => !(listed && row.id === GLIMMER_ID + ":latest") && !local.some(known => known.id === row.id))];
   // 一覧の読み込み中に既定に戻したり、読み込み後に本人の編集を上書きしたりしない。
   const missing = target.returning && !edited && normal && (namedProvider(provider)
     ? unlisted || (checked && normal.effort && !checked.efforts.includes(normal.effort))
     : !catalog.loading && !selectable(rows, normal));
   const draft = missing ? initialAgent(provider).choice ?? null : candidate;
-  const glimmer = useGlimmerCheck(draft?.model === GLIMMER_ID);
+  const glimmer = useGlimmerCheck(draft?.model === GLIMMER_ID, office.workspace, listed);
   const remote: typeof levels = missing ? { ...levels, enabled: false, row: undefined, status: undefined } :
     { ...levels, row: checked ?? undefined, status: levels.status ?? (checked === null ? "failed" : undefined) };
   if (missing && draft && !rows.some(row => row.id === draft.model)) {
