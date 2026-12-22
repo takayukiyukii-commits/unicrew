@@ -141,8 +141,97 @@ pub fn on_this_pc(model: &str) -> bool {
     })
 }
 
-/// /api/tags の順を保ち、埋め込み専用と外のサーバーで動くモデルを除く。読めない場合は空の一覧と区別する。
-fn local_model_names(tags_json: &str) -> Option<Vec<String>> {
+/// 名前ではこの PC の中に見える提供元。
+const HERE_PROVIDERS: [&str; 3] = ["ollama", "lmstudio", "llama.cpp"];
+
+/// 設定から読んだ、提供元の使い方。off＝使わない設定。remote＝接続先がこの PC 自身ではない。
+#[derive(Debug, Default, PartialEq)]
+struct Reach {
+    off: Vec<&'static str>,
+    remote: Vec<&'static str>,
+}
+
+/// 接続先がこのパソコン自身を指すか（127.0.0.1・localhost・::1）。差し込み（{env:…}）など読めない物は外とみなす。
+fn loopback(url: &str) -> bool {
+    reqwest::Url::parse(url).ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]"))
+}
+
+/// OpenCode が重ねる順の設定の中身から、提供元の使い方を読む。読めない設定が1つでもあれば None（全部を外とみなす）。
+/// 接続先は後の設定が勝つ。使わない設定は、どれか1つにあれば使わないとみなす。
+fn reach_in(texts: impl IntoIterator<Item = Option<String>>) -> Option<Reach> {
+    let mut reach = Reach::default();
+    let mut url: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+    for text in texts {
+        let v = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text?)).ok().filter(|v| v.is_object())?;
+        let listed = |key: &str| -> Option<Option<Vec<String>>> {
+            match v.get(key) {
+                None => Some(None),
+                Some(list) => list.as_array()?.iter().map(|p| p.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>().map(Some),
+            }
+        };
+        let (disabled, enabled) = (listed("disabled_providers")?, listed("enabled_providers")?);
+        for provider in HERE_PROVIDERS {
+            let named = |list: &Option<Vec<String>>| list.as_ref().map(|l| l.iter().any(|p| p == provider));
+            if named(&disabled) == Some(true) || named(&enabled) == Some(false) {
+                reach.off.push(provider);
+            }
+            if let Some(base) = v["provider"][provider]["options"].get("baseURL") {
+                url.insert(provider, base.as_str().is_some_and(loopback));
+            }
+        }
+    }
+    reach.off.sort();
+    reach.off.dedup();
+    reach.remote = HERE_PROVIDERS.into_iter().filter(|p| url.get(p) == Some(&false)).collect();
+    Some(reach)
+}
+
+/// 利用者の設定（全体・作業フォルダ・OPENCODE_CONFIG）と、最後に重なる中身（UNICREW が渡す設定か、利用者の OPENCODE_CONFIG_CONTENT）を読む。
+fn reach(workspace: Option<&Path>, written: Option<&str>) -> Option<Reach> {
+    if std::env::var_os("OPENCODE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
+        return None;
+    }
+    let env = std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|env| !env.trim().is_empty());
+    let last = written.map(str::to_owned).or(env);
+    let files = config_candidates(workspace).into_iter().filter(|p| p.exists()).map(|p| std::fs::read_to_string(p).ok());
+    reach_in(files.chain(last.map(Some)))
+}
+
+/// 名前はこの PC の中でも、設定で接続先が外か、使わない設定か、設定を読めない提供元。送る前に外へ出る確認を出す。
+pub fn away_providers(workspace: Option<&Path>, written: Option<&str>) -> Vec<&'static str> {
+    match reach(workspace, written) {
+        Some(Reach { mut off, remote }) => {
+            off.extend(remote);
+            off.sort();
+            off.dedup();
+            off
+        }
+        None => HERE_PROVIDERS.to_vec(),
+    }
+}
+
+/// on_this_pc に、設定で外になった提供元を重ねる。
+pub fn here_with(model: &str, away: &[&str]) -> bool {
+    on_this_pc(model) && model.split_once('/').is_some_and(|(provider, _)| !away.contains(&provider))
+}
+
+/// 会話に使えるモデルか。Ollama が示す capabilities（/api/tags・/api/show）に completion があるかで見る。
+/// 示されていない古い Ollama では、埋め込み専用の系統（BERT）だけを外す。それ以外は分からない（None）。
+fn talks(model: &serde_json::Value) -> Option<bool> {
+    if let Some(caps) = model["capabilities"].as_array() {
+        return Some(caps.iter().any(|c| c.as_str() == Some("completion")));
+    }
+    let details = &model["details"];
+    let families = details["families"].as_array().into_iter().flatten().chain(std::iter::once(&details["family"]));
+    let bert = families.filter_map(|f| f.as_str()).any(|f| f.to_lowercase().contains("bert"));
+    bert.then_some(false)
+}
+
+/// /api/tags の順を保ち、外のサーバーで動くモデルと、会話に使えないと分かっているモデルを除く。
+/// 2つ目は、会話に使えるか分からない（/api/show で確かめる）モデル。読めない場合は空の一覧と区別する。
+fn local_models(tags_json: &str) -> Option<Vec<(String, Option<bool>)>> {
     let v: serde_json::Value = serde_json::from_str(tags_json).ok()?;
     let models = v.get("models")?.as_array()?;
     // 項目があるのに名前が1つも読めない場合は、未導入とは断定できない。
@@ -151,11 +240,17 @@ fn local_model_names(tags_json: &str) -> Option<Vec<String>> {
     }
     let names = models
         .iter()
-        .filter_map(|m| m["name"].as_str().filter(|n| !runs_elsewhere(m, n)))
-        .filter(|n| !n.to_lowercase().contains("embed"))
-        .map(str::to_owned)
+        .filter_map(|m| m["name"].as_str().filter(|n| !runs_elsewhere(m, n)).map(|n| (n, talks(m))))
+        .filter(|(n, chat)| *chat != Some(false) && !n.to_lowercase().contains("embed"))
+        .map(|(n, chat)| (n.to_owned(), chat))
         .collect();
     Some(names)
+}
+
+/// 会話に使えないと分かっているモデルを除いた名前（分からない物は残す）。
+#[cfg(test)]
+fn local_model_names(tags_json: &str) -> Option<Vec<String>> {
+    Some(local_models(tags_json)?.into_iter().map(|(name, _)| name).collect())
 }
 
 /// 無料の準備で入れたもの → 名前に coder → 最初のもの。
@@ -428,13 +523,34 @@ pub(crate) async fn ollama_local_models() -> Option<Vec<String>> {
     if !response.status().is_success() {
         return None;
     }
-    local_model_names(&response.text().await.ok()?)
+    let models = local_models(&response.text().await.ok()?)?;
+    // 一覧に capabilities が無い Ollama では、分からない物だけ /api/show で確かめる（同時に聞く）。読めなければ残す。
+    let mut asks = tokio::task::JoinSet::new();
+    for (index, (name, chat)) in models.iter().enumerate() {
+        if chat.is_none() {
+            let (client, name) = (client.clone(), name.clone());
+            asks.spawn(async move {
+                let reply = client.post(format!("{OLLAMA_BASE}/api/show")).json(&serde_json::json!({ "model": name })).send().await.ok()
+                    .filter(|r| r.status().is_success())?.text().await.ok()?;
+                Some((index, serde_json::from_str::<serde_json::Value>(&reply).ok().as_ref().and_then(talks)?))
+            });
+        }
+    }
+    let mut silent = std::collections::HashSet::new();
+    while let Some(done) = asks.join_next().await {
+        if let Ok(Some((index, false))) = done {
+            silent.insert(index);
+        }
+    }
+    Some(models.into_iter().enumerate().filter(|(i, _)| !silent.contains(i)).map(|(_, (name, _))| name).collect())
 }
 
-/// 利用者が OpenCode の設定でモデルを決めているか。決めていれば、UNICREW は手元の一覧を OpenCode に渡さない（choose と同じ判定）。
+/// 利用者の OpenCode の設定が、使えるモデルを決めているか。モデルを決めていれば UNICREW は手元の一覧を渡さない（choose と同じ判定）。
+/// Ollama を使わない設定や、読めない設定のときも、OpenCode の一覧で確かめるまで分からないので true。
 #[tauri::command]
 pub(crate) fn opencode_model_is_set(workspace: Option<String>) -> bool {
-    user_model(workspace.as_deref().map(Path::new)).is_some()
+    let workspace = workspace.as_deref().map(Path::new);
+    user_model(workspace).is_some() || reach(workspace, None).is_none_or(|r| r.off.contains(&"ollama"))
 }
 
 /// 起動のたびに決める。
@@ -573,6 +689,57 @@ mod tests {
             assert_eq!((&v["model"], &v["small_model"]), (&serde_json::json!("ollama/qwen3:8b"), &serde_json::json!("ollama/qwen3:8b")));
             assert_eq!(v["theme"], base.map_or(serde_json::Value::Null, |_| "dark".into()));
         }
+    }
+
+    #[test]
+    fn embedding_only_models_are_not_offered_for_chat() {
+        // 第7回 監査 R7-2・R7-13：名前に embed が無い埋め込み専用（all-minilm）も外す。自動の1つにも選ばない
+        let tags = r#"{"models":[
+            {"name":"all-minilm:latest","capabilities":["embedding"]},
+            {"name":"bge-m3:latest","details":{"family":"bert","families":["bert"]}},
+            {"name":"nomic-v2:latest","details":{"family":"nomic-bert"}},
+            {"name":"muse-glimmer-1.5:latest","capabilities":["completion","tools"]},
+            {"name":"qwen2.5-coder:7b","details":{"family":"qwen2"}}]}"#;
+        assert_eq!(local_model_names(tags).unwrap(), ["muse-glimmer-1.5:latest", "qwen2.5-coder:7b"]);
+        // 分からない物は /api/show で確かめる印（None）を付けて残す
+        assert_eq!(local_models(tags).unwrap(), [("muse-glimmer-1.5:latest".to_owned(), Some(true)), ("qwen2.5-coder:7b".to_owned(), None)]);
+        let first = r#"{"models":[{"name":"all-minilm:latest","capabilities":["embedding"]},{"name":"muse-glimmer-1.5:latest"}]}"#;
+        assert_eq!(pick_model(&local_model_names(first).unwrap()).as_deref(), Some("muse-glimmer-1.5:latest"));
+        // /api/show の返事の形
+        assert_eq!(talks(&serde_json::json!({"capabilities":["embedding"],"details":{"family":"bert"}})), Some(false));
+        assert_eq!(talks(&serde_json::json!({"capabilities":["completion","vision"]})), Some(true));
+        assert_eq!(talks(&serde_json::json!({"details":{"family":"llama"}})), None);
+    }
+
+    #[test]
+    fn an_ollama_address_counts_as_here_only_when_it_points_to_this_pc() {
+        // 第7回 監査 R7-1・R7-5・R7-7
+        let one = |text: &str| reach_in([Some(text.to_owned())]);
+        let remote = |text: &str| one(text).map(|r| r.remote);
+        let base = |url: &str| format!(r#"{{"provider":{{"ollama":{{"options":{{"baseURL":"{url}"}}}}}}}}"#);
+        for url in ["http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1", "http://LOCALHOST:11434"] {
+            assert_eq!(remote(&base(url)), Some(vec![]), "{url}");
+        }
+        for url in ["http://192.168.1.50:11434/v1", "https://ollama.example.com/v1", "http://127.0.0.1.example.com/v1", "{env:OLLAMA_URL}"] {
+            assert_eq!(remote(&base(url)), Some(vec!["ollama"]), "{url}");
+        }
+        // 接続先が書いていなければ既定（この PC）。数字など文字列でない物は外
+        assert_eq!(remote(r#"{"model":"ollama/muse-glimmer-1.5"}"#), Some(vec![]));
+        assert_eq!(remote(r#"{"provider":{"ollama":{"options":{"baseURL":1}}}}"#), Some(vec!["ollama"]));
+        // 後の設定が勝つ（UNICREW が渡す中身が手元を指せば、手元）
+        let both = reach_in([Some(base("http://192.168.1.50:11434/v1")), Some(base("http://127.0.0.1:11434/v1"))]).unwrap();
+        assert!(both.remote.is_empty());
+        // 使わない設定
+        assert_eq!(one(r#"{"disabled_providers":["ollama"]}"#).unwrap().off, ["ollama"]);
+        assert_eq!(one(r#"{"enabled_providers":["openai","lmstudio"]}"#).unwrap().off, ["llama.cpp", "ollama"]);
+        assert_eq!(one(r#"{"enabled_providers":["ollama","lmstudio","llama.cpp"]}"#).unwrap().off, Vec::<&str>::new());
+        // 読めない設定・読めないファイルは、全部を外とみなす（None）
+        assert_eq!(one("{ 書きかけ"), None);
+        assert_eq!(one(r#"{"disabled_providers":"ollama"}"#), None);
+        assert_eq!(reach_in([Some("{}".to_owned()), None]), None);
+        // 名前とあわせて見る
+        assert!(here_with("ollama/muse-glimmer-1.5", &[]) && here_with("ollama/muse-glimmer-1.5", &["lmstudio"]));
+        assert!(!here_with("ollama/muse-glimmer-1.5", &["ollama"]) && !here_with("openai/gpt-5.5", &[]));
     }
 
     #[test]

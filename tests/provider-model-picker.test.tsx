@@ -8,6 +8,7 @@ import { setLocale } from "@/lib/i18n";
 import { probeForChat } from "@/lib/provider-probe";
 import { updateSettings } from "@/lib/settings-store";
 import { forgetWslCatalogs } from "@/lib/office/wsl-catalog";
+import { forgetOpenCodeListings } from "@/components/office/usePickerCatalogs";
 import { agentConnectedModels, agentModelCatalog, agentNamedModels, cliProfiles, namedModelLevels, ollamaLocalModels, opencodeModelIsSet, type CliEntry } from "@/lib/tauri";
 import { handleComposerKey } from "@/lib/office/composer-shortcut";
 import { modelKey } from "@/lib/office/composer-drafts";
@@ -94,6 +95,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   setLocale("ja");
   vi.mocked(cliProfiles).mockResolvedValue([]);
+  vi.mocked(ollamaLocalModels).mockReset().mockResolvedValue(null);
+  vi.mocked(opencodeModelIsSet).mockReset().mockResolvedValue(false);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -110,6 +113,7 @@ afterEach(async () => {
   localStorage.removeItem(modelPrefsKey + "pi");
   localStorage.removeItem("unicrew.settings.v2");
   forgetWslCatalogs();
+  forgetOpenCodeListings();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -815,7 +819,7 @@ it("OpenCode の一覧に Glimmer がなければ、手元に入っていても�
   expect(find("[data-save-model]").disabled).toBe(false);
   vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/muse-glimmer-1.5:latest", "ollama/qwen2.5-coder:7b"]);
   await click("[data-fetch-models]");
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("OpenCode が使えるモデルの一覧に、このモデルがありません");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("OpenCode が使えるモデルの一覧に、このモデルがまだありません");
   expect(find("[data-save-model]").disabled).toBe(true);
   await key("Enter");
   expect(keep).not.toHaveBeenCalled();
@@ -828,7 +832,7 @@ it("OpenCode の設定でモデルが決めてあれば、一覧で確かめる�
   await openLocalPicker();
   await click(glimmerRow);
   expect(find("[data-model-picker-effort] [role=alert]").textContent).toBe(
-    "OpenCode の設定で、使うモデルが決めてあります。このモデルを使えるかは、「モデルの一覧を新しくする（質問は送りません）」を押して確かめてください。");
+    "OpenCode の設定によっては、このモデルを使えないことがあります。使えるかは、「モデルの一覧を新しくする（質問は送りません）」を押して確かめてください。");
   expect(find("[data-save-model]").disabled).toBe(true);
   expect(opencodeModelIsSet).toHaveBeenCalledWith("D:/work");
   vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/muse-glimmer-1.5", "ollama/qwen2.5-coder:7b"]);
@@ -837,6 +841,56 @@ it("OpenCode の設定でモデルが決めてあれば、一覧で確かめる�
   expect(find("[data-save-model]").disabled).toBe(false);
   await click("[data-save-model]");
   expect(keep).toHaveBeenCalledWith({ model: glimmer });
+});
+
+it("OpenCode の一覧を読んだ後に ollama pull しても、もう一度確かめるだけで選べる（R7-4）", async () => {
+  vi.mocked(ollamaLocalModels).mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValue(["qwen2.5-coder:7b", "muse-glimmer-1.5:latest"]);
+  await openLocalPicker();
+  vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/qwen2.5-coder:7b"]);
+  await click("[data-fetch-models]");
+  await click(glimmerRow);
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("ollama pull muse-glimmer-1.5");
+  expect(find("[data-save-model]").disabled).toBe(true);
+  // （ここで ollama pull をした。UNICREW が渡す一覧にも入る）
+  vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/muse-glimmer-1.5:latest", "ollama/muse-glimmer-1.5", "ollama/qwen2.5-coder:7b"]);
+  await click("[data-model-picker-effort] button");
+  expect(find("[data-model-picker-effort] [role=alert]")).toBeNull();
+  expect(find("[data-save-model]").disabled).toBe(false);
+  await click("[data-save-model]");
+  expect(keep).toHaveBeenCalledWith({ model: glimmer });
+});
+
+it("一覧に無いと確かめた結果は、読み直しの失敗や別の AI との行き来で消えない（R7-3）", async () => {
+  vi.mocked(ollamaLocalModels).mockResolvedValue(["qwen2.5-coder:7b", "muse-glimmer-1.5:latest"]);
+  await vi.mocked(probeForChat).withImplementation(async () => "ready" as const, open);
+  await click("[data-provider-id=opencode]");
+  vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/qwen2.5-coder:7b"]);
+  await click("[data-fetch-models]");
+  await click(glimmerRow);
+  const blocked = () => find("[data-model-picker-effort] [role=alert]")?.textContent ?? "";
+  expect(blocked()).toContain("OpenCode が使えるモデルの一覧に、このモデルがまだありません");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  vi.mocked(agentNamedModels).mockRejectedValueOnce(new Error("unavailable"));
+  await click("[data-fetch-models]");
+  await click(glimmerRow);
+  expect(blocked()).toContain("一覧に、このモデルがまだありません");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  await click("[data-provider-id=muse]");
+  await click("[data-provider-id=opencode]");
+  await click(glimmerRow);
+  expect(blocked()).toContain("一覧に、このモデルがまだありません");
+  expect(find("[data-switch-provider]").disabled).toBe(true);
+  await key("Enter");
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("OpenCode の設定を確かめられなかったときは、一覧で確かめるまで Glimmer を保存しない（R7-7）", async () => {
+  vi.mocked(opencodeModelIsSet).mockResolvedValueOnce(null);
+  vi.mocked(ollamaLocalModels).mockResolvedValueOnce(["muse-glimmer-1.5:latest"]);
+  await openLocalPicker();
+  await click(glimmerRow);
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("OpenCode の設定によっては");
+  expect(find("[data-save-model]").disabled).toBe(true);
 });
 
 it("Ollama を確かめられないときは案内だけ出し、会話に保存できる", async () => {

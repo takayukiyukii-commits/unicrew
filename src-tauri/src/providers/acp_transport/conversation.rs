@@ -5,7 +5,7 @@ use super::{
     build_permission_request_event, is_question, map_session_update, question, select_outcome_for_decision, tools::Tools,
     usage::Meter, PermissionBroker,
 };
-use crate::providers::opencode_local::on_this_pc;
+use crate::providers::opencode_local::here_with;
 use crate::providers::types::NormalizedEvent;
 use agent_client_protocol::schema::{
     AuthenticateRequest, InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest, ProtocolVersion,
@@ -174,6 +174,8 @@ pub(crate) struct SessionOpen {
     /// 送り先が PC の中だと確かめてある（UNICREW が書いた PC の中の設定のまま動く）。答える AI の名前が PC の中の物でも、
     /// これが無ければ、PC の中だけで話した前の話は渡さない（設定で、同じ名前のまま接続先を外に替えられる・第21回 監査 HIGH）。
     pub verified_here: bool,
+    /// 名前はこの PC の中の提供元でも、設定で接続先が別の PC・使わない設定・読めない設定の物（OpenCode だけ）。答える AI がこれなら外とみなす。
+    pub away: Vec<&'static str>,
     /// 外の AI で動くときのお知らせの印（lib/agent-marks.ts と同じ文字）。最初の依頼を送る前に1回だけ出す。
     pub notice: Option<&'static str>,
     /// 外の AI へ送る許しの出し入れ。依頼を送る直前に毎回見る。ほかの会話がこの PC の AI で動いたら、また聞くため。
@@ -277,13 +279,14 @@ fn current_model(reply: &Value) -> Option<&str> {
 
 /// 答えるのが、この PC の中の AI か。相手に任せたときは返事のモデルで見る。分からなければ外とみなす。
 /// 名前の見分け方は OpenCode の物。この印と前の会話の確かめを使うのも OpenCode だけ。
-fn answers_here(model: &Model, reply: &Value, loaded: bool) -> bool {
+/// 名前だけでなく、設定で接続先が外になった提供元（away）も見る（第7回 監査 R7-1）。
+fn answers_here(model: &Model, reply: &Value, loaded: bool, away: &[&str]) -> bool {
     match model {
         Model::Local(_) => true,
-        Model::Explicit(id) | Model::SameProvider(id) => on_this_pc(id),
+        Model::Explicit(id) | Model::SameProvider(id) => here_with(id, away),
         // 続きは、選んだ物に替えてから使う（fits）。
         Model::Chosen(Some(_)) if loaded => false,
-        _ => current_model(reply).is_some_and(on_this_pc),
+        _ => current_model(reply).is_some_and(|id| here_with(id, away)),
     }
 }
 
@@ -633,7 +636,7 @@ pub(crate) async fn run_session(
                 // 読み込めても、前の会話のモデルのままなら使わない。前は外の AI・今は PC の中の AI、ということがある。
                 let usable = match reply {
                     Some(Ok(mut reply)) if kept => {
-                        here = answers_here(&open.model, &reply, true);
+                        here = answers_here(&open.model, &reply, true, &open.away);
                         let allowed = match open.may_leave {
                             Some(check) if !(here && open.verified_here) => check.await,
                             _ => true,
@@ -677,7 +680,7 @@ pub(crate) async fn run_session(
                     if !asks(provider, &cx, &mut replies, mode, open.ask, &session, &reply, open.effort.as_deref()).await? {
                         return Err(marked("ACP_PERMISSION_UNAVAILABLE"));
                     }
-                    here = answers_here(&open.model, &reply, false);
+                    here = answers_here(&open.model, &reply, false, &open.away);
                     session
                 }
             };

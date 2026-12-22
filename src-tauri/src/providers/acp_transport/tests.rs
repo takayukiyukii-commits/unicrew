@@ -692,6 +692,28 @@ async fn nothing_leaves_this_pc_before_the_user_agrees() {
     .unwrap();
 }
 
+/// 第7回 監査 R7-1：答える AI の名前が ollama/ でも、設定の接続先が別の PC（away）なら外。送る前に聞く。
+#[tokio::test]
+async fn an_ollama_on_another_pc_asks_before_anything_leaves() {
+    timeout(Duration::from_secs(10), async {
+        let permit = Permit::default();
+        let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), away: vec!["ollama"], ..Default::default() };
+        let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
+        let start = app.receive().await;
+        app.reply(&start["id"], using(HERE)).await;
+        app.on_this_pc = false;
+        app.opened_with("remote-2").await;
+        app.prompts.send("別の PC へ行く依頼".into()).unwrap();
+        let asked = app.event().await;
+        assert_eq!((&asked["kind"], &asked["tool_name"]), (&json!("permission_request"), &json!(AWAY_NOTICE)));
+        assert!(app.broker.complete(asked["request_id"].as_str().unwrap(), "deny").await);
+        assert_eq!(app.event().await["subtype"], "interrupted");
+        app.done().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn an_agent_that_ends_while_asking_to_leave_fails_and_takes_no_late_answer() {
     use std::sync::atomic::Ordering;

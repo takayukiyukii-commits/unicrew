@@ -50,11 +50,19 @@ function namedLists() {
   }));
 }
 
+/** OpenCode の一覧に Glimmer があったか。作業フォルダ・接続先ごとに、最後にうまく読めた結果だけを持つ（アプリを閉じると消える）。 */
+const openCodeListings = new Map<string, boolean>();
+
+/** 試験用。覚えている一覧の結果を消す。 */
+export function forgetOpenCodeListings() {
+  openCodeListings.clear();
+}
+
 // unlisted＝OpenCode の一覧にない。configured＝OpenCode の設定でモデルが決めてあり、一覧を見ないと使えるか分からない。
 type GlimmerStatus = "checking" | "installed" | "missing" | "unknown" | "unlisted" | "configured";
 
 /** 送るときに OpenCode が受け付けるのは、OpenCode の一覧にある ID だけ。手元に入っていても、それだけでは送れるとは限らない。 */
-function useGlimmerCheck(selected: boolean, workspace: string | null | undefined, listed: boolean | undefined) {
+function useGlimmerCheck(selected: boolean, workspace: string | null | undefined, listed: boolean | undefined, reread: () => void) {
   const [status, setStatus] = useState<GlimmerStatus>("checking");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -73,7 +81,8 @@ function useGlimmerCheck(selected: boolean, workspace: string | null | undefined
       const here = names?.includes(GLIMMER_NAME) || names?.includes(GLIMMER_NAME + ":latest");
       if (names && !here) setStatus("missing");
       else if (listed === false) setStatus("unlisted");
-      else if (set) setStatus("configured");
+      // 設定を確かめられなかったとき（null）も、一覧で確かめるまで保存しない（第7回 監査 R7-7）
+      else if (set !== false) setStatus("configured");
       else setStatus(names === null ? "unknown" : "installed");
     });
     return () => { active = false; };
@@ -81,6 +90,8 @@ function useGlimmerCheck(selected: boolean, workspace: string | null | undefined
   function retry() {
     setStatus("checking");
     setAttempt(n => n + 1);
+    // 一覧で「無い」と確かめた後は、入れた直後でも一覧が古いまま。OpenCode の一覧も読み直す（第7回 監査 R7-4）
+    if (listed === false) reread();
   }
   return selected ? { status, retry } : undefined;
 }
@@ -134,17 +145,23 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
     (found.status === "loaded" || found.status === "empty") && !found.ids.some(row => row.id === normal.model);
   const local = unlisted ? catalog.rows.filter(row => row.id !== normal.model) : catalog.rows;
   // OpenCode の一覧を読んだあとは、送るときと同じ一覧に Glimmer がちょうどその ID であるかで決める。
-  const listed = provider === "opencode" && (found.status === "loaded" || found.status === "empty")
+  const read = provider === "opencode" && (found.status === "loaded" || found.status === "empty")
     ? found.ids.some(row => row.id === GLIMMER_ID) : undefined;
+  // 読み直しの失敗や、別の AI へ行って戻ったときも、同じ場所で最後に読めた結果を使う（第7回 監査 R7-3）
+  const listingKey = JSON.stringify([office.id, office.createdAt, office.workspace, provider, entry?.id ?? null, catalog.place ?? null]);
+  useEffect(() => {
+    if (read !== undefined) openCodeListings.set(listingKey, read);
+  }, [listingKey, read]);
+  const listed = read ?? openCodeListings.get(listingKey);
   // Glimmer の既定タグは、タグなしの ID も一覧にあるときだけ、おすすめと同じ1行にまとめる。保存済みの名前はそのまま残す。
   const rows = connected ? pickerModels(found.ids, catalog.prefs ?? initialList(), current ? control.value?.model : undefined) :
-    [...local, ...found.ids.filter(row => !(listed && row.id === GLIMMER_ID + ":latest") && !local.some(known => known.id === row.id))];
+    [...local, ...found.ids.filter(row => !(read && row.id === GLIMMER_ID + ":latest") && !local.some(known => known.id === row.id))];
   // 一覧の読み込み中に既定に戻したり、読み込み後に本人の編集を上書きしたりしない。
   const missing = target.returning && !edited && normal && (namedProvider(provider)
     ? unlisted || (checked && normal.effort && !checked.efforts.includes(normal.effort))
     : !catalog.loading && !selectable(rows, normal));
   const draft = missing ? initialAgent(provider).choice ?? null : candidate;
-  const glimmer = useGlimmerCheck(draft?.model === GLIMMER_ID, office.workspace, listed);
+  const glimmer = useGlimmerCheck(draft?.model === GLIMMER_ID, office.workspace, listed, () => void found.read());
   const remote: typeof levels = missing ? { ...levels, enabled: false, row: undefined, status: undefined } :
     { ...levels, row: checked ?? undefined, status: levels.status ?? (checked === null ? "failed" : undefined) };
   if (missing && draft && !rows.some(row => row.id === draft.model)) {
