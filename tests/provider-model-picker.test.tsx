@@ -349,6 +349,26 @@ it.each(["ボタン", "Enter"])("上限時の Haiku を%sで今回だけ選ぶ�
   expect(keep).not.toHaveBeenCalled();
 });
 
+it.each(["ボタン", "Enter"])("上限時に元の Sonnet を%sで今回だけ選ぶと、代わりの Haiku ではなく Sonnet を記録する", async route => {
+  const at = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(at);
+  const limit: Limit = { source: "claude", window: "five_hour", utilization: 1, at, resetsAt: at + 60_000 };
+  await act(async () => root.render(<Composer limit={limit} />));
+  await open();
+  if (route === "Enter") {
+    await input("sonnet");
+    expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe("sonnet");
+    await key("Enter");
+  } else {
+    await click("[data-model-id=sonnet]");
+    await click("[data-pick-model]");
+  }
+  expect(find("dialog").hasAttribute("open")).toBe(false);
+  expect(pick.mock.calls).toEqual([[{ model: "sonnet" }]]);
+  expect(JSON.parse(find("output").textContent!)).toEqual({ provider: "claude", normal: { model: "sonnet" }, picked: { model: "sonnet" } });
+  expect(keep).not.toHaveBeenCalled();
+});
+
 it("上限が解けたあとの Sonnet で Enter を押しても一時指定は作らない", async () => {
   const resetsAt = Date.now();
   const limit: Limit = { window: "five_hour", utilization: 1, at: resetsAt - 60_000, resetsAt };
@@ -820,7 +840,7 @@ it.each(["Enter", "ボタン"])("Pi の強さの再確認が失敗したら、�
   expect(find("[data-save-model]").disabled).toBe(false);
   vi.mocked(namedModelLevels).mockRejectedValueOnce("FAILED");
   await click("[data-named-levels]");
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できなかった");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できませんでした");
   expect(find("[data-effort=low]")).toBeNull();
   expect(find("[data-save-model]").disabled).toBe(true);
   const confirm = async () => {
@@ -862,7 +882,7 @@ it("Pi の強さの確認に失敗したモデルだけ、別の AI から検索
   await input("team/one");
   await key("Enter");
   expect(change).not.toHaveBeenCalled();
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できなかった");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("強さを確認できませんでした");
   expect(find("[data-switch-provider]").disabled).toBe(true);
   await click("[data-named-levels]");
   await click("[data-effort=low]");
@@ -927,6 +947,28 @@ it.each(["キー", "ボタン"])("検索した行の強さが使えないとき�
   else await confirmSwitch();
   expect(change).toHaveBeenCalledOnce();
   expect(change.mock.calls[0][4]).toEqual({ choice: { ...piHigh, effort: "low" }, keep: true });
+});
+
+it("使用中の行の強さが使えないと分かったら、検索欄の Enter で閉じずに強さの欄へ移り、選び直して保存する", async () => {
+  await act(async () => root.render(<Composer key="pi" start={withPi()} />));
+  await open();
+  vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+  await click("[data-named-levels]");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("この強さは使えない");
+  find("[role=combobox]").focus();
+  expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(piHigh.model);
+  await key("Enter");
+  expect(find("dialog").hasAttribute("open")).toBe(true);
+  expect(document.activeElement).toBe(find("[data-effort=default]"));
+  expect(askUser).not.toHaveBeenCalled();
+  expect(keep).not.toHaveBeenCalled();
+  expect(pick).not.toHaveBeenCalled();
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(find("[data-effort=low]"));
+  await key("Enter");
+  await key("Enter");
+  expect(askUser).toHaveBeenCalledOnce();
+  expect(keep.mock.calls).toEqual([[{ ...piHigh, effort: "low" }]]);
 });
 
 it.each(["Enter", "ボタン"])("Pi の下書きの強さを%sで確定すると、会話に保存する確認を通る", async route => {

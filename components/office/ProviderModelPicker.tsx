@@ -247,10 +247,11 @@ function PickerContent(props: Props & {
     let choice = canChoose ? draft : null;
     if (fromRow) choice = choiceFor(input);
     else if (typeof input === "object") choice = input;
-    // 上限で自動表示したモデルも、本人が選んだら今回だけの指定として残す。
-    const unchanged = connection.current && choice && sameModel(once.picked ?? connection.normal, choice);
-    // 使用中の行は、保存済みの詳細が今は使えなくてもそのまま閉じられる。
-    if (fromRow && unchanged) return "close";
+    // 上限で代わりのモデルを自動で出しているあいだは、元のモデルを選んでも今回だけの指定として残す。
+    const substitute = connection.current && !once.picked && !sameModel(control.value, connection.normal);
+    const unchanged = connection.current && !substitute && choice && sameModel(once.picked ?? connection.normal, choice);
+    // 使用中の行は、強さが使えるときだけそのまま閉じる。使えない強さは強さの欄で選び直す。
+    if (fromRow && unchanged && !unavailableEffort(choice, input)) return "close";
     const keep = input === "keep" || (input !== "once" && !canUseOnce(connection, choice));
     const request = { connection, selection: choice ? { choice, keep } : undefined };
     if (!canApply(request)) {
