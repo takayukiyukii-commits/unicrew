@@ -395,7 +395,7 @@ export function beforeDoing(doing: string): string {
  * text＝1行目に何をするか、2行目から道具に渡す中身（max 字まで）。cut＝長すぎて出せなかった字数（0 なら全部出ている。中身が届いていないとき＝input が null は、0 にしない）。
  */
 function describeAsk(toolName: string, input: Record<string, unknown> | null, locale: Locale, max?: number): { text: string; cut: number } {
-  if (asksToLeave(toolName)) return { text: leaveText(locale), cut: 0 };
+  if (asksToLeave(toolName)) return { text: leaveText(locale, toolName, input), cut: 0 };
   const doing = describeOfficeTool(toolName, input ?? {}, locale);
   // 道具に渡す中身は、コマンドに限らず全部出す（書き込む中身・送り先を隠したまま許可させない）。
   // 大量の空行や見えない文字は目に見える印に置き換え、長すぎて切ったときは切ったと書く（lib/office/ask-text.ts）
@@ -1431,7 +1431,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           const text = markText(ev.code, locale);
           if (!text) return { run, effects };
           // 会話を PC の外へ送ることは、担当に任せた仕事でも中心の会話に出す
-          if (ev.code === "OPENCODE_ONLINE") return { run: noteStart(office, run, who, input.at, text), effects };
+          if (asksToLeave(ev.code)) return { run: noteStart(office, run, who, input.at, text), effects };
           run = who.lead ? pushLog(run, { kind: "system", staffId: null, text, at: input.at })
             : pushThread(office, run, who, "system", text, input.at);
           return { run, effects };

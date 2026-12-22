@@ -149,6 +149,17 @@ const HERE_PROVIDERS: [&str; 3] = ["ollama", "lmstudio", "llama.cpp"];
 struct Reach {
     off: Vec<&'static str>,
     remote: Vec<&'static str>,
+    /// remote の提供元ごとの、設定に書かれた接続先のホスト名（読めなければ None）。確認の文に出す。
+    hosts: Vec<(&'static str, Option<String>)>,
+}
+
+/// 外とみなす提供元と、そのうち接続先が別の PC と分かっている物。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Away {
+    /// 名前はこの PC の中でも、外とみなす提供元（接続先が別の PC・使わない設定・読めない設定）。
+    pub providers: Vec<&'static str>,
+    /// そのうち、設定の接続先が別の PC の物と、そのホスト名。使わない設定・読めない設定の物は入れない。
+    pub remote: Vec<(&'static str, Option<String>)>,
 }
 
 /// 接続先がこのパソコン自身を指すか（127.0.0.1・localhost・::1）。差し込み（{env:…}）など読めない物は外とみなす。
@@ -162,7 +173,7 @@ fn loopback(url: &str) -> bool {
 /// 接続先は後の設定が勝つ。使わない設定は、どれか1つにあれば使わないとみなす。
 fn reach_in(texts: impl IntoIterator<Item = Option<String>>) -> Option<Reach> {
     let mut reach = Reach::default();
-    let mut url: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+    let mut url: std::collections::HashMap<&'static str, (bool, Option<String>)> = std::collections::HashMap::new();
     for text in texts {
         let v = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text?)).ok().filter(|v| v.is_object())?;
         let listed = |key: &str| -> Option<Option<Vec<String>>> {
@@ -178,13 +189,16 @@ fn reach_in(texts: impl IntoIterator<Item = Option<String>>) -> Option<Reach> {
                 reach.off.push(provider);
             }
             if let Some(base) = v["provider"][provider]["options"].get("baseURL") {
-                url.insert(provider, base.as_str().is_some_and(loopback));
+                let host = base.as_str().and_then(|b| reqwest::Url::parse(b).ok())
+                    .and_then(|u| u.host_str().map(|h| h.trim_start_matches('[').trim_end_matches(']').to_owned()));
+                url.insert(provider, (base.as_str().is_some_and(loopback), host));
             }
         }
     }
     reach.off.sort();
     reach.off.dedup();
-    reach.remote = HERE_PROVIDERS.into_iter().filter(|p| url.get(p) == Some(&false)).collect();
+    reach.remote = HERE_PROVIDERS.into_iter().filter(|p| url.get(p).is_some_and(|(here, _)| !here)).collect();
+    reach.hosts = reach.remote.iter().map(|p| (*p, url.get(p).and_then(|(_, host)| host.clone()))).collect();
     Some(reach)
 }
 
@@ -200,15 +214,21 @@ fn reach(workspace: Option<&Path>, written: Option<&str>) -> Option<Reach> {
 }
 
 /// 名前はこの PC の中でも、設定で接続先が外か、使わない設定か、設定を読めない提供元。送る前に外へ出る確認を出す。
-pub fn away_providers(workspace: Option<&Path>, written: Option<&str>) -> Vec<&'static str> {
-    match reach(workspace, written) {
-        Some(Reach { mut off, remote }) => {
-            off.extend(remote);
-            off.sort();
-            off.dedup();
-            off
+pub fn away_providers(workspace: Option<&Path>, written: Option<&str>) -> Away {
+    away_from(reach(workspace, written))
+}
+
+fn away_from(reach: Option<Reach>) -> Away {
+    match reach {
+        Some(Reach { off, remote, hosts }) => {
+            let mut providers: Vec<&'static str> = off.iter().copied().chain(remote).collect();
+            providers.sort();
+            providers.dedup();
+            // 使わない設定の物は、別の PC へ送るとは言えない（確かめられない側にする）
+            let remote = hosts.into_iter().filter(|(p, _)| !off.contains(p)).collect();
+            Away { providers, remote }
         }
-        None => HERE_PROVIDERS.to_vec(),
+        None => Away { providers: HERE_PROVIDERS.to_vec(), remote: Vec::new() },
     }
 }
 
@@ -709,6 +729,22 @@ mod tests {
         assert_eq!(talks(&serde_json::json!({"capabilities":["embedding"],"details":{"family":"bert"}})), Some(false));
         assert_eq!(talks(&serde_json::json!({"capabilities":["completion","vision"]})), Some(true));
         assert_eq!(talks(&serde_json::json!({"details":{"family":"llama"}})), None);
+    }
+
+    #[test]
+    fn the_address_of_another_pc_is_kept_for_the_question() {
+        // 第8回 監査 R8-1：別の PC の接続先は、確認の文に出すホスト名を持つ。使わない設定・読めない設定は、別の PC とは言わない
+        let base = |url: &str| Some(format!(r#"{{"provider":{{"ollama":{{"options":{{"baseURL":"{url}"}}}}}}}}"#));
+        let remote = away_from(reach_in([base("http://192.168.1.50:11434/v1")]));
+        assert_eq!(remote, Away { providers: vec!["ollama"], remote: vec![("ollama", Some("192.168.1.50".into()))] });
+        let v6 = away_from(reach_in([base("http://[fd00::5]:11434/v1")]));
+        assert_eq!(v6.remote, [("ollama", Some("fd00::5".to_owned()))]);
+        let unread = away_from(reach_in([base("{env:OLLAMA_URL}")]));
+        assert_eq!(unread.remote, [("ollama", None)]);
+        let off = away_from(reach_in([Some(r#"{"disabled_providers":["ollama"],"provider":{"ollama":{"options":{"baseURL":"http://192.168.1.50:11434/v1"}}}}"#.to_owned())]));
+        assert_eq!(off, Away { providers: vec!["ollama"], remote: vec![] });
+        let broken = away_from(reach_in([Some("{ 書きかけ".to_owned())]));
+        assert_eq!(broken, Away { providers: HERE_PROVIDERS.to_vec(), remote: vec![] });
     }
 
     #[test]

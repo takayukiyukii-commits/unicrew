@@ -1,6 +1,7 @@
 /** ACP で話す AI（Kimi・Qwen ほか）の、許可・道具の記録・失敗の扱い。Rust 側は src-tauri/src/providers/acp_transport/tests.rs。 */
 import { describe, expect, it } from "vitest";
 import { agentFailure, failureKind } from "./agent-failure";
+import { leaveText } from "../agent-marks";
 import { agentAddress } from "./agents";
 import { emptyRun, step } from "./engine";
 import { leadSystemPrompt, memberSystemPrompt } from "./protocol";
@@ -177,6 +178,34 @@ it("会話を PC の外へ送る許しは、完全自動でも計画中でも本
     expect(w.run.permissions).toEqual([expect.objectContaining({ complete: true, text: expect.stringContaining("PC の外へ送ってよいですか") })]);
     expect(w.send({ t: "auto", at: 40 }).some((e) => e.t === "permission")).toBe(false);
     expect(w.run.permissions).toHaveLength(1);
+  }
+});
+
+it("外へ送る確認の文は、送り先の種類に合わせる（ネットの AI／設定に書かれた別の PC／確かめられない・R8-1）", () => {
+  const ask = (tool_name: string, input: Record<string, unknown>) => {
+    const w = world("full");
+    w.agent(w.lead.id, { kind: "permission_request", request_id: "send-outside-perm-0", tool_name, input });
+    expect(w.run.permissions).toHaveLength(1);
+    return w.run.permissions[0].text;
+  };
+  const online = ask("OPENCODE_ONLINE", {});
+  expect(online).toContain("ネットの無料の AI");
+  expect(online).toContain("Ollama を起動");
+  const remote = ask("OPENCODE_REMOTE", { host: "192.168.1.50" });
+  expect(remote).toBe("この依頼とこの会話は、OpenCode の設定に書かれた別のパソコン（192.168.1.50）へ送られます。送ってよいですか？ 許可すると、次にこの PC の AI で動くまでは聞きません。この PC の中だけで動かすには、断ってから OpenCode の設定の送り先を見直してください。");
+  for (const input of [{}, { host: "" }, { host: 5 }]) expect(ask("OPENCODE_REMOTE", input)).toContain("設定に書かれた別のパソコンへ送られます");
+  const unsure = ask("OPENCODE_UNSURE", {});
+  expect(unsure).toContain("送り先を確かめられませんでした");
+  // ネットの無料の AI や Ollama の起動は、別の PC・確かめられないときの文に出さない
+  for (const text of [remote, unsure]) expect(text).not.toMatch(/ネットの無料|Ollama を起動/);
+  expect(leaveText("en", "OPENCODE_REMOTE", { host: "gpu-box" })).toContain("another computer (gpu-box)");
+  expect(leaveText("en", "OPENCODE_UNSURE")).not.toContain("free online AI");
+  // お知らせも、種類ごとに中心の会話に出す
+  for (const [code, shown] of [["OPENCODE_REMOTE", "別のパソコンの AI で動きます"], ["OPENCODE_UNSURE", "送り先を確かめられない"]]) {
+    const team = world();
+    team.handOver();
+    team.agent(team.member.id, { kind: "notice", code });
+    expect(team.run.log.some(m => m.text.includes(shown))).toBe(true);
   }
 });
 

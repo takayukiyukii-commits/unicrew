@@ -7,6 +7,8 @@ import type { Provider } from "@/lib/types";
 import { moveBetweenRows } from "./ModelPicker";
 import type { useModelCatalog } from "./useModelCatalog";
 import type { useNamedModels, useRemoteLevels } from "./useNamedModels";
+import { useState } from "react";
+import { GLIMMER_NAME } from "@/lib/office/provider-switch";
 import type { GlimmerCheck } from "./usePickerCatalogs";
 
 type Edit = { draft: ModelChoice | null; edit: (next: ModelChoice) => void; valid: boolean };
@@ -42,6 +44,23 @@ export function ModelSources({ provider, draft, edit, valid, found, catalog }: E
         <button type="button" className="underline" onClick={catalog.refresh}>{t("picker.retry")}</button>
       </>}
     </div>}
+  </div>;
+}
+
+/** Glimmer を入れる1行。折り返さずに出し、ボタンで写せるようにする（第7回 監査 R7-11）。写せなかったときは、選んで写してもらう。 */
+export function GlimmerCommand() {
+  const { t } = useOfficeT();
+  const [copied, setCopied] = useState<"done" | "failed" | null>(null);
+  const command = `ollama pull ${GLIMMER_NAME}`;
+  return <div className="mt-1">
+    <div className="flex items-center gap-1">
+    <code data-glimmer-command="" className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded border border-[var(--picker-border)] px-1 py-0.5 font-mono select-all">{command}</code>
+    <button type="button" data-copy-glimmer="" className="shrink-0 rounded border border-[var(--picker-border)] px-1.5 py-0.5 hover:bg-[var(--picker-hover)]"
+      onClick={async () => {
+        try { await navigator.clipboard.writeText(command); setCopied("done"); } catch { setCopied("failed"); }
+      }}>{t(copied === "done" ? "picker.glimmerCopied" : "picker.glimmerCopy")}</button>
+    </div>
+    {copied === "failed" && <p role="alert" className="mt-1">{t("picker.glimmerCopyFailed")}</p>}
   </div>;
 }
 
@@ -82,7 +101,8 @@ export function PickerOptions({ active, name, title, draft, glimmer, edit, valid
             glimmer.status === "unlisted" ? "picker.glimmerUnlisted" :
             glimmer.status === "configured" ? "picker.glimmerConfigured" : "picker.glimmerUnknown", { button: t("picker.fetch") })}
         </p>
-        {glimmer.status !== "checking" && <button type="button" className="mt-1 py-1 underline"
+        {glimmer.status === "missing" && <GlimmerCommand />}
+        {glimmer.status !== "checking" && <button type="button" data-glimmer-retry="" className="mt-1 py-1 underline"
           onClick={glimmer.retry}>{t("picker.glimmerRetry")}</button>}
       </div>}
       {remote.enabled && remote.status !== "empty" && <button type="button" data-named-levels="" className="px-2 py-1 text-left underline"

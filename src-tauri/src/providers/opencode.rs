@@ -25,7 +25,7 @@ mod review;
 
 use crate::providers::types::{NormalizedEvent, ProviderError, SpawnOpts};
 use crate::providers::acp_transport::Model;
-use crate::providers::opencode_local::{away_providers, choose, here_with, on_this_pc, setup_untouched, LocalChoice};
+use crate::providers::opencode_local::{away_providers, choose, here_with, on_this_pc, setup_untouched, Away, LocalChoice};
 use crate::providers::{acp_transport, CliProvider, Running, SessionHandle};
 use serde_json::Value;
 use std::process::Stdio;
@@ -36,6 +36,10 @@ use tokio::sync::{mpsc, Mutex};
 
 /// ネットの無料の AI で動くことを伝える印（lib/agent-marks.ts と同じ文字）。
 const ONLINE_NOTICE: &str = "OPENCODE_ONLINE";
+/// 設定に書かれた別の PC の AI へ送ることを伝える印（lib/agent-marks.ts と同じ文字）。確認の文には、その PC のホスト名を添える。
+const REMOTE_NOTICE: &str = "OPENCODE_REMOTE";
+/// 設定を読めない・この PC の Ollama を使わない設定で、送り先を確かめられないことを伝える印（lib/agent-marks.ts と同じ文字）。
+const UNSURE_NOTICE: &str = "OPENCODE_UNSURE";
 
 /// 外の AI へ送ることを許した印の置き場。この PC の AI で動いたら消し、次に外へ出るときはまた聞く。
 fn leave_mark() -> Option<std::path::PathBuf> {
@@ -79,20 +83,30 @@ fn leaving(mark: Option<std::path::PathBuf>) -> acp_transport::Leaving {
 
 /// 会話に答えさせるモデルと、会話を PC の外へ送るときのお知らせ。続きから始めるときも同じ。
 /// away は、名前はこの PC の中でも、設定で接続先が外・使わない設定・読めない設定の提供元（away_providers）。
-fn plan(choice: LocalChoice, away: &[&str]) -> (Model, Option<&'static str>) {
+/// お知らせの印は送り先の種類で分ける（ネットの無料の AI／設定に書かれた別の PC／確かめられない・第8回 監査 R8-1）。
+fn plan(choice: LocalChoice, away: &Away) -> (Model, Option<&'static str>) {
     match choice {
-        LocalChoice::Local { model, .. } if !away.contains(&"ollama") => (Model::Local(format!("ollama/{model}")), None),
-        // 利用者の設定が Ollama を使わないなら、UNICREW が渡した Ollama では動かない。外へ出る前に聞く。
-        LocalChoice::Local { .. } => (Model::Any, Some(ONLINE_NOTICE)),
+        LocalChoice::Local { model, .. } if !away.providers.contains(&"ollama") => (Model::Local(format!("ollama/{model}")), None),
+        // 利用者の設定が Ollama を使わないなら、UNICREW が渡した Ollama では動かない。送り先を確かめられないので、外へ出る前に聞く。
+        LocalChoice::Local { .. } => (Model::Any, Some(UNSURE_NOTICE)),
         // 設定に書いたモデルが一覧に無いと、OpenCode は黙って外の AI に替える。中の物を選んだ人の話は、替わったら送らない。
-        LocalChoice::UserChosen { model: Some(model) } if here_with(&model, away) => (Model::Local(model), None),
+        LocalChoice::UserChosen { model: Some(model) } if here_with(&model, &away.providers) => (Model::Local(model), None),
         // 名前は中の物でも、設定の接続先が別の PC なら外へ送る。送る前に聞く。
-        LocalChoice::UserChosen { model: Some(model) } if on_this_pc(&model) => (Model::Chosen(Some(model)), Some(ONLINE_NOTICE)),
+        LocalChoice::UserChosen { model: Some(model) } if on_this_pc(&model) => {
+            let remote = remote_host(away, &model).is_some();
+            (Model::Chosen(Some(model)), Some(if remote { REMOTE_NOTICE } else { UNSURE_NOTICE }))
+        }
         // 選んだ物が読み取れない設定は、送り先も確かめられない。外とみなして聞く。
-        LocalChoice::UserChosen { model: None } => (Model::Chosen(None), Some(ONLINE_NOTICE)),
+        LocalChoice::UserChosen { model: None } => (Model::Chosen(None), Some(UNSURE_NOTICE)),
         LocalChoice::UserChosen { model } => (Model::Chosen(model), None),
         LocalChoice::NoOllama => (Model::Any, Some(ONLINE_NOTICE)),
     }
+}
+
+/// モデルの提供元の接続先が別の PC と分かっているなら、そのホスト名（読めなければ空の文字）。そうでなければ None。
+fn remote_host(away: &Away, model: &str) -> Option<String> {
+    let provider = model.split_once('/')?.0;
+    away.remote.iter().find(|(p, _)| *p == provider).map(|(_, host)| host.clone().unwrap_or_default())
 }
 
 // アプリ内のモデル指定で、ローカル専用の会話や設定済みの送信先を変更させない。
@@ -156,7 +170,7 @@ fn only_the_setup_unicrew_wrote_is_sure_to_stay_here() {
     assert!(!trusted_setup(&LocalChoice::UserChosen { model: Some("ollama/a".into()) }, || true));
     assert!(!trusted_setup(&LocalChoice::NoOllama, || true));
     // plan：利用者が設定で選んだ中の名前のモデルは Local になる。だから untouched を別に見る
-    assert!(matches!(plan(LocalChoice::UserChosen { model: Some("ollama/a".into()) }, &[]).0, Model::Local(_)));
+    assert!(matches!(plan(LocalChoice::UserChosen { model: Some("ollama/a".into()) }, &Away::default()).0, Model::Local(_)));
 }
 
 /// `opencode export` の記録で、最後に答えたモデルが外の物か。
@@ -266,6 +280,11 @@ impl CliProvider for OpenCodeProvider {
         // 起動と同じ作業フォルダ・同じ設定（UNICREW が渡す中身を含む）で、接続先が外の提供元を決める
         let away = away_providers(opts.workspace.as_deref().map(std::path::Path::new), local);
         let (model, notice) = plan(choice, &away);
+        // 設定に書かれた別の PC へ送るときは、確認の文にその PC のホスト名を出す
+        let host = match (&model, notice) {
+            (Model::Chosen(Some(chosen)), Some(REMOTE_NOTICE)) => remote_host(&away, chosen),
+            _ => None,
+        };
         // アプリが文で渡す前の話が PC の中の AI とのものなら、アプリ内のモデル指定でも、PC の外の物には替えさせない
         let model = select_for_chat(model, &opts.model, opts.resume_on_this_pc || opts.history_on_this_pc)?;
         cmd.stdin(Stdio::piped())
@@ -295,7 +314,8 @@ impl CliProvider for OpenCodeProvider {
 
         let session_id_for_loop = opts.session_id.clone();
         let mut open = opening(&opts, model, notice, ask, read_only, check);
-        open.away = away;
+        open.away = away.providers;
+        open.notice_host = host;
         open.verified_here = sure_here(untouched, &open.model);
         let workspace = opts.workspace;
         if let Some(id) = open.resume.clone().filter(|_| opts.resume_on_this_pc) {
@@ -471,17 +491,17 @@ mod tests {
     #[test]
     fn 起動のたびにモデルを決め_外へ送るときは必ず知らせる() {
         let local = LocalChoice::Local { config: String::new(), model: "qwen3:8b".into() };
-        assert_eq!(plan(local, &[]), (Model::Local("ollama/qwen3:8b".into()), None));
+        assert_eq!(plan(local, &Away::default()), (Model::Local("ollama/qwen3:8b".into()), None));
         let chosen = LocalChoice::UserChosen { model: Some("openai/gpt-5.5".into()) };
-        assert_eq!(plan(chosen, &[]), (Model::Chosen(Some("openai/gpt-5.5".into())), None));
+        assert_eq!(plan(chosen, &Away::default()), (Model::Chosen(Some("openai/gpt-5.5".into())), None));
         // 設定で選んだ物でも、この PC の中のモデルなら、中の物として扱う（印が付き、外の AI に替わったら止まる）。
         let here = LocalChoice::UserChosen { model: Some("ollama/qwen3:8b".into()) };
-        assert_eq!(plan(here, &[]), (Model::Local("ollama/qwen3:8b".into()), None));
+        assert_eq!(plan(here, &Away::default()), (Model::Local("ollama/qwen3:8b".into()), None));
         let cloud = Some("ollama/qwen3-coder:480b-cloud".to_owned());
-        assert_eq!(plan(LocalChoice::UserChosen { model: cloud.clone() }, &[]), (Model::Chosen(cloud), None));
+        assert_eq!(plan(LocalChoice::UserChosen { model: cloud.clone() }, &Away::default()), (Model::Chosen(cloud), None));
         // 選んだ物が読み取れない設定は、送り先も確かめられない（第7回 監査 R7-1）
-        assert_eq!(plan(LocalChoice::UserChosen { model: None }, &[]), (Model::Chosen(None), Some(ONLINE_NOTICE)));
-        let (model, notice) = plan(LocalChoice::NoOllama, &[]);
+        assert_eq!(plan(LocalChoice::UserChosen { model: None }, &Away::default()), (Model::Chosen(None), Some(UNSURE_NOTICE)));
+        let (model, notice) = plan(LocalChoice::NoOllama, &Away::default());
         assert_eq!(model, Model::Any);
         assert_eq!(notice, Some(ONLINE_NOTICE));
     }
@@ -490,11 +510,19 @@ mod tests {
     fn 別の_pc_の_ollama_を設定に書いていれば_中の名前でも外へ出る前に聞く() {
         // 第7回 監査 R7-1：名前は ollama/ でも、設定の接続先が別の PC なら外。確認なしで送らない
         let glimmer = || LocalChoice::UserChosen { model: Some("ollama/muse-glimmer-1.5".into()) };
-        assert_eq!(plan(glimmer(), &["ollama"]), (Model::Chosen(Some("ollama/muse-glimmer-1.5".into())), Some(ONLINE_NOTICE)));
-        assert_eq!(plan(glimmer(), &["lmstudio"]), (Model::Local("ollama/muse-glimmer-1.5".into()), None));
+        let chosen = || Model::Chosen(Some("ollama/muse-glimmer-1.5".into()));
+        let remote = Away { providers: vec!["ollama"], remote: vec![("ollama", Some("192.168.1.50".into()))] };
+        assert_eq!(plan(glimmer(), &remote), (chosen(), Some(REMOTE_NOTICE)));
+        assert_eq!(remote_host(&remote, "ollama/muse-glimmer-1.5").as_deref(), Some("192.168.1.50"));
+        let lmstudio = Away { providers: vec!["lmstudio"], remote: vec![("lmstudio", None)] };
+        assert_eq!(plan(glimmer(), &lmstudio), (Model::Local("ollama/muse-glimmer-1.5".into()), None));
+        // 第8回 監査 R8-1：使わない設定・読めない設定は、別の PC とは言わない（確かめられない側の印）
+        let off = Away { providers: vec!["ollama"], remote: vec![] };
+        assert_eq!(plan(glimmer(), &off), (chosen(), Some(UNSURE_NOTICE)));
+        assert_eq!(remote_host(&off, "ollama/muse-glimmer-1.5"), None);
         // UNICREW が手元の Ollama を渡しても、利用者の設定が Ollama を使わないなら、外へ出る前に聞く（R7-5）
         let local = LocalChoice::Local { config: String::new(), model: "qwen2.5-coder:7b".into() };
-        assert_eq!(plan(local, &["ollama"]), (Model::Any, Some(ONLINE_NOTICE)));
+        assert_eq!(plan(local, &off), (Model::Any, Some(UNSURE_NOTICE)));
     }
 
     /// OpenCode 1.19.6 の `export --sanitize` の形。

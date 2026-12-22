@@ -415,7 +415,7 @@ function PickerContent(props: Props & {
         <div className="ml-auto flex flex-wrap justify-end gap-1">
           {!current && <button type="button" className={primary} data-switch-provider=""
             disabled={!resolveAction("keep")} onClick={() => void apply("keep")}>
-            {switchLabel(provider, entry?.name, target.returning && canChoose ? draft?.model : undefined, t)}</button>}
+            {switchLabel(provider, entry?.name, (target.returning && canChoose) || draft?.model === GLIMMER_ID ? draft?.model : undefined, t)}</button>}
           {current && canChoose && once.onKeepModel && <button type="button" className={action} data-save-model=""
             disabled={!resolveAction("keep")} onClick={() => void apply("keep")}>{t("picker.keep")}</button>}
           {canChoose && canUseOnce(target, draft) && <button type="button" data-pick-model="" className={primary} disabled={!resolveAction("once")}

@@ -178,6 +178,8 @@ pub(crate) struct SessionOpen {
     pub away: Vec<&'static str>,
     /// 外の AI で動くときのお知らせの印（lib/agent-marks.ts と同じ文字）。最初の依頼を送る前に1回だけ出す。
     pub notice: Option<&'static str>,
+    /// 設定に書かれた別の PC へ送るときの、その PC のホスト名。外へ送る確認に添える（空の文字は、ホスト名を読めなかった）。
+    pub notice_host: Option<String>,
     /// 外の AI へ送る許しの出し入れ。依頼を送る直前に毎回見る。ほかの会話がこの PC の AI で動いたら、また聞くため。
     pub leaving: Option<Leaving>,
     /// 許可を聞く度合い。読み込んだ会話に別の度合いが残っていたら、これに戻す。
@@ -725,7 +727,8 @@ pub(crate) async fn run_session(
                     // 聞く前に印を立てる。聞いている途中で AI が終わったら、あとから届いた答えで送り始めない。
                     state.lock().await.asking = true;
                     let asked = events.send(NormalizedEvent::PermissionRequest {
-                        session_id: id.clone(), request_id, tool_name: code.into(), input: serde_json::json!({}),
+                        session_id: id.clone(), request_id, tool_name: code.into(),
+                        input: open.notice_host.as_ref().map_or_else(|| serde_json::json!({}), |host| serde_json::json!({ "host": host })),
                     });
                     if asked.is_err() { break; }
                     let said = answer.await;

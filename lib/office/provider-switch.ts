@@ -49,6 +49,8 @@ export function connectionName(provider: Provider, profileName?: string) {
 export function switchLabel(provider: Provider, profileName: string | undefined, model: ChatModel | undefined, t: Translate) {
   const name = connectionName(provider, profileName);
   if (!model) return t("picker.switch", { name });
+  // Glimmer は、押して何が使えるようになるかが分かるよう、モデルの名前を先に出す（第7回 監査 R7-15）
+  if (model === GLIMMER_ID) return t("picker.switchGlimmer", { name, model: t("picker.glimmer") });
   if (model === "codex-default" || model === "live:default" || model === provider + ":")
     return t("picker.switch", { name: t(acpProvider(provider) ? "model.session" : "model.titleDefault", { name }) });
   return t("picker.switchModel", { name, model: pickerTitle(model, t, true) });

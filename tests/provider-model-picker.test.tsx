@@ -1,6 +1,6 @@
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ProviderModelPicker } from "@/components/office/ProviderModelPicker";
 import { useTurnModel } from "@/components/office/ModelPicker";
 import { askUser } from "@/lib/ask-user";
@@ -784,7 +784,8 @@ it.each([{ names: [] }, { names: ["muse-glimmer:latest", "qwen2.5-coder:7b"] }])
     await openLocalPicker();
     await click(glimmerRow);
     expect(find("[data-model-picker-effort] [role=alert]").textContent).toBe(
-      "このモデルはまだ入っていません。Ollama で ollama pull muse-glimmer-1.5 を実行してから使えます。");
+      "このモデルはまだ入っていません。ターミナル（Windows なら PowerShell）に次の1行を貼って実行すると入ります。入れ終わったら「もう一度確かめる」を押してください。");
+    expect(find("[data-glimmer-command]").textContent).toBe("ollama pull muse-glimmer-1.5");
     expect(find("[data-save-model]").disabled).toBe(true);
     await click("[data-save-model]");
     expect(document.activeElement).toBe(find("[role=combobox]"));
@@ -849,11 +850,11 @@ it("OpenCode の一覧を読んだ後に ollama pull しても、もう一度確
   vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/qwen2.5-coder:7b"]);
   await click("[data-fetch-models]");
   await click(glimmerRow);
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("ollama pull muse-glimmer-1.5");
+  expect(find("[data-glimmer-command]").textContent).toBe("ollama pull muse-glimmer-1.5");
   expect(find("[data-save-model]").disabled).toBe(true);
   // （ここで ollama pull をした。UNICREW が渡す一覧にも入る）
   vi.mocked(agentNamedModels).mockResolvedValueOnce(["ollama/muse-glimmer-1.5:latest", "ollama/muse-glimmer-1.5", "ollama/qwen2.5-coder:7b"]);
-  await click("[data-model-picker-effort] button");
+  await click("[data-glimmer-retry]");
   expect(find("[data-model-picker-effort] [role=alert]")).toBeNull();
   expect(find("[data-save-model]").disabled).toBe(false);
   await click("[data-save-model]");
@@ -909,11 +910,13 @@ it("英語の窓でも、手入力した Glimmer をその場で確かめ直し�
   vi.mocked(ollamaLocalModels).mockResolvedValueOnce(null).mockResolvedValueOnce([]).mockResolvedValueOnce(["muse-glimmer-1.5:latest"]);
   await openLocalPicker();
   await input("ollama/muse-glimmer-1.5", "[data-model-name]");
-  const retry = "[data-model-picker-effort] button";
+  const retry = "[data-glimmer-retry]";
   expect(find("[data-model-picker-effort] [role=status]").textContent).toContain("Start Ollama to check again.");
   expect(find(retry).textContent).toBe("Check again");
   await click(retry);
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("Run ollama pull muse-glimmer-1.5");
+  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("Paste the line below into a terminal");
+  expect(find("[data-glimmer-command]").textContent).toBe("ollama pull muse-glimmer-1.5");
+  expect(find("[data-copy-glimmer]").textContent).toBe("Copy");
   expect(find("[data-save-model]").disabled).toBe(true);
   await click(retry);
   expect(find(retry)).toBeNull();
@@ -932,11 +935,38 @@ it("横断検索から直接 Enter でも、確認中や未導入の Glimmer に
   await key("Enter");
   expect(change).not.toHaveBeenCalled();
   await act(async () => finish([]));
-  expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("ollama pull muse-glimmer-1.5");
+  expect(find("[data-glimmer-command]").textContent).toBe("ollama pull muse-glimmer-1.5");
   expect(find("[data-switch-provider]").disabled).toBe(true);
   await key("Enter");
   expect(change).not.toHaveBeenCalled();
   expect(ollamaLocalModels).toHaveBeenCalledOnce();
+});
+
+it("別の AI から Glimmer を選ぶと、確定のボタンにモデルの名前を先に出す（R7-15）", async () => {
+  vi.mocked(ollamaLocalModels).mockResolvedValueOnce(["muse-glimmer-1.5"]);
+  await vi.mocked(probeForChat).withImplementation(async () => "ready" as const, open);
+  await input("glimmer");
+  await click(glimmerRow);
+  expect(find("[data-switch-provider]").textContent).toBe("Muse Glimmer 1.5 に替える（OpenCode・この会話でずっと）");
+  await act(async () => { setLocale("en"); });
+  expect(find("[data-switch-provider]").textContent).toBe("Switch to Muse Glimmer 1.5 (OpenCode) for this chat");
+});
+
+it("入れ方の1行はボタンで写せて、写せなかったときは自分で写すよう案内する（R7-11）", async () => {
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  onTestFinished(() => { Reflect.deleteProperty(navigator, "clipboard"); });
+  vi.mocked(ollamaLocalModels).mockResolvedValueOnce([]);
+  await openLocalPicker();
+  await click(glimmerRow);
+  expect(find("[data-copy-glimmer]").textContent).toBe("写す");
+  await click("[data-copy-glimmer]");
+  expect(writeText).toHaveBeenCalledWith("ollama pull muse-glimmer-1.5");
+  expect(find("[data-copy-glimmer]").textContent).toBe("写しました");
+  await click("[data-copy-glimmer]");
+  expect([...document.querySelectorAll("[data-model-picker-effort] [role=alert]")].at(-1)!.textContent)
+    .toBe("写せませんでした。上の1行を選んで、自分で写してください。");
+  expect(find("[data-save-model]").disabled).toBe(true);
 });
 
 it("確認中に別のモデルを選んだら、遅れて届いた Glimmer の結果で確定しない", async () => {

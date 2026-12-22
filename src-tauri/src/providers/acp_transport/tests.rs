@@ -697,7 +697,9 @@ async fn nothing_leaves_this_pc_before_the_user_agrees() {
 async fn an_ollama_on_another_pc_asks_before_anything_leaves() {
     timeout(Duration::from_secs(10), async {
         let permit = Permit::default();
-        let open = SessionOpen { notice: Some(AWAY_NOTICE), leaving: Some(permit.leaving()), away: vec!["ollama"], ..Default::default() };
+        let open = SessionOpen {
+            notice: Some(AWAY_NOTICE), notice_host: Some("192.168.1.50".into()), leaving: Some(permit.leaving()), away: vec!["ollama"], ..Default::default()
+        };
         let mut app = Peer::hello("opencode", open, json!({"loadSession":true}), &[]).await;
         let start = app.receive().await;
         app.reply(&start["id"], using(HERE)).await;
@@ -706,6 +708,8 @@ async fn an_ollama_on_another_pc_asks_before_anything_leaves() {
         app.prompts.send("別の PC へ行く依頼".into()).unwrap();
         let asked = app.event().await;
         assert_eq!((&asked["kind"], &asked["tool_name"]), (&json!("permission_request"), &json!(AWAY_NOTICE)));
+        // 第8回 監査 R8-1：送り先の PC のホスト名を確認に添える
+        assert_eq!(asked["input"], json!({ "host": "192.168.1.50" }));
         assert!(app.broker.complete(asked["request_id"].as_str().unwrap(), "deny").await);
         assert_eq!(app.event().await["subtype"], "interrupted");
         app.done().await;
