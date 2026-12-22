@@ -177,11 +177,12 @@ function PickerContent(props: Props & {
   }, [review]);
   useLayoutEffect(() => {
     if (!focusLevel || saving || review || catalog.loading) return;
-    const level = panel.current?.querySelector<HTMLButtonElement>(invalidEffort && remote.row
+    // 強さが使えないときは、強さを一覧に持つ AI でも個別に取得する AI でも「おまかせ」から選び直す。
+    const level = panel.current?.querySelector<HTMLButtonElement>(invalidEffort
       ? '[data-effort=default]' : '[data-effort][aria-checked="true"], [data-named-levels]:enabled');
     (level ?? search.current)?.focus();
     setFocusLevel(false);
-  }, [focusLevel, saving, review, catalog.loading, invalidEffort, remote.row]);
+  }, [focusLevel, saving, review, catalog.loading, invalidEffort]);
 
   function edit(next: ModelChoice) {
     setProblem("");
@@ -257,7 +258,7 @@ function PickerContent(props: Props & {
     if (!canApply(request)) {
       if (fromRow && choice && unavailableEffort(choice, input)) return { connection, reselect: choice };
       // 使えない強さからの選び直しは下書きにとどめ、次の確定で再検査する。
-      if (!fromRow && typeof input === "object" && invalidEffort && remote.row && validChoice(input)) {
+      if (!fromRow && typeof input === "object" && invalidEffort && validChoice(input)) {
         return { connection, reselect: input };
       }
       return;

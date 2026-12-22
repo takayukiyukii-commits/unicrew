@@ -620,11 +620,13 @@ it("別の AI の一覧を読み直して下書きの強さが無効になった
   expect(find("[data-switch-provider]").disabled).toBe(true);
   find("[data-effort=low]").focus();
   await key("Enter");
+  // 1回目の Enter は使える強さを下書きに入れるだけで、切り替えない。
   expect(change).not.toHaveBeenCalled();
-  expect(find("[data-switch-provider]").disabled).toBe(true);
-  await click("[data-effort=low]");
+  expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
+  expect(find("[data-switch-provider]").disabled).toBe(false);
   await confirmSwitch();
   expect(change).toHaveBeenCalledOnce();
+  expect(change.mock.calls[0][4]).toEqual({ choice: { model: "gpt-5.5", effort: "low" }, keep: true });
 });
 
 it.each([
@@ -969,6 +971,49 @@ it("使用中の行の強さが使えないと分かったら、検索欄の Ent
   await key("Enter");
   expect(askUser).toHaveBeenCalledOnce();
   expect(keep.mock.calls).toEqual([[{ ...piHigh, effort: "low" }]]);
+});
+
+it.each([
+  { ai: "Claude", choice: { model: "claude-opus-5-5", effort: "high" } as const },
+  { ai: "Codex", choice: { model: "gpt-5.5", effort: "high" } as const },
+  { ai: "Pi", choice: piHigh },
+])("$ai: 使用中の行の強さが使えないとき、キーボードだけで強さの欄に移り、使える強さを選び直して決められる", async ({ ai, choice }) => {
+  const provider = ai === "Claude" ? "claude" : ai === "Codex" ? "codex" : "pi";
+  const start = provider === "claude" ? withLeadChoice(choice) :
+    switchProvider(initial, initial.staff.find(s => s.lead)!, provider, undefined, settings, { choice, keep: true })!.next;
+  await vi.mocked(agentModelCatalog).withImplementation(async () => ({
+    version: "2.1.400", claude_details: { one_million: true, ultrathink: true },
+    models: [{ id: choice.model, efforts: ["low"] }],
+  }), async () => {
+    await act(async () => root.render(<Composer key={ai} start={start} />));
+    await open();
+    if (provider === "pi") {
+      vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
+      await click("[data-named-levels]");
+    }
+    expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("この強さは使えない");
+    find("[role=combobox]").focus();
+    expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(choice.model);
+    await key("Enter");
+    expect(find("dialog").hasAttribute("open")).toBe(true);
+    expect(document.activeElement).toBe(find("[data-effort=default]"));
+    await key("ArrowDown");
+    expect(document.activeElement).toBe(find("[data-effort=low]"));
+    await key("Enter");
+    expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
+    await key("Enter");
+    const chosen = { ...choice, effort: "low" };
+    if (provider === "pi") {
+      expect(askUser).toHaveBeenCalledOnce();
+      expect(keep.mock.calls).toEqual([[chosen]]);
+      expect(pick).not.toHaveBeenCalled();
+    } else {
+      expect(pick.mock.calls).toEqual([[chosen]]);
+      expect(keep).not.toHaveBeenCalled();
+      expect(find("dialog").hasAttribute("open")).toBe(false);
+    }
+    expect(change).not.toHaveBeenCalled();
+  });
 });
 
 it.each(["Enter", "ボタン"])("Pi の下書きの強さを%sで確定すると、会話に保存する確認を通る", async route => {
