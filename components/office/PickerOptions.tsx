@@ -9,6 +9,7 @@ import type { useModelCatalog } from "./useModelCatalog";
 import type { useNamedModels, useRemoteLevels } from "./useNamedModels";
 import { useState } from "react";
 import { GLIMMER_NAME } from "@/lib/office/provider-switch";
+import { writeClipboardText } from "@/lib/tauri";
 import type { GlimmerCheck } from "./usePickerCatalogs";
 
 type Edit = { draft: ModelChoice | null; edit: (next: ModelChoice) => void; valid: boolean };
@@ -47,7 +48,7 @@ export function ModelSources({ provider, draft, edit, valid, found, catalog }: E
   </div>;
 }
 
-/** Glimmer を入れる1行。折り返さずに出し、ボタンで写せるようにする（第7回 監査 R7-11）。写せなかったときは、選んで写してもらう。 */
+/** Glimmer を入れる1行。折り返さずに出し、ボタンで写せるようにする（第7回 監査 R7-11）。写すのはアプリのコピー機能が先で、だめならブラウザーのコピー。どちらも写せなかったときは、選んで写してもらう。 */
 export function GlimmerCommand() {
   const { t } = useOfficeT();
   const [copied, setCopied] = useState<"done" | "failed" | null>(null);
@@ -57,7 +58,8 @@ export function GlimmerCommand() {
     <code data-glimmer-command="" className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded border border-[var(--picker-border)] px-1 py-0.5 font-mono select-all">{command}</code>
     <button type="button" data-copy-glimmer="" className="shrink-0 rounded border border-[var(--picker-border)] px-1.5 py-0.5 hover:bg-[var(--picker-hover)]"
       onClick={async () => {
-        try { await navigator.clipboard.writeText(command); setCopied("done"); } catch { setCopied("failed"); }
+        // アプリのコピー機能を先に使う（WebView2 ではブラウザーのコピーが拒まれることがある）
+        setCopied(await writeClipboardText(command) ? "done" : "failed");
       }}>{t(copied === "done" ? "picker.glimmerCopied" : "picker.glimmerCopy")}</button>
     </div>
     {copied === "failed" && <p role="alert" className="mt-1">{t("picker.glimmerCopyFailed")}</p>}

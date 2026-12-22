@@ -26,6 +26,8 @@ vi.mock("@/lib/ask-user", () => ({ askUser: vi.fn(async () => true) }));
 vi.mock("@/lib/provider-probe", () => ({
   probeForChat: vi.fn(async (id: string) => ["claude", "codex"].includes(id) ? "ready" : id === "pi" ? "installed" : "needs_login"),
 }));
+const tauriClipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => undefined) }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => tauriClipboard);
 vi.mock("@/lib/tauri", async original => ({
   ...await original<typeof import("@/lib/tauri")>(), isTauri: () => true,
   cliProfiles: vi.fn(async () => []),
@@ -967,6 +969,21 @@ it("入れ方の1行はボタンで写せて、写せなかったときは自分
   expect([...document.querySelectorAll("[data-model-picker-effort] [role=alert]")].at(-1)!.textContent)
     .toBe("写せませんでした。上の1行を選んで、自分で写してください。");
   expect(find("[data-save-model]").disabled).toBe(true);
+});
+
+it("アプリの中では、ブラウザーのコピーが拒まれても、アプリのコピー機能で入れ方の1行を写せる（第8回 アストラ 低）", async () => {
+  const browser = vi.fn().mockRejectedValue(new Error("denied"));
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: browser }, configurable: true });
+  onTestFinished(() => { Reflect.deleteProperty(navigator, "clipboard"); });
+  tauriClipboard.writeText.mockClear();
+  vi.mocked(ollamaLocalModels).mockResolvedValueOnce([]);
+  await openLocalPicker();
+  await click(glimmerRow);
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  await click("[data-copy-glimmer]");
+  expect(tauriClipboard.writeText).toHaveBeenCalledWith("ollama pull muse-glimmer-1.5");
+  expect(browser).not.toHaveBeenCalled();
+  expect(find("[data-copy-glimmer]").textContent).toBe("写しました");
 });
 
 it("確認中に別のモデルを選んだら、遅れて届いた Glimmer の結果で確定しない", async () => {
