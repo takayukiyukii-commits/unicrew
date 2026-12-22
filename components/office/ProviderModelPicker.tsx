@@ -14,7 +14,7 @@ import { autoLevelOf } from "@/lib/office/engine";
 import { useOfficeT } from "@/lib/office/i18n";
 import { copyModelChoice, namedProvider, restorablePick, sameModel, type ModelChoice } from "@/lib/office/model-options";
 import { editModelList, saveModelList } from "@/lib/office/model-preferences";
-import { modelChangeText, pickerLabel, pickerTitle, switchLabel, type ProviderSelection } from "@/lib/office/provider-switch";
+import { GLIMMER_ID, modelChangeText, pickerLabel, pickerTitle, switchLabel, type ProviderSelection } from "@/lib/office/provider-switch";
 import type { Office, Staff } from "@/lib/office/types";
 import { ChatHint } from "./ChatHint";
 import { useChatProviders, type ChangeProvider } from "./ComposerProvider";
@@ -163,8 +163,10 @@ function PickerContent(props: Props & {
     key, provider: staff.provider, label: t("profile.missing"), disabled: true, current: false, normal: null,
   };
   const { provider, current, entry } = target;
-  const { items, catalog, found, active, remote, draft, valid, validChoice, unavailableEffort, busy, canChoose } =
+  const { items, catalog, found, active, remote, draft, glimmer, valid, validChoice, unavailableEffort, busy, canChoose } =
     usePickerCatalogs(sources, connections, target, edited, query, favorites);
+  const pendingEnter = useRef<{ choice: ModelChoice; query: string } | null>(null);
+  const glimmerBlocked = glimmer?.status === "checking" || glimmer?.status === "missing";
   const invalidEffort = unavailableEffort(draft);
   const ask = autoLevelOf(office) === "ask";
   const canTransfer = !current && !!change && !staff.cliProfile && !entry;
@@ -230,6 +232,7 @@ function PickerContent(props: Props & {
     if (saving || busy || (!c.current && !change) || !connections.some(item => item.key === c.key && !item.disabled)) return false;
     if (!selection) return !c.current && c.key === key && !canChoose;
     const { choice, keep } = selection;
+    if (choice.model === GLIMMER_ID && (!glimmer || glimmerBlocked)) return false;
     if (c.key === key) {
       if (choice.model === draft?.model && !valid) return false;
       if (choice !== draft && !validChoice(choice)) return false;
@@ -248,6 +251,11 @@ function PickerContent(props: Props & {
     let choice = canChoose ? draft : null;
     if (fromRow) choice = choiceFor(input);
     else if (typeof input === "object") choice = input;
+    if (fromRow && choice?.model === GLIMMER_ID) {
+      // 横断検索などから直接 Enter を押したときも、先に下書きにして手元の一覧を確かめる。
+      if (!glimmer) return { connection, reselect: choice };
+      if (glimmerBlocked) return;
+    }
     // 上限で代わりのモデルを自動で出しているあいだは、元のモデルを選んでも今回だけの指定として残す。
     const substitute = connection.current && !once.picked && !sameModel(control.value, connection.normal);
     const unchanged = connection.current && !substitute && choice && sameModel(once.picked ?? connection.normal, choice);
@@ -274,7 +282,8 @@ function PickerContent(props: Props & {
     if ("reselect" in request) {
       selectConnection(request.connection.key);
       edit(request.reselect);
-      if (typeof input === "object" && "row" in input) setFocusLevel(true);
+      if (request.reselect.model === GLIMMER_ID) pendingEnter.current = { choice: request.reselect, query };
+      else if (typeof input === "object" && "row" in input) setFocusLevel(true);
       return;
     }
     if (reviewed && !canApply(request)) return;
@@ -328,6 +337,17 @@ function PickerContent(props: Props & {
     } finally { setSaving(false); }
   }
 
+  // 確認中に検索語や選択が変わったら、前の Enter で確定しない。続けるときも同じ行を再検査する。
+  useLayoutEffect(() => {
+    const pending = pendingEnter.current;
+    if (!pending) return;
+    const row = pending.choice === draft && pending.query === query && panel.current?.closest("dialog")?.open
+      ? items.find(item => item.connection.key === key && item.row.id === GLIMMER_ID) : undefined;
+    if (row && glimmer?.status === "checking") return;
+    pendingEnter.current = null;
+    if (row) void apply(row);
+  });
+
   function pick(input: PickerItem | ModelChoice, confirm: boolean) {
     const c = "row" in input ? input.connection : target;
     if (busy || saving || c.disabled) return;
@@ -371,7 +391,7 @@ function PickerContent(props: Props & {
           {props.onPrepareAi && <button type="button" data-picker-settings="" className="px-3 pb-2 text-left text-xs underline"
             onClick={() => { close(); props.onPrepareAi?.(); }}>{t("picker.settings")}</button>}
         </ModelBrowser>
-        <PickerOptions {...{ active, name, title, draft, edit, valid, invalidEffort, remote, current, pick }} back={() => search.current?.focus()} />
+        <PickerOptions {...{ active, name, title, draft, glimmer, edit, valid, invalidEffort, remote, current, pick }} back={() => search.current?.focus()} />
       </div>
       <div className="flex max-h-[36dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-t border-[var(--picker-border)] bg-[var(--picker-pane)] px-3 py-2 text-xs [overflow-wrap:anywhere]">
         {canTransfer && (history || quote) && <div className="flex w-full flex-wrap items-start gap-x-3 gap-y-1">

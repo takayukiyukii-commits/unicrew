@@ -141,33 +141,38 @@ pub fn on_this_pc(model: &str) -> bool {
     })
 }
 
-/// Ollama の /api/tags の答えから、つなぐモデルを選ぶ（無料の準備で入れたもの → 名前に coder → 最初のもの。
-/// 文字を埋め込みにするだけのモデルと、外のサーバーで動くモデルは除く）
-pub fn pick_model(tags_json: &str) -> Option<String> {
+/// /api/tags の順を保ち、埋め込み専用と外のサーバーで動くモデルを除く。読めない場合は空の一覧と区別する。
+fn local_model_names(tags_json: &str) -> Option<Vec<String>> {
     let v: serde_json::Value = serde_json::from_str(tags_json).ok()?;
-    let names: Vec<String> = v
-        .get("models")?
-        .as_array()?
+    let models = v.get("models")?.as_array()?;
+    // 項目があるのに名前が1つも読めない場合は、未導入とは断定できない。
+    if !models.is_empty() && !models.iter().any(|m| m["name"].is_string()) {
+        return None;
+    }
+    let names = models
         .iter()
-        .filter_map(|m| m.get("name").and_then(|n| n.as_str()).filter(|n| !runs_elsewhere(m, n)).map(str::to_string))
+        .filter_map(|m| m["name"].as_str().filter(|n| !runs_elsewhere(m, n)))
         .filter(|n| !n.to_lowercase().contains("embed"))
+        .map(str::to_owned)
         .collect();
-    if let Some(n) = names.iter().find(|n| n.as_str() == FREE_MODE_MODEL) {
-        return Some(n.clone());
-    }
-    if let Some(n) = names.iter().find(|n| n.to_lowercase().contains("coder")) {
-        return Some(n.clone());
-    }
-    names.into_iter().next()
+    Some(names)
+}
+
+/// 無料の準備で入れたもの → 名前に coder → 最初のもの。
+fn pick_model(names: &[String]) -> Option<String> {
+    names.iter().find(|n| n.as_str() == FREE_MODE_MODEL)
+        .or_else(|| names.iter().find(|n| n.to_lowercase().contains("coder")))
+        .or_else(|| names.first())
+        .cloned()
 }
 
 /// OPENCODE_CONFIG_CONTENT に入れる中身（Ollama を OpenAI 互換でつなぎ、そのモデルを既定にする）
 pub fn config_content(model: &str) -> String {
-    merged_config_content(None, model)
+    merged_config_content(None, model, &[model.to_owned()])
 }
 
 /// 利用者が OPENCODE_CONFIG_CONTENT にモデル以外の設定を入れていれば、それを残したまま Ollama を足す（監査 第3回 HIGH）
-pub fn merged_config_content(base: Option<&str>, model: &str) -> String {
+fn merged_config_content(base: Option<&str>, model: &str, names: &[String]) -> String {
     let mut v = base
         .and_then(|b| serde_json::from_str::<serde_json::Value>(&strip_jsonc(b)).ok())
         .filter(|v| v.is_object())
@@ -181,13 +186,21 @@ pub fn merged_config_content(base: Option<&str>, model: &str) -> String {
     if !provider.is_object() {
         *provider = serde_json::json!({});
     }
+    // OpenCode は一覧にある名前でだけ切り替えられる。Ollama の既定タグは省略した名前でも選べるようにする。
+    let mut models = serde_json::Map::new();
+    for name in names {
+        models.insert(name.clone(), serde_json::json!({ "name": name }));
+        if let Some(alias) = name.strip_suffix(":latest") {
+            models.insert(alias.to_owned(), serde_json::json!({ "name": alias }));
+        }
+    }
     provider.as_object_mut().expect("object").insert(
         "ollama".into(),
         serde_json::json!({
             "npm": "@ai-sdk/openai-compatible",
             "name": "Ollama",
             "options": { "baseURL": format!("{OLLAMA_BASE}/v1") },
-            "models": { model: { "name": model } }
+            "models": models
         }),
     );
     v.to_string()
@@ -403,23 +416,31 @@ fn user_model(workspace: Option<&Path>) -> Option<Option<String>> {
         .next_back()
 }
 
-/// 起動のたびに決める（Ollama へは 1.5 秒だけ待つ）
+/// この PC の Ollama の一覧だけを読む。起動時も選択画面でも 1.5 秒だけ待つ。
+#[tauri::command]
+pub(crate) async fn ollama_local_models() -> Option<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build().ok()?;
+    let response = client.get(format!("{OLLAMA_BASE}/api/tags")).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    local_model_names(&response.text().await.ok()?)
+}
+
+/// 起動のたびに決める。
 pub async fn choose(workspace: Option<&Path>) -> LocalChoice {
     if let Some(model) = user_model(workspace) {
         return LocalChoice::UserChosen { model };
     }
-    let client = match reqwest::Client::builder().timeout(Duration::from_millis(1500)).no_proxy().build() {
-        Ok(c) => c,
-        Err(_) => return LocalChoice::NoOllama,
-    };
-    let body = match client.get(format!("{OLLAMA_BASE}/api/tags")).send().await {
-        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
-        _ => return LocalChoice::NoOllama,
-    };
-    match pick_model(&body) {
+    let names = ollama_local_models().await.unwrap_or_default();
+    match pick_model(&names) {
         Some(model) => {
             let env = std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|e| !e.trim().is_empty());
-            LocalChoice::Local { config: merged_config_content(env.as_deref(), &model), model }
+            LocalChoice::Local { config: merged_config_content(env.as_deref(), &model, &names), model }
         }
         None => LocalChoice::NoOllama,
     }
@@ -542,10 +563,47 @@ mod tests {
         // 題を付ける小さいモデルだけ外の AI に決めてあっても、最初の依頼の文を外へ渡さない。
         let base = r#"{"small_model":"openai/gpt-5-nano","theme":"dark"}"#;
         for base in [None, Some(base)] {
-            let v: serde_json::Value = serde_json::from_str(&merged_config_content(base, "qwen3:8b")).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&merged_config_content(base, "qwen3:8b", &["qwen3:8b".into()])).unwrap();
             assert_eq!((&v["model"], &v["small_model"]), (&serde_json::json!("ollama/qwen3:8b"), &serde_json::json!("ollama/qwen3:8b")));
             assert_eq!(v["theme"], base.map_or(serde_json::Value::Null, |_| "dark".into()));
         }
+    }
+
+    #[test]
+    fn local_models_include_glimmer_with_and_without_the_default_tag() {
+        let tags = r#"{"models":[
+            {"name":"muse-glimmer-1.5:latest"}, {"name":"qwen2.5-coder:7b"},
+            {"name":"nomic-embed-text"}, {"name":"x:cloud"}
+        ]}"#;
+        let names = local_model_names(tags).unwrap();
+        assert_eq!(names, ["muse-glimmer-1.5:latest", "qwen2.5-coder:7b"]);
+        let model = pick_model(&names).unwrap();
+        assert_eq!(model, FREE_MODE_MODEL);
+        let base = r#"{"theme":"dark","provider":{"other":{"name":"Other"}}}"#;
+        let config = merged_config_content(Some(base), &model, &names);
+        let v: serde_json::Value = serde_json::from_str(&config).unwrap();
+        assert_eq!(v["model"], "ollama/qwen2.5-coder:7b");
+        assert_eq!(v["small_model"], v["model"]);
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["provider"]["other"]["name"], "Other");
+        assert_eq!(v["provider"]["ollama"]["models"], serde_json::json!({
+            "qwen2.5-coder:7b": { "name": "qwen2.5-coder:7b" },
+            "muse-glimmer-1.5:latest": { "name": "muse-glimmer-1.5:latest" },
+            "muse-glimmer-1.5": { "name": "muse-glimmer-1.5" }
+        }));
+    }
+
+    #[test]
+    fn an_empty_local_list_is_distinct_from_an_unreadable_reply() {
+        assert_eq!(local_model_names(r#"{"models":[]}"#), Some(Vec::new()));
+        assert_eq!(local_model_names(r#"{"models":[{"name":"x:cloud"}]}"#), Some(Vec::new()));
+        for bad in ["not json", "{}", r#"{"models":null}"#, r#"{"models":[{}]}"#] {
+            assert_eq!(local_model_names(bad), None);
+        }
+    }
+
+    fn pick_from_tags(tags: &str) -> Option<String> {
+        pick_model(&local_model_names(tags)?)
     }
 
     #[test]
@@ -553,12 +611,12 @@ mod tests {
         let tags = |names: &[&str]| {
             serde_json::json!({ "models": names.iter().map(|n| serde_json::json!({ "name": n })).collect::<Vec<_>>() }).to_string()
         };
-        assert_eq!(pick_model(&tags(&["qwen3:8b", "qwen2.5-coder:7b"])), Some("qwen2.5-coder:7b".into()));
-        assert_eq!(pick_model(&tags(&["nomic-embed-text", "qwen3:8b", "deepseek-coder:6.7b"])), Some("deepseek-coder:6.7b".into()));
-        assert_eq!(pick_model(&tags(&["nomic-embed-text", "qwen3:8b"])), Some("qwen3:8b".into()));
-        assert_eq!(pick_model(&tags(&["nomic-embed-text"])), None);
-        assert_eq!(pick_model(&tags(&[])), None);
-        assert_eq!(pick_model("not json"), None);
+        assert_eq!(pick_from_tags(&tags(&["qwen3:8b", "qwen2.5-coder:7b"])), Some("qwen2.5-coder:7b".into()));
+        assert_eq!(pick_from_tags(&tags(&["nomic-embed-text", "qwen3:8b", "deepseek-coder:6.7b"])), Some("deepseek-coder:6.7b".into()));
+        assert_eq!(pick_from_tags(&tags(&["nomic-embed-text", "qwen3:8b"])), Some("qwen3:8b".into()));
+        assert_eq!(pick_from_tags(&tags(&["nomic-embed-text"])), None);
+        assert_eq!(pick_from_tags(&tags(&[])), None);
+        assert_eq!(pick_from_tags("not json"), None);
     }
 
     #[test]
@@ -571,7 +629,7 @@ mod tests {
             // 無料の準備と同じ名前でも、外で動く物なら選ばない
             serde_json::json!({ "name": FREE_MODE_MODEL, "remote_host": "https://ollama.com:443" }),
         ] {
-            assert_eq!(pick_model(&serde_json::json!({ "models": [model] }).to_string()), None, "{model}");
+            assert_eq!(pick_from_tags(&serde_json::json!({ "models": [model] }).to_string()), None, "{model}");
         }
     }
 
@@ -591,7 +649,7 @@ mod tests {
             { "name": "qwen3-coder:480b-cloud", "remote_host": "https://ollama.com:443", "remote_model": "qwen3-coder:480b" },
             { "name": "qwen3:8b", "remote_host": "" },
         ] });
-        assert_eq!(pick_model(&tags.to_string()), Some("qwen3:8b".into()));
+        assert_eq!(pick_from_tags(&tags.to_string()), Some("qwen3:8b".into()));
     }
 
     #[test]
@@ -606,13 +664,14 @@ mod tests {
     fn env_content_without_model_is_merged_not_skipped() {
         // {} やテーマだけの中身は「選んでいない」
         assert!(!config_has_model("{}"));
-        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some(r#"{"theme":"dark","provider":{"x":{"a":1}}}"#), "qwen2.5:7b")).unwrap();
+        let base = r#"{"theme":"dark","provider":{"x":{"a":1}}}"#;
+        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some(base), "qwen2.5:7b", &["qwen2.5:7b".into()])).unwrap();
         assert_eq!(v["theme"], "dark", "利用者の設定は残す");
         assert_eq!(v["provider"]["x"]["a"], 1);
         assert_eq!(v["model"], "ollama/qwen2.5:7b");
         assert_eq!(v["provider"]["ollama"]["options"]["baseURL"], "http://127.0.0.1:11434/v1");
         // 読めない中身・配列は捨てて作り直す
-        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some("[1]"), "m")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&merged_config_content(Some("[1]"), "m", &["m".into()])).unwrap();
         assert_eq!(v["model"], "ollama/m");
     }
 

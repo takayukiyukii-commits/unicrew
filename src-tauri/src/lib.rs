@@ -7092,6 +7092,7 @@ pub fn run() {
             install_gemini,
             acp_cli_status,
             install_acp_cli,
+            providers::opencode_local::ollama_local_models,
             ollama_pull,
             cli_versions,
             cli_profile::cli_profiles,

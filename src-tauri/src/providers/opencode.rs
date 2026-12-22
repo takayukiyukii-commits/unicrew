@@ -397,6 +397,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn glimmer_can_be_selected_when_local_qwen_is_the_default() {
+        let local = Model::Local("ollama/qwen2.5-coder:7b".into());
+        let id = "ollama/muse-glimmer-1.5";
+        assert!(permitted(&local, None, id));
+        assert_eq!(select_for_chat(local, "uc-acp:ollama/muse-glimmer-1.5", true).unwrap(), Model::Explicit(id.into()));
+    }
+
+    #[test]
     fn a_relative_folder_is_fixed_once_before_launch() {
         // 相対の指定は、アプリの今のフォルダにつないでから、起動・設定の検査・ACP に渡す（第23回 監査 MEDIUM）。.. は畳まず OS に任せる（第24回 監査 MEDIUM）
         let here = std::env::current_dir().unwrap();

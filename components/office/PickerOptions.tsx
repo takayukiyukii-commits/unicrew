@@ -7,6 +7,7 @@ import type { Provider } from "@/lib/types";
 import { moveBetweenRows } from "./ModelPicker";
 import type { useModelCatalog } from "./useModelCatalog";
 import type { useNamedModels, useRemoteLevels } from "./useNamedModels";
+import type { GlimmerCheck } from "./usePickerCatalogs";
 
 type Edit = { draft: ModelChoice | null; edit: (next: ModelChoice) => void; valid: boolean };
 
@@ -46,8 +47,9 @@ export function ModelSources({ provider, draft, edit, valid, found, catalog }: E
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ComposerModelEffort.tsx と TraitsPicker.tsx。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
-export function PickerOptions({ active, name, title, draft, edit, valid, invalidEffort, remote, back, pick, current }: Edit & {
+export function PickerOptions({ active, name, title, draft, glimmer, edit, valid, invalidEffort, remote, back, pick, current }: Edit & {
   active?: ModelRow; name: string; title: string; remote: ReturnType<typeof useRemoteLevels>; back: () => void;
+  glimmer: GlimmerCheck;
   pick: (choice: ModelChoice, confirm: boolean) => void; current: boolean; invalidEffort: boolean;
 }) {
   const { t } = useOfficeT();
@@ -73,6 +75,14 @@ export function PickerOptions({ active, name, title, draft, edit, valid, invalid
       {title && <p className="truncate pt-1.5 text-xs font-semibold" title={title}>{title}</p>}
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5 text-xs leading-snug [overflow-wrap:anywhere]">
+      {glimmer && glimmer.status !== "installed" && <div className="p-2">
+        <p role={glimmer.status === "missing" ? "alert" : "status"}>
+          {t(glimmer.status === "checking" ? "picker.glimmerChecking" :
+            glimmer.status === "missing" ? "picker.glimmerMissing" : "picker.glimmerUnknown")}
+        </p>
+        {glimmer.status !== "checking" && <button type="button" className="mt-1 py-1 underline"
+          onClick={glimmer.retry}>{t("picker.glimmerRetry")}</button>}
+      </div>}
       {remote.enabled && remote.status !== "empty" && <button type="button" data-named-levels="" className="px-2 py-1 text-left underline"
         onClick={remote.read} disabled={remote.status === "loading"}>
         {t(remote.status === "loading" ? "model.loading" : "model.piLevels")}

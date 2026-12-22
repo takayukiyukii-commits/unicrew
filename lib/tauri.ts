@@ -1272,7 +1272,18 @@ export async function listenAcpInstallProgress(handlers: {
   return () => unlistens.forEach((u) => u());
 }
 
-// ---------- Ollama model pull ----------
+// ---------- Ollama ----------
+
+/** この PC で動くモデル名。空の一覧と、確かめられなかった場合（null）を区別する。 */
+export async function ollamaLocalModels(): Promise<string[] | null> {
+  if (!isTauri()) return null;
+  try {
+    const invoke = await loadInvoke();
+    return await invoke<string[] | null>("ollama_local_models");
+  } catch {
+    return null;
+  }
+}
 
 export interface OllamaPullLineEvent {
   model: string;

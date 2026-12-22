@@ -6,11 +6,11 @@ import { useOfficeT } from "@/lib/office/i18n";
 import { initialAgent } from "@/lib/office/new-chat";
 import { initialList, parseModelList, pickerModels, readModelList, watchModelLists } from "@/lib/office/model-preferences";
 import { copyModelChoice, isModelChoice, isModelProvider, namedProvider, selectable, type ModelChoice, type ModelRow } from "@/lib/office/model-options";
-import { connectionName, pickerTitle, previousModel } from "@/lib/office/provider-switch";
+import { connectionName, GLIMMER_ID, GLIMMER_NAME, pickerTitle, previousModel } from "@/lib/office/provider-switch";
 import { isSetUp } from "@/lib/provider-registry";
 import type { Office, Staff } from "@/lib/office/types";
 import { SELECTABLE_PROVIDERS, type AppSettings, type Provider } from "@/lib/types";
-import type { CliEntry } from "@/lib/tauri";
+import { ollamaLocalModels, type CliEntry } from "@/lib/tauri";
 import type { useChatProviders } from "./ComposerProvider";
 import type { Connection, PickerItem } from "./ModelBrowser";
 import type { useTurnModel } from "./ModelPicker";
@@ -49,6 +49,33 @@ function namedLists() {
     return [provider, { raw, prefs: parseModelList(provider, raw) }];
   }));
 }
+
+type GlimmerStatus = "checking" | "installed" | "missing" | "unknown";
+
+function useGlimmerCheck(selected: boolean) {
+  const [status, setStatus] = useState<GlimmerStatus>("checking");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!selected) {
+      setStatus("checking");
+      return;
+    }
+    let active = true;
+    void ollamaLocalModels().then(names => {
+      if (!active) return;
+      setStatus(names === null ? "unknown" :
+        names.includes(GLIMMER_NAME) || names.includes(GLIMMER_NAME + ":latest") ? "installed" : "missing");
+    });
+    return () => { active = false; };
+  }, [selected, attempt]);
+  function retry() {
+    setStatus("checking");
+    setAttempt(n => n + 1);
+  }
+  return selected ? { status, retry } : undefined;
+}
+
+export type GlimmerCheck = ReturnType<typeof useGlimmerCheck>;
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerContent.tsx、modelPickerKeys.ts。
 // Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
@@ -91,13 +118,15 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
   const unlisted = target.returning && namedProvider(provider) && normal && normal.model !== provider + ":" &&
     (found.status === "loaded" || found.status === "empty") && !found.ids.some(row => row.id === normal.model);
   const local = unlisted ? catalog.rows.filter(row => row.id !== normal.model) : catalog.rows;
+  // Glimmer の既定タグは、一覧を取り直してもおすすめと同じ1行にまとめる。保存済みの名前はそのまま残す。
   const rows = connected ? pickerModels(found.ids, catalog.prefs ?? initialList(), current ? control.value?.model : undefined) :
-    [...local, ...found.ids.filter(row => !local.some(known => known.id === row.id))];
+    [...local, ...found.ids.filter(row => row.id !== GLIMMER_ID + ":latest" && !local.some(known => known.id === row.id))];
   // 一覧の読み込み中に既定に戻したり、読み込み後に本人の編集を上書きしたりしない。
   const missing = target.returning && !edited && normal && (namedProvider(provider)
     ? unlisted || (checked && normal.effort && !checked.efforts.includes(normal.effort))
     : !catalog.loading && !selectable(rows, normal));
   const draft = missing ? initialAgent(provider).choice ?? null : candidate;
+  const glimmer = useGlimmerCheck(draft?.model === GLIMMER_ID);
   const remote: typeof levels = missing ? { ...levels, enabled: false, row: undefined, status: undefined } :
     { ...levels, row: checked ?? undefined, status: levels.status ?? (checked === null ? "failed" : undefined) };
   if (missing && draft && !rows.some(row => row.id === draft.model)) {
@@ -126,6 +155,9 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
       c.entry ? undefined : c.provider === "claude" ? claude : c.provider === "codex" ? codex : undefined;
     let candidates: ModelRow[] = c === target ? rows : data?.rows ??
       (namedProvider(c.provider) && !c.entry ? [{ id: `${c.provider}:`, efforts: [] }] : []);
+    if (c.provider === "opencode" && !candidates.some(row => row.id === GLIMMER_ID)) {
+      candidates = [...candidates, { id: GLIMMER_ID, efforts: [] }];
+    }
     const preferences = namedProvider(c.provider) ? lists.get(c.provider) : data;
     // 本人が星を付けた名前だけは、接続先に空の会話を作らずに呼び出せる。
     if (namedProvider(c.provider) && preferences?.prefs && candidates.length) {
@@ -139,9 +171,10 @@ export function usePickerCatalogs({ office, staff, control, settings }: Sources,
       const title = pickerTitle(row.id, t);
       const haystack = [name, c.entry?.name, title, row.id].join(" ").toLowerCase();
       if (!terms.every(term => haystack.includes(term))) continue;
-      items.push({ key: JSON.stringify([c.key, row.id]), connection: c, title, row, catalog: preferences });
+      const subtitle = row.id === GLIMMER_ID ? `ollama/${GLIMMER_NAME}` : undefined;
+      items.push({ key: JSON.stringify([c.key, row.id]), connection: c, title, subtitle, row, catalog: preferences });
     }
   }
   if (terms.length) items.sort((a, b) => Number(!!b.catalog?.prefs?.favorites.includes(b.row.id)) - Number(!!a.catalog?.prefs?.favorites.includes(a.row.id)));
-  return { items, catalog, found, active, remote, draft, valid, validChoice, unavailableEffort, busy, canChoose: enabled(provider) };
+  return { items, catalog, found, active, remote, draft, glimmer, valid, validChoice, unavailableEffort, busy, canChoose: enabled(provider) };
 }

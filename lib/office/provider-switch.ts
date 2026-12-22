@@ -12,6 +12,9 @@ import type { Office, Staff } from "./types";
 
 export type ProviderSelection = { choice: ModelChoice; keep: boolean };
 
+export const GLIMMER_NAME = "muse-glimmer-1.5";
+export const GLIMMER_ID = `opencode:ollama/${GLIMMER_NAME}` as const;
+
 type Translate = (key: OfficeKey, vars?: Record<string, string | number>) => string;
 
 // 割り当て直すと宛先の番号は変わるため、担当の固定 ID を使う。
@@ -24,11 +27,12 @@ export function previousModel(office: Office, staff: Staff, provider: Provider, 
   return isModelChoice(choice, provider) && !choice.ultrathink ? copyModelChoice(choice) : undefined;
 }
 
-export function pickerTitle(id: ChatModel, t: Translate) {
+export function pickerTitle(id: ChatModel, t: Translate, compact = false) {
+  if (id === GLIMMER_ID) return t("picker.glimmer");
   const provider = id.slice(0, -1);
   return id.endsWith(":") && namedProvider(provider)
     ? t(acpProvider(provider) ? "model.session" : "model.titleDefault", { name: agentTitle(provider) })
-    : modelTitle(id);
+    : modelTitle(id, compact);
 }
 
 export function pickerLabel(choice: ModelChoice, t: Translate, bars = false) {
@@ -47,7 +51,7 @@ export function switchLabel(provider: Provider, profileName: string | undefined,
   if (!model) return t("picker.switch", { name });
   if (model === "codex-default" || model === "live:default" || model === provider + ":")
     return t("picker.switch", { name: t(acpProvider(provider) ? "model.session" : "model.titleDefault", { name }) });
-  return t("picker.switchModel", { name, model: modelTitle(model, true) });
+  return t("picker.switchModel", { name, model: pickerTitle(model, t, true) });
 }
 
 function scheduleNote(id: string, t: Translate) {

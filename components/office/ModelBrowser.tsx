@@ -28,6 +28,7 @@ export type PickerItem = {
   connection: Connection;
   row: ModelRow;
   title: string;
+  subtitle?: string;
   catalog?: Pick<ReturnType<typeof useModelCatalog>, "prefs" | "raw">;
 };
 
@@ -187,10 +188,12 @@ export function ModelBrowser({ connections, selected, heading, choose, search, q
             return <div key={key} className="group flex min-w-0 items-center rounded-sm px-2 py-1 hover:bg-[var(--picker-hover)] data-highlighted:bg-[var(--picker-hover)] forced-colors:data-highlighted:outline"
               data-highlighted={index === at ? "" : undefined} onPointerMove={() => setHighlight(key)}>
               <button type="button" role="option" aria-selected={marked} id={list + "-" + index}
-                data-model-id={row.id} tabIndex={-1} className="flex h-6 min-w-0 flex-1 items-center gap-2 text-left text-sm leading-snug"
+                data-model-id={row.id} tabIndex={-1} className="flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-sm leading-snug"
                 onClick={() => { setHighlight(key); pick(item, false); }}>
                 <ProviderMark provider={connection.provider} />
-                <span className="truncate" title={title}>{title}</span>
+                <span className="truncate" title={item.subtitle ? `${title} · ${item.subtitle}` : title}>{title}
+                  {item.subtitle && <span className="block truncate text-xs">{item.subtitle}</span>}
+                </span>
                 <span className={searching || selected === "favorites" ? "ml-auto truncate text-xs" : "sr-only"}>{connection.label}</span>
                 {marked && <Check size={14} aria-hidden className="shrink-0" />}
                 {catalog?.prefs?.hidden.includes(row.id) && <EyeOff size={13} aria-label={t("model.hidden")} />}
