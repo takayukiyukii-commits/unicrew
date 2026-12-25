@@ -21,7 +21,7 @@ it("撮影と音は既定で無効。検索・変更・一括初期化で個人�
   const saved = { ...before, windowCapture: true, windowCaptureSound: true, windowCaptureTone:"pop" as const, windowCaptureFlash:true, windowCaptureMotion:true, voiceDictionary: [{ from: "a", to: "A" }] };
   expect(saveChanges(before, saved).ok).toBe(true);
   expect(loadSettings()).toEqual(saved);
-  expect(applyResets(saved, plannedResets(saved, "audio"))).toEqual({ ...before, voiceDictionary: saved.voiceDictionary });
+  expect(applyResets(saved, plannedResets(saved, "capture"))).toEqual({ ...before, voiceDictionary: saved.voiceDictionary });
 });
 
 it("別の窓で撮影を止めたら反映し、今の接続は変えない", () => {

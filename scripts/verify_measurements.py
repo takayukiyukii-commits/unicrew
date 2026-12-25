@@ -45,7 +45,7 @@ def verify(browser,lang,width):
         if mobile.count():
             mobile.select_option("privacy")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
                 "プライバシーと合言葉" if lang=="ja" else "Privacy & keys", exact=True).first.click()
         def item(key):
             return page.locator(f'[data-measure="{key}"]')

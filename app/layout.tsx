@@ -3,6 +3,7 @@ import "./globals.css";
 import { BootMarker } from "@/components/BootMarker";
 import { OldWebkitNotice } from "@/components/OldWebkitNotice";
 import { OutsideLinks } from "@/components/OutsideLinks";
+import { WindowButtons } from "@/components/WindowButtons";
 
 export const metadata: Metadata = {
   title: "UNICREW - あなた専属のAIチームを、5分で。",
@@ -33,6 +34,8 @@ export default function RootLayout({
         <OldWebkitNotice />
         <BootMarker />
         <OutsideLinks />
+        {/* OS の題名の行を出さない窓（Windows のメイン窓）でだけ、右上に窓のボタンを出す */}
+        <WindowButtons />
         {children}
       </body>
     </html>

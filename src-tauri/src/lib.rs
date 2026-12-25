@@ -47,6 +47,7 @@ pub mod egress;
 pub mod vm;
 mod wsl;
 mod mcp_apps;
+mod remote_relay;
 
 use providers::types::{AuthMode, NormalizedEvent, PermissionMode, SpawnOpts};
 use providers::build_provider;
@@ -4501,16 +4502,32 @@ fn working_in(sessions: &HashMap<String, std::sync::Arc<AgentSession>>, dir: &st
 
 /// AI の出来事を画面へ流す。裏の処理が残る最初の返事では作業場所を解放しない。
 /// 送り手が全部いなくなったとき（AI の処理が終わったとき）も外す。残すと、同じ場所での「ここに戻す」などが断られ続ける。
+/// 番の終わりの印のあとに、失敗の知らせや結果が続くのを待つ時間。印と知らせは同じ処理から続けて送られるが（codex.rs）、
+/// 標準エラーの失敗は別の処理から少し遅れて届く（codex.rs・claude.rs・cursor.rs の標準エラーの読み取り）。
+const SILENT_END_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// 待つ間に、次の送信が始まったかを確かめる間隔。
+const SILENT_END_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 async fn forward_events(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<NormalizedEvent>,
     working: &AtomicBool,
+    session_id: &str,
     emit: impl Fn(&str),
 ) {
     // Claude は裏の処理が終わる前と後に別々の result を送る。
     // 一覧が空になってからも、後の返事が来るまで同じ場所への変更を防ぐ。
     let mut background = false;
     let mut outstanding = None;
-    while let Some(event) = events.recv().await {
+    // 送ったあとに失敗の知らせを画面へ送ったか（画面はそこで番を閉じている）
+    let mut failed = false;
+    let mut queued = std::collections::VecDeque::new();
+    let mut closed = false;
+    loop {
+        let event = match queued.pop_front() {
+            Some(event) => event,
+            None if closed => break,
+            None => match events.recv().await { Some(event) => event, None => break },
+        };
         if let NormalizedEvent::ProviderTasks { session_id, tasks } = &event {
             background = tasks.iter().any(|task| !task.ambient);
             if background {
@@ -4518,15 +4535,51 @@ async fn forward_events(
                 working.store(true, Ordering::Release);
             }
         }
-        if matches!(event, NormalizedEvent::Result { .. }) && !background {
-            outstanding = None;
-            working.store(false, Ordering::Release);
+        if matches!(event, NormalizedEvent::Result { .. }) {
+            failed = false;
+            if !background {
+                outstanding = None;
+                working.store(false, Ordering::Release);
+            }
+        }
+        if matches!(event, NormalizedEvent::Error { .. }) {
+            failed = true;
         }
         if matches!(event, NormalizedEvent::TurnEnded) {
+            // 送ったあとに結果も失敗も届かないまま AI のプログラムが番を終えた（落ちた・黙って終わった）。
+            // 印は画面に送らないので、このままだと画面は返事を待ち続け、送った添付も「届いたか分からない」にならない。
+            let silent = working.load(Ordering::Acquire) && !failed && outstanding.is_none();
             background = false;
+            failed = false;
             working.store(false, Ordering::Release);
             if let Some(id) = outstanding.take() {
                 interrupted_background(id, &emit);
+            }
+            if silent {
+                // 待つ間に届いた出来事は順に取っておき、失敗の知らせか結果が来たら黙って終わったとは知らせない（二重の失敗にしない）。
+                // ほかの出来事（知らせ・途中の文）では待ちを打ち切らない。
+                let deadline = tokio::time::Instant::now() + SILENT_END_GRACE;
+                let mut explained = false;
+                // 送り手がすべて閉じたら、もう何も届かないので待たずに知らせる。
+                while !explained {
+                    // 待つ間に次の送信が始まったら、そこで打ち切る（届く結果はその送信のもの。前の番は黙って終わった）。
+                    if working.load(Ordering::Acquire) { break; }
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline { break; }
+                    let step = deadline.min(now + SILENT_END_POLL);
+                    match tokio::time::timeout_at(step, events.recv()).await {
+                        Ok(Some(event)) => {
+                            if working.load(Ordering::Acquire) { queued.push_back(event); break; }
+                            explained = matches!(event, NormalizedEvent::Error { .. } | NormalizedEvent::Result { .. });
+                            queued.push_back(event);
+                        }
+                        Ok(None) => { closed = true; break; }
+                        Err(_) => {}
+                    }
+                }
+                if !explained {
+                    ended_silently(session_id, &emit);
+                }
             }
             continue;
         }
@@ -4538,6 +4591,16 @@ async fn forward_events(
     working.store(false, Ordering::Release);
     if let Some(id) = outstanding {
         interrupted_background(id, &emit);
+    }
+}
+
+/// 画面では「返事も失敗の知らせも無いまま終わった」として番を閉じ、送ったものを「届いたか分からない」にする（agent-failure.ts）。
+const ENDED_SILENTLY: &str = "TURN_ENDED_SILENTLY";
+
+fn ended_silently(session_id: &str, emit: &impl Fn(&str)) {
+    let event = NormalizedEvent::Error { session_id: session_id.to_owned(), message: ENDED_SILENTLY.to_owned() };
+    if let Ok(text) = serde_json::to_string(&event) {
+        emit(&text);
     }
 }
 
@@ -4626,6 +4689,10 @@ struct AgentSendRequest {
     /// 利用者が確認した画像そのもの。パスとの混在は認めない。
     #[serde(default)]
     snapshots: Vec<crate::providers::Snapshot>,
+    /// agent_send_review で本人が確かめた本文として送る。従量制で許しが揃わなければ、窓を出し直さず書き込まない
+    /// （画面側が確かめ直しと照合からやり直す。窓を待ったあと照合せずに書き込む経路を作らない）
+    #[serde(default)]
+    reviewed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -4749,8 +4816,9 @@ async fn start_on_connection(
 
     let app_clone = app.clone();
     let turn = working.clone();
+    let events_of = req.session_id.clone();
     tauri::async_runtime::spawn(async move {
-        forward_events(&mut rx, &turn, |text| {
+        forward_events(&mut rx, &turn, &events_of, |text| {
             let _ = app_clone.emit("agent:event", text);
         })
         .await;
@@ -4795,6 +4863,23 @@ async fn start_on_connection(
     Err("AGENT_DUPLICATE".into())
 }
 
+/// 従量制の接続で、送る本文を本人に確かめるだけ（書き込まない）。確かめたら true、従量制でなければ false。
+/// 画面側はこのあと仕事・版・宛先をもう一度照合してから agent_send を呼ぶ（確認の窓を待つ間の取り消しで古い答えを書き込まない）。
+#[tauri::command]
+async fn agent_send_review(
+    window: tauri::WebviewWindow,
+    state: State<'_, AgentState>,
+    session_id: String,
+    text: String,
+) -> Result<bool, String> {
+    let session = state.sessions.lock().await.get(&session_id).cloned()
+        .ok_or_else(|| format!("session not found: {}", session_id))?;
+    if !session.control.owned_by(window.label()) { return Err("AGENT_CLOSING".into()); }
+    let profile = cli_profile::resolve(&window, &session.provider, session.profile_id.as_deref())?;
+    let owner: cli_profile::google::Owner = session.clone();
+    cli_profile::google::review_send(&window, profile.as_ref(), &session_id, &owner, &text).await
+}
+
 #[tauri::command]
 async fn agent_send(
     window: tauri::WebviewWindow,
@@ -4824,8 +4909,9 @@ async fn agent_send(
     window.state::<owned_link::OwnerState>().fresh_policy(&window, session.asks).await?;
     let _sending = cli_maintenance::start(&session.provider)?;
     let profile = cli_profile::resolve(&window, &session.provider, session.profile_id.as_deref())?;
-    cli_profile::google::send(&window, profile.as_ref(), &req.text,
-        req.steer_turn.is_none() && !req.compact_context && images.is_empty()).await?;
+    let owner: cli_profile::google::Owner = session.clone();
+    cli_profile::google::send_checked(&window, profile.as_ref(), &req.session_id, &owner, &req.text,
+        req.steer_turn.is_none() && !req.compact_context && images.is_empty(), req.reviewed).await?;
     if profile.is_some() && session.provider == "codex" && req.steer_turn.is_none() {
         // Codex は次の依頼で CLI を開き直すことがある。設定を外した後は元の接続へ戻さない。
         cli_profile::scope(profile.clone(), cli_profile::signed_in(&session.provider)).await?;
@@ -4916,6 +5002,7 @@ async fn agent_stop(
         let mut sessions = state.sessions.lock().await;
         if sessions.get(&req.session_id).is_some_and(|s| std::sync::Arc::ptr_eq(s, &session)) {
             sessions.remove(&req.session_id);
+            cli_profile::google::drop_permit(&req.session_id);
         }
     }
     drop(session.span.lock().await.take());
@@ -6661,7 +6748,7 @@ async fn checkpoint_create(
     let top = std::path::PathBuf::from(&toplevel);
     let scope = checkpoint_changes::Scope::read(&top, &ws).await?;
     let prefix = scope.reference(&top, &thread_id).await?;
-    checkpoint_review::available(&app, &top, &other_workspaces)?;
+    checkpoint_review::available(&app, &top, &other_workspaces).await?;
     if worktree_handoff::unfinished(&top).await? { return Err("CHECKPOINT_BUSY".into()); }
     let head = git_out(&top, &["rev-parse", "--verify", "HEAD"]).await.map_err(|_| "CHECKPOINT_GIT")?;
     // 🚨 記録の範囲は「作業フォルダ」であって「リポジトリ全体」ではない（2026-09-04 監査の実測）。
@@ -6670,7 +6757,7 @@ async fn checkpoint_create(
     //    ws を cwd にすると `add -A -- .` が作業フォルダ配下だけを写し、外は HEAD のまま残る。
     let (tree, index) = snapshot_tree(&app, &ws).await?;
     let _ = tokio::fs::remove_file(&index).await;
-    checkpoint_review::available(&app, &top, &other_workspaces)?;
+    checkpoint_review::available(&app, &top, &other_workspaces).await?;
     if git_out(&top, &["rev-parse", "--verify", "HEAD"]).await? != head {
         return Err("CHECKPOINT_CHANGED".into());
     }
@@ -6740,7 +6827,7 @@ async fn restore_checked(
         let _ = tokio::fs::remove_file(&temporary).await;
         review.recheck(&top, &ws).await?;
         checkpoint_review::stopped(&state, &thread_id, &ws).await?;
-        checkpoint_review::available(&app, &top, &other_workspaces)?;
+        checkpoint_review::available(&app, &top, &other_workspaces).await?;
         if checked != now_tree {
             return Err("CHECKPOINT_CHANGED".into());
         }
@@ -6756,7 +6843,7 @@ async fn restore_checked(
         }
         for p in to_delete {
             checkpoint_review::stopped(&state, &thread_id, &ws).await?;
-            checkpoint_review::available(&app, &top, &other_workspaces)?;
+            checkpoint_review::available(&app, &top, &other_workspaces).await?;
             if !changes.removal_unchanged(&top, p).await {
                 return Err(format!("ファイルの状態が変わりました。巻き戻す前の記録は {} です", safety.oid));
             }
@@ -6908,6 +6995,8 @@ pub fn run() {
         .plugin(custom_screen::guard())
         .manage(AgentState::default())
         .manage(owned_link::OwnerState::default())
+        // 端末接続の段2（開発用の門の内側だけ。配布版の既定では線を起動しない）
+        .manage(remote_relay::app::RelayState::default())
         .manage(local_tools::outside::State::default())
         .manage(project_search::SearchState::default())
         .manage(cli_command::PendingOpen::default())
@@ -6924,6 +7013,7 @@ pub fn run() {
             #[cfg(desktop)]
             conversation_window::create_main(app.handle())?;
             attention::mark_own_screen(app.handle());
+            remote_relay::app::start_if_enabled(app.handle(), &app.state::<remote_relay::app::RelayState>());
             if let Err(e) = attention::setup_tray(app.handle()) {
                 eprintln!("[unicrew/tray] 通知領域のアイコンを作れませんでした: {e}");
             }
@@ -7048,6 +7138,15 @@ pub fn run() {
             browser_quote::pick_web_quote,
             owned_link::owner_link,
             owned_link::owner_link_reply,
+            remote_relay::app::remote_relay_status,
+            remote_relay::app::remote_relay_configure,
+            remote_relay::app::remote_relay_share,
+            remote_relay::app::remote_relay_emit,
+            remote_relay::app::remote_relay_reply,
+            remote_relay::app::remote_relay_check,
+            remote_relay::app::remote_relay_unshare,
+            remote_relay::app::remote_relay_owner_view,
+            remote_relay::app::remote_relay_approve,
             local_tools::outside::outside_mcp_start,
             local_tools::outside::outside_mcp_review,
             device_changes::device_job_key,
@@ -7109,6 +7208,7 @@ pub fn run() {
             apply_addon_update,
             agent_start,
             agent_send,
+            agent_send_review,
             agent_stop,
             agent_permission_response,
             conversation_tool_answer,
@@ -7320,7 +7420,7 @@ mod turn_tests {
             drop(sender);
             let flag = AtomicBool::new(true);
             let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
-            forward_events(&mut rx, &flag, |msg| {
+            forward_events(&mut rx, &flag, "s", |msg| {
                 observed.send((flag.load(Ordering::Acquire), msg.contains("BACKGROUND_DISCONNECTED"))).unwrap();
             }).await;
             for expected in [(true, false), (true, false), (true, false), (false, disconnect)] {
@@ -7363,7 +7463,7 @@ mod turn_tests {
             let output = shown.clone();
             let flag = working.clone();
             let task = tokio::spawn(async move {
-                forward_events(&mut receiver, &flag, |text| output.lock().unwrap().push(text.to_owned())).await;
+                forward_events(&mut receiver, &flag, "s", |text| output.lock().unwrap().push(text.to_owned())).await;
             });
             while shown.lock().unwrap().len() < count { tokio::task::yield_now().await; }
             assert_eq!(working_in(&sessions, folder.path()), busy, "{name}");
@@ -7372,6 +7472,104 @@ mod turn_tests {
             task.await.unwrap();
             assert!(!working_in(&sessions, folder.path()), "{name}");
             assert_eq!(shown.lock().unwrap().len(), count, "終わりの印は画面に送らない");
+        }
+    }
+
+    /// 標準エラーの失敗が少し遅れて届いても（別の処理で読む）、黙って終わったとは知らせない。待つ時間を過ぎたら知らせる。
+    #[tokio::test(start_paused = true)]
+    async fn a_late_error_within_the_grace_is_not_doubled() {
+        for (delay, expected) in [(1_500u64, vec!["refresh"]), (2_500, vec!["TURN_ENDED_SILENTLY", "refresh"])] {
+            let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            sender.send(NormalizedEvent::TurnEnded).unwrap();
+            let late = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                sender.send(error()).unwrap();
+            });
+            let flag = AtomicBool::new(true);
+            let shown = std::sync::Mutex::new(Vec::new());
+            forward_events(&mut rx, &flag, "office.1", |msg| shown.lock().unwrap().push(msg.to_owned())).await;
+            late.await.unwrap();
+            let shown = shown.into_inner().unwrap();
+            assert_eq!(shown.len(), expected.len(), "{delay}: {shown:?}");
+            for (msg, want) in shown.iter().zip(&expected) { assert!(msg.contains(want), "{delay}: {msg}"); }
+        }
+    }
+
+    /// 待つ間に次の送信が始まったら、次の送信の結果で前の番の「黙って終わった」を消さない。
+    #[tokio::test(start_paused = true)]
+    async fn a_next_send_during_the_grace_does_not_hide_the_silent_end() {
+        let done = NormalizedEvent::Result { session_id: "s".into(), subtype: "success".into(), cost_usd: None, usage: None };
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        sender.send(NormalizedEvent::TurnEnded).unwrap();
+        let flag = std::sync::Arc::new(AtomicBool::new(true));
+        let next = flag.clone();
+        let later = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            next.store(true, Ordering::Release);
+            sender.send(done).unwrap();
+        });
+        let shown = std::sync::Mutex::new(Vec::new());
+        forward_events(&mut rx, &flag, "office.1", |msg| shown.lock().unwrap().push(msg.to_owned())).await;
+        later.await.unwrap();
+        let shown = shown.into_inner().unwrap();
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(shown[0].contains("TURN_ENDED_SILENTLY") && shown[1].contains("success"), "{shown:?}");
+    }
+
+    /// 次の送信が始まったら、その送信の出来事を待たずに、前の番の「黙って終わった」をすぐ出す。
+    #[tokio::test(start_paused = true)]
+    async fn a_next_send_reports_the_silent_end_without_waiting_for_events() {
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        sender.send(NormalizedEvent::TurnEnded).unwrap();
+        let flag = std::sync::Arc::new(AtomicBool::new(true));
+        let next = flag.clone();
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(std::time::Duration, String)>::new()));
+        let seen = shown.clone();
+        let start = tokio::time::Instant::now();
+        let forward = tokio::spawn(async move {
+            let flag = flag;
+            forward_events(&mut rx, &flag, "office.1", |msg| seen.lock().unwrap().push((start.elapsed(), msg.to_owned()))).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        next.store(true, Ordering::Release);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        {
+            let shown = shown.lock().unwrap();
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert!(shown[0].1.contains("TURN_ENDED_SILENTLY") && shown[0].0 < std::time::Duration::from_millis(900), "{shown:?}");
+        }
+        drop(sender);
+        forward.await.unwrap();
+    }
+
+    /// 送ったあとに結果も失敗も無いまま番が終わったときだけ、画面に「黙って終わった」を知らせる（送った添付を「届いたか分からない」にするため）。
+    #[tokio::test]
+    async fn a_turn_that_ends_without_any_answer_is_reported_once() {
+        let text = |t: &str| NormalizedEvent::AssistantText { session_id: "s".into(), text: t.into() };
+        let done = NormalizedEvent::Result { session_id: "s".into(), subtype: "success".into(), cost_usd: None, usage: None };
+        let cases: Vec<(&str, bool, Vec<NormalizedEvent>, Vec<&str>)> = vec![
+            ("落ちた", true, vec![text("途中"), NormalizedEvent::TurnEnded], vec!["途中", "TURN_ENDED_SILENTLY"]),
+            ("終わったあとに次の出来事", true, vec![NormalizedEvent::TurnEnded, text("次")], vec!["TURN_ENDED_SILENTLY", "次"]),
+            ("結果のあと", true, vec![done.clone(), NormalizedEvent::TurnEnded], vec!["success"]),
+            ("失敗の知らせが先", true, vec![error(), NormalizedEvent::TurnEnded], vec!["refresh"]),
+            ("失敗の知らせが後", true, vec![NormalizedEvent::TurnEnded, error()], vec!["refresh"]),
+            ("知らせのあとに失敗", true, vec![NormalizedEvent::TurnEnded, text("知らせ"), error()], vec!["知らせ", "refresh"]),
+            ("送っていない", false, vec![NormalizedEvent::TurnEnded], vec![]),
+        ];
+        for (name, sent, events, expected) in cases {
+            let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            for event in events { sender.send(event).unwrap(); }
+            drop(sender);
+            let flag = AtomicBool::new(sent);
+            let shown = std::sync::Mutex::new(Vec::new());
+            forward_events(&mut rx, &flag, "office.1", |msg| shown.lock().unwrap().push(msg.to_owned())).await;
+            let shown = shown.into_inner().unwrap();
+            assert_eq!(shown.len(), expected.len(), "{name}: {shown:?}");
+            for (msg, want) in shown.iter().zip(&expected) {
+                assert!(msg.contains(want), "{name}: {msg}");
+                if *want == "TURN_ENDED_SILENTLY" { assert!(msg.contains("\"office.1\""), "{name}: {msg}"); }
+            }
+            assert!(!flag.load(Ordering::Acquire), "{name}");
         }
     }
 

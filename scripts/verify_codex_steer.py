@@ -35,10 +35,10 @@ def verify(browser, lang, width, lost, prefer=False):
             page.locator(".settings-page-links:visible,.settings-mobile-page:visible").first.wait_for()
             mobile=page.locator(".settings-mobile-page:visible")
             if mobile.count():
-                mobile.select_option("conversation")
+                mobile.select_option("chat")
             else:
-                page.locator(".settings-page-links:visible").get_by_text(
-                    "会話と入力" if lang=="ja" else "Chat and input",exact=True).first.click()
+                page.locator(".settings-page-links:visible").get_by_role("button", name=
+                    "チャット" if lang=="ja" else "Chat",exact=True).first.click()
             pref=page.get_by_test_id("setting-followUpBehavior")
             expect(pref).to_have_value("queue")
             pref.select_option("steer")

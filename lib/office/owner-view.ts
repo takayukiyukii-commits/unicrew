@@ -48,6 +48,10 @@ export function publicText(raw:unknown,limit=32000):raw is string {
   return shareable(raw,limit) && !/(?:\b(?:pass(?:word|phrase)|token|api[ _-]?key|cookie|credential|private[ _-]?key|client[ _-]?secret|authorization|secret)\b|パスワード|確認コード|暗証番号|秘密鍵|認証情報|認証コード|個人用トークン|パスフレーズ|-----BEGIN |(?:^|\s)[A-Za-z0-9+_=-]{40,}|https?:\/\/\S+[?#]\S+)/iu.test(raw);
 }
 const filtered = (raw:string,max:number) => publicText(raw,200000) ? raw.slice(0,max) : t("devices.hidden");
+/** 別のPCへ移すときに送る題（本人が付けた題を先に。無ければ前からの題）。確認の画面と送る中身で同じものを使う */
+export function moveTitle(office:Office) {
+  return (office.userTitle?.trim()||office.name).trim();
+}
 export function ownerTarget(office:Office) {
   const key=targetOf(office);
   if (!key || !leadOf(office)) return "";

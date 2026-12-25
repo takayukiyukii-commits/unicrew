@@ -11,6 +11,7 @@ import { TailSharing } from "./TailSharing";
 import { GuestBoard, GuestInvite, useGuestListener } from "./GuestBoard";
 import { DeviceSignals, useSignals } from "./DeviceSignals";
 import { MoveEntry, MoveNotice, useTransferListener } from "./DeviceWork";
+import { RelayOwner, RelayPlanLine, RelaySettings, useRelayOwner } from "./DeviceRelayOwner";
 import { useTranslation } from "@/lib/i18n";
 import {
   confirmAccount, disconnect, enterAccount, hideDevices, installProgram,
@@ -37,9 +38,12 @@ function Pairing(){
     <p className={muted}>{t("devices.description")}</p><p className={muted}>{t("devices.login")}</p>
     <label className="block space-y-1.5"><span>{t("devices.label")}</span>
       <input data-device-name="" className={input} maxLength={40} autoComplete="off" value={label}
+        aria-describedby={info?.available&&!label.trim()?"device-name-needed":undefined}
         placeholder={t("devices.placeholder")} onChange={e=>setLabel(e.target.value)}/>
     </label>
-    <div className="flex flex-wrap gap-2"><button type="submit" className={primary} disabled={!info?.available||!!busy||!label.trim()}>{t("devices.signIn")}</button>
+    {info?.available&&!label.trim()?<p id="device-name-needed" data-device-name-needed="" className={muted}>{t("devices.labelNeeded")}</p>:null}
+    <div className="flex flex-wrap gap-2"><button type="submit" className={primary} disabled={!info?.available||!!busy||!label.trim()}
+      aria-describedby={info?.available&&!label.trim()?"device-name-needed":undefined}>{t("devices.signIn")}</button>
       <button type="button" className={button} onClick={hideDevices}>{t("devices.local")}</button></div>
   </form>;
   const waiting=profile.phase==="new";
@@ -198,13 +202,16 @@ export function DevicesPanel(){
   usePageListener();
   useGuestListener();
   const signalWarning=useSignals(profile,open);
+  const relayOwner=useRelayOwner();
+  const waiting=!!relayOwner.view?.enrollments.length;
   useEffect(()=>{
     if(open&&!panel.current?.open)panel.current?.showModal();
     if(!open&&panel.current?.open)panel.current.close();
   },[open]);
   return <>
-    {!open&&(share||signalWarning||notice||(!profile&&error))&&<button data-owner-active="" className={button+" fixed bottom-3 right-3 z-[48] max-w-xs shadow-md"}
-      onClick={()=>void showDevices()}><MonitorSmartphone size={16}/>{share?t(retrying?"devices.reconnect":profile?.phase==="live"?"devices.live":"devices.starting"):notice||t(signalWarning?"signals.warning":"devices.ended")}</button>}
+    {/* 右下に置くと、幅 1400 以下で入力欄の「送る」などに重なる。押せる部品の無い、見出しの下の中央に置く */}
+    {!open&&(share||signalWarning||notice||waiting||(!profile&&error))&&<button data-owner-active="" className={button+" fixed left-1/2 top-14 z-[48] max-w-xs -translate-x-1/2 shadow-md"}
+      onClick={()=>void showDevices()}><MonitorSmartphone size={16}/>{waiting?t("devices.enrollWaiting"):share?t(retrying?"devices.reconnect":profile?.phase==="live"?"devices.live":"devices.starting"):notice||t(signalWarning?"signals.warning":"devices.ended")}</button>}
     <dialog ref={panel} aria-modal="true" aria-labelledby="device-title" data-device-panel=""
       onCancel={e=>{e.preventDefault();hideDevices()}} onClose={()=>{if(ownerStatus().open&&!panel.current?.open)hideDevices()}}
       className="m-auto max-h-[92dvh] w-[min(480px,94vw)] overflow-auto rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-2xl backdrop:bg-black/45">
@@ -227,6 +234,9 @@ export function DevicesPanel(){
               {profile.limits.askOnly&&<p>{t("devices.askMax")}</p>}
               {!profile.limits.outside&&<p>{t("devices.noOutside")}</p>}
             </section>}
+          <RelaySettings status={relayOwner.status} reload={relayOwner.reload} address={address}/>
+          <RelayPlanLine view={relayOwner.view}/>
+          <RelayOwner view={relayOwner.view} reload={relayOwner.reload}/>
           {info&&!info.available?<p>{t("devices.disabled")}</p>:connected?<><div className="flex items-center justify-between gap-2">
             <span data-owner-expiry="" className={muted}>{typeof expires==="number"&&Number.isFinite(expires)
               ?t("devices.until",{time:new Date(expires).toLocaleString()}):t("devices.signed")}</span>

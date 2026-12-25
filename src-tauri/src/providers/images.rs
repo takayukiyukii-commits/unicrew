@@ -174,7 +174,7 @@ pub fn encode_images(images: &[InputImage]) -> EncodedImages {
 /// 許可で弾かれて「読めませんでした」と答えてしまう（画像は手元にあるのに）。
 pub fn inline_notice(count: usize) -> String {
     format!(
-        "\n\n（添付画像{}枚はこのメッセージに画像として添付済みです。上記のパスをファイルとして開く必要はありません）",
+        "\n\n（添付画像{}枚はこのメッセージに画像として添付済みです。画像をファイルとして開く必要はありません）",
         count
     )
 }
@@ -444,5 +444,7 @@ mod tests {
         let s = inline_notice(2);
         assert!(s.contains("2枚"));
         assert!(s.contains("開く必要はありません"));
+        // 本文に画像のパスは書いていない（アプリは「（添付 n 件）」だけを書く）。無いパスを指さない
+        assert!(!s.contains("上記"), "{s}");
     }
 }

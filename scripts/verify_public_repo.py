@@ -16,15 +16,22 @@
 
 # 他社のロゴ画像
 
-他社のロゴ（Claude・Codex・Gemini など）は配れないので、この公開リポジトリに画像を入れない。
+他社のロゴ（Claude・Codex・Gemini など）は、利用条件を確かめていない物は配れないので、この公開リポジトリに画像を入れない。
 ①画像の名前に他社の製品名が入っている ②`local-review/`（手元で見比べるための置き場）が追跡されている
 ③中身が、過去に入っていたロゴと同じ（名前を変えても分かる）— のどれかで ERROR にする。
+
+通すのは `brand-marks/` の画像だけ（モデル選択の左の一覧に出す印）。`brand-marks/sources.json` に
+持ち主・出典・利用条件の場所・確かめた日・許可の状態・守る条件の控えがあり、中身（sha256）が控えと同じときに限る。
+控えの無い画像・控えと中身が違う画像・控えの欄が空の画像は ERROR にする。
+この検査が見るのは「控えがそろっているか・原本のままか」まで。載せてよいかの判断は人がする
+（許可を取っていない印は、控えの permission の欄にそのとおり書いてある）。
 毒味: --selftest でわざと汚したファイルを食わせ、落ちるべきときに落ちるか確かめる。
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -99,11 +106,65 @@ def tracked_files(root: Path, untracked: bool = False) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+MARKS_DIR = "brand-marks/"
+MARKS_MANIFEST = MARKS_DIR + "sources.json"
+MARK_FIELDS = ("file", "sha256", "owner", "source", "terms", "checked", "permission", "conditions")
+MARK_RULE = "控えの無い他社の印"
+
+
+def scan_marks(root: Path, files: list[str]) -> tuple[set[str], list[tuple[str, int, str, str]]]:
+    """brand-marks/ の画像のうち、出典と利用条件の控えがそろい、中身が控えと同じ物だけを「通す」として返す。"""
+    images = [f for f in files if f.startswith(MARKS_DIR) and Path(f).suffix.lower() in IMAGE_EXT]
+    hits: list[tuple[str, int, str, str]] = []
+    marks: dict = {}
+    if MARKS_MANIFEST in files:
+        try:
+            marks = json.loads((root / MARKS_MANIFEST).read_text(encoding="utf-8")).get("marks", {})
+            if not isinstance(marks, dict):
+                raise ValueError("marks が表でない")
+        except (OSError, ValueError, AttributeError) as e:
+            marks = {}
+            hits.append((MARKS_MANIFEST, 0, MARK_RULE, f"控えが読めない（{type(e).__name__}）"))
+    # 画像の名前 → 控えにある sha256。1つの印が、明るい背景用（file）と暗い背景用（dark.file）の2枚を持つことがある
+    by_file: dict[str, str] = {}
+    for key, spec in marks.items():
+        empty = [k for k in MARK_FIELDS if not (isinstance(spec, dict) and spec.get(k))]
+        if empty:
+            hits.append((MARKS_MANIFEST, 0, MARK_RULE, f"{key} の控えの欄が空: {'・'.join(empty)}"))
+            continue
+        pair = [spec] + ([spec["dark"]] if "dark" in spec else [])
+        if not all(isinstance(x, dict) and isinstance(x.get("file"), str) and isinstance(x.get("sha256"), str) for x in pair):
+            hits.append((MARKS_MANIFEST, 0, MARK_RULE, f"{key} の控えの file・sha256（dark も）が文字でない"))
+            continue
+        missing = [x["file"] for x in pair if MARKS_DIR + x["file"] not in images]
+        if missing:
+            hits.append((MARKS_MANIFEST, 0, MARK_RULE, f"{key} の控えにある画像 {'・'.join(missing)} が追跡されていない"))
+            continue
+        for x in pair:
+            by_file[MARKS_DIR + x["file"]] = x["sha256"]
+    approved: set[str] = set()
+    for rel in images:
+        p = root / rel
+        want = by_file.get(rel)
+        if want is None:
+            hits.append((rel, 0, MARK_RULE, "brand-marks/sources.json に出典と利用条件の控え（欄がそろった物）が無い"))
+        elif not p.exists():
+            hits.append((rel, 0, MARK_RULE, "作業木に無いので中身を確かめられない（索引には残っている）"))
+        elif hashlib.sha256(p.read_bytes()).hexdigest() != want:
+            hits.append((rel, 0, MARK_RULE, "中身が控えの sha256 と違う（配布元の原本を変えていないか・改行が変わっていないか）"))
+        else:
+            approved.add(rel)
+    return approved, hits
+
+
 def scan_logos(root: Path, files: list[str], known: dict[str, str] | None = None) -> list[tuple[str, int, str, str]]:
     """他社のロゴ画像が配布物に入っていないか。作業木から消えていても、索引に残っていれば配られるので数える。"""
     known = LOGO_SHA256 if known is None else known
-    hits: list[tuple[str, int, str, str]] = []
+    approved, hits = scan_marks(root, files)
     for rel in files:
+        if rel.startswith(MARKS_DIR):
+            # 控えのそろった印は通す。そろっていない物は scan_marks が数え済み
+            continue
         p = root / rel
         left = "" if p.exists() else "（作業木には無いが索引に残っている。git rm --cached で外す）"
         if rel.startswith("local-review/"):
@@ -246,12 +307,59 @@ def selftest() -> int:
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    # 利用条件の控えがそろった印だけを通す（brand-marks/）。控えと画像の2つを置いて数える
+    mark = b"<svg>official mark</svg>\n"
+    full = {"file": "claude-mark.svg", "sha256": hashlib.sha256(mark).hexdigest(), "owner": "x", "source": "https://example.com/kit.zip",
+            "terms": "https://example.com/terms", "checked": "2026-12-24", "permission": "not obtained", "conditions": ["unmodified"]}
+    dark = b"<svg>official mark for dark</svg>\n"
+    both = {**full, "dark": {"file": "claude-mark-dark.svg", "sha256": hashlib.sha256(dark).hexdigest()}}
+    mark_cases: list[tuple[str, dict[str, bytes], int]] = [
+        ("控えがそろい中身も同じ印は通す（名前に製品名があっても）", {"brand-marks/sources.json": json.dumps({"marks": {"claude": full}}).encode(),
+                                                 "brand-marks/claude-mark.svg": mark}, 0),
+        ("控えの無い印は落ちる", {"brand-marks/claude-mark.svg": mark}, 1),
+        ("控えに載っていない印は落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": full}}).encode(),
+                              "brand-marks/claude-mark.svg": mark, "brand-marks/other.svg": mark}, 1),
+        ("中身が控えと違う印は落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": full}}).encode(),
+                             "brand-marks/claude-mark.svg": mark + b" "}, 1),
+        ("利用条件の欄が空の控えは落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": {**full, "terms": ""}}}).encode(),
+                               "brand-marks/claude-mark.svg": mark}, 1),
+        ("許可の状態の欄が無い控えは落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": {k: v for k, v in full.items() if k != "permission"}}}).encode(),
+                                "brand-marks/claude-mark.svg": mark}, 1),
+        ("暗い背景用の印も控えと同じなら通す", {"brand-marks/sources.json": json.dumps({"marks": {"claude": both}}).encode(),
+                                "brand-marks/claude-mark.svg": mark, "brand-marks/claude-mark-dark.svg": dark}, 0),
+        ("暗い背景用の印の中身が控えと違えば落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": both}}).encode(),
+                                   "brand-marks/claude-mark.svg": mark, "brand-marks/claude-mark-dark.svg": dark + b" "}, 1),
+        ("控えにある暗い背景用の印が無ければ落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": both}}).encode(),
+                                   "brand-marks/claude-mark.svg": mark}, 1),
+        ("守る条件が1つも無い控えは落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": {**full, "conditions": []}}}).encode(),
+                                "brand-marks/claude-mark.svg": mark}, 1),
+        ("読めない控えは落ちる", {"brand-marks/sources.json": b"{", "brand-marks/claude-mark.svg": mark}, 1),
+        ("控えがあっても brand-marks の外の同じ画像は落ちる", {"brand-marks/sources.json": json.dumps({"marks": {"claude": full}}).encode(),
+                                           "brand-marks/claude-mark.svg": mark, "public/claude-mark.svg": mark}, 1),
+    ]
+    for name, tree, expect in mark_cases:
+        d = Path(tempfile.mkdtemp(prefix="uc_dist_"))
+        try:
+            subprocess.run(["git", "-C", str(d), "init", "-q"], capture_output=True)
+            for rel, body in tree.items():
+                (d / rel).parent.mkdir(parents=True, exist_ok=True)
+                (d / rel).write_bytes(body)
+            subprocess.run(["git", "-C", str(d), "-c", "core.autocrlf=false", "add", "-A"], capture_output=True)
+            files = tracked_files(d)
+            n = len(scan(d, files) + scan_logos(d, files, known))
+            ok = sorted(files) == sorted(tree) and ((n == 0) if expect == 0 else (n >= 1))
+            print(f"{'OK ' if ok else 'NG '} {name}: ERROR {n}")
+            if not ok:
+                failed += 1
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     # 作業木から消しただけで索引に残っているロゴも数える（コミットすれば配られる）
     n = len(scan_logos(Path(tempfile.gettempdir()) / "uc_no_such_dir", ["local-review/a.png", "public/codex.png"], known))
     ok = n == 2
     print(f"{'OK ' if ok else 'NG '} 索引にだけ残ったロゴも落ちる: ERROR {n}")
     failed += 0 if ok else 1
-    total = len(cases) + len(path_cases) + 1
+    total = len(cases) + len(path_cases) + len(mark_cases) + 1
     print(f"selftest: {total - failed}/{total} OK")
     return 1 if failed else 0
 

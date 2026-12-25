@@ -27,7 +27,8 @@ export function readResults(raw: unknown): RoutineResult[] {
 }
 
 function waiting(run: OfficeRun): boolean {
-  return !!run.approval || run.permissions.length > 0 || run.log.some((m) => m.kind === "question" && !m.answered);
+  return !!run.approval || run.permissions.length > 0 || run.log.some((m) => m.kind === "question" && !m.answered) ||
+    !!run.asks?.some((a) => a.state === "shown");
 }
 
 export function recoverResults(run: OfficeRun): RoutineResult[] | undefined {
@@ -67,7 +68,8 @@ export function recordRoutineStep(before: OfficeRun, run: OfficeRun, input: Offi
   } else if (waiting(run)) {
     state = "waiting";
     if (message?.kind === "question") messageId = message.id;
-  } else if (run.busy || run.awaiting.length) {
+  } else if (run.busy || run.awaiting.length || run.asks?.some((a) => a.state === "answered" || a.state === "sending")) {
+    // 確認・質問への答え（完全自動の答えを含む）をこれから渡す・渡している間は、まだ終わっていない
     state = "running";
   } else if (input.t === "agent" && input.staffId === lead && input.ev.kind === "result"
       && before.staff[lead]?.status === "working") {

@@ -3,12 +3,14 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { agentAddress, knownAgent } from "./agents";
 import { commandInput } from "./composer-command";
 import { canSeparate } from "./projects";
+import { currentReports, isActive } from "./jobs";
 import { shareable } from "./shareable";
 import type { Office, OfficeRun } from "./types";
 
 // 客からの相談や確認の返事を、本人がまた送れる依頼に変えない。
 export const queueLimit = 30;
-export type PausedRequest = { text: string; target: string; at: number };
+// job：答える前に止まった仕事への答えを残したときの、その仕事の番号（記録だけ。送り直すと新しい指示として渡す）
+export type PausedRequest = { text: string; target: string; at: number; job?: string };
 
 export function requestTarget(office: Office) {
   const team = office.staff.map(s=>[agentAddress(s), s.lead, s.model, s.modelChoice, s.manual, ...(s.cliProfile === undefined ? [] : [s.cliProfile])]);
@@ -26,7 +28,8 @@ export function readPaused(value: unknown) {
   for (const item of value.slice(0,queueLimit)) {
     if (resumableText(item?.text) && typeof item.target === "string" && /^[a-f0-9]{64}$/.test(item.target) &&
         Number.isSafeInteger(item.at) && item.at >= 0) {
-      list.push({text:item.text, target:item.target, at:item.at});
+      list.push({text:item.text, target:item.target, at:item.at,
+        ...(typeof item.job === "string" && item.job && item.job.length <= 80 ? {job:item.job} : {})});
     }
   }
   return list.length ? list : undefined;
@@ -51,11 +54,11 @@ export function markPaused(run:OfficeRun) {
     marked[n]={...row,heldRequests:[...row.heldRequests??[],{...hold,digest:signature(run.officeId,row,hold)}]};
   };
   for (let index=items.length-1;index>=0;index--) {
-    const {text,at,target}=items[index];
+    const {text,at,target,job}=items[index];
     const n=marked.findLastIndex(row=>row.kind==="boss" && row.staffId===null && !row.instruction && row.text===text &&
       !row.heldRequests?.some(hold=>hold.text===undefined));
-    if (n>=0) add(n,{index,at,target});
-    else if (marked.length) add(marked.length-1,{index,at,target,text});
+    if (n>=0) add(n,{index,at,target,...(job ? {job} : {})});
+    else if (marked.length) add(marked.length-1,{index,at,target,text,...(job ? {job} : {})});
   }
   return marked;
 }
@@ -69,7 +72,7 @@ export function restorePaused(officeId:string,rows:Row[],saved:unknown) {
     for (const mark of saved===undefined && Array.isArray(marks) ? marks.slice(0,queueLimit) : []) {
       if (!mark || !Number.isSafeInteger(mark.index) || mark.index<0 || mark.index>=queueLimit ||
           (mark.text===undefined && (row.kind!=="boss" || row.staffId!==null || row.instruction))) continue;
-      const item=readPaused([{at:mark.at,target:mark.target,text:mark.text??row.text}])?.[0];
+      const item=readPaused([{at:mark.at,target:mark.target,text:mark.text??row.text,job:mark.job}])?.[0];
       if (!item || mark.digest!==signature(officeId,row,mark)) continue;
       if (found.has(mark.index)) conflict=true;
       found.set(mark.index,item);
@@ -86,6 +89,8 @@ export function mayResumeRequest(office: Office, run: OfficeRun, item: PausedReq
   return run.officeId === office.id && !!office.workspace && !office.legacy &&
     leads.length === 1 && knownAgent(leads[0].provider) && run.pausedRequests?.includes(item) &&
     resumableText(item.text) && item.target === requestTarget(office) && canSeparate(run) &&
-    !run.limitWait && !run.reports.length && !run.checkingRecipient &&
+    // 止まった仕事への答え（job 付き）は、止めた仕事の報告が残っていても新しい仕事として送り直せる
+    !run.limitWait && (!run.reports.length || (!!item.job && !currentReports(run).length && !run.jobs?.some(isActive))) &&
+    !run.checkingRecipient &&
     !["running","waiting"].includes(run.routineResults?.[0]?.state ?? "");
 }

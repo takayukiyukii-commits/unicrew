@@ -84,7 +84,7 @@ export function MoveEntry({peer}:{peer:LinkedPC}){
     if(!review||!checked||disabled)return;
     setBusy(true);
     try{
-      if(!await askUser(t("devices.confirmMove",{title,peer:peer.label}),{ok:t("devices.moveSend"),cancel:t("devices.cancel")}))return;
+      if(!await askUser(t("devices.confirmMove",{title:review.item.transfer.title,peer:peer.label}),{ok:t("devices.moveSend"),cancel:t("devices.cancel")}))return;
       if(!await deliver(peer,review.item,review.access)){setChecked(false);setError(t("devices.moveFail"))}
     }finally{setBusy(false)}
   }

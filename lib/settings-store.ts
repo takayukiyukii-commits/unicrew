@@ -82,7 +82,7 @@ const liveKeys = [
   "backgroundActivity", "backgroundGit",
   "ghqCloneLayout",
   "fastWorktreeCheckout",
-  "showSkillsInSlashMenu", "followUpBehavior", "promptSuggestions",
+  "showSkillsInSlashMenu", "followUpBehavior", "parallelJobs", "promptSuggestions",
   "conversationTools", "conversationJson",
   "colorThemes", "appearanceContrast", "glassOpacity", "panelAnimationDurationMs",
   "effortDisplay", "codexWsl",

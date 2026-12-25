@@ -31,8 +31,8 @@ def verify(browser,lang,width,provider):
         if mobile.count():
             mobile.select_option("conversation")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
-                "会話と入力" if lang=="ja" else "Chat and input",exact=True).first.click()
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
+                "会話の進め方" if lang=="ja" else "Conversation flow",exact=True).first.click()
         pref=page.get_by_test_id("setting-promptSuggestions")
         expect(pref).not_to_be_checked()
         pref.check()

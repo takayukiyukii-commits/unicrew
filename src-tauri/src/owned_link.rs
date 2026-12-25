@@ -8,7 +8,8 @@ mod pulse;
 mod policy;
 mod tail;
 
-use broker::{Account, OFFLINE};
+pub(crate) use broker::Account;
+use broker::OFFLINE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -41,6 +42,31 @@ pub(super) fn valid_id(id: &str) -> bool {
                 ch.is_ascii_digit() || matches!(ch, b'a'..=b'f')
             }
         })
+}
+
+/// 端末接続の段2（remote_relay・開発用の門の内側だけ）の命令も、この接続と同じ形・同じ確かめ（操作の許可で通るもの）だけを窓へ渡す。
+/// 表示の読み出し（view）は命令ではないので通さない。この接続の動きは変えない（呼ぶのは remote_relay だけ）。
+pub(crate) fn control_request(raw: Value) -> Option<Value> {
+    let message: port::Message = serde_json::from_value(raw).ok()?;
+    if matches!(message, port::Message::View { .. }) || !message.allowed(Access::Control) {
+        return None;
+    }
+    serde_json::to_value(&message).ok()
+}
+
+/// 端末接続の段2（remote_relay・開発用の門の内側だけ）にも、この接続の取り消し・共有の終了と切り替えを届ける（足しただけ。
+/// この接続の動きは変えない。門が閉じているときは何もしない）。取り消し（1台・全部）とサインアウト＝段2の端末を全部取り消す
+/// （段2の端末は、この接続の許可の番号と結び付いていないので、1台でも全部の側に倒す）。共有の終了・サインアウト（本体の共有も終える）
+/// ＝段2の紐付けを外し、紐付けてよい共有も空にする。新しい共有は、要求の時点では何もしない（断られうるので、続いている共有を外さない）。
+/// 本体の共有が生きた時点（`activate` の `owner_shared`）で、前の共有の紐付けが外れる。
+pub(crate) fn relay_follows(relay: &crate::remote_relay::app::RelayState, request: &Operation) {
+    match request {
+        Operation::Revoke { .. } | Operation::RevokeAll => relay.owner_revoked(),
+        // 紐付けてよい共有を空にしてから端末を取り消す（付き直す隙を作らない・取り消しを書き込みより先に送る）
+        Operation::Signout => relay.owner_signed_out(),
+        Operation::Stop => relay.owner_stopped(),
+        _ => {}
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +221,8 @@ impl OwnerState {
         if self.epoch.load(Ordering::Acquire) != epoch {
             return Err(DENIED);
         }
+        // 段2へ知らせる共有の番号（本体の共有が生きた直後に渡す）
+        let relay_scope = scope.clone();
         let serving = port::Service::start(
             account.clone(), window.clone(), generation.clone(), scope, listener, private,
         )?;
@@ -236,6 +264,8 @@ impl OwnerState {
             child,
             _program: program,
         });
+        // 段2が紐付けてよいのは、この共有の会話だけ（本体の鍵を持ったまま渡す＝止める側の後始末より前に入る）。門が閉じていれば何もしない
+        window.state::<crate::remote_relay::app::RelayState>().owner_shared(&relay_scope);
         drop(live);
         pulse::watch(window, epoch);
         Ok(())
@@ -355,6 +385,10 @@ pub(crate) async fn owner_link(
         if !valid_id(id) {
             return Err(DENIED);
         }
+    }
+    // 段2にも、まず手元で届ける（ネットワークの返事を待たない）
+    relay_follows(&window.state::<crate::remote_relay::app::RelayState>(), &request);
+    if let Operation::Revoke { id } = &request {
         if let Ok(service) = state.service().await {
             service.revoke(Some(id)).await;
         }
@@ -516,6 +550,7 @@ pub(crate) async fn owner_link(
         Operation::Signout => {
             local.peers.remove(None);
             local.account = None;
+            window.state::<crate::remote_relay::app::RelayState>().pause_managed();
             state.policy.clear();
             account.post(json!({"action":"signout"})).await?;
         }
@@ -545,6 +580,22 @@ pub(crate) async fn owner_link_reply(
     state.service().await?.answer(&ticket, &scope, reply).await
 }
 
+// アプリ終了・期限切れの後始末は、本人が全端末の許可を取り消す signout と分ける。
+fn session_end() -> Value {
+    json!({"action":"endSession"})
+}
+
+pub(crate) fn cleanup_after_denial(
+    error: &str,
+    relay: &crate::remote_relay::app::RelayState,
+) -> Option<Value> {
+    if error != DENIED {
+        return None;
+    }
+    relay.account_expired();
+    Some(session_end())
+}
+
 // 終了の時点で待受けと子プロセスを閉じる。通信が戻らなくてもアプリ終了を妨げない。
 pub(crate) fn exit(app: &tauri::AppHandle) {
     let state = app.state::<OwnerState>();
@@ -562,7 +613,7 @@ pub(crate) fn exit(app: &tauri::AppHandle) {
                     let done = runtime.block_on(async {
                         tokio::time::timeout(
                             Duration::from_millis(1200),
-                            account.post(json!({"action":"signout"})),
+                            account.post(session_end()),
                         )
                         .await
                     });

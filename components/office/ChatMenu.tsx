@@ -5,6 +5,7 @@ import { ChevronDown, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import type { MenuDef } from "../AppMenuBar";
 import { BetaBadge } from "../BetaBadge";
+import { BrandMark } from "../BrandMark";
 
 /** 左上の製品名から従来のメニューを開く。可変の表示名と元の操作は同じ定義を使う。 */
 export function ChatMenu({ menus }: { menus: MenuDef[] }) {
@@ -27,7 +28,7 @@ export function ChatMenu({ menus }: { menus: MenuDef[] }) {
         el.showModal();
         el.style.left = Math.max(6, Math.min(rect.left, innerWidth - el.offsetWidth - 6)) + "px";
         el.style.top = Math.max(6, Math.min(rect.bottom + 5, innerHeight - el.offsetHeight - 6)) + "px";
-      }}>UNICREW <BetaBadge /><ChevronDown size={12} aria-hidden /></button>
+      }}><BrandMark className="mr-0.5" />UNICREW <BetaBadge /><ChevronDown size={12} aria-hidden /></button>
     <dialog ref={dialog} data-chat-menu="" aria-label={t("chatMenu.title")} onClose={() => setOpen(false)}
       className="crew-app-menu" onClick={(event) => {
         if (event.target !== event.currentTarget) return;

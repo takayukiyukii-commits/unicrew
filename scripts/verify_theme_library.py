@@ -37,7 +37,7 @@ def open_settings(page, lang):
     if mobile.count():
         mobile.select_option("appearance")
     else:
-        page.locator(".settings-page-links:visible").get_by_text(
+        page.locator(".settings-page-links:visible").get_by_role("button", name=
             "見た目と読みやすさ" if lang == "ja" else "Appearance & readability", exact=True).first.click()
     page.locator("[data-palette-library] > summary").click()
     page.locator("[data-vsx] > summary").click()

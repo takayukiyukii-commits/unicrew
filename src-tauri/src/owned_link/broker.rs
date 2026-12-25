@@ -146,7 +146,7 @@ impl Account {
             .json(&request);
         if matches!(
             request["action"].as_str(),
-            Some("prepare" | "stop" | "signout")
+            Some("prepare" | "stop" | "signout" | "endSession")
         ) {
             call = call.timeout(Duration::from_secs(55));
         }

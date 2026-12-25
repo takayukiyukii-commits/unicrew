@@ -32,6 +32,9 @@ export interface LeadDirectives {
   delegations: Delegation[];
   question: string | null;
   approval: { title: string; body: string; file: string | null } | null;
+  /** 同じ返事に書かれた質問・確認の全部（書かれた順）。question・approval はそれぞれの最初の1件 */
+  questions: string[];
+  approvals: { title: string; body: string; file: string | null }[];
   /** お客さんへの返事の下書き（相談の受け箱に出す） */
   reply: string | null;
   done: boolean;
@@ -87,12 +90,14 @@ export function parseLeadDirectives(text: string): LeadDirectives {
     delegations: d.delegations.map((g) => ({ ...g, text: back(g.text) })),
     question: d.question === null ? null : back(d.question),
     approval: d.approval ? { ...d.approval, body: back(d.approval.body) } : null,
+    questions: d.questions.map(back),
+    approvals: d.approvals.map((a) => ({ ...a, body: back(a.body) })),
     reply: d.reply === null ? null : back(d.reply),
     done: d.done,
   };
 }
 
-const NAMES = ["依頼", "質問", "確認", "返事", "完了"];
+const NAMES = ["依頼", "質問", "確認", "返事", "完了", "新規", "対象", "取消"];
 const UNCLOSED = new RegExp(`${OPEN}\\s*(?:依頼|質問|確認|返事)\\s*(?:${COLON}[^\\]］\\n]*)?${CLOSE}[\\s\\S]*$`);
 
 /** 書き終わる前に止めた返事から、合図を除いた文。閉じていない合図と、書きかけの合図の頭も、後ろごと除く。 */
@@ -116,22 +121,23 @@ function parseMasked(text: string): LeadDirectives {
     return "";
   });
 
-  let question: string | null = null;
+  const questions: string[] = [];
   rest = rest.replace(block("質問", false), (_m, body: string) => {
     const t = body.trim();
-    if (t && question === null) question = t;
+    if (t) questions.push(t);
     return "";
   });
+  const question = questions[0] ?? null;
 
-  let approval: LeadDirectives["approval"] = null;
+  const approvals: LeadDirectives["approvals"] = [];
   rest = rest.replace(block("確認", true), (_m, title: string | undefined, body: string) => {
-    if (approval !== null) return "";
     const fm = body.match(FILE_LINE);
     const file = fm ? fm[1].replace(/^[`"'「]+|[`"'」）)]+$/g, "").trim() || null : null;
     const clean = (fm ? body.replace(fm[0], "\n") : body).trim();
-    approval = { title: (title ?? "").trim() || "確認のお願い", body: clean, file };
+    approvals.push({ title: (title ?? "").trim() || "確認のお願い", body: clean, file });
     return "";
   });
+  const approval = approvals[0] ?? null;
 
   let reply: string | null = null;
   rest = rest.replace(block("返事", false), (_m, body: string) => {
@@ -144,7 +150,7 @@ function parseMasked(text: string): LeadDirectives {
   const done = doneRe.test(rest);
   rest = rest.replace(doneRe, "");
 
-  return { plain: rest.replace(/\n{3,}/g, "\n\n").trim(), delegations, question, approval, reply, done };
+  return { plain: rest.replace(/\n{3,}/g, "\n\n").trim(), delegations, question, approval, questions, approvals, reply, done };
 }
 
 /** 古い番号、部分一致、読み替えによる別の宛先への配送を許さない。 */
@@ -278,13 +284,15 @@ export function delegationMessage(office: Office, lead: Staff, text: string): st
 
 /** AIの報告をまとめて、依頼を受ける AIに渡す文。 */
 export function reportsMessage(
-  reports: { name: string; text: string; files: string[]; failed: boolean; questionTo?: string }[],
+  reports: { name: string; text: string; files: string[]; failed: boolean; questionTo?: string; retry?: boolean }[],
   note = "",
 ): string {
   const parts = reports.map((r) => {
     const files = r.files.length > 0 ? `\n作った・直したファイル:\n${r.files.map((f) => `- ${f}`).join("\n")}` : "";
-    if (r.questionTo && !r.failed) return `【${r.name}からの質問・未完了】返答先ID: ${r.questionTo}\n${r.text}${files}`;
-    const head = r.failed ? `【${r.name}は途中で止まりました】` : `【${r.name}からの報告】`;
+    // retry：前の番で渡したが受け取ったか確かめられなかった報告（deliveryRetryNote で説明する）
+    const again = r.retry ? "・再提示" : "";
+    if (r.questionTo && !r.failed) return `【${r.name}からの質問・未完了${again}】返答先ID: ${r.questionTo}\n${r.text}${files}`;
+    const head = r.failed ? `【${r.name}は途中で止まりました${again}】` : `【${r.name}からの報告${again}】`;
     return `${head}\n${r.text.trim() || "（報告の文がありませんでした）"}${files}`;
   });
   if (note) parts.push(note);
@@ -335,4 +343,138 @@ export const UNCONFIRMED_STOP_NOTE = "【アプリの記録】この会話には
 /** お客さんからの相談を、依頼を受ける AIに渡す文。 */
 export function inquiryMessage(text: string): string {
   return `【お客さんからの相談が届きました】\n${text}\n\n返事の下書きを作ってください（必要ならほかの AI に頼む）。できたら 返事の合図で書いてください。金額・日程・約束は、根拠があるものだけ書き、無ければ【要確認】と書いてください。`;
+}
+
+/**
+ * どの仕事への指示かの合図（2026-12-21）。返事待ちの間に届いた指示・止めた仕事があるときだけ、アプリが
+ * 一覧に番号を付けて添える。取りまとめ役は、その一覧の番号で選ぶ。アプリは番号を、送ったときの一覧と照合する
+ * （文面から仕事を推し量らない）。
+ *   [[対象:番号]] … その仕事を直す・続ける指示
+ *   [[取消:番号]] … その仕事を取り消す指示
+ *   [[新規]] …… 一覧のどれとも関係のない新しい仕事（n は 0）
+ * 合図が無い返事は新しい仕事にしない（「止めて」「直して」の合図漏れで、別の仕事を作らないため）。
+ */
+export type JobChoice = { intent: "change" | "cancel" | "new"; n: number };
+
+const CHOICE = new RegExp(`${OPEN}\\s*(?:(対象|取消)\\s*${COLON}\\s*([0-9０-９]+)|(新規))\\s*${CLOSE}`, "g");
+
+/** 合図を読み、文から取り除く。囲み（```）の中は読まない。最初の合図だけを使う。 */
+export function parseJobChoice(text: string): { text: string; choice: JobChoice | null } {
+  const fences = maskFences(text);
+  let choice: JobChoice | null = null;
+  const masked = fences.masked.replace(CHOICE, (_m, kind: string | undefined, digits: string | undefined, fresh: string | undefined) => {
+    if (choice) return "";
+    if (fresh) { choice = { intent: "new", n: 0 }; return ""; }
+    const n = Number((digits ?? "").replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)));
+    // 選べない番号（0・一覧に無い番号・桁の多すぎる番号）も合図として残す（合図なしと読むと、候補が1件のときにその仕事の指示になる）。
+    // 番号は送ったときの一覧と照合し、一覧に無ければ選べない番号として扱う
+    choice = { intent: kind === "取消" ? "cancel" : "change", n: Number.isSafeInteger(n) && n > 0 ? n : 0 };
+    return "";
+  });
+  return { text: fences.restore(masked), choice };
+}
+
+/** 一覧の1行の状態（取りまとめ役に見せる。表示言語では変えない）。 */
+export type JobRowState =
+  | { kind: "waiting"; names: string }
+  | { kind: "ready" }
+  | { kind: "current" }
+  | { kind: "stopped"; reports: number; uncertain: boolean }
+  | { kind: "gone" };
+
+function rowState(s: JobRowState): string {
+  switch (s.kind) {
+    case "waiting": return `${s.names} の報告を待っています`;
+    case "ready": return "報告がそろっていて、まとめる前です";
+    case "current": return "取りまとめ役が進めている仕事です";
+    case "stopped": return `止めた仕事です（受け取った報告 ${s.reports} 件を預かっています${s.uncertain ? "。担当が止まったかは確かめられていません" : ""}）`;
+    case "gone": return "利用者に確かめている間に取り消した・止めた仕事です（この番号は選べません）";
+  }
+}
+
+/** 利用者の発言に添える、ほかの仕事の一覧と選び方。 */
+export function jobsChoiceNote(rows: { title: string; state: JobRowState }[]): string {
+  return [
+    "【アプリの記録：ほかの仕事】",
+    ...rows.map((r, i) => `${i + 1}. 「${r.title}」— ${rowState(r.state)}`),
+    "この利用者の発言について、返事の最後に次のどれか1つだけを書いてください（同じ種類の合図は1つだけ）。",
+    "・上の仕事を直す・続ける：[[対象:番号]]",
+    "・上の仕事を取り消す・止める：[[取消:番号]]",
+    "・上のどれとも関係のない新しい仕事：[[新規]]",
+    "「それ」「止めて」「直して」のように、どの仕事のことか決められないときは、この3つを書かずに [[質問]] で利用者に確かめてください。",
+    "上の3つのどれも書かなかった返事は、新しい仕事として扱いません。候補がいまの仕事1件だけならその続きとして扱い、2件以上なら、どの仕事のことかを利用者に確かめます。",
+    "いまの仕事（取りまとめ役が進めている仕事）以外の上の仕事を、この返事で完了にしたり、その担当に頼み直したりしないでください（いまの仕事を [[対象:番号]] で選んだなら、今までどおり完了にできます）。",
+    "この番（どの仕事かを選ぶ番）のあいだは、道具で担当に頼む・頼み直す・止めることはできません（番が終わるまで断られます）。新しい仕事（[[新規]]）か、いまの仕事を選んだ（[[対象:番号]]）なら、合図と同じ最後の返事の [[依頼]] で頼めます。止めて置いた仕事を選んだとき・[[質問]] で確かめるときは、その返事の [[依頼]] は送らないので、続きの番で頼んでください。",
+  ].join("\n");
+}
+
+/** 一度渡したが、受け取りを確かめられなかった報告を渡し直すときの断り。 */
+export function deliveryRetryNote(): string {
+  return "【アプリの記録】見出しに「再提示」と付いた報告は担当の作業の結果です。前の番で一度渡しましたが、その番が途中で止まり、受け取ったかを確かめられませんでした。" +
+    "確かめのためにもう一度見せるもので、新しい指示ではありません。この報告を理由に、依頼や操作をやり直さないでください。" +
+    "「再提示」の付いていない報告は、今回はじめて渡す報告です。";
+}
+
+/** どの仕事への指示かをアプリが利用者に確かめたことを、次の番の頭で1回だけ伝える。 */
+/** 取りまとめ役の番が途中で止まり、実行されたか分からない依頼を、同じ仕事の中で頼み直そうとしたとき。 */
+export function dispatchHeldNote(name: string): string {
+  return `【アプリの記録】${name} への依頼は、前の番が途中で止まり、実行されたか分かりません。アプリはこの仕事の中で ${name} へ自動では頼み直しません。必要なら、再開するかを利用者に確かめてください。`;
+}
+
+/** 仕事を選べなかった返事（選べない番号・取り消し）の依頼を送っていないこと（事実と、報告の仕事に書き直さないことだけ。本文・頼み直しの案内は付けない）。 */
+export function jobDroppedNote(names: string): string {
+  return `【アプリの記録】さきほどの返事で、仕事を選べなかった（選べない番号・取り消し）ため、${names} への [[依頼]] は送っていません。` +
+    "いまの番の報告の仕事に、その依頼を書き直さないでください。";
+}
+
+export function jobWhichNote(): string {
+  return "【アプリの記録】さきほどの利用者の発言がどの仕事への指示か分からなかったので、アプリが利用者に確かめました。さきほどの返事の依頼・完了の合図は実行していません。次の利用者の答えに合わせて、[[対象:番号]]・[[取消:番号]]・[[新規]] のどれかを書いてください。";
+}
+
+/** 報告を渡すときの頭（ほかに仕事が開いているときだけ）。 */
+export function jobReportHeader(title: string): string {
+  return `【アプリの記録：仕事「${title}」の報告】この報告は、この仕事の分だけです。ほかの仕事を完了にしないでください。`;
+}
+
+/** 別の仕事で手がふさがっていて渡さなかった依頼。 */
+export function jobBusyNote(name: string, text: string): string {
+  return `【アプリの記録】${name} は別の仕事の作業中だったので、次の依頼は渡していません。手が空いてから頼み直すか、ほかの担当に頼んでください。\n・${text}`;
+}
+
+/** 取りまとめ役が選んだ仕事へ、対象を付け替えたとき。 */
+export function jobRoutedMessage(title: string, unsent = false): string {
+  return `【アプリの記録】さきほどの利用者の発言を、仕事「${title}」への指示として受け付けました。この仕事の続きとして進めてください。この仕事の報告を預かっていれば、この返事のあとに届きます。` +
+    (unsent ? "さきほどの返事の [[依頼]] は送っていません。必要なら、この番で頼んでください。" : "");
+}
+
+/** 質問と同じ返事に書いた依頼を送らなかったことを、答えを渡す番の頭で1回だけ伝える。 */
+export function jobAskUnsentNote(): string {
+  return "【アプリの記録】さきほどの質問と同じ返事に書いた [[依頼]] は送っていません。利用者の答えを読んでから、必要なら頼んでください。";
+}
+
+/** 答えを渡すときの頭（どの質問・確認への答えか）。番号の無い会話で仕事が1つだけなら付けない。 */
+export function askAnswerNote(kind: "question" | "approval", text: string): string {
+  return kind === "question"
+    ? `【アプリの記録】次は、あなたが利用者にした質問「${text}」への利用者の答えです。`
+    : `【アプリの記録】次は、あなたが利用者に求めた確認「${text}」への利用者の返事です。`;
+}
+
+/** 答えを渡すときの頭（ほかにも仕事が開いているとき）。 */
+export function jobAnswerHeader(title: string): string {
+  return `【アプリの記録：仕事「${title}」への利用者の答え】この答えは、この仕事の分だけです。ほかの仕事を完了にしないでください。`;
+}
+
+/** どの仕事か決まらない番の確認は利用者に出さなかったことを、次の番の頭で1回だけ伝える。 */
+export function jobUnassignedAskNote(): string {
+  return "【アプリの記録】さきほどの返事の確認は、どの仕事のものか決まっていないため、利用者に出していません（OK を受け付けません）。必要なら、[[対象:番号]] か [[新規]] で仕事を選んだ番で、返事の最後にもう一度書いてください。";
+}
+
+/** 質問した仕事が答えの前に止まって消え、答えを渡さなかったことを、次の番の頭で1回だけ伝える。 */
+export function jobQuestionGoneNote(): string {
+  return "【アプリの記録】さきほど質問した仕事は、利用者の答えの前に止まったか取り消されたので、もうありません。利用者の答えはあなたに渡していません。利用者が新しい仕事として送り直すまで、その質問の答えを当てにして、担当に頼む・取り消す・確認を求めることはしないでください。";
+}
+
+/** 利用者が仕事を取り消したことを、次の番の頭で1回だけ伝える。 */
+export function jobCancelledNote(title: string): string {
+  return `【アプリの記録】仕事「${title}」は利用者が取り消しました。この仕事の続きを進めたり、頼み直したりしないでください。`;
 }

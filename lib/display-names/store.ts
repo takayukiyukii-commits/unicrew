@@ -36,7 +36,8 @@ for (const [id, entry] of nameCatalog) {
   for (const name of [entry.ja, entry.en]) originals.set(nameSearchKey(name), id);
 }
 
-export function nameError(id: NameId, value: string, locale: NameLocale, names: DisplayNames): NameError | undefined {
+/** stored＝保存済みの値を読むとき。保存したときに有効だった名前は、あとの版で増えた元の名前と重なっても読み込みを止めない。 */
+export function nameError(id: NameId, value: string, locale: NameLocale, names: DisplayNames, stored = false): NameError | undefined {
   const original = nameCatalog.get(id);
   if (!original) return "invalid";
   const text = value.trim();
@@ -48,7 +49,7 @@ export function nameError(id: NameId, value: string, locale: NameLocale, names: 
   const key = nameSearchKey(text);
   if (fixed.has(key) || agents.has(key.replace(/[0-9]+$/, ""))) return "reserved";
   const owner = originals.get(key);
-  if (owner && owner !== id) return "duplicate";
+  if (owner && owner !== id && !stored) return "duplicate";
   if (Object.entries(names).some(([other, label]) => other !== id && nameSearchKey(label) === key)) return "duplicate";
 }
 
@@ -71,7 +72,7 @@ function parse(raw: string | null): Snapshot {
     for (const [id, term] of nameCatalog) {
       if (!Object.hasOwn(saved, id)) continue;
       const value = saved[id];
-      if (typeof value !== "string" || nameError(id, value, lang, result[lang])) {
+      if (typeof value !== "string" || nameError(id, value, lang, result[lang], true)) {
         invalid = true;
         continue;
       }

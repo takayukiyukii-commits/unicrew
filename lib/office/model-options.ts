@@ -132,7 +132,7 @@ export function copyModelChoice(choice: ModelChoice): ModelChoice {
     ...(choice.ultrathink ? { ultrathink: true } : {}) };
 }
 
-export function modelTitle(id: ChatModel, compact = false): string {
+export function modelTitle(id: ChatModel): string {
   if (namedModel(id)) {
     const provider = id.slice(0, id.indexOf(":"));
     return id.slice(provider.length + 1) || officeT(acpProvider(provider) ? "model.session" : "model.titleDefault", getLocale(), { name: agentTitle(provider) });
@@ -141,10 +141,8 @@ export function modelTitle(id: ChatModel, compact = false): string {
   if (id === "codex-default") return officeT("model.titleDefault", getLocale(), { name: "Codex" });
   if (id === "live:default") return officeT("model.titleDefault", getLocale(), { name: "Claude" });
   if (connectedClaude(id)) return "Claude " + id[5].toUpperCase() + id.slice(6);
-  if (isAlias(id)) {
-    const name = `Claude ${id[0].toUpperCase()}${id.slice(1)}`;
-    return compact ? name : officeT("model.titleLatest", getLocale(), { name });
-  }
+  // 版を書かない呼び名（別名）。どの版になるかは接続先が決める。名前には注記を付けない。
+  if (isAlias(id)) return `Claude ${id[0].toUpperCase()}${id.slice(1)}`;
   if (isCodexModel(id)) {
     const [, version, ...family] = id.split("-");
     return [`GPT-${version}`, ...family.map((v) => v[0].toUpperCase() + v.slice(1))].join(" ");

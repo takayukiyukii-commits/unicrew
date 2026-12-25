@@ -152,7 +152,7 @@ export function rewindError(error: unknown): OfficeKey {
     case "CHECKPOINT_MISSING": return "rewind.missing";
     case "CHECKPOINT_CHANGED": return "rewind.changed";
     case "CHECKPOINT_SAVE": return "rewind.storage";
-    case "CHECKPOINT_BUSY": case "CLEANUP_BUSY": case "HANDOFF_BUSY": case "BRANCH_BUSY": case "BRANCH_STOP": return "rewind.busy";
+    case "ACTION_BUSY": case "CHECKPOINT_BUSY": case "CLEANUP_BUSY": case "HANDOFF_BUSY": case "BRANCH_BUSY": case "BRANCH_STOP": return "rewind.busy";
     default: return "rewind.failed";
   }
 }

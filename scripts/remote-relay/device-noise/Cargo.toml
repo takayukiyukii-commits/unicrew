@@ -1,0 +1,29 @@
+# 端末側（ブラウザ）の Noise。PC 側（src-tauri）と同じライブラリ snow を、同じ型・同じ部品で WebAssembly にしたもの。
+# 暗号の方式は作らない：握手・鍵の作り方・暗号化はすべて snow がする。ここにあるのは、バイト列の受け渡しと使い方の順番の番だけ。
+# 作り方と試験＝docs/remote-relay.md の「端末側（ブラウザ）の手元版」。本体（src-tauri）の依存関係には入らない（別の Cargo.lock）。
+[package]
+name = "uc-device-noise"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# src-tauri/Cargo.toml の snow と同じ版・同じ部品にそろえる（verify は device-noise の試験が両方の行を読んで比べる）
+snow = { version = "=0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"] }
+zeroize = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# 乱数はブラウザの crypto.getRandomValues（getrandom の公式の wasm_js の口）。自分では橋を書かない
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "=0.2.121"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

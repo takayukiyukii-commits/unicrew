@@ -8,6 +8,10 @@ export type PendingStop = Readonly<{ officeId: string; staffId: string; name: st
 type Attempt = {
   ticket: PendingStop;
   timer?: ReturnType<typeof setTimeout>;
+  /** 終了を確かめられたときだけ呼ぶ（時間切れ・失敗では呼ばない） */
+  onStopped?: () => void;
+  /** 終了を確かめられなかった（失敗）ときに1回だけ呼ぶ。そのあと強制終了で止まれば onStopped も呼ぶ */
+  onFailed?: () => void;
 };
 
 // この窓で停止を依頼した接続だけを保持する。会話を切り替えても残し、保存・復元はしない。
@@ -44,7 +48,12 @@ async function request(wire: string, item: Attempt, force: boolean) {
     if (attempts.get(wire) !== item) return;
     console.warn("AI の終了を確認できませんでした", error);
     // 先の試みの失敗で、進行中の強制停止の表示を戻さない。
-    if (item.ticket === ticket || (!force && item.ticket.phase === "slow")) update(item, "failed");
+    if (item.ticket === ticket || (!force && item.ticket.phase === "slow")) {
+      update(item, "failed");
+      const failed = item.onFailed;
+      item.onFailed = undefined;
+      failed?.();
+    }
     return;
   }
   // どちらの終了確認も有効。ただし古い接続への返事で新しい仕事を解放しない。
@@ -52,12 +61,13 @@ async function request(wire: string, item: Attempt, force: boolean) {
   clearTimeout(item.timer);
   attempts.delete(wire);
   publish();
+  item.onStopped?.();
 }
 
 /** 起動・送信が詰まっている時間も含め、停止を頼んだ時点から待つ。 */
-export function trackStop(officeId: string, staffId: string, name: string, wire: string, previous: Promise<void>) {
+export function trackStop(officeId: string, staffId: string, name: string, wire: string, previous: Promise<void>, onStopped?: () => void, onFailed?: () => void) {
   if (attempts.has(wire)) return;
-  const item: Attempt = { ticket: { officeId, staffId, name, phase: "waiting" } };
+  const item: Attempt = { ticket: { officeId, staffId, name, phase: "waiting" }, onStopped, onFailed };
   attempts.set(wire, item);
   item.timer = setTimeout(() => update(item, "slow"), STOP_GRACE_MS);
   const normal = () => request(wire, item, false);

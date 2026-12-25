@@ -1,0 +1,143 @@
+{
+  "note": "試験専用の固定の鍵で作った札と知らせ。本番の鍵ではない。",
+  "owner": [
+    {
+      "name": "revoke",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtb3duZXIifQ.eyJwYyI6InBjLTEiLCJ0IjoicmV2b2tlIiwic2VxIjozLCJkZXZpY2UiOiJkZXYtYSJ9.i9-FdvUZ8Bu88OqHN5wNieT66sr6AyyCSxteHco8UkI3PWkizKyLn43J0iZ6EGnn9O1CpvRWYnXdoB8WYVE7Bw",
+      "want": "ok"
+    },
+    {
+      "name": "limits",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtb3duZXIifQ.eyJwYyI6InBjLTEiLCJ0IjoibGltaXRzIiwic2VxIjo0LCJyZW1vdGUiOnRydWUsImNvbnRyb2wiOmZhbHNlfQ.nzvuzyUwR4ZTI2YP07cML6kk5vKa0WBz_ccOs-Bxn4jgLImsyED_uyeZdyRSy5jA-Ogovjbogx6L37Pyr5W_Cg",
+      "want": "ok"
+    },
+    {
+      "name": "enroll",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtb3duZXIifQ.eyJwYyI6InBjLTEiLCJ0IjoiZW5yb2xsIiwic2VxIjo1LCJwdWJsaWMiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFIiwiYWNjZXNzIjoidmlldyJ9.Xposef2TZzrqQq384dONV8_Dq2TGzRgM8D12yragTnbWnZhdA_qfpXnNZAGXCIhmkkDu2M_v5FKTZ8lILIuPDg",
+      "want": "ok"
+    },
+    {
+      "name": "ticket_as_owner",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJ0IjoicmV2b2tlIiwic2VxIjozLCJkZXZpY2UiOiJkZXYtYSJ9.2gUqSR8r7P37TskSyfQpN1rWR20svQlAADSPQhbDg3zILJnfkqsxcQyQVoN9T6q8uvqjhuaKakCpbtRcMBdlBA",
+      "want": "bad"
+    },
+    {
+      "name": "other_key",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtb3duZXIifQ.eyJwYyI6InBjLTEiLCJ0IjoicmV2b2tlIiwic2VxIjozLCJkZXZpY2UiOiJkZXYtYSJ9.6LLB-j4Rs-pIk4x1CJTp_jTlUstm1xrsF1SJCbmvizX7ASsFt01xV9zqWxBAQUxwOznbQbsZnxzHP8onTEqVBw",
+      "want": "bad"
+    },
+    {
+      "name": "tampered",
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtb3duZXIifQ.eyJwYyI6InBjLTEiLCJ0IjoicmV2b2tlIiwic2VxIjozLCJkZXZpY2UiOm51bGx9.i9-FdvUZ8Bu88OqHN5wNieT66sr6AyyCSxteHco8UkI3PWkizKyLn43J0iZ6EGnn9O1CpvRWYnXdoB8WYVE7Bw",
+      "want": "bad"
+    },
+    {
+      "name": "alg_none",
+      "jws": "eyJhbGciOiJub25lIiwia2lkIjoidmVjLTEiLCJ0eXAiOiJ1Yy1vd25lciJ9.eyJwYyI6InBjLTEiLCJ0IjoicmV2b2tlIiwic2VxIjozLCJkZXZpY2UiOiJkZXYtYSJ9.i9-FdvUZ8Bu88OqHN5wNieT66sr6AyyCSxteHco8UkI3PWkizKyLn43J0iZ6EGnn9O1CpvRWYnXdoB8WYVE7Bw",
+      "want": "bad"
+    }
+  ],
+  "now": 1800000000000,
+  "relay": "relay-0",
+  "gen": 2,
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "alg": "EdDSA",
+        "use": "sig",
+        "kid": "vec-1",
+        "x": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "ok",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "ok"
+    },
+    {
+      "name": "pc_ticket",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiItIiwiZ2VuIjoyLCJleHAiOjE4MDAwMDAwNjAwMDAsInJvbGUiOiJwYyJ9.3imewrTpq11E4FASgcFH6v58jngslzRdooDoAQupmgZcFBeyJTXUX_s41n1cEQlrIIa4yKnIp1aUx5BQceWHAw",
+      "want": "ok",
+      "role": "pc"
+    },
+    {
+      "name": "pc_register",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiItIiwiZ2VuIjowLCJleHAiOjE4MDAwMDAwNjAwMDAsInJvbGUiOiJwYyJ9.CuIEFbNR47n_wyyy0LfgkAuF1sPbk0Ys8BJyP0lksbGbBh501BiuvdiM-COjzw1YMm5CDPAd4ZuaojBWa139CQ",
+      "want": "old_gen"
+    },
+    {
+      "name": "expired",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDAwMDAwfQ.ugJQ6iiqM9VSdTHpgkmC2IMXCa3Zhnjn9FKUtvfmLxuFI_atVCJSlQwR3_7EIc-mCtgQyPK3wW9yweRm6fQ5Dw",
+      "want": "expired"
+    },
+    {
+      "name": "wrong_relay",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTkiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.xcbT008Ec5krFIMaCKvIQf-oll4S6XcFBgmxp9uS0bj69sLvjjqYVFcFuAAZsZXOKmT51LfRGFFd4J6huySMAA",
+      "want": "wrong_relay"
+    },
+    {
+      "name": "old_gen",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MSwiZXhwIjoxODAwMDAwMDYwMDAwfQ.KsApZWlH7QBcg_NcxsVo9cnnXvD_jNds7IvV8pL-NsQnqZeDc6mLJKXKjV_Cm1jo5BfU_apz9enlO3zTwZCmDg",
+      "want": "old_gen"
+    },
+    {
+      "name": "bad_sig",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.AX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "other_key",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.WrborpY-0f-7ca_oCSiiSay86emvIwc4hm0rnXRtLePW-2LoePIbuDT1ko5aJqOHJ53Je5KP-i0No_dnBw4fBQ",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "unknown_kid",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy05IiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.xUnDNTOjdgCmCppTO8kkv9o7KKu3_PTC5FZAN8Otci9lEZQldL5X_m6i_HGMgvLRi5YFlH9DaUSnfAA3m_XpBQ",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "alg_none",
+      "ticket": "eyJhbGciOiJub25lIiwia2lkIjoidmVjLTEiLCJ0eXAiOiJ1Yy10aWNrZXQifQ.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "alg_hs256",
+      "ticket": "eyJhbGciOiJIUzI1NiIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "typ_jwt",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoiSldUIn0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "two_parts",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "body_swapped",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYiIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwfQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "gen_not_integer",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6Mi41LCJleHAiOjE4MDAwMDAwNjAwMDB9.0PS8RaA66cnHy_2KmfvQum5RAF2Ny-5EX1WG0aTQ9x6NmgGmYr3HNVLRdY8BababKk3xvqX_VWA_E_KCPEb-BQ",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "missing_device",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJnZW4iOjIsImV4cCI6MTgwMDAwMDA2MDAwMH0.R1VXiInjGv3MWZKM2ooOskDI3xDcY2e-5CiLDc-shSs0Hc7pjKIUtSWbZKJ69WddYMHbSbfls8cE_6yKIXlIDQ",
+      "want": "bad_ticket"
+    },
+    {
+      "name": "too_long",
+      "ticket": "eyJhbGciOiJFZERTQSIsImtpZCI6InZlYy0xIiwidHlwIjoidWMtdGlja2V0In0.eyJwYyI6InBjLTEiLCJyZWxheSI6InJlbGF5LTAiLCJkZXZpY2UiOiJkZXYtYSIsImdlbiI6MiwiZXhwIjoxODAwMDAwMDYwMDAwLCJwYWQiOiJ4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHgifQ.eX3hK4vNZxMTnfMUj59sWjFGGpJItfEEUNapQm946pnBr1GVU-L5jX63KRrlGFp3NUWrPT5cLzQxsi5GBA5fCA",
+      "want": "bad_ticket"
+    }
+  ]
+}

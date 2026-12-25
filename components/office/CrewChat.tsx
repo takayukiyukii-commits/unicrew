@@ -51,6 +51,7 @@ import { canResumeTask, canStopTask, lastDelegation } from "@/lib/office/delegat
 import { workSince } from "@/lib/office/work-view";
 import { ChatTimeline, followLatest } from "./ChatTimeline";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ARCHIVE_JUMP, takeArchiveRequest } from "@/lib/office/archive-jump";
 import { Archive, ArrowLeft, ArrowRight, CornerUpLeft, FileSearch, FolderKanban, FolderOpen, GitBranch, Hammer, List, PanelLeftClose, Pencil, Search, Settings2, SquarePen, SquareTerminal, UserPlus } from "lucide-react";
 import { ResultInChat } from "./ResultInChat";
 import { Markdown } from "@/components/Markdown";
@@ -293,6 +294,13 @@ export function CrewList({
   const cols = useMemo(() => boardOf(run, office), [run, office]);
   const waiting = waitingForBoss(run);
   const [query, setQuery] = useState("");
+  // 設定の「対応済みの会話」から来たら、絞り込みの文字を消す（探している間は束の見出しが出ない）
+  useEffect(() => {
+    const clear = () => { if (takeArchiveRequest("search")) setQuery(""); };
+    clear();
+    window.addEventListener(ARCHIVE_JUMP, clear);
+    return () => window.removeEventListener(ARCHIVE_JUMP, clear);
+  }, []);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 15000);
@@ -366,7 +374,7 @@ export function CrewList({
   const renameSaved = renaming && renameTarget ? chatTitle(renaming.raw ?? null, renameTarget.id) : null;
   return (
     <aside data-key-region="sidebar" className="crew-list" aria-label={t("crew.listTitle")} hidden={!visible} inert={inactive}>
-      <div className="crew-list-top">
+      <div className="crew-list-top" data-window-grab="">
         <ChatButton label={tr("chatMenu.closeList")} data-collapse-list="" aria-expanded={visible}
           aria-keyshortcuts={ariaBinding(navigation?.hint?.("sidebar"))} hint={navigation?.hint?.("sidebar")} onClick={onCollapse}><PanelLeftClose size={16} aria-hidden /></ChatButton>
         {navigation?.menu}

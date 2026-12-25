@@ -5,7 +5,7 @@ import { currentTasks, hasProviderWork, needsProviderResult } from "./provider-t
 import { agentFailure, failureKind, restartsAfterRefusal, type FailureKind } from "./agent-failure";
 import { noticeUntil } from "./limit-wait";
 import { unaskedText } from "./unasked";
-import { beginDelegation, blockedAssignment, canResumeTask, canStopTask, endDelegation, interruptDelegations, isTaskRole, lastDelegation, mayRelay, taskDirection, taskFor, taskNeedsApproval, type TaskLimits } from "./delegated-task";
+import { beginDelegation, blockedAssignment, canResumeTask, canStopTask, endDelegation, interruptDelegations, isTaskRole, lastDelegation, markCancelledJob, mayRelay, resumeHome, taskDirection, taskFor, taskNeedsApproval, type TaskLimits } from "./delegated-task";
 import { agentAddress, agentName, agentSessionKey, agentStamp, knownAgent, rosterKey, sameSession } from "./agents";
 /**
  * AIオフィスの進行役。出来事（利用者の指示・AI の実況）を受けて、会社の「いま」を次に進める。
@@ -14,7 +14,7 @@ import { agentAddress, agentName, agentSessionKey, agentStamp, knownAgent, roste
  * 「外でやってほしいこと（effects）」を返すだけなので、録った実況を流して試験できる。
  */
 import { commandInput } from "./composer-command";
-import { canReviewArguments, containsManual, manualChanged, markPrivateQuotes, shareable } from "./shareable";
+import { canQuote, canReviewArguments, containsManual, manualChanged, markPrivateQuotes, shareable } from "./shareable";
 import { argumentsPrivate, autoLogText } from "./secret-mask";
 import { mayContinue } from "./continue-after-close";
 import { mayResumeRequest, queueLimit as MAX_PENDING, requestTarget, resumableText } from "./paused-requests";
@@ -28,13 +28,15 @@ import { contextSample, lastMessageInput } from "./context-sample";
 import type { Retention } from "./usage-policy";
 import { appendUsage, readLimits, resultTokens, usageDetail } from "./usage";
 import { claudeCounts } from "./claude-counts";
-import type { Locale } from "../i18n";
+import { translateMessage, type Locale } from "../i18n";
 import { officeT, type OfficeKey } from "./i18n";
 import { describeOfficeTool } from "./tool-text";
 import { asksToLeave, leaveText, markText } from "../agent-marks";
 import { askDetail } from "./ask-text";
 import { collectArtifacts } from "../turn-artifacts";
 import { cleanJobName } from "./job-name";
+import { busyStaff, cancelJob, closeJobs, confirmStopped, dropHeld, stopUnconfirmed, currentAwaiting, currentHasWork, currentReports, ensureJobId, haltJobs, isActive, jobChoices, jobOf, jobReady, MAX_OPEN_JOBS, openJobCount, parkCurrent, parkedStaff, pendingStaff, pruneJobs, stampTasks, stopPending, syncJobs, turnMatches, unpark } from "./jobs";
+import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
 import type { ToolUseBlock } from "../types";
 import {
   delegationMessage,
@@ -46,13 +48,29 @@ import {
   reportsMessage,
   unfinishedPlain,
   unknownStaffMessage,
+  parseJobChoice,
+  jobsChoiceNote,
+  jobReportHeader, deliveryRetryNote, jobWhichNote, jobDroppedNote,
+  jobBusyNote,
+  dispatchHeldNote,
+  jobRoutedMessage,
+  jobAskUnsentNote,
+  askAnswerNote,
+  jobAnswerHeader,
+  jobUnassignedAskNote,
+  jobQuestionGoneNote,
+  jobCancelledNote,
+  type JobChoice,
+  type JobRowState,
 } from "./protocol";
 import type {
   AutoLevel,
-  AutoReply,
+  LeadTurn,
   Office,
   OfficeEffect,
   OfficeInput,
+  OfficeReport,
+  OfficeAsk,
   OfficeRun,
   Staff,
   StaffRuntime,
@@ -71,6 +89,8 @@ export const AUTO_LOG_TEXT_MAX = 2000;
 const NOTIFY_BODY = 80;
 /** 報告の束に添える連絡（AIの報告ではないもの）の印 */
 const NOTE = "__note__";
+/** 外へ送る前の確認の番号の頭（src-tauri/src/providers/acp_transport.rs の PermissionBroker::LEAVE_ASK と同じ文字） */
+const SEND_OUTSIDE = "send-outside";
 
 let seq = 0;
 function uid(prefix: string, at: number): string {
@@ -78,9 +98,720 @@ function uid(prefix: string, at: number): string {
   return `${prefix}-${at.toString(36)}-${seq.toString(36)}`;
 }
 
+/** 返事待ちの間の別の仕事の文言（共通の辞書に置く）。 */
+function jobT(key: string, locale: Locale, vars?: Record<string, string | number>): string {
+  return translateMessage("common", key, locale, vars);
+}
+
+/** 題を外に見せてよい形に（鍵らしい文字を含む題は伏せる）。 */
+function jobLabel(title: string | undefined, locale: Locale): string {
+  if (!title) return jobT("jobs.untitled", locale);
+  return shareable(title) ? clip(title, 40) : jobT("jobs.privateTitle", locale);
+}
+
+/**
+ * 取りまとめ役に見せる題（表示言語では変えない。鍵らしい文字を含む題は伏せる）。
+ * 利用者が担当に直接頼んだ文から付けた題（direct）は出さない（担当が受け取って報告するまで、その文を取りまとめ役へ渡していない。
+ * 起動の前の確認で止まった依頼の文も含む）。画面と RUNner の題は別（そのまま出す）。
+ */
+function aiJobTitle(title: string | undefined, direct?: boolean): string {
+  if (direct) return "利用者が担当に直接頼んだ仕事";
+  if (!title) return "題のない仕事";
+  return shareable(title) ? clip(title, 40) : "（題は伏せています）";
+}
+
+/** 新しい指示から付ける題（受け付けたときの判定を残す）。 */
+function titleOf(text: string): { title?: string; titlePrivate?: boolean } {
+  const said = (text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text).replace(/\s+/g, " ").trim();
+  return said ? { title: said.slice(0, TITLE_MAX), titlePrivate: !shareable(said) } : {};
+}
+
+/**
+ * 利用者の発言を渡す番に、どの仕事への指示かを選んでもらう候補を付ける。いまの仕事は、待ち・報告があるか、
+ * 返事待ちの間に預かった指示のときだけ候補に入れる（ふだんの会話の続きを新しい仕事にしない）。
+ */
+function planChoices(run: OfficeRun, text: string, at: number): OfficeRun {
+  // 並行受付がオフの会話では、どの仕事かを選ばせない（今までどおり、いまの仕事の続き）。
+  // 途中でオフにしても、止めて置いた仕事が動いている間と、オンのときに預かった指示は選ばせる（別の仕事に黙って入れない）
+  if (!run.parallel && !run.pendingTriage && !run.jobs?.some(isActive)) return run;
+  // 確認・質問だけが残っているいまの仕事も候補に入れる（[[新規]] で別の仕事にしたとき、その確認・質問を新しい仕事へ混ぜない）
+  const withCurrent = !!run.pendingTriage || currentHasWork(run) || keepsAsks(run, run.jobId);
+  if (run.pendingTriage) { run = { ...run }; delete run.pendingTriage; }
+  if (withCurrent) run = ensureJobId(run, at, () => uid("job", at));
+  const choices = jobChoices(run, withCurrent);
+  return choices.length ? { ...run, turnPlan: { ...run.turnPlan, choices, ...titleOf(text) } } : run;
+}
+
+/** 返事待ちの間に届いた指示を、取りまとめ役へすぐ渡す。新しい仕事か・どの仕事への指示かは取りまとめ役が選ぶ。 */
+function beginTriage(run: OfficeRun, office: Office, text: string, at: number, locale: Locale): OfficeRun {
+  run = planChoices({ ...run, pendingTriage: true }, text, at);
+  const lead = leadOf(office);
+  if (lead) run = setStaff(run, lead.id, { task: clip(titleOf(text).title ?? "", 28) || null });
+  return pushLog(run, { kind: "system", staffId: null, at,
+    text: jobT("jobs.accepted", locale, { name: lead ? agentName(office, lead) : "" }) });
+}
+
+/**
+ * 取りまとめ役が [[新規]] を選んだ：いまの仕事（待ち・報告）を止めて置き、新しい仕事を始める。
+ * この番のうちに道具で頼んだ担当（fresh）は、新しい仕事の担当として残す（元の仕事に入れない）。
+ */
+function startNewJob(run: OfficeRun, who: Staff, turn: LeadTurn, fresh: ReadonlySet<string>, at: number, locale: Locale): OfficeRun {
+  const from = run.jobId;
+  run = parkCurrent(run, at, () => uid("job", at), fresh);
+  const usage = { ...run.usage };
+  delete usage.title;
+  delete usage.titlePrivate;
+  delete usage.titleDirect;
+  if (turn.title) { usage.title = turn.title; if (turn.titlePrivate !== undefined) usage.titlePrivate = turn.titlePrivate; }
+  run = moveFreshDeliveries({ ...run, jobId: uid("job", at), jobAt: turn.at, usage }, fresh, from, turn.at);
+  delete run.jobRev;
+  run = setStaff(run, who.id, { task: turn.title ? clip(turn.title, 28) : null });
+  return pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.newJob", locale, { title: jobLabel(turn.title, locale) }) });
+}
+
+/**
+ * この番のうちに新しく頼んだ担当（fresh）の成果物を、振り分けた仕事（いまの run.jobId）へ移す。
+ * 振り分けの合図より先に担当がファイルを作ると、成果物だけが元の仕事に残り、別の仕事の完了で開いてしまう。
+ */
+function moveFreshDeliveries(run: OfficeRun, fresh: ReadonlySet<string>, from: string | undefined, since: number): OfficeRun {
+  const to = run.jobId;
+  if (!fresh.size || !to || from === to) return run;
+  let moved = false;
+  const deliveries = run.deliveries.map((x) => {
+    if (!fresh.has(x.staffId) || x.at < since || (x.job !== undefined && x.job !== from)) return x;
+    moved = true;
+    return { ...x, job: to };
+  });
+  return moved ? { ...run, deliveries } : run;
+}
+
+/** この番のうちに新しく頼んだ担当（番を送ったときに待っていなかった、いまの仕事の担当）。 */
+function freshStaff(run: OfficeRun, turn: LeadTurn): Set<string> {
+  const before = new Set(turn.staff ?? []);
+  return new Set(currentAwaiting(run).filter((id) => !before.has(id)));
+}
+
+/** 完了した仕事の成果物（ほかの仕事の担当・報告のファイルは入れない）。 */
+function finishedFiles(run: OfficeRun) {
+  const since = run.jobAt ?? run.usage.startedAt;
+  if (since === null || since === undefined) return [];
+  const parked = parkedStaff(run);
+  // ほかの仕事の報告に載ったファイルは、同じ担当が出したものだけ外す（別の担当が同じ場所に書いた成果物は残す）
+  const others = new Set(run.reports.filter((r) => r.job && r.job !== run.jobId).flatMap((r) => r.files.map((f) => `${r.staffId}\n${f}`)));
+  // 作った仕事が分かる成果物は、その仕事で選ぶ（同じ担当が別の仕事で同じファイルを書き直しても消さない）
+  return run.deliveries.filter((x) => x.at >= since && (x.job ? x.job === run.jobId
+    : !parked.has(x.staffId) && !others.has(`${x.staffId}\n${x.artifact.target}`))).map((x) => x.artifact);
+}
+
+/** 確認・質問の作った時点の宛先（仕事・版・番）。 */
+function askBase(run: OfficeRun, turn: LeadTurn | undefined): Pick<OfficeAsk, "job" | "rev" | "turn"> {
+  return { ...(run.jobId ? { job: run.jobId } : {}), rev: run.jobRev ?? 0, ...(turn ? { turn: turn.id } : {}) };
+}
+
+/** 確認・質問を1件、正本に積む（提示は presentAsks が1件ずつ行う）。 */
+function addAsk(run: OfficeRun, office: Office, who: Staff, ask: Omit<OfficeAsk, "id" | "staffId" | "at" | "state" | "rev"> & Partial<Pick<OfficeAsk, "state" | "rev">>, at: number): OfficeRun {
+  const full: OfficeAsk = { state: "held", rev: 0, ...ask, id: uid(ask.kind === "approval" ? "a" : "m", at), staffId: who.id, agent: agentStamp(office, who), at };
+  return trimAskRecords({ ...run, asks: [...(run.asks ?? []), full] });
+}
+
+/** どの仕事かを確かめる質問を出したときの候補（並びと版を残す。答えはこの候補で振り分けの番へ渡す）。 */
+function choicesOf(run: OfficeRun, turn: LeadTurn): { job: string; rev: number }[] {
+  return (turn.choices ?? []).map((job) => ({ job, rev: job === run.jobId ? run.jobRev ?? 0 : run.jobs?.find((j) => j.id === job)?.rev ?? 0 }));
+}
+
+/** 宛先を決められない確認・質問：答え・OK を受け付けずに記録として残し、取りまとめ役には次の番の頭で1回伝える。 */
+function unassignedAsk(run: OfficeRun, office: Office, who: Staff, kind: OfficeAsk["kind"], text: string, at: number, locale: Locale, extra: Partial<OfficeAsk> = {}): OfficeRun {
+  run = addAsk(run, office, who, { route: "job", kind, text, ...extra, state: "unassigned", rev: run.jobRev ?? 0 }, at);
+  run = pushLog(run, { kind: "system", staffId: null, at, text: canQuote(office, text)
+    ? jobT("jobs.askUnassigned", locale, { name: agentName(office, who), text: clip(text, 300) })
+    : jobT("jobs.askUnassignedPrivate", locale, { name: agentName(office, who) }) });
+  const note = jobUnassignedAskNote();
+  return run.jobNote?.includes(note) ? run : { ...run, jobNote: [run.jobNote, note].filter(Boolean).join("\n") };
+}
+
+/**
+ * 取りまとめ役の返事に書かれた確認・質問を、正本に積む（書かれた順。確認を先に）。
+ * bound＝この番の仕事に結び付ける／triage＝どの仕事か決まらない番の質問（答えは同じ候補で振り分けの番へ。確認は受け付けない）／
+ * unassigned＝宛先を決められない。返り値の open は、利用者の答えを待つ件数（unassigned は数えない）。
+ */
+function recordAsks(run: OfficeRun, office: Office, who: Staff, d: Pick<ReturnType<typeof parseLeadDirectives>, "approvals" | "questions">,
+    mode: "bound" | "triage" | "unassigned", turn: LeadTurn | undefined, at: number, locale: Locale, note?: string): { run: OfficeRun; open: number } {
+  let open = 0;
+  const base = askBase(run, turn);
+  const noteOnce = () => (note && !open ? { note } : {});
+  for (const ap of d.approvals) {
+    if (mode !== "bound") { run = unassignedAsk(run, office, who, "approval", ap.title, at, locale, { body: ap.body, file: ap.file }); continue; }
+    run = addAsk(run, office, who, { route: "job", kind: "approval", text: ap.title, body: ap.body, file: ap.file, ...base, ...noteOnce() }, at);
+    open++;
+  }
+  for (const q of d.questions) {
+    if (mode === "bound") run = addAsk(run, office, who, { route: "job", kind: "question", text: q, ...base, ...noteOnce() }, at);
+    else if (mode === "triage" && turn?.choices?.length) {
+      run = addAsk(run, office, who, { route: "triage", kind: "question", text: q, rev: 0, turn: turn.id, choices: choicesOf(run, turn), ...noteOnce(),
+        ...(turn.request ? { request: turn.request } : {}), ...(turn.title ? { title: turn.title } : {}),
+        ...(turn.titlePrivate !== undefined ? { titlePrivate: turn.titlePrivate } : {}) }, at);
+    } else { run = unassignedAsk(run, office, who, "question", q, at, locale); continue; }
+    open++;
+  }
+  return { run, open };
+}
+
+/**
+ * 取りまとめ役がどの仕事への指示かを選ばず、候補が2件以上あった：この返事の依頼・完了の合図は実行せず、
+ * どの仕事のことかを利用者に確かめる（受け付けた発言は記録に残っている）。答えは、出したときの候補で取りまとめ役へ渡す。
+ */
+function askWhichJob(run: OfficeRun, office: Office, who: Staff, rt: StaffRuntime, turn: LeadTurn, said: string,
+    at: number, effects: OfficeEffect[], locale: Locale): OfficeRun {
+  void effects;
+  run = keepLeadText(run, office, who, rt, parseLeadDirectives(said).plain, at, locale);
+  const list = (turn.choices ?? []).map((id, i) =>
+    `${i + 1}. ${jobLabel(id === run.jobId ? run.usage.title : run.jobs?.find((j) => j.id === id)?.title, locale)}`).join("\n");
+  // 同じ返事の依頼（道具の前に書いたものも）は送らない。送っていないことは利用者の記録に残し、取りまとめ役には
+  // この質問の答えを渡す番で知らせる（会話共通の知らせに置くと、先に届いた別の仕事の報告の番で使われる）
+  run = noteHeldDelegations(run, office, who, rt, parseLeadDirectives(said).delegations, at, locale);
+  // 同じ返事の確認は、どの仕事のものか決まらないので受け付けず、宛先の決まらない記録として残す（記録から落とさない）
+  const approvals = parseLeadDirectives(said).approvals;
+  if (approvals.length) run = recordAsks(run, office, who, { approvals, questions: [] }, "unassigned", turn, at, locale).run;
+  run = recordAsks(run, office, who, { approvals: [], questions: [jobT("jobs.whichJob", locale, { list })] }, "triage", turn, at, locale, jobWhichNote()).run;
+  return setStaff(run, who.id, { status: "waiting", bubble: officeT("engine.answer", locale) });
+}
+
+/** どの仕事かを確かめる番で送らなかった依頼を、利用者の記録に残す（質問が閉じても消えない）。 */
+function noteHeldDelegations(run: OfficeRun, office: Office, who: Staff, rt: StaffRuntime,
+    last: ReturnType<typeof parseLeadDirectives>["delegations"], at: number, locale: Locale): OfficeRun {
+  const held = rt.denied ? [] : unsentList(run, office, rt, last, true);
+  if (!held.length) return run;
+  const names = [...new Set(held.map((x) => x.name))].join(locale === "en" ? ", " : "・");
+  return pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.askHeldDelegation", locale, { name: agentName(office, who), names }) });
+}
+
+/**
+ * 選べない番号・取り消しの返事で、仕事が決まらないまま終える番の依頼。送らない（宛先の仕事が決まっていない）ことを利用者の記録に残し、
+ * 取りまとめ役には送っていない事実だけを知らせる（依頼の本文と頼み直しの案内は付けない。次の番が別の仕事の報告でも、そこへ書き直させない）。
+ */
+function noteDroppedDelegations(run: OfficeRun, office: Office, who: Staff, rt: StaffRuntime, said: string, at: number, locale: Locale): OfficeRun {
+  const dropped = rt.denied ? [] : unsentList(run, office, rt, parseLeadDirectives(said).delegations, true);
+  if (!dropped.length) return run;
+  const names = [...new Set(dropped.map((x) => x.name))].join(locale === "en" ? ", " : "・");
+  run = pushLog(run, { kind: "system", staffId: null, at, text: officeT("engine.unsentKept", locale, { name: agentName(office, who), names }) });
+  const note = jobDroppedNote(names);
+  return run.jobNote?.includes(note) ? run : { ...run, jobNote: [run.jobNote, note].filter(Boolean).join("\n") };
+}
+
+/** 確認・質問の宛先の仕事が、いま生きていない提示中の質問があるか（その答えはどの AI にも渡さず、止めた指示に残す）。 */
+export function orphanedQuestionOpen(run: OfficeRun): boolean {
+  const shown = shownAsk(run);
+  return !!shown && shown.kind === "question" && !askLive(run, shown);
+}
+
+/**
+ * 利用者の発言が、どの質問への答えか。番号（画面が表示していた質問）で決め、本文や最新の質問からは推し量らない。
+ * 番号の無い発言は、仕事に番号の無い会話（仕事が1つだけ）で質問が提示中のときだけ、その答えにする（前の版の会話の扱い）。
+ * stale＝表示していた質問がもう提示中でない（答え済み・取り下げ・別の質問に替わった）／gone＝宛先の仕事が止まった・消えた。
+ */
+export function answerFate(run: OfficeRun, input: { askId?: string; routine?: unknown; planning?: boolean; resume?: unknown }):
+    { kind: "answer"; ask: OfficeAsk } | { kind: "gone"; ask: OfficeAsk } | { kind: "stale"; job?: string } | undefined {
+  if (input.routine || input.planning || input.resume) return undefined;
+  if (input.askId !== undefined) {
+    const a = run.asks?.find((x) => x.id === input.askId);
+    if (!a || a.state !== "shown" || a.kind !== "question") return { kind: "stale", ...(a?.job ? { job: a.job } : {}) };
+    return askLive(run, a) ? { kind: "answer", ask: a } : { kind: "gone", ask: a };
+  }
+  const shown = shownAsk(run);
+  if (!shown || shown.kind !== "question" || numbered(run)) return undefined;
+  return askLive(run, shown) ? { kind: "answer", ask: shown } : { kind: "gone", ask: shown };
+}
+
+/**
+ * 渡せない答え（表示していた質問がもう無い・宛先の仕事が止まった）：別の仕事・新しい仕事への指示に格上げしない。
+ * どの AI にも渡さず、元の仕事の番号を付けて「止めた指示」に残す（本人が選んで送り直したときだけ、新しい指示として渡す）。
+ * 止めた指示が上限で残せないときは受け取らない（入力欄の文を残してもらう）。
+ */
+function keepAnswer(run: OfficeRun, office: Office, lead: Staff, fate: { kind: "gone"; ask: OfficeAsk } | { kind: "stale"; job?: string },
+    text: string, at: number, locale: Locale, attached: boolean): OfficeRun {
+  const job = fate.kind === "gone" ? fate.ask.job : fate.job, keepable = resumableText(text), gone = fate.kind === "gone";
+  if (keepable && (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) >= MAX_PENDING) {
+    return pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.questionGoneFull", locale, { name: agentName(office, lead) }) });
+  }
+  if (gone) run = removeAsks(run, new Set([fate.ask.id]));
+  // 長すぎて止めた指示に残せない答えも、会話の記録には全文を残す（どの AI にも渡さない）
+  run = pushLog(run, { kind: "boss", staffId: null, text, at, instruction: false });
+  if (keepable) run = { ...run, pausedRequests: [...(run.pausedRequests ?? []), { text, at, target: requestTarget(office), ...(job ? { job } : {}) }] };
+  if (gone) run = { ...run, jobNote: [run.jobNote, jobQuestionGoneNote()].filter(Boolean).join("\n") };
+  if (run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id)) run = setStaff(run, lead.id, leadRest(run, locale));
+  const key = gone ? (keepable ? "jobs.questionGone" : "jobs.questionGoneUnkept") : (keepable ? "jobs.answerStale" : "jobs.answerStaleUnkept");
+  return pushLog(run, { kind: "system", staffId: null, at,
+    text: jobT(key, locale, { name: agentName(office, lead) }) + (attached ? "\n" + jobT("jobs.questionGoneFiles", locale) : "") });
+}
+
+/** 取りまとめ役に見せる、候補の仕事の一覧の行。 */
+function jobRows(run: OfficeRun, office: Office, choices: string[]): { title: string; state: JobRowState }[] {
+  const names = (ids: string[]) => ids.map((id) => agentName(office, office.staff.find((s) => s.id === id))).join("・");
+  return choices.flatMap((id): { title: string; state: JobRowState }[] => {
+    if (id === run.jobId) {
+      const got = new Set(currentReports(run).filter((r) => !r.uncertain).map((r) => r.staffId));
+      const waiting = currentAwaiting(run).filter((s) => !got.has(s));
+      return [{ title: aiJobTitle(run.usage.title, run.usage.titleDirect), state: waiting.length ? { kind: "waiting", names: names(waiting) }
+        : got.size ? { kind: "ready" } : { kind: "current" } }];
+    }
+    const job = run.jobs?.find((j) => j.id === id);
+    // 質問への答えを待つ間に止まった・消えた候補：番号の並びを保つため、選べない行として残す
+    if (!job || job.state === "cancelled") return [{ title: job ? aiJobTitle(job.title, job.titleDirect) : "（もう無い仕事）", state: { kind: "gone" } }];
+    if (job.state === "stopped") {
+      return [{ title: aiJobTitle(job.title, job.titleDirect), state: { kind: "stopped", reports: run.reports.filter((r) => r.job === job.id).length, uncertain: !!job.uncertain } }];
+    }
+    const got = new Set(run.reports.filter((r) => r.job === job.id && !r.uncertain).map((r) => r.staffId));
+    const waiting = job.staff.filter((s) => !got.has(s));
+    return [{ title: aiJobTitle(job.title, job.titleDirect), state: waiting.length ? { kind: "waiting", names: names(waiting) } : { kind: "ready" } }];
+  });
+}
+
+/** 取りまとめ役が番を終えたあとの状態（ほかの仕事を待っていれば「待ち」）。 */
+function leadRest(run: OfficeRun, locale: Locale): Partial<StaffRuntime> {
+  const shown = shownAsk(run);
+  if (shown) return { status: "waiting", bubble: officeT(shown.kind === "approval" ? "engine.review" : "engine.answer", locale) };
+  return (currentHasWork(run) || run.jobs?.some(isActive)) && !onlyHeld(run)
+    ? { status: "waiting", bubble: officeT("boss.waitOthers", locale) } : { status: "idle", bubble: null };
+}
+
+/**
+ * 残っているのが、利用者が話しかけるまで渡さない報告（会話の預かり・仕事ごとの預かり）だけか。
+ * 担当の作業・渡せる報告・預かっていない動いている仕事があれば false。取りまとめ役が自動で待つものは無い（待ちにしない。定期実行も受け付ける）
+ */
+function onlyHeld(run: OfficeRun): boolean {
+  const current = currentReports(run);
+  // 報告を返し終えた担当は数えない（預かりの間に最後の報告が届いたら、待つものは無い）
+  const reported = new Set(current.filter((r) => !r.uncertain).map((r) => r.staffId));
+  return !currentAwaiting(run).some((id) => !reported.has(id)) && (!current.length || !!run.holdDelivery) &&
+    !run.jobs?.some((j) => isActive(j) && !j.held);
+}
+
+/** 利用者の答え・発言で、会話の預かりと仕事ごとの預かりを両方解く（定期実行では呼ばない）。 */
+function releaseHolds(run: OfficeRun): OfficeRun {
+  if (!run.holdDelivery && !run.jobs?.some((j) => j.held)) return run;
+  const next = { ...run };
+  delete next.holdDelivery;
+  if (next.jobs?.some((j) => j.held)) next.jobs = next.jobs.map(({ held: _held, ...j }) => j);
+  return next;
+}
+
+/** 会話の預かりを、動いている仕事ごとの預かりに移す（いまの仕事に作業があれば止めて置く）。定期実行・本人の再開で使う。 */
+function spreadHold(run: OfficeRun, at: number): OfficeRun {
+  if (!run.holdDelivery) return run;
+  if (currentHasWork(run)) run = parkCurrent(run, at, () => uid("job", at));
+  // 報告を返し終えた担当は待つものから外す（報告はその仕事に残る。待ちに残すと、新しい仕事を取りまとめ役へ渡せない）
+  const done = (id: string) => run.reports.some((r) => r.staffId === id && !r.uncertain && r.job === jobOf(run, id)?.id);
+  const next = { ...run, awaiting: run.awaiting.filter((id) => !done(id)),
+    jobs: run.jobs?.map((j) => (isActive(j) ? { ...j, held: true as const } : j)) };
+  delete next.holdDelivery;
+  return next;
+}
+
+/** 取りまとめ役にまだ渡していない報告（いまの仕事と動いている仕事の報告）。止めた・取り消した仕事の報告は入れない。 */
+function undelivered(run: OfficeRun): OfficeReport[] {
+  return run.reports.filter((r) => !r.job || !run.jobs?.length || run.jobs.some((j) => j.id === r.job && isActive(j)));
+}
+
+/**
+ * 番が返事を終えずに外れたとき（失敗・停止・取り下げ・開き直し）、その番に添えた仕事の知らせを戻す
+ * （次に取りまとめ役へ送る番でもう一度添える。送れなかった・読んだか分からない）。戻したら番からは外す（二度戻さない）。
+ * 仕事や報告を預かるか（keepsJobs）とは関係なく戻す。同じ文の知らせは1つにまとめる。
+ */
+function returnTurnNote(run: OfficeRun): OfficeRun {
+  const note = run.leadTurn?.jobNote;
+  if (!note) return run;
+  const { jobNote: _n, ...turn } = run.leadTurn!;
+  const lines = [...new Set([...(run.jobNote ?? "").split("\n"), ...note.split("\n")].filter(Boolean))];
+  return { ...run, leadTurn: turn, jobNote: lines.join("\n") };
+}
+
+/**
+ * 仕事を預からない会話で、返事を終えずに閉じた番を外す（知らせは returnTurnNote で戻す）。
+ * 残すと、その番の答えを「渡している途中」と見て「届いたか分からない」にせず、渡した報告の依頼の記録を次の仕事の番号に結び付けてしまう。
+ */
+function dropTurn(run: OfficeRun): OfficeRun {
+  run = returnTurnNote(run);
+  if (!run.leadTurn) return run;
+  const next = { ...run };
+  delete next.leadTurn;
+  return next;
+}
+
+/**
+ * 許可を断って止まった取りまとめ役の番を、返事を終えなかった番として片づける（finishTurn が番を読む前に呼ぶ）。
+ * 知らせは戻す。渡していた報告は受け取ったか分からないので、いまの仕事に戻して預かる（次に利用者が話しかけたときに見せ直す）。
+ * 渡していた答えは、ここで「届いたか分からない」にする（答えを渡している途中と見て、そろった報告を止めないように）。
+ * 番の記録は外す（途中の文の振り分けの選択・取り消しを実行しない）。
+ */
+function closeRefusedTurn(run: OfficeRun, name: string, at: number, locale: Locale): OfficeRun {
+  run = returnTurnNote(run);
+  const turn = run.leadTurn;
+  if (!turn) return run;
+  const n = turn.job === run.jobId ? turn.delivered?.length ?? 0 : 0;
+  run = restoreDelivered(run, true);
+  if (n) {
+    run = { ...run, holdDelivery: true };
+    run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.deliveryHeld", locale, { name, n }) });
+  }
+  return markUnknown(run, at, locale);
+}
+
+/**
+ * 止まった返事の途中の文から合図を外す。外したあとに合図の形ができたら、それも外す
+ * （[[完[[完了]]了]] のような入れ子で、外したあとに完了・振り分けの合図が残って実行されないように）。外しきれなければ文を残さない。
+ */
+function stoppedDraft(text: string): string {
+  let draft = text;
+  for (let i = 0; i < 20; i++) {
+    const next = unfinishedPlain(parseJobChoice(draft).text);
+    if (next === draft) return draft;
+    draft = next;
+  }
+  return "";
+}
+
+/** 番が失敗・停止したとき、その番に渡していた報告を、いまの仕事の報告に戻す（止めた仕事として残すため）。 */
+function restoreDelivered(run: OfficeRun, uncertain = false): OfficeRun {
+  run = returnTurnNote(run);
+  const turn = run.leadTurn;
+  if (!turn) return run;
+  const next = { ...run };
+  delete next.leadTurn;
+  // 番で渡した答えは戻さない（取りまとめ役が読んだか分からない。markUnknown が「届いたか分からない」として残す）
+  if (!turn.delivered?.length || turn.job !== run.jobId) return next;
+  const have = new Set(run.reports.flatMap((r) => (r.id ? [r.id] : [])));
+  return { ...next, reports: [...turn.delivered.filter((r) => !r.id || !have.has(r.id)).map((r) => {
+    const { job: _j, ...rest } = r;
+    return uncertain ? { ...rest, uncertain: true as const } : rest;
+  }), ...run.reports] };
+}
+
+/** 報告に番号を付ける（取りまとめ役のどの番に渡したかを照合するため）。 */
+function withReportIds(run: OfficeRun, at: number): OfficeRun {
+  if (run.reports.every((r) => r.id)) return run;
+  return { ...run, reports: run.reports.map((r) => (r.id ? r : { ...r, id: uid("res", at) })) };
+}
+
+/**
+ * 取りまとめ役の番が途中で止まり、実行されたか分からないまま止めた依頼の担当か（いまの仕事の中だけ）。
+ * どの仕事への指示かをまだ決めていない番（候補の一覧を渡した番）では、候補のどの仕事で止めた依頼でも頼み直さない
+ * （道具で頼んだあとに [[対象:番号]] で止めた仕事を選ぶと、同じ依頼を2回送ってしまう）。
+ */
+function heldFor(run: OfficeRun, staffId: string): boolean {
+  const jobs = new Set<string | undefined>([run.jobId, ...(run.leadTurn?.choices ?? [])]);
+  return !!run.heldDispatch?.some((h) => h.staff === staffId && jobs.has(h.job));
+}
+
+/** 頼み直さなかったことを、画面と取りまとめ役の次の番に伝える。 */
+function noteHeld(run: OfficeRun, office: Office, staff: Staff, at: number, locale: Locale): OfficeRun {
+  const name = agentName(office, staff);
+  run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.dispatchHeld", locale, { name }) });
+  return { ...run, jobNote: [run.jobNote, dispatchHeldNote(name)].filter(Boolean).join("\n") };
+}
+
+/**
+ * 利用者がその担当の依頼を再開した・直接話しかけた：頼み直さない記録を外す。
+ * 外すのは、再開した依頼の記録（task）か、直接話しかけたときのいまの仕事の記録（job）だけ。
+ * 同じ担当でも、別の仕事で止めた依頼の記録は残す（その仕事の中で取りまとめ役が頼み直さないように）。
+ */
+function releaseHeld(run: OfficeRun, staffId: string, which: { task: string } | { job: string | undefined }): OfficeRun {
+  const hit = (h: NonNullable<OfficeRun["heldDispatch"]>[number]) => h.staff === staffId &&
+    ("task" in which ? h.task === undefined || h.task === which.task : h.job === undefined || h.job === which.job);
+  if (!run.heldDispatch?.some(hit)) return run;
+  const held = run.heldDispatch.filter((h) => !hit(h));
+  const next = { ...run };
+  if (held.length) next.heldDispatch = held; else delete next.heldDispatch;
+  return next;
+}
+
+/** 返事待ちの間の受け付けを使っている会話か（止めた仕事の記録を残す）。使っていなければ、今までどおり閉じる。 */
+function keepsJobs(run: OfficeRun): boolean {
+  // 受け取り不明の報告を預かっている・渡し直している間は、受け付けの設定を切っても同じに扱う（2回目の失敗で報告を失わない）
+  return !!run.parallel || !!run.jobs?.length || !!run.holdDelivery || run.reports.some((r) => r.uncertain) ||
+    !!run.leadTurn?.delivered?.some((r) => r.uncertain);
+}
+
+/**
+ * 番号の無い会話（仕事が1つだけ）で、利用者の確認・答えを待っているか。そのあいだは報告・預かった指示を渡さない。
+ * 番号の付いた会話では、待つのは確認・質問を出した仕事だけ（ほかの仕事は止めない）。
+ */
+function bossBlocks(run: OfficeRun): boolean {
+  return !numbered(run) && anyWaiting(run);
+}
+
+/** 完全自動で、この確認・質問に利用者の代わりに答えられるか（どの仕事かを確かめる質問は答えない。回数の上限まで）。 */
+function canAuto(run: OfficeRun, ask: OfficeAsk): boolean {
+  if (ask.route !== "job") return false;
+  return ask.kind === "approval" ? (run.autoApprovals ?? 0) < MAX_AUTO_APPROVALS : (run.autoAnswers ?? 0) < MAX_AUTO_ANSWERS;
+}
+
+/** 質問の行を、確認・質問の番号のまま記録に足す（同じ番号の行があれば足さない）。 */
+function pushQuestionLine(run: OfficeRun, ask: OfficeAsk, at: number, answered: boolean): OfficeRun {
+  if (run.log.some((m) => m.id === ask.id)) return run;
+  return { ...run, log: [...run.log, { id: ask.id, kind: "question" as const, staffId: ask.staffId, text: ask.text, at, answered,
+    ...(ask.agent ? { agent: ask.agent } : {}) }].slice(-MAX_LOG) };
+}
+
+/** 完全自動：利用者の代わりの答えを付ける（届けるのは collectReports。題・書かれていた内容・見せるはずだったファイルを記録に残す）。 */
+function autoAnswerAsk(run: OfficeRun, ask: OfficeAsk, at: number, locale: Locale): OfficeRun {
+  if (ask.kind === "approval") {
+    run = { ...run, cheerAt: at, autoApprovals: (run.autoApprovals ?? 0) + 1 };
+    run = pushLog(run, { kind: "system", staffId: null, text: officeT("engine.autoApproved", locale, { title: ask.text, detail: approvalDetail(ask.body ?? "", ask.file ?? null, locale) }), at });
+    return updateAsk(run, ask.id, { state: "answered", answer: AUTO_OK(ask.text), auto: true });
+  }
+  run = pushQuestionLine(run, ask, at, true);
+  run = pushLog({ ...run, autoAnswers: (run.autoAnswers ?? 0) + 1 }, { kind: "system", staffId: null, text: officeT("engine.autoAnswered", locale), at });
+  return updateAsk(run, ask.id, { state: "answered", answer: AUTO_ANSWER, auto: true });
+}
+
+/**
+ * 確認・質問を1件ずつ利用者に出す（会話全体で提示中は1件）。宛先の仕事が止まった・取り消された・閉じたものは渡さない：
+ * 未提示・確認は外して記録で知らせ、回答済みの質問は答えを止めた指示に残す（提示中の質問は、答えが来たら止めた指示に残す）。
+ * 完全自動（mayAuto）では、宛先の決まった確認・質問に利用者の代わりの答えを付ける。
+ * 取り消しで提示中の確認・質問が外れた直後（askPause）は、利用者の次の発言まで出さない（打ちかけの答えを別の質問に入れない）。
+ */
+function presentAsks(run: OfficeRun, office: Office, at: number, effects: OfficeEffect[], locale: Locale, mayAuto: boolean): OfficeRun {
+  if (!run.asks?.length) return run;
+  const lead = leadOf(office);
+  const closed = new Set<string>();
+  let kept = 0;
+  for (const a of run.asks) {
+    if (a.route !== "job" || askLive(run, a)) continue;
+    if (a.state === "held" || (a.kind === "approval" && (a.state === "shown" || a.state === "answered")) || (a.state === "answered" && a.auto)) {
+      closed.add(a.id);
+    } else if (a.state === "answered" && a.answer) {
+      const text = a.answer.startsWith(BOSS_PREFIX) ? a.answer.slice(BOSS_PREFIX.length) : a.answer;
+      if (!resumableText(text)) { closed.add(a.id); continue; }
+      if ((run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) >= MAX_PENDING) continue;
+      run = { ...run, pausedRequests: [...(run.pausedRequests ?? []), { text, at, target: requestTarget(office), ...(a.job ? { job: a.job } : {}) }] };
+      closed.add(a.id);
+      kept++;
+    }
+  }
+  if (closed.size) {
+    run = removeAsks(run, closed);
+    const n = closed.size - kept;
+    if (n > 0) run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.askClosed", locale, { n }) });
+    if (kept) run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.answerKept", locale, { n: kept }) });
+  }
+  if (!lead || run.askPause || shownAsk(run)) return run;
+  for (let next = run.asks?.find((a) => a.state === "held"); next; next = run.asks?.find((a) => a.state === "held")) {
+    const level = autoLevelOf(office);
+    if (mayAuto && level === "full" && canAuto(run, next)) { run = autoAnswerAsk(run, next, at, locale); continue; }
+    if (level === "full" && next.route === "job") run = noteAutoLimit(run, next.kind === "approval" ? "autoApprovals" : "autoAnswers", next.kind === "approval" ? MAX_AUTO_APPROVALS : MAX_AUTO_ANSWERS, at, locale);
+    run = updateAsk(run, next.id, { state: "shown" });
+    const name = agentName(office, office.staff.find((s) => s.id === next!.staffId) ?? lead);
+    if (run.staff[lead.id] && run.staff[lead.id].status !== "working") {
+      run = setStaff(run, lead.id, { status: "waiting", bubble: officeT(next.kind === "approval" ? "engine.review" : "engine.answer", locale) });
+    }
+    if (next.kind === "question") {
+      run = pushQuestionLine(run, next, at, false);
+      const title = officeT("engine.question", locale, { name });
+      run = pushNotice(office, run, next.staffId, title, at);
+      effects.push({ t: "attention", staffId: next.staffId, title, body: clip(next.text, 80) });
+    } else {
+      run = pushNotice(office, run, next.staffId, name + " · " + officeT("engine.reviewNotice", locale, { title: next.text }), at);
+      effects.push({
+        t: "attention", staffId: next.staffId,
+        title: name + " · " + officeT("engine.reviewReady", locale),
+        body: clip(next.text, 80),
+        ask: { tag: `approval:${next.id}`, actions: [{ id: "ok", label: officeT("approval.ok", locale) }, { id: "open", label: officeT("notify.open", locale) }] },
+      });
+    }
+    break;
+  }
+  return run;
+}
+
+/**
+ * 答えを渡した番（LeadTurn・送る前の TurnPlan）に載っていない「渡している途中」の答えは、番が返事を終えずに閉じた
+ * （失敗・停止・取り消し・開き直し）：届いたか分からない。同じ番号と答えのまま残し、アプリは自動で送り直さない。
+ */
+function markUnknown(run: OfficeRun, at: number, locale: Locale): OfficeRun {
+  const live = new Set([...(run.leadTurn?.answers ?? []), ...(run.turnPlan?.answers ?? [])]);
+  const lost = run.asks?.filter((a) => a.state === "sending" && !live.has(a.id)) ?? [];
+  if (!lost.length) return run;
+  const ids = new Set(lost.map((a) => a.id));
+  run = { ...run, asks: run.asks!.map((a) => (ids.has(a.id) ? { ...a, state: "unknown" as const } : a)) };
+  return pushLog(trimAskRecords(run), { kind: "system", staffId: null, at, text: jobT("jobs.answerUnknown", locale, { n: lost.length }) });
+}
+
+/**
+ * 前の版の記録（開いた質問の行・確認の枠・質問と仕事の結び付き・後送り・完全自動の答えの印）を、確認・質問の正本へ移す。
+ * 元の仕事が記録から分かるものだけ結び付け、分からないものは推し量らずに「宛先の決まらない記録」として残す。何度呼んでも同じ。
+ */
+function adoptLegacy(run: OfficeRun, office: Office, at: number, locale: Locale): OfficeRun {
+  const has = new Set((run.asks ?? []).map((a) => a.id));
+  const lines = run.log.filter((m) => m.kind === "question" && !m.answered && !has.has(m.id));
+  const ap = run.approval && !has.has(run.approval.id) ? run.approval : null;
+  if (!lines.length && !ap && !run.autoAnswering && !run.leadTurn?.asks?.length && !run.deferredAsks?.length &&
+      run.questionJob === undefined && run.questionId === undefined && run.questionNote === undefined) return run;
+  const lead = leadOf(office);
+  const asks: OfficeAsk[] = [...(run.asks ?? [])];
+  const revOf = (job: string | undefined): number | undefined => job === undefined ? (run.jobId === undefined ? run.jobRev ?? 0 : undefined)
+    : job === run.jobId ? run.jobRev ?? 0 : (() => { const j = run.jobs?.find((x) => x.id === job && !x.state); return j ? j.rev ?? 0 : undefined; })();
+  const multi = numbered(run);
+  let unassigned = 0, unknown = 0;
+  const push = (a: Omit<OfficeAsk, "staffId"> & { staffId?: string }) => {
+    if (a.state === "unassigned") unassigned++;
+    if (a.state === "unknown") unknown++;
+    asks.push({ ...a, staffId: a.staffId ?? lead?.id ?? "" });
+  };
+  if (ap) {
+    push({ id: ap.id, route: "job", kind: "approval", text: ap.title, body: ap.body, file: ap.file, staffId: ap.staffId, at: ap.at,
+      ...(multi ? { state: "unassigned" as const, rev: run.jobRev ?? 0 } : { state: "held" as const, rev: run.jobRev ?? 0 }) });
+  }
+  for (const m of lines) {
+    // 番号の付いた会話：仕事を決めて聞いた質問（番号が記録と合うもの）だけ、その仕事に結び付けて提示中のまま残す。
+    // その仕事がもう止まっていれば、答えはどの AI にも渡さず止めた指示に残る（answerFate の gone）
+    const bound = multi && run.questionId === m.id ? run.questionJob : undefined;
+    const base = { id: m.id, route: "job" as const, kind: "question" as const, text: m.text, staffId: m.staffId ?? undefined, at: m.at, ...(m.agent ? { agent: m.agent } : {}) };
+    if (bound) push({ ...base, state: "shown", job: bound, rev: revOf(bound) ?? run.jobRev ?? 0, ...(run.questionNote ? { note: run.questionNote } : {}) });
+    else if (multi) push({ ...base, state: "unassigned", rev: run.jobRev ?? 0 });
+    else push({ ...base, state: "held", rev: revOf(undefined) ?? 0 });
+  }
+  if (run.autoAnswering && !asks.some((a) => a.id === run.autoAnswering)) {
+    const m = run.log.find((x) => x.id === run.autoAnswering);
+    push({ id: run.autoAnswering, route: "job", kind: "question", text: m?.text ?? "", rev: run.jobRev ?? 0, at: m?.at ?? at, state: "unknown", answer: AUTO_ANSWER, auto: true });
+  }
+  for (const d of run.leadTurn?.asks ?? []) {
+    push({ id: uid(d.kind === "approval" ? "a" : "m", at), route: "job", kind: d.kind, text: d.text, rev: run.jobRev ?? 0, at: d.at, state: "unknown", ...(d.job ? { job: d.job } : {}) });
+  }
+  for (const d of run.deferredAsks ?? []) {
+    const rev = d.text ? revOf(d.job) : undefined;
+    push({ id: uid(d.kind === "approval" ? "a" : "m", at), route: "job", kind: d.kind, text: d.text, at: d.at, ...(d.job ? { job: d.job } : {}),
+      ...(rev === undefined ? { state: "unassigned" as const, rev: run.jobRev ?? 0 } : { state: "held" as const, rev }) });
+  }
+  // 番号の無い会話：確認を先に、次に新しい質問から1件を出す（残りは順に出す）
+  const next: OfficeRun = { ...run, asks };
+  delete next.autoAnswering; delete next.deferredAsks; delete next.questionJob; delete next.questionId; delete next.questionNote;
+  if (next.leadTurn?.asks) { const { asks: _a, ...turn } = next.leadTurn; next.leadTurn = turn; }
+  let out = trimAskRecords(next);
+  if (!multi && !shownAsk(out)) {
+    const first = out.asks?.find((a) => a.state === "held" && a.kind === "approval") ?? out.asks?.findLast((a) => a.state === "held" && a.kind === "question");
+    if (first) out = updateAsk(out, first.id, { state: "shown" });
+  }
+  if (unassigned) out = pushLog(out, { kind: "system", staffId: null, at, text: jobT("jobs.askUnassignedOld", locale, { n: unassigned }) });
+  if (unknown) out = pushLog(out, { kind: "system", staffId: null, at, text: jobT("jobs.answerUnknown", locale, { n: unknown }) });
+  return out;
+}
+
+/** 予算で止めた：まだ渡していない答えを渡さずに外す（質問への答えは止めた指示に残す。残せないものは記録で知らせる）。 */
+function parkAnswers(run: OfficeRun, office: Office, at: number, locale: Locale): OfficeRun {
+  const waiting = run.asks?.filter((a) => a.state === "answered") ?? [];
+  if (!waiting.length) return run;
+  let kept = 0;
+  for (const a of waiting) {
+    const text = a.answer?.startsWith(BOSS_PREFIX) ? a.answer.slice(BOSS_PREFIX.length) : "";
+    if (a.kind !== "question" || a.auto || !resumableText(text) || (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) >= MAX_PENDING) continue;
+    run = { ...run, pausedRequests: [...(run.pausedRequests ?? []), { text, at, target: requestTarget(office), ...(a.job ? { job: a.job } : {}) }] };
+    kept++;
+  }
+  run = removeAsks(run, new Set(waiting.map((a) => a.id)));
+  if (kept) run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.answerKept", locale, { n: kept }) });
+  if (waiting.length > kept) run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.askClosed", locale, { n: waiting.length - kept }) });
+  return run;
+}
+
+/** どの仕事かを確かめる質問への答えを、出したときの候補のまま振り分けの番として渡す（候補を出し直さない）。 */
+function deliverTriage(run: OfficeRun, lead: Staff, ask: OfficeAsk, effects: OfficeEffect[], locale: Locale): OfficeRun {
+  // 止まった・取り消した候補は、番号の並びを保ったまま選べない印にする（選ばれたら「選べない番号」として扱う）
+  const choices = triageChoices(run, ask);
+  run = updateAsk(run, ask.id, { state: "sending" });
+  run = { ...run, turnPlan: { ...run.turnPlan, answers: [...(run.turnPlan?.answers ?? []), ask.id],
+    ...(choices.length ? { choices, ...(ask.title ? { title: ask.title } : {}), ...(ask.titlePrivate !== undefined ? { titlePrivate: ask.titlePrivate } : {}) } : {}) } };
+  run = setStaff(run, lead.id, { status: "working", bubble: officeT("engine.thinking", locale), ...clearTurn() });
+  // 本文は利用者の答えのまま（利用者の発言として扱う判定・送る前の照合を変えない）。知らせは前に添える
+  effects.push({ t: "send", staffId: lead.id, text: ask.answer ?? "", ...(ask.note ? { before: ask.note } : {}), answers: [ask.id] });
+  return run;
+}
+
+/** 停止を頼んだ担当を、止まったと確かめるまで覚えておく。 */
+function markStopping(run: OfficeRun, ids: string[]): OfficeRun {
+  if (!ids.length) return run;
+  return { ...run, stopping: [...new Set([...(run.stopping ?? []), ...ids])] };
+}
+
+/** その仕事だけを取り消し、作業中の担当に停止を頼む。ほかの仕事は止めない。 */
+function cancelAndStop(run: OfficeRun, office: Office, id: string, at: number, effects: OfficeEffect[], locale: Locale, by: "user" | "lead", leadStop?: Staff): OfficeRun {
+  const raw = id === run.jobId ? run.usage.title : run.jobs?.find((j) => j.id === id)?.title;
+  const rawDirect = id === run.jobId ? run.usage.titleDirect : run.jobs?.find((j) => j.id === id)?.titleDirect;
+  const c = cancelJob(run, id, at, () => uid("job", at));
+  run = c.run === run ? run : markCancelledJob(c.run, id);
+  const asked: string[] = [];
+  for (const sid of c.halted) {
+    const member = office.staff.find((s) => s.id === sid && !s.lead);
+    const rt = run.staff[sid];
+    if (!member || !rt) continue;
+    if (rt.status === "working" || rt.started || hasProviderWork(rt)) {
+      run = keepUnfinished(run, office, member, rt, at, locale, true);
+      effects.push({ t: "stop", staffId: sid });
+      asked.push(sid);
+    }
+    run = endDelegation(run, sid, "stopped", at, by);
+    run = setStaff(run, sid, { status: "idle", started: false, bubble: null, ...clearTurn() });
+    run = { ...run, permissions: run.permissions.filter((p) => p.staffId !== sid) };
+  }
+  // 利用者が取り消した仕事に向けて取りまとめ役が書いている番も止める（取り消した仕事のために動き続けない・使用量を使い続けない）。
+  // 番の途中の文は記録に残すが、中の合図（依頼・完了・選択）は実行しない。番に添えた知らせは次の番へ戻す。
+  // 番で渡した答えは、取りまとめ役が読んだか分からないので「届いたか分からない」として残し、自動では送り直さない。
+  // 取りまとめ役が止まったと確かめるまで、この仕事は「取り消し中」のまま残す（確かめられなければ「止まったか分からない」）。
+  // ほかの仕事の報告は預からない（holdDelivery を付けない）：取り消しは失敗ではないので、ほかの仕事はそのまま続ける
+  if (leadStop) {
+    const lrt = run.staff[leadStop.id];
+    if (lrt) run = keepUnfinished(run, office, leadStop, lrt, at, locale, true);
+    run = returnTurnNote(run);
+    if (run.leadTurn) { run = { ...run }; delete run.leadTurn; }
+    run = markUnknown(run, at, locale);
+    run = setStaff(run, leadStop.id, { status: "idle", bubble: null, ...clearTurn(), started: false });
+    run = { ...run, permissions: run.permissions.filter((p) => p.staffId !== leadStop.id),
+      jobs: run.jobs?.map((j) => (j.id === id && j.state === "cancelled" ? { ...j, halted: [...new Set([...(j.halted ?? []), leadStop.id])] } : j)) };
+    effects.push({ t: "stop", staffId: leadStop.id });
+    asked.push(leadStop.id);
+  }
+  run = markStopping(run, asked);
+  // 取り消した仕事の確認・まだ出していない質問・自動の答えは取り下げる（答え・OK をほかの仕事に渡さない）。
+  // 提示中の質問は開いたまま残す：番号つきで届いた答えは、どの AI にも渡さず元の仕事の番号を付けて止めた指示に残す（answerFate の gone）。
+  // 利用者が書いた答え（まだ渡していないもの）は presentAsks が止めた指示に残す。届いたか分からない記録は残す。
+  // 提示中の確認が外れたら、次の確認・質問は利用者の次の発言のあとで出す（押しかけた OK を別の確認に入れない）
+  const mine = (run.asks ?? []).filter((a) => a.route === "job" && a.job === id &&
+    (a.state === "held" || (a.kind === "approval" && (a.state === "shown" || a.state === "answered")) || (a.state === "answered" && a.auto)));
+  if (mine.length) {
+    const wasShown = mine.some((a) => a.state === "shown");
+    run = removeAsks(run, new Set(mine.map((a) => a.id)));
+    if (wasShown) run = { ...run, askPause: true };
+    run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.askClosed", locale, { n: mine.length }) });
+  }
+  if (by === "user") run = { ...run, jobNote: [run.jobNote, jobCancelledNote(aiJobTitle(raw, rawDirect))].filter(Boolean).join("\n") };
+  run = pruneJobs(run);
+  const gone = !run.jobs?.some((j) => j.id === id);
+  return pushLog(run, { kind: "system", staffId: null, at, text: jobT(gone ? "jobs.cancelled" : "jobs.cancelling", locale, { title: jobLabel(raw, locale) }) });
+}
+
+/** 全体の停止・取りまとめ役の失敗・会社の切り替えで、仕事の記録を「止めた仕事」として残す。 */
+function haltAll(run: OfficeRun, at: number, locale: Locale, stopped: string[], uncertain = false): OfficeRun {
+  run = markStopping(run, stopped);
+  run = haltJobs(restoreDelivered(run), at, () => uid("job", at), uncertain);
+  const kept = run.jobs?.filter((j) => j.state === "stopped" && run.reports.some((r) => r.job === j.id)).length ?? 0;
+  return kept ? pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.halted", locale, { n: kept }) }) : run;
+}
+
+/** 報告がそろって、取りまとめ役へいま渡せる仕事があるか（いまの仕事か、止めて置いた仕事）。 */
+function readyToDeliver(run: OfficeRun): boolean {
+  // 利用者の答えを待っている仕事は数えない（答えがそろうまで、その仕事の報告は渡さない）
+  if (run.asks?.some((a) => a.state === "answered" && (a.route === "triage" ||
+    (askLive(run, a) && !jobWaits(run, a.job) && !run.jobs?.some((j) => j.id === a.job && j.held))))) return true;
+  const current = currentAwaiting(run);
+  const reports = currentReports(run);
+  // 受け取り不明で戻した前の報告は、同じ担当への新しい依頼の報告として数えない
+  if (!jobWaits(run, run.jobId) && current.length && current.every((id) => reports.some((r) => r.staffId === id && !r.uncertain))) return true;
+  return !!run.jobs?.some((job) => jobReady(run, job) && !jobWaits(run, job.id));
+}
+
+
 // 同じターンで許可待ちから戻る時だけ、開始時刻と使用量を引き継ぐ。
 function clearTurn() {
-  return { draft: "", carried: undefined, begun: undefined, planning: undefined, compaction: undefined, steerTurn: undefined, tools: {}, turnAt: null, activityAt: undefined, turnIn: 0, turnOut: 0, latestInput: undefined, latestCacheMinutes: undefined, turnSource: undefined, denied: undefined };
+  return { draft: "", carried: undefined, begun: undefined, planning: undefined, compaction: undefined, steerTurn: undefined, tools: {}, turnAt: null, activityAt: undefined, turnIn: 0, turnOut: 0, latestInput: undefined, latestCacheMinutes: undefined, turnSource: undefined, denied: undefined, unsent: undefined };
 }
 
 export function emptyStaffRuntime(): StaffRuntime {
@@ -137,7 +868,9 @@ export function separateReviews(run: OfficeRun, locale: Locale): OfficeRun {
   for (const [id, state] of Object.entries(staff)) {
     if (waitsForBoss(run, id)) staff[id] = { ...state, status: "idle", bubble: null };
   }
-  return { ...run, staff, log: log.slice(-MAX_LOG), approval: null, reviewRoster: undefined };
+  // 前の AI に向けた確認・質問は、宛先の決まらない記録にする（答え・OK を別の AI に渡さない）
+  const asks = run.asks?.map((a) => (a.state === "held" || a.state === "shown" ? { ...a, state: "unassigned" as const } : a));
+  return { ...run, staff, log: log.slice(-MAX_LOG), approval: null, reviewRoster: undefined, ...(asks ? { asks } : {}) };
 }
 
 /** 終了の合計が届く前に止めた場合は、受け取った途中の数だけを明細に残す。 */
@@ -152,8 +885,20 @@ function interruptedUsage(run: OfficeRun, staff: Staff, rt: StaffRuntime, at: nu
 }
 
 export function reconcileRun(run: OfficeRun, office: Office, opts: { afterRestart?: boolean; locale?: Locale; previous?: Office; keep?: Retention } = {}): OfficeRun {
+  run = markDirectTitles(bindLegacyNotes(run, office));
   if (opts.previous && manualChanged(opts.previous,office)) run = markPrivateQuotes(opts.previous,run);
   if (opts.afterRestart) run = interruptDelegations(run, Date.now());
+  run = adoptLegacy(run, office, Date.now(), opts.locale ?? "ja");
+  // 開き直す前に返事を終えていなかった番の知らせは戻す（受け付けを使っていない会話でも）
+  if (opts.afterRestart) run = returnTurnNote(run);
+  // 開き直すと AI はもういない。動いていた仕事は、受け取っていた報告ごと「止めた仕事」として残す（止まったかは確かめられない）
+  if (opts.afterRestart && keepsJobs(run)) {
+    const at = Date.now();
+    const leadId = office.staff.find((s) => s.lead)?.id;
+    run = haltJobs(restoreDelivered(run), at, () => uid("job", at), true, !!leadId && run.staff[leadId]?.status === "working");
+    run = { ...run };
+    delete run.stopping;
+  }
   if (run.reviewRoster && run.reviewRoster !== rosterKey(office)) run = separateReviews(run, opts.locale ?? "ja");
   const staff: Record<string, StaffRuntime> = {};
   for (const s of office.staff) {
@@ -185,11 +930,24 @@ export function reconcileRun(run: OfficeRun, office: Office, opts: { afterRestar
     awaiting: opts.afterRestart ? [] : run.awaiting.filter((id) => ids.has(id)),
     pending: run.pending ?? [],
     waitingFiles: opts.afterRestart ? reselectFiles(run.waitingFiles) : run.waitingFiles,
-    reports: opts.afterRestart ? [] : run.reports,
+    reports: opts.afterRestart ? run.reports.filter((r) => r.job && run.jobs?.some((j) => j.id === r.job)) : run.reports,
     permissions: opts.afterRestart ? [] : run.permissions.filter((p) => ids.has(p.staffId)),
     // 名簿から消えた人の会話は持ち続けない（消した人の分だけ保存が膨らみ続けるため）
     threads: Object.fromEntries(Object.entries(run.threads ?? {}).filter(([id]) => ids.has(id))),
   };
+  // 開き直すと待っていた AI はもういない。止めて置いた仕事も、動いていた扱いで戻さない。
+  if (opts.afterRestart) {
+    delete next.jobId; delete next.jobAt; delete next.busyNote; delete next.leadTurn; delete next.turnPlan; delete next.pendingTriage; delete next.stopping;
+  }
+  if (next.jobs) {
+    const synced = syncJobs(next, ids);
+    if (synced.jobs) next.jobs = synced.jobs; else delete next.jobs;
+    next.reports = synced.reports;
+  }
+  if (next.stopping) {
+    const stopping = next.stopping.filter((id) => ids.has(id));
+    if (stopping.length) next.stopping = stopping; else delete next.stopping;
+  }
   // 前の接続の残量と自動の再開先を、新しい接続のものとして表示・利用しない。
   if (opts.previous && office.staff.some(s => s.cliProfile !== opts.previous?.staff.find(p => p.id === s.id)?.cliProfile)) {
     delete next.limits;
@@ -227,12 +985,15 @@ export function reconcileRun(run: OfficeRun, office: Office, opts: { afterRestar
     ];
   }
   if (opts.afterRestart && next.routineResults?.length) next.routineResults = recoverResults(next);
-  return next;
+  // 開き直す前に渡していた答え（番の記録は消えた）は、届いたか分からない。送り直さずに残す
+  // 受け付けを使っていない会話の開き直しは仕事を閉じる：その仕事の「届いたか分からない」答えは、次の仕事へ送り直さない
+  const reopened = opts.afterRestart ? markUnknown(next, Date.now(), opts.locale ?? "ja") : next;
+  return viewAsks(opts.afterRestart && !numbered(reopened) ? endLooseAsks(reopened) : reopened);
 }
 
 /** そのAIが、利用者の確認か返事を待っているか。 */
 function waitsForBoss(run: OfficeRun, staffId: string): boolean {
-  return run.approval?.staffId === staffId || run.log.some((m) => m.kind === "question" && !m.answered && m.staffId === staffId);
+  return !!run.asks?.some((a) => a.state === "shown" && a.staffId === staffId);
 }
 
 /** 依頼を受ける AI（印の付いた人。いなければ名簿の先頭の人が務める） */
@@ -499,15 +1260,42 @@ const AUTO_ANSWER = "【利用者から】いまは「完全自動」の設定�
 
 /** 依頼を受ける AIが、新しい指示を受け取れる状態か（作業中・報告待ち・確認待ち・許可待ちの間は受け取らない）。 */
 export function leadFree(run: OfficeRun, leadId: string): boolean {
-  return run.staff[leadId]?.status !== "working" && run.awaiting.length === 0 && !run.approval && !run.permissions.some((p) => p.staffId === leadId);
+  return run.staff[leadId]?.status !== "working" && run.awaiting.length === 0 && !bossBlocks(run) && !run.permissions.some((p) => p.staffId === leadId);
+}
+
+/**
+ * ほかの AI の報告を待つ間に、新しい指示を別の仕事として取りまとめ役へ渡せるか。
+ * 取りまとめ役の番が終わっている（道具の呼び出し中・許可待ち・確認や質問で利用者を待っている間は渡さない）ときだけ。
+ * 同じ会話の AI に2本の依頼を同時に送らない。開いている仕事の数の上限を超えたら、今までどおり預かる。
+ */
+export function canStartParallelJob(run: OfficeRun, office: Office): boolean {
+  return !!run.parallel && leadCanTake(run, office) &&
+    currentAwaiting(run).length + (run.jobs?.filter(isActive).length ?? 0) > 0 && openJobCount(run) < MAX_OPEN_JOBS &&
+    // 報告がそろっていま渡せる仕事があれば、先にそれを渡す（新しい仕事で追い越さない）
+    !readyToDeliver(run);
+}
+
+/** 取りまとめ役の番が終わっていて、ほかの AI の報告待ちのほかに渡せない理由が無いか。 */
+function leadCanTake(run: OfficeRun, office: Office): boolean {
+  const lead = leadOf(office);
+  const rt = lead && run.staff[lead.id];
+  if (!lead || !rt || !knownAgent(lead.provider)) return false;
+  return rt.status !== "working" && !rt.planning && !rt.compaction &&
+    !bossBlocks(run) && !run.permissions.some((p) => p.staffId === lead.id) &&
+    !run.checkingRecipient && !run.unsentNote && !run.limitWait && !run.usage.budgetStopped && !run.waitingFiles &&
+    !(run.localGoal && run.usage.forGoal) && !run.deviceMove && !needsFileCheck(run);
 }
 
 /** AIへの直接の依頼も、報告は依頼を受ける AIに返す。別の仕事や確認を上書きしない。 */
 export function canDirect(run: OfficeRun, office: Office, staffId: string): boolean {
   const lead = leadOf(office);
   return !needsFileCheck(run) && !!office.workspace && !!lead && knownAgent(lead.provider) && staffId !== lead.id && office.staff.some((s) => s.id === staffId && knownAgent(s.provider))
-    && run.officeId === office.id && !run.busy && !run.awaiting.length && !run.pending?.length
-    && !waitingForBoss(run) && Object.values(run.staff).every((rt) => rt.status !== "working" && rt.status !== "waiting");
+    && run.officeId === office.id && !run.busy && !run.awaiting.length && !run.pending?.length && !run.stopping?.includes(staffId)
+    && !waitingForBoss(run) && Object.values(run.staff).every((rt) => rt.status !== "working" && rt.status !== "waiting")
+    // まだ取りまとめ役に渡していない報告（いまの仕事と動いている仕事の報告。受け取ったか分からず預かっている報告を含む）がある間は、
+    // 直接の依頼を受けない（取りまとめ役に話しかけると、その報告を渡して空になる）。
+    // 止めた仕事に残した報告は数えない（並行受付がオフだと候補に出ず、渡されないまま直接の依頼をずっと止めるため。依頼のときも消さずに残す）
+    && !undelivered(run).length;
 }
 
 /** いま指示を受け取れるか（すぐ渡せる、または預かれる）。受け取れないときは、送り手の側で持っていてもらう。 */
@@ -515,6 +1303,9 @@ export function canTakeInstruction(run: OfficeRun, office: Office): boolean {
   if (run.deviceMove) return false;
   const lead = leadOf(office);
   if (!lead || !knownAgent(lead.provider) || needsFileCheck(run) || run.staff[lead.id]?.planning || run.staff[lead.id]?.compaction) return false;
+  const full = (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) >= MAX_PENDING;
+  // 止まった仕事への質問が開いていて、答えを止めた指示に残せないときは受け取らない（入力欄の文を残してもらう）
+  if (full && orphanedQuestionOpen(run)) return false;
   return leadFree(run, lead.id) || (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) < MAX_PENDING;
 }
 
@@ -537,12 +1328,25 @@ export function canPlan(run: OfficeRun, office: Office) {
 }
 
 /** 前の仕事の印（完了・付箋）を片づけ、使った量を数え直す。 */
-export function beginFreshJob(run: OfficeRun): OfficeRun {
+/** closeAnswers＝番号の無い前の仕事の「届いたか分からない」答えを閉じる（同じゴールの再開では閉じない） */
+export function beginFreshJob(run: OfficeRun, closeAnswers = true): OfficeRun {
   const staff: Record<string, StaffRuntime> = {};
   for (const [id, s] of Object.entries(run.staff)) {
     staff[id] = { ...s, context: undefined, latestInput: undefined, status: "idle", bubble: null, task: null, turns: 0, inputTokens: 0, outputTokens: 0, unsplitTokens: undefined };
   }
-  return { ...run, staff, checkingRecipient: undefined, autoAnswers: 0, autoApprovals: 0, usage: { leadTurns: 0, staffTurns: 0, inputTokens: 0, outputTokens: 0, startedAt: null, activeMs: 0, activeSince: null } };
+  const next: OfficeRun = { ...run, staff, checkingRecipient: undefined, autoAnswers: 0, autoApprovals: 0, usage: { leadTurns: 0, staffTurns: 0, inputTokens: 0, outputTokens: 0, startedAt: null, activeMs: 0, activeSince: null } };
+  // 新しい仕事は新しい番号で数える（前の仕事と RUNner の記録を同じにしない）
+  delete next.jobId;
+  delete next.jobAt;
+  // 番号の無い前の仕事の「届いたか分からない」答えは、新しい仕事（定期実行・完了後の指示など）へ送り直さない
+  // （番号の無い答えは仕事の番号で区別できないため、前の仕事を閉じた印 ended を付ける）
+  const closed = closeAnswers ? endLooseAsks(next) : next;
+  // 番号の無い前の仕事で止めた依頼の「頼み直さない」記録は、新しい仕事に持ち込まない（あとで新しい仕事の番号を付けない）
+  if (next.heldDispatch?.some((h) => h.job === undefined)) {
+    const held = next.heldDispatch.filter((h) => h.job !== undefined);
+    if (held.length) closed.heldDispatch = held; else delete closed.heldDispatch;
+  }
+  return closed;
 }
 
 export const BOSS_PREFIX = "【利用者から】\n";
@@ -552,6 +1356,42 @@ const USER_MARK = "【利用者から】";
 const TITLE_MAX = 200;
 
 /** 仕事の題は最初の指示。途中の相談や返事では変えない（新しい仕事を数え直すと消える）。 */
+/**
+ * 0.10.3 までの保存には、直接の依頼の文から付けた題の印（titleDirect）が無い。残っている直接の依頼の控えから同じ題が作れるなら、印を補う
+ * （取りまとめ役に渡す候補・知らせに、担当が受け取る前の依頼の文を出さない）。控えが無い題は補わない
+ * （控えはもう担当の報告と一緒に渡った＝取りまとめ役が読んだ依頼か、取りまとめ役に話した指示から付けた題）。
+ */
+/**
+ * 0.10.4 までの保存の直接の依頼の控えには宛先が無い。控えの見出しの担当名が今の担当1人とだけ合うなら、その担当を宛先にする
+ * （合わない・2人以上と合う控えは宛先が分からないまま残し、取りまとめ役へは渡さない）。
+ * 取りまとめ役に渡している番の記録（LeadTurn.delivered・turnPlan.delivered）の控えも同じに補う（開き直しで未配信へ戻すときに宛先を失わない）。
+ * アプリの知らせ（failed）は控えではないので触らない。
+ */
+function bindLegacyNotes(run: OfficeRun, office: Office): OfficeRun {
+  const loose = (r: OfficeReport) => r.staffId === NOTE && !r.directTo && !r.failed;
+  if (!run.reports.some(loose) && !run.leadTurn?.delivered?.some(loose) && !run.turnPlan?.delivered?.some(loose)) return run;
+  const bind = (list: OfficeReport[]) => list.map((r) => {
+    if (!loose(r)) return r;
+    const name = /^【利用者から(.+)への直接の依頼】/.exec(r.text)?.[1];
+    const hit = name ? office.staff.filter((s) => !s.lead && agentName(office, s) === name) : [];
+    return hit.length === 1 ? { ...r, directTo: hit[0].id } : r;
+  });
+  return { ...run, reports: bind(run.reports),
+    ...(run.leadTurn?.delivered ? { leadTurn: { ...run.leadTurn, delivered: bind(run.leadTurn.delivered) } } : {}),
+    ...(run.turnPlan?.delivered ? { turnPlan: { ...run.turnPlan, delivered: bind(run.turnPlan.delivered) } } : {}) };
+}
+
+function markDirectTitles(run: OfficeRun): OfficeRun {
+  const said = (r: OfficeReport) => r.staffId === NOTE && !r.failed ? r.text.slice(r.text.indexOf("\n") + 1).replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) : "";
+  const from = (title: string | undefined, job?: string) => !!title && run.reports.some((r) => (job ? r.job === job : !r.job) && said(r) === title);
+  let next = run;
+  if (!run.usage.titleDirect && from(run.usage.title)) next = { ...next, usage: { ...next.usage, titleDirect: true } };
+  if (run.jobs?.some((j) => !j.titleDirect && from(j.title, j.id))) {
+    next = { ...next, jobs: run.jobs.map((j) => !j.titleDirect && from(j.title, j.id) ? { ...j, titleDirect: true as const } : j) };
+  }
+  return next;
+}
+
 function titleJob(run: OfficeRun, text: string): OfficeRun {
   const said = text.replace(/\s+/g, " ").trim();
   const title = said.slice(0, TITLE_MAX);
@@ -673,16 +1513,22 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
     return { run: run0, effects: [] };
   }
   const scheduled = input.t === "boss" && input.routine && !input.routine.id.startsWith("limit.") &&
-    input.text.trim() && !run0.busy && !run0.pending?.length && !run0.awaiting.length && !waitingForBoss(run0);
+    input.text.trim() && !run0.busy && !run0.pending?.length && !pendingStaff(run0).length && !waitingForBoss(run0);
   const afterStop = run0.usage.budgetStopped && (
     ((input.t === "boss" || input.t === "inquiry") && input.text.trim()) ||
     (input.t === "direct" && input.text.trim() && canDirect(run0, office, input.staffId)));
   const other=run0.usage.forGoal && run0.localGoal?.status!=="active" && !run0.busy && !run0.awaiting.length &&
     !waitingForBoss(run0) && (input.t==="inquiry" || input.t==="boss" || input.t==="direct") && input.text.trim();
+  // 定期実行は、報告を預かっている仕事に混ぜない（その仕事は止めて置き、定期実行は新しい仕事として進める）。
+  // 預かりは、それまでの仕事（止めて置いた仕事）に移す。定期実行の新しい仕事の報告は渡す（会話全体の預かりで、定期実行が終わらなくならないように）
+  if (scheduled && run0.holdDelivery) run0 = spreadHold(run0, input.at);
   if (scheduled || afterStop || other) run0 = beginFreshJob(run0);
   if (run0.reviewRoster && run0.reviewRoster !== rosterKey(office) && input.t !== "suspend") {
     return { run: separateReviews(run0, locale), effects: [] };
   }
+  const at0 = "at" in input ? input.at : Date.now();
+  // 前の版の確認・質問の記録を正本へ移す（一度だけ。元の仕事が分からないものは結び付けない）
+  run0 = adoptLegacy(run0, office, at0, locale);
   const r = stepInner(run0, office, input, locale, tokenBudget, keep);
   // 返事が届いたときにも印を付ける。書きかけの断片では履歴全体を調べない。
   if (r.run.log !== run0.log) {
@@ -693,7 +1539,7 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
   }
   // 最終結果は受信処理、予算での停止は stopAtBudget が計上する。手動停止による
   // 消去・同時に止めた仲間・通信の失敗で、まだ明細にない分だけをここで拾う。
-  if (input.t === "suspend" || (input.t === "stop" && !input.budget) || input.t === "task_stop" ||
+  if (input.t === "suspend" || (input.t === "stop" && !input.budget) || input.t === "task_stop" || input.t === "job_cancel" ||
       input.t === "start_failed" || (input.t === "agent" && (input.ev.kind === "error" || input.ev.kind === "result"))) {
     for (const s of office.staff) {
       if (input.t === "agent" && input.ev.kind === "result" && input.staffId === s.id) continue;
@@ -702,10 +1548,25 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
         r.run = interruptedUsage(r.run, s, previous, input.at, keep);
     }
   }
-  const pendingReview = r.run.approval || r.run.log.some((m) => m.kind === "question" && !m.answered);
+  const pendingReview = !!r.run.asks?.some((a) => a.state === "held" || a.state === "shown" || a.state === "answered");
   const reviewRoster = pendingReview ? run0.reviewRoster ?? rosterKey(office) : undefined;
   if (r.run.reviewRoster !== reviewRoster) r.run = { ...r.run, reviewRoster };
-  if (r.budgetStop && input.t === "agent") return stopAtBudget(r.run, office, input, locale, keep);
+  if (r.budgetStop && input.t === "agent") {
+    // 同じ更新で返事を終えた取りまとめ役の番に渡した答えは、渡し終えている（このあとの停止で「届いたか分からない」にしない）
+    const lead0 = leadOf(office);
+    // 裏の処理を始めた返事の途中の結果（needsProviderResult）は、番の終わりではない（finishTurn に渡す前と同じ判定）。
+    // 失敗・許可を断って止まった返事（interruptsJob）も終わりではない：知らせは戻し、答えは「届いたか分からない」にする
+    const done = input.staffId === lead0?.id && input.ev.kind === "result" && !interruptsJob(input, run0) &&
+      !(input.ev.subtype === "success" && needsProviderResult(run0.staff[input.staffId]));
+    const answers = done ? r.run.leadTurn?.answers : undefined;
+    let ended = answers?.length ? removeAsks(r.run, new Set(answers)) : r.run;
+    // 返事を終えた番に添えた知らせも渡し終えている（このあとの停止で戻さない）
+    if (done && ended.leadTurn?.jobNote) {
+      const { jobNote: _n, ...turn } = ended.leadTurn;
+      ended = { ...ended, leadTurn: turn };
+    }
+    return stopAtBudget(ended, office, input, locale, keep);
+  }
   if (r.run.localGoal && r.run.usage.forGoal && "at" in input) {
     const paused=input.t==="stop" || input.t==="suspend";
     const denied=(input.t==="permission" && !input.allow && r.run!==run0) ||
@@ -715,10 +1576,23 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
     r.run=goalProgress(r.run,paused?"paused":failed?(limit?"usage_limited":"blocked"):"active",input.at);
   }
   const lead = leadOf(office);
+  // 確認・質問を1件ずつ出す（止めた直後は、完全自動でも利用者の代わりに答えない）。
+  // 定期の仕事の結果は、出した確認・質問（待ち）と、これから渡す答え（続き）を見てから決める
+  if (lead) r.run = presentAsks(r.run, office, at0, r.effects, locale, input.t !== "stop" && input.t !== "suspend");
   if (lead && (run0.routineResults?.length || (input.t === "boss" && input.routine))) {
     const failed = (input.t === "start_failed" || input.t === "agent") &&
       input.staffId === lead.id && interruptsJob(input, run0);
     r.run = recordRoutineStep(run0, r.run, input, lead.id, failed, office.worktree?.branch ?? office.localBranch?.current);
+  }
+  // 止めて置いた仕事の報告がそろっていて、取りまとめ役の手が空いていれば、その仕事を1件だけ渡す。
+  // 取りまとめ役の番が失敗した直後には渡さない（枠切れなどで同じ失敗を繰り返さない。次の報告か利用者の発言で渡す）
+  const leadFailed = !!lead && input.t === "agent" && input.staffId === lead.id &&
+    (input.ev.kind === "error" || (input.ev.kind === "result" && failedResult(run0, lead.id, input.ev.subtype)));
+  if (lead && (r.run.jobs?.length || r.run.asks?.some((a) => a.state === "answered")) && !r.budgetStop && !leadFailed && "at" in input && input.t !== "stop" && input.t !== "suspend") {
+    const extra: OfficeEffect[] = [];
+    r.run = collectReports(r.run, office, input.at, extra, locale);
+    if (extra.length) r.effects = [...r.effects, ...extra];
+    if (extra.some((x) => x.t === "send")) r.run = settle(r.run, input.at);
   }
   // 添付を確認した一通に、前後で預かった別の指示を混ぜない。
   const barrier = r.run.waitingFiles?.state === "queued" ? r.run.waitingFiles : undefined;
@@ -729,11 +1603,17 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
   // （AIの返事では渡さない。依頼を受ける AIが失敗で止まったあとに、まだ動いていたAIの返事が届くことがある）
   const turnEnded = (input.t === "agent" && input.ev.kind === "result" && input.staffId === lead?.id && !failedResult(run0, lead.id, input.ev.subtype)) || input.t === "sync";
   const leadRt = lead ? r.run.staff[lead.id] : undefined;
-  if (lead && leadRt && turnEnded && pending.length > 0 && leadFree(r.run, lead.id) && !waitsForBoss(r.run, lead.id) && (leadRt.status === "done" || leadRt.status === "idle")) {
+  // 番号の付いた会話では、ほかの仕事の確認・質問を待つ間（待ち）も渡す（その仕事だけが答えを待つ）
+  // 受け取ったか分からない報告を預かっている間は、預かった指示だけを先に送らない（利用者が次に話しかけたとき、報告と一緒に渡す）
+  // 数えるのは、預かりが渡すのを止めている報告（いまの仕事と動いている仕事の報告）。いまの仕事に報告が無くても止める
+  const heldReports = !!r.run.holdDelivery && undelivered(r.run).some((x) => x.staffId !== NOTE);
+  if (lead && leadRt && turnEnded && pending.length > 0 && !heldReports && leadFree(r.run, lead.id) &&
+      (leadRt.status === "done" || leadRt.status === "idle" || (leadRt.status === "waiting" && numbered(r.run)))) {
     const at = "at" in input ? input.at : Date.now();
     const after = allPending.slice(pending.length);
     let run: OfficeRun = { ...r.run, pending: after, pendingTarget: after.length ? r.run.pendingTarget : undefined,
       ...(barrier && {waitingFiles:{...barrier,before:0}}) };
+    const waited = !!run.pendingTriage;
     if (leadRt.status === "done") {
       // 「完了」のあとの指示は、新しい仕事として数え直す
       run = beginFreshJob(run);
@@ -742,15 +1622,32 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
       run = setStaff(run, lead.id, { task: clip(asked, 28) });
       if (asked !== first) run = titleJob(run, asked);
     }
+    // 返事待ちの間に預かった指示は、どの仕事への指示かを取りまとめ役に選んでもらう
+    if (waited) {
+      if (leadRt.status === "done") { run = { ...run }; delete run.pendingTriage; }
+      run = planChoices(run, pending[0], at);
+    }
     run = setStaff(run, lead.id, { status: "working", bubble: officeT("engine.thinking", locale), ...clearTurn() });
     run = { ...run, busy: true, usage: openClock(run.usage, at) };
     r.run = run;
     r.effects = [...r.effects, { t: "send", staffId: lead.id, text: pending.join("\n\n") }];
+  } else if (lead && leadRt && (turnEnded || (input.t === "agent" && input.ev.kind === "result" && !leadFailed)) &&
+      r.run.staff[lead.id]?.status !== "working" && pending.length > 0 && !heldReports &&
+      !barrier && canStartParallelJob(r.run, office) && "at" in input) {
+    // ほかの AI の報告を待つ間に預かった指示：取りまとめ役の番が終わったら渡し、どの仕事への指示かを選んでもらう
+    const after = allPending.slice(pending.length);
+    let run: OfficeRun = { ...r.run, pending: after, pendingTarget: after.length ? r.run.pendingTarget : undefined };
+    run = beginTriage(run, office, pending[0], input.at, locale);
+    run = setStaff(run, lead.id, { status: "working", bubble: officeT("engine.thinking", locale), ...clearTurn() });
+    run = { ...run, busy: true, usage: openClock(run.usage, input.at) };
+    r.run = run;
+    r.effects = [...r.effects, { t: "send", staffId: lead.id, text: pending.join("\n\n") }];
   }
   if (lead) {
-    const told = withLeadFacts(r.run, r.effects, office, lead, input.t === "boss" && !!input.routine);
+    const told = withLeadFacts(r.run, r.effects, office, lead, input.t === "boss" && !!input.routine, locale);
     r.run = told.run;
     r.effects = told.effects;
+    r.run = stampLeadTurn(run0, r.run, r.effects, lead, "at" in input ? input.at : Date.now(), told.jobNote);
   }
   // 直接の指示・予約・委任・預かった指示を同じ送信時点で記録する。
   for (const effect of r.effects) {
@@ -768,7 +1665,50 @@ export function step(run0: OfficeRun, office: Office, input: OfficeInput, locale
   }
   if (r.run.continuation && ((!r.run.busy && !r.run.interruption) || input.t === "stop" || input.t === "suspend"))
     r.run = { ...r.run, continuation: undefined };
+  // 渡した番の記録に無い「渡している途中」の答えは、届いたか分からない（送り直さない）。画面の写しを正本からそろえる
+  r.run = markUnknown(r.run, at0, locale);
+  // 番号の無い仕事を止めた（停止・会社の切り替え）：その仕事の「届いたか分からない」答えは、次の仕事へ送り直さない
+  // （渡している途中だった答えは、ここで初めて「届いたか分からない」になるので、閉じる処理のあとにもう一度付ける）
+  if ((input.t === "stop" || input.t === "suspend") && !numbered(r.run)) r.run = endLooseAsks(r.run);
+  r.run = viewAsks(r.run);
   return r;
+}
+
+/**
+ * 取りまとめ役へ送る番を、いまの仕事・版・事実の版・渡した報告に固定する（LeadTurn）。返事の合図は、
+ * 終わったときに同じ仕事・同じ版のときだけ実行する。事実（報告・仕事の一覧）が変わったら事実の版を進める。
+ */
+function stampLeadTurn(run0: OfficeRun, run: OfficeRun, effects: OfficeEffect[], lead: Staff, at: number, jobNote?: string): OfficeRun {
+  if (run.reports !== run0.reports || run.jobs !== run0.jobs || run.jobId !== run0.jobId) {
+    run = withReportIds({ ...run, ctx: (run.ctx ?? 0) + 1 }, at);
+  }
+  let plan = run.turnPlan;
+  if (plan) { run = { ...run }; delete run.turnPlan; }
+  if (!effects.some((e) => e.t === "send" && e.staffId === lead.id)) return run;
+  // 返事待ちの間の受け付けを使う会話では、仕事に番号を付けておく（一覧から取り消せるように）。
+  // 止めた仕事の記録があるときは、受け付けた時刻で分ける（RUNner の記録を前の仕事と同じにしない）
+  // 番号を付けるときは、いま待っている担当・渡した報告（前の番と、この番）の依頼の記録にも同じ番号を付ける（取り消しの印が漏れないように）
+  if (run.parallel && !run.jobId) {
+    run = ensureJobId({ ...run, ...(plan ? { turnPlan: plan } : {}), jobAt: run.jobs?.length ? at : run.jobAt ?? run.usage.startedAt ?? at },
+      at, () => uid("job", at));
+    // 番号を付けた後の予定（後送りにも番号が付く）でこの番を記録する（番号の無い後送りを、失敗で戻したときに捨てない）
+    plan = run.turnPlan ?? plan;
+    if (plan) { run = { ...run }; delete run.turnPlan; }
+  }
+  const prior = new Set(run0.log.map((m) => m.id));
+  const request = [...run.log].reverse().find((m) => m.kind === "boss" && !prior.has(m.id))?.id;
+  const delivered = plan?.delivered ?? [];
+  const turn: LeadTurn = { id: uid("lt", at), rev: run.jobRev ?? 0, ctx: run.ctx ?? 0, at,
+    results: delivered.flatMap((r) => (r.id ? [r.id] : [])),
+    ...(run.jobId ? { job: run.jobId } : {}),
+    ...(currentAwaiting(run).length ? { staff: currentAwaiting(run) } : {}),
+    ...(delivered.length ? { delivered } : {}),
+    ...(plan?.answers?.length ? { answers: plan.answers } : {}),
+    ...(request ? { request } : {}),
+    ...(jobNote ? { jobNote } : {}),
+    ...(plan?.choices?.length ? { choices: plan.choices,
+      ...(plan.title ? { title: plan.title } : {}), ...(plan.titlePrivate !== undefined ? { titlePrivate: plan.titlePrivate } : {}) } : {}) };
+  return { ...run, leadTurn: turn };
 }
 
 function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: Locale, tokenBudget?:number, keep?: Retention): StepResult {
@@ -779,24 +1719,65 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
   if (!lead) return { run, effects };
 
   /** 依頼を受ける AIに渡す。手が空いていなければ預かっておき、空いたときに渡す（返事の途中に割り込まない）。 */
-  const sendOrHold = (text: string, at: number, answersQuestion = false) => {
+  const sendOrHold = (text: string, at: number, triage = false, released = false) => {
     const held = run.pending ?? [];
+    const said = [...held, text].join("\n\n");
+    // 利用者の答え（確認・質問の番号付き）が渡す前に残っているときは、指示と混ぜない（答えは別の番で、その仕事へ渡す）
+    const answersWait = () => !!run.asks?.some((a) => a.state === "answered");
     if (leadFree(run, lead.id)) {
-      // 預かったままの指示があれば一緒に渡す（質問への返事は先に、ほかは届いた順に）
+      // 預かったままの指示があれば一緒に渡す（届いた順に）
       run = { ...run, pending: [], pendingTarget: undefined };
-      return sendToLead((answersQuestion ? [text, ...held] : [...held, text]).join("\n\n"), at);
+      if (triage) run = planChoices(run, held[0] ?? text, at);
+      // 取りまとめ役の番の失敗で戻した報告（受け取ったか分からない）が残っていれば、この指示と一緒に渡す
+      // （渡さないまま、その仕事を完了にさせない）
+      if (!run.holdDelivery && currentReports(run).length && !currentAwaiting(run).length && !answersWait()) {
+        const extra: OfficeEffect[] = [];
+        run = collectReports(run, office, at, extra, locale);
+        const sent = extra.find((e): e is Extract<OfficeEffect, { t: "send" }> => e.t === "send" && e.staffId === lead.id);
+        effects.push(...extra.filter((e) => e !== sent));
+        if (sent) return sendToLead(`${said}\n\n${sent.text}`, at);
+      }
+      return sendToLead(said, at);
+    }
+    if (triage && canStartParallelJob(run, office)) {
+      // ほかの AI の報告を待つ間に届いた指示：すぐ渡し、どの仕事への指示かを取りまとめ役に選んでもらう
+      run = { ...run, pending: [], pendingTarget: undefined };
+      const all = [...held, text];
+      run = beginTriage(run, office, all[0], at, locale);
+      sendToLead(all.join("\n\n"), at);
+      return;
+    }
+    if (released && !run.jobs?.some(isActive) && !answersWait()) {
+      // 取りまとめ役の番の失敗で預かっていた報告が、この発言で渡せるようになった：発言と一緒に渡す
+      // （預かりに回すと、取りまとめ役は報告を待ったまま番が来ず、発言も報告も渡らない）。
+      // ほかに動いている仕事があるときは、今までどおり報告を先に渡し、発言はその番のあとに渡す
+      const extra: OfficeEffect[] = [];
+      const before = run;
+      if (triage) run = planChoices(run, held[0] ?? text, at);
+      const next = collectReports(run, office, at, extra, locale);
+      const sent = extra.find((e): e is Extract<OfficeEffect, { t: "send" }> => e.t === "send" && e.staffId === lead.id);
+      if (sent) {
+        run = { ...next, pending: [], pendingTarget: undefined };
+        effects.push(...extra.filter((e) => e !== sent));
+        return sendToLead(`${said}\n\n${sent.text}`, at);
+      }
+      run = before;
     }
     if (held.length + (run.pausedRequests?.length ?? 0) >= MAX_PENDING) {
       run = pushLog(run, { kind: "system", staffId: null, text: t("engine.queueFull", { n: MAX_PENDING }), at });
       return;
     }
     run = { ...run, pending: [...held, text], pendingTarget: held.length && run.pendingTarget ? run.pendingTarget : requestTarget(office) };
+    // 返事待ちの間に預かった指示は、渡すときに、どの仕事への指示かを取りまとめ役に選んでもらう
+    if (triage && run.parallel && (run.awaiting.length || run.jobs?.some(isActive) || run.leadTurn?.delivered?.length)) {
+      run = { ...run, pendingTriage: true };
+    }
     run = pushLog(run, { kind: "system", staffId: null, text: t("engine.queued", { name: agentName(office, lead) }), at });
   };
-  const sendToLead = (text: string, at: number, auto?: AutoReply) => {
+  const sendToLead = (text: string, at: number) => {
     run = setStaff(run, lead.id, { status: "working", bubble: t("engine.thinking"), ...clearTurn() });
     run = { ...run, busy: true, usage: openClock(run.usage, at) };
-    effects.push(auto ? { t: "send", staffId: lead.id, text, auto } : { t: "send", staffId: lead.id, text });
+    effects.push({ t: "send", staffId: lead.id, text });
   };
 
   switch (input.t) {
@@ -809,7 +1790,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       }
       const goal=startGoal(office,run,change,tokenBudget);
       if (!goal) return {run,effects};
-      run=beginFreshJob(run);
+      // 同じゴールの再開は、前の答えを閉じない（届いたか分からない答えを、本人がそのゴールの中で送り直せる）
+      run=beginFreshJob(run,change.action!=="resume");
       const {inputTokens,outputTokens,unsplitTokens,activeMs}=goal;
       run={...run,localGoal:goal,briefed:true,usage:{...run.usage,forGoal:true,tokenBudget:goal.budget,
         inputTokens,outputTokens,unsplitTokens,activeMs}};
@@ -838,13 +1820,48 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         delete run.interruption;
       }
       return { run, effects };
+    case "send_withdrawn": {
+      // 答えを渡す送信を、送る前に取り下げた。auto＝完全自動が切られた・その確認・質問が取り下げられた：
+      // 利用者の代わりの答えは外して利用者の判断待ちへ戻し、利用者の答えは回答済みに戻す（次の番で渡す）。
+      // unsaved＝送る前の保存ができなかった：届いたか分からない扱いにして、自動では送り直さない
+      const ids = new Set(input.asks);
+      const restored: OfficeAsk[] = [];
+      run = { ...run, asks: run.asks?.map((a): OfficeAsk => {
+        if (!ids.has(a.id) || a.state !== "sending") return a;
+        if (input.reason === "unsaved") return { ...a, state: "unknown" };
+        if (!a.auto) return { ...a, state: "answered" };
+        const { answer: _a, auto: _u, ...rest } = a;
+        restored.push(a);
+        return { ...rest, state: "held" };
+      }) };
+      if (!run.asks?.length) delete run.asks;
+      if (run.leadTurn?.answers?.some((id) => ids.has(id))) {
+        // 送っていない番：渡したことにしていた報告は、受け取ったか分からない扱いにせずに戻す
+        run = restoreDelivered(run);
+        if (run.staff[lead.id]?.status === "working") run = setStaff(run, lead.id, { ...clearTurn(), ...leadRest(run, locale) });
+      }
+      if (input.reason === "unsaved") {
+        run = { ...run, holdDelivery: true };
+        run = pushLog(run, { kind: "system", staffId: null, text: jobT("jobs.answerUnsaved", locale, { n: input.asks.length }), at: input.at });
+      } else {
+        // 取り下げた答えが残っていたときだけ知らせる（取り消し・停止で先に外れた確認・質問は、その操作が知らせている）
+        const who = office.staff.find((s) => s.id === input.staffId);
+        const approval = restored.find((a) => a.kind === "approval");
+        if (approval) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedApproval", { title: approval.text }), at: input.at });
+        else if (restored.length) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedAnswer", { name: agentName(office, who) }), at: input.at });
+      }
+      return { run: settle(run, input.at), effects };
+    }
     case "delegate":
     case "task_resume": {
       const fromTool = input.t === "delegate" || input.by === "lead";
       const leader = run.staff[lead.id];
       if (run.officeId !== office.id || needsFileCheck(run) || !office.workspace || !leader ||
           (fromTool && (!leader.started || leader.status !== "working")) ||
-          run.usage.budgetStopped || run.approval || run.limitWait || run.permissions.length) return { run, effects };
+          run.usage.budgetStopped || bossBlocks(run) || run.limitWait || run.permissions.length) return { run, effects };
+      // どの仕事への指示かをまだ決めていない番（候補の一覧を渡した番）では、道具で頼まない・頼み直さない。
+      // 決める前に担当を動かすと、対象が決まらないまま作業が進み、報告や成果物が別の仕事に混ざる
+      if (fromTool && run.leadTurn?.choices) return { run, effects };
       let member: Staff, text: string, previous: string | undefined;
       const limits: TaskLimits = {};
       if (input.t === "delegate") {
@@ -867,8 +1884,34 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         previous = task.row.id;
         if (task.row.delegation.role) limits.role = task.row.delegation.role;
         if (task.row.delegation.approvalRequired) limits.approvalRequired = true;
-        run = { ...run, reports: run.reports.filter(r => r.staffId !== member.id) };
+        // 利用者が、止めた仕事の依頼を続きから頼んだ：その仕事に戻して進める（いまの仕事の報告・完了・RUNner の記録に混ぜない）
+        // 戻り先は依頼の記録に残した仕事の番号だけで決める（担当の名前から当てない・canResumeTask で確かめ済み）
+        if (!fromTool) {
+          const found = resumeHome(run, task.row);
+          const home = found && found !== "current" ? found : undefined;
+          // いまの仕事を本人が再開した：会話の預かりを解く（預かった報告は、再開した担当の報告と一緒に見せ直す）
+          if (found === "current" && run.holdDelivery) { run = { ...run }; delete run.holdDelivery; }
+          // 止めて置いた・止めた仕事を本人が再開した：会話の預かりは、ほかの動いている仕事ごとの預かりに移す
+          // （再開した仕事の報告だけを渡せるようにする。ほかの預かった報告はそのまま預かる）
+          if (home && run.holdDelivery) run = spreadHold(run, input.at);
+          if (home) {
+            run = { ...run, jobs: run.jobs!.map((j) => {
+              if (j.id !== home.id) return j;
+              // 本人が再開した：その仕事の預かり（held）も解く（再開した担当の報告を渡せるように）
+              const { state: _s, halted: _h, uncertain: _u, held: _held, ...rest } = j;
+              const halted = (j.halted ?? []).filter((x) => x !== member.id);
+              return { ...rest, staff: [...new Set([...j.staff, member.id])], ...(halted.length ? { halted } : {}) };
+            }) };
+          }
+        }
+        // 受け取り不明で戻した前の報告は消さない（利用者が話しかけたら、取りまとめ役へもう一度見せる）
+        // ほかの仕事に残っている同じ担当の報告も消さない（再開する依頼の仕事の報告だけを入れ替える）
+        const own = jobOf(run, member.id)?.id;
+        run = { ...run, reports: run.reports.filter(r => r.staffId !== member.id || r.uncertain || r.job !== own) };
       }
+      // 実行されたか分からないまま止めた依頼の担当には、取りまとめ役からは同じ仕事の中で頼み直さない（利用者の再開は通す）
+      if (fromTool && heldFor(run, member.id)) return { run: noteHeld(run, office, member, input.at, locale), effects };
+      if (!fromTool) run = previous ? releaseHeld(run, member.id, { task: previous }) : releaseHeld(run, member.id, { job: run.jobId });
       run = startDelegation(office, run, lead, member, text, input.at, effects, locale, previous, limits,
         input.t === "delegate" ? { name: input.job } : undefined);
       // この返事のうちに道具で始めた依頼として覚える（同じ依頼を「送っていない」と言わない）
@@ -883,8 +1926,9 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
     }
     case "task_stop": {
       const task = taskFor(office, run, input.taskId);
+      // どの仕事への指示かを決める前の番では、取りまとめ役の道具で止めない（対象が決まってから [[取消:番号]] で止める）
       if (!task || !canStopTask(run, task.member, task.row) ||
-          (input.by === "lead" && (!run.staff[lead.id]?.started || run.staff[lead.id].status !== "working"))) return { run, effects };
+          (input.by === "lead" && (!run.staff[lead.id]?.started || run.staff[lead.id].status !== "working" || !!run.leadTurn?.choices))) return { run, effects };
       const member = task.member;
       const rt = run.staff[member.id];
       const note = t("task.stopped", { name: agentName(office, member) });
@@ -894,7 +1938,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       run = pushLog(run, { kind: "system", staffId: null, text: note, at: input.at });
       run = setStaff(run, member.id, { status: "idle", started: false, bubble: null, ...clearTurn() });
       run = { ...run, permissions: run.permissions.filter(p => p.staffId !== member.id),
-        reports: [...run.reports, { staffId: member.id, text: "この依頼は停止されました。成果として扱わず、利用者の新しい依頼なしに再送・代行しないでください。", failed: true, files: [] }] };
+        reports: [...run.reports, { staffId: member.id, text: "この依頼は停止されました。成果として扱わず、利用者の新しい依頼なしに再送・代行しないでください。", failed: true, files: [],
+          ...(jobOf(run, member.id) ? { job: jobOf(run, member.id)!.id } : {}) }] };
       effects.push({ t: "stop", staffId: member.id });
       return { run: settle(collectReports(run, office, input.at, effects, locale), input.at), effects };
     }
@@ -903,6 +1948,65 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         run = setStaff(run, input.staffId, { placement: placement(input.choice, input.at, input.reminders) });
       }
       return { run, effects };
+    case "stop_confirmed": {
+      const before = run.jobs ?? [];
+      run = confirmStopped(run, input.staffId);
+      for (const job of before) {
+        if (job.state === "cancelled" && !run.jobs?.some((j) => j.id === job.id)) {
+          run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.cancelled", locale, { title: jobLabel(job.title, locale) }) });
+        }
+      }
+      return { run, effects };
+    }
+    case "stop_failed": {
+      const member = office.staff.find((s) => s.id === input.staffId);
+      if (!run.stopping?.includes(input.staffId)) return { run, effects };
+      run = stopUnconfirmed(run, input.staffId);
+      run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.stopUnknown", locale, { name: agentName(office, member) }) });
+      return { run, effects };
+    }
+    case "job_cancel": {
+      const exists = input.job === run.jobId || !!run.jobs?.some((j) => j.id === input.job && j.state !== "cancelled");
+      if (!exists) return { run, effects };
+      const current = input.job === run.jobId;
+      // 取りまとめ役のいまの番がこの仕事に向いていれば、その番も止める。どの仕事への指示かを選んでもらう番（choices）は、
+      // 別の仕事の指示を振り分けている途中なので止めない（返事は版の照合で、取り消した仕事に向けては実行されない）
+      const turn = run.leadTurn;
+      const lrt0 = run.staff[lead.id];
+      // 道具の許可を待っている番（待ちの状態でも番は途中）も止める：取り消したあとに残った許可の札で操作を続けさせない
+      const permWait = !!lrt0 && lrt0.status === "waiting" && run.permissions.some((p) => p.staffId === lead.id);
+      const stopLead = !!turn && turn.job === input.job && !turn.choices && !!lrt0 && (lrt0.status === "working" || permWait);
+      run = cancelAndStop(run, office, input.job, input.at, effects, locale, "user", stopLead ? lead : undefined);
+      const lrt = run.staff[lead.id];
+      if (lrt && lrt.status !== "working" && (lrt.status === "waiting" || current || stopLead) && !waitsForBoss(run, lead.id)) {
+        run = setStaff(run, lead.id, leadRest(run, locale));
+      }
+      return { run: settle(collectReports(run, office, input.at, effects, locale), input.at), effects };
+    }
+    case "ask_resend": {
+      // 送り直すのは、利用者が画面で選んだ「届いたか分からない」答えだけ（仕事への確認・質問で、答えの文があるもの）。
+      // 利用者の操作として扱う（完全自動の答えでも、利用者が選んだ時点で利用者の答えにする＝完全自動の取り下げの対象にしない）。
+      // 渡す先・渡せないときの扱いは、ほかの回答済みの答えと同じ（presentAsks・collectReports）：仕事が続いていれば次の番で渡し、
+      // 止まっていれば質問への答えは止めた指示に残し、確認と残せない答えは取り下げる
+      const ask = run.asks?.find((a) => a.id === input.askId);
+      if (!ask || ask.state !== "unknown" || ask.route !== "job" || !ask.answer) return { run, effects };
+      run = { ...run, asks: run.asks!.map((a): OfficeAsk => {
+        if (a.id !== ask.id) return a;
+        const { auto: _auto, ...rest } = a;
+        return { ...rest, state: "answered" };
+      }) };
+      const live = askLive(run, ask);
+      // 送り直しは利用者が話しかけたのと同じに扱う：取りまとめ役の番の失敗で預かっていた報告も、断りを付けて一緒に渡せる
+      if (live) run = releaseHolds(run);
+      run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT(live ? "jobs.answerResend" : "jobs.answerResendGone", locale) });
+      return { run: settle(run, input.at), effects };
+    }
+    case "ask_dismiss": {
+      // 消せるのは、どの AI にも渡していない記録だけ（提示中・回答済み・渡している途中のものは消さない）
+      const ask = run.asks?.find((a) => a.id === input.askId);
+      if (!ask || (ask.state !== "unknown" && ask.state !== "unassigned" && ask.state !== "closed")) return { run, effects };
+      return { run: removeAsks(run, new Set([ask.id])), effects };
+    }
     case "idle_stopped":
       // 停止処理中に次の依頼が来ていても、その内容や会話番号には触れない。
       if (run.staff[input.staffId]) run = setStaff(run, input.staffId, { started: false });
@@ -912,15 +2016,20 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       const text = input.text.trim();
       const member = office.staff.find((s) => s.id === input.staffId);
       if (!text || !member || !knownAgent(member.provider) || !knownAgent(lead.provider) || !canDirect(run, office, member.id)) return { run, effects };
+      run = releaseHeld(run, member.id, { job: run.jobId });
       if (run.staff[lead.id]?.status === "done") run = beginFreshJob(run);
+      // 直接の依頼の文から題を付けたら印を付ける（取りまとめ役に渡す候補・知らせには題を出さない）
+      const titled = !run.usage.title;
       run = titleJob(run, text);
+      if (titled && run.usage.title) run = { ...run, usage: { ...run.usage, titleDirect: true } };
       run = pushThread(office, run, member, "direct", text, input.at);
       run = pushLog(run, { kind: "boss", staffId: null, text: t("crew.directTo", { name: agentName(office, member), text }), at: input.at });
       // 本人からの直接の依頼には仕事名が無い。前の仕事名を残さない（別の仕事に見せない）
       run = setStaff(run, member.id, { status: "working", task: clip(text, 28), bubble: t("engine.thinking"), job: undefined, ...clearTurn() });
       run = setStaff(run, lead.id, { status: "waiting", task: clip(text, 28), bubble: t("engine.handedOff", { names: agentName(office, member) }) });
-      run = { ...run, briefed: true, awaiting: [member.id], reports: [
-        { staffId: NOTE, text: `【利用者から${agentName(office, member)}への直接の依頼】\n${text}`, files: [], failed: false,
+      // 止めた仕事に残した報告は消さない（canDirect が、いまの仕事と動いている仕事の報告が無いことを確かめている）
+      run = { ...run, briefed: true, awaiting: [member.id], reports: [...run.reports,
+        { staffId: NOTE, text: `【利用者から${agentName(office, member)}への直接の依頼】\n${text}`, files: [], failed: false, directTo: member.id,
           ...(input.attached ? { directAttachment: true } : {}) },
       ] };
       effects.push({ t: "send", staffId: member.id, text: BOSS_PREFIX + text });
@@ -967,14 +2076,60 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       // 前から続いている新しい会話の失敗なら、渡した依頼が残るその会話を次も続ける。
       if (input.fresh || !run.staff[input.staffId]?.cliSessionId) run = undoFresh(run, input.staffId);
       const who = office.staff.find((s) => s.id === input.staffId);
-      // 直接の依頼が起動前の確認で止まったときは、その原文を失敗報告に載せて別の AI に送らない。
-      if (input.toolSettingsBlocked && who && !who.lead && run.awaiting.length === 1 &&
-          run.awaiting[0] === who.id && run.reports.some((item) => item.staffId === NOTE && !item.failed)) {
-        run = { ...run, awaiting: [], reports: [] };
-        run = setStaff(run, lead.id, { status: "idle", task: null, bubble: null });
-        run = pushNotice(office, run, who.id, input.message, input.at);
-        run = failStaff(run, office, who.id, input.message, input.at, effects, locale);
-        run = pushLog(run, { kind: "system", staffId: null, text: input.message, at: input.at });
+      // 直接の依頼が担当の起動前に止まったとき（設定の確認で止めたときも、AI を起動できなかったときも）は、担当はその依頼を受け取っていない。
+      // その原文を失敗報告に載せて別の AI に送らない。添付つきの依頼は下の扱い（報告が無ければ渡さない）。
+      // 控えは、その担当がいる仕事で探す（直接の依頼の仕事が、別の指示で止めて置いた仕事に移っていても見落とさない）
+      const home = who && !who.lead ? jobOf(run, who.id) : undefined;
+      const inHome = (r: OfficeReport) => (home ? r.job === home.id : !r.job || !run.jobs?.length);
+      const directOnly = home ? home.staff.every((id) => id === who!.id || id === NOTE) : run.awaiting.length === 1;
+      // この担当あての控えで、担当がまだ何も報告していないもの（受け取る前）。宛先で照合する（人数から当てない）。
+      // 宛先の分からない前の版の控え・受け取り不明で戻した控えは外さない（取りまとめ役へは collectReports が宛先を確かめてから渡す）
+      const ownNote = who && !who.lead && run.awaiting.includes(who.id) && !run.reports.some((r) => r.staffId === who.id && inHome(r))
+        ? run.reports.find((item) => inHome(item) && item.staffId === NOTE && !item.failed && !item.uncertain && item.directTo === who.id)
+        : undefined;
+      const run0Note = ownNote?.text;
+      // 入っていない AI を選んでいるときは、直し方が分かる文にする（生のエラー文だけを出さない）
+      const missing = !/session|WSL/i.test(input.message) && /program not found|command not found|no such file|cannot find the (file|path)|見つかりません|os error 2\b/i.test(input.message);
+      const startMessage = `AI を起動できませんでした（${clip(input.message, 200)}）`;
+      const startShown = agentFailure(input.message, locale) ?? t(missing ? "engine.cliMissing" : "engine.startError", { message: clip(input.message, 200), name: agentName(office, who) });
+      const startKind = input.failure ?? (missing ? "missing" : failureKind(input.message));
+      // 同じ仕事にほかの担当もいるときは、この担当あての控えだけを外し、あとは起動の失敗として今までどおり扱う（依頼の文は渡さない）
+      if (ownNote && !directOnly) run = { ...run, reports: run.reports.filter((r) => r !== ownNote) };
+      if (who && !who.lead && directOnly && run.awaiting.includes(who.id) && run0Note !== undefined) {
+        // 外すのは、この担当あての直接の依頼の控えだけ（ほかの担当の報告・受け取り不明で戻した報告は残す）。
+        // 止めて置いた仕事で、ほかに報告が残らなければ、その仕事ごと外す
+        run = { ...run, awaiting: run.awaiting.filter((id) => id !== who.id), reports: run.reports.filter((r) => r !== ownNote) };
+        if (home) {
+          // 報告が残る・確認や質問（答えを含む）が残る仕事は、同じ番号と版のまま残す（答えの宛先を失わない）
+          const kept = run.reports.some((r) => r.job === home.id) || keepsAsks(run, home.id);
+          const jobs = (run.jobs ?? []).flatMap((j) => j.id !== home.id ? [j] : kept ? [{ ...j, staff: j.staff.filter((id) => id !== who.id) }] : []);
+          run = dropHeld({ ...run, jobs: jobs.length ? jobs : undefined });
+          // 待つものが無くなったら、取りまとめ役を待ちのままにしない
+          if (run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id)) run = setStaff(run, lead.id, leadRest(run, locale));
+        } else {
+          run = setStaff(run, lead.id, { ...leadRest(run, locale), task: null });
+          // 直接の依頼から付けた題は外す（送らなかった依頼の文を、次の仕事の題・完了の記録に使わない）
+          const note = run0Note;
+          const said = note ? note.slice(note.indexOf("\n") + 1).replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) : "";
+          if (said && run.usage.title === said) {
+            const usage = { ...run.usage };
+            delete usage.title;
+            delete usage.titlePrivate;
+            delete usage.titleDirect;
+            run = { ...run, usage };
+          }
+        }
+        if (input.toolSettingsBlocked || input.attached) {
+          const message = input.toolSettingsBlocked ? input.message : t("attach.failed");
+          run = pushNotice(office, run, who.id, message, input.at);
+          run = failStaff(run, office, who.id, message, input.at, effects, locale);
+          if (input.toolSettingsBlocked) run = pushLog(run, { kind: "system", staffId: null, text: input.message, at: input.at });
+          // 添付つきの依頼は、今までどおり転送を止めたことを会話に残す
+          else run = pushLog(run, { kind: "system", staffId: null, text: t("attach.noReport"), at: input.at });
+        } else {
+          run = pushNotice(office, run, who.id, t("engine.startFailed", { name: agentName(office, who) }), input.at);
+          run = failStaff(run, office, who.id, startMessage, input.at, effects, locale, startShown, startKind);
+        }
         return { run: settle(run, input.at), effects };
       }
       if (input.attached) {
@@ -984,9 +2139,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         return { run: settle(run, input.at), effects };
       }
       run = pushNotice(office, run, input.staffId, t("engine.startFailed", { name: agentName(office, who) }), input.at);
-      // 入っていない AI を選んでいるときは、直し方が分かる文にする（生のエラー文だけを出さない）
-      const missing = !/session|WSL/i.test(input.message) && /program not found|command not found|no such file|cannot find the (file|path)|見つかりません|os error 2\b/i.test(input.message);
-      run = failStaff(run, office, input.staffId, `AI を起動できませんでした（${clip(input.message, 200)}）`, input.at, effects, locale, agentFailure(input.message, locale) ?? t(missing ? "engine.cliMissing" : "engine.startError", { message: clip(input.message, 200), name: agentName(office, who) }), input.failure ?? (missing ? "missing" : failureKind(input.message)));
+      run = failStaff(run, office, input.staffId, startMessage, input.at, effects, locale, startShown, startKind);
       return { run: settle(run, input.at), effects };
     }
 
@@ -1025,40 +2178,6 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         : change === "remove" ? t("queue.removed", { text: clip(q[index].slice(BOSS_PREFIX.length), 80) }) : t("queue.moved");
       return { run: pushLog({ ...run, pending, pendingTarget: pending.length ? run.pendingTarget : undefined }, { kind: "system", staffId: null, text, at: input.at }), effects };
     }
-    case "auto_revoked": {
-      // 完全自動の返事を送る直前に、自動が切られていた：送っていないので、利用者の判断待ちへ戻す
-      const who = office.staff.find((s) => s.id === input.staffId);
-      if (!who || !run.staff[who.id]) return { run, effects };
-      const name = agentName(office, who);
-      if (input.auto.kind === "approval") {
-        const ap = input.auto.approval;
-        // もう別の確認を待っているときは、上書きしない（記録にだけ残す）
-        if (run.approval) {
-          run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedApprovalBusy", { title: ap.title }), at: input.at });
-          return { run: settle(run, input.at), effects };
-        }
-        run = { ...run, approval: { ...ap, staffId: who.id, at: input.at } };
-        run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.review"), ...clearTurn() });
-        run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedApproval", { title: ap.title }), at: input.at });
-        run = pushNotice(office, run, who.id, name + " · " + t("engine.reviewNotice", { title: ap.title }), input.at);
-        effects.push({
-          t: "attention", staffId: who.id,
-          title: name + " · " + t("engine.reviewReady"),
-          body: clip(ap.title, 80),
-          ask: { tag: `approval:${ap.id}`, actions: [{ id: "ok", label: t("approval.ok") }, { id: "open", label: t("notify.open") }] },
-        });
-        return { run: settle(run, input.at), effects };
-      }
-      const qid = input.auto.questionId;
-      const question = run.log.find((m) => m.id === qid);
-      if (qid) run = { ...run, log: run.log.map((m) => (m.id === qid ? { ...m, answered: false } : m)) };
-      run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer"), ...clearTurn() });
-      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoRevokedAnswer", { name }), at: input.at });
-      run = pushNotice(office, run, who.id, t("engine.question", { name }), input.at);
-      effects.push({ t: "attention", staffId: who.id, title: t("engine.question", { name }), body: clip(question?.text ?? "", 80) });
-      return { run: settle(run, input.at), effects };
-    }
-
     case "boss": {
       const text = input.text.trim();
       if (!text || run.staff[lead.id]?.planning || run.staff[lead.id]?.compaction ||
@@ -1066,27 +2185,74 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       if (input.resume) {
         const kept = run.pausedRequests?.filter(item => item !== input.resume);
         run = {...run,pausedRequests:kept?.length ? kept : undefined};
+        // 答える前に止まった仕事への答えを送り直した：その仕事にも、いまの仕事にも入れず、新しい仕事として始める
+        if (input.resume.job && !currentHasWork(run) && run.staff[lead.id]?.status !== "done") {
+          const usage = { ...run.usage, startedAt: null };
+          delete usage.title;
+          delete usage.titlePrivate;
+          delete usage.titleDirect;
+          run = { ...run, jobAt: input.at, usage, ...(run.jobId !== undefined ? { jobId: uid("job", input.at) } : {}) };
+          delete run.jobRev;
+        }
+      }
+      // 利用者の最新の選択（返事を待つ間も新しい仕事として受け付けるか）。預かった指示を渡すときにも使う
+      if (!!input.parallel !== !!run.parallel) {
+        // オフにしても、オンのときに預かった指示は、渡すときに仕事を選ばせる（選ぶ印は振り分けるまで残す）
+        run = input.parallel ? { ...run, parallel: true } : (({ parallel: _p, ...rest }) => rest)(run);
       }
       if (run.checkingRecipient && leadFree(run, lead.id)) run = { ...run, checkingRecipient: undefined };
       // 利用者が話したら、送っていない依頼をまた取りまとめ役に確かめてもらえる
       if (run.unsentAsked) run = { ...run, unsentAsked: undefined };
-      // 質問に答えた扱いにする（いちばん新しい未回答の質問）
-      const lastQ = [...run.log].reverse().find((m) => m.kind === "question" && !m.answered);
-      if (lastQ) run = { ...run, log: run.log.map((m) => (m.id === lastQ.id ? { ...m, answered: true } : m)) };
+      // 質問への答えは、画面が表示していた質問の番号で受け付ける（本文・いちばん新しい質問からは推し量らない）。
+      // 表示していた質問がもう無い・宛先の仕事が止まった答えは、どの AI にも渡さず、本人が送り直せるように残す
+      const fate = answerFate(run, input);
+      if (fate && fate.kind !== "answer") {
+        return { run: keepAnswer(run, office, lead, fate, text, input.at, locale, !!input.attached || !!input.filePoint), effects };
+      }
+      // 利用者が話したら、取り消しで止めていた次の確認・質問を出せる
+      if (run.askPause && !input.routine) { run = { ...run }; delete run.askPause; }
+      // 宛先の仕事が止まったまま出している質問に、利用者が番号を付けずに話した（答えではない）：その質問は閉じ、
+      // ほかの仕事の確認・質問を出せるようにする（答えずに放っておかれても、ほかの仕事を止め続けない）。
+      // 閉じた質問は宛先（仕事の番号・版）と本文を記録に残す（closed。あとでその番号の答えが届いたら、元の仕事の番号を付けて止めた指示に残す）
+      const dead = !fate && !input.routine ? shownAsk(run) : undefined;
+      if (dead && dead.route === "job" && !askLive(run, dead)) {
+        run = trimAskRecords(updateAsk(run, dead.id, { state: "closed" }));
+        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.questionClosed", locale, { title: jobLabel(dead.text, locale) }) });
+      }
+      // 取りまとめ役の番の失敗で預かっていた報告は、利用者が話しかけたら渡せる（定期実行では解かない）
+      const released = (!!run.holdDelivery || !!run.jobs?.some((j) => j.held)) && !input.routine;
+      if (released) run = releaseHolds(run);
+      if (fate) {
+        // 答えはその質問の仕事・版にだけ渡す。その仕事のほかの確認・質問の答えがそろってから、報告と一緒に渡す（collectReports）
+        run = updateAsk(run, fate.ask.id, { state: "answered", answer: `${BOSS_PREFIX}${text}` });
+        run = pushLog(run, { kind: "boss", staffId: null, text, at: input.at, instruction: !input.attached,
+          ...(input.attached ? { manualAttachment: true } : {}),
+          ...(input.filePoint && !run.pending?.length ? { filePoint: input.filePoint } : {}) });
+        run = { ...run, briefed: true };
+        run = collectReports(run, office, input.at, effects, locale);
+        if (!effects.some((e) => e.t === "send" && e.staffId === lead.id)) {
+          run = pushLog(run, { kind: "system", staffId: null, text: jobT("jobs.answerQueued", locale, { name: agentName(office, lead) }), at: input.at });
+        }
+        return { run: settle(run, input.at), effects };
+      }
       // 「完了」と言われたあとの指示だけを新しい仕事として数え直す（途中の相談では数字を消さない）
       const fresh = !input.routine?.id.startsWith("limit.") && !run.busy && run.awaiting.length === 0 &&
-        !run.approval && !lastQ && run.staff[lead.id]?.status === "done";
+        !anyWaiting(run) && run.staff[lead.id]?.status === "done";
       if (fresh) run = beginFreshJob(run);
+      // 返事を待つ間に別の仕事として受ける指示は、受け付けるときに題を付け直す
+      const triage = !input.planning && !input.routine;
+      const parallel = triage && !leadFree(run, lead.id) && canStartParallelJob(run, office);
       // 完了のあとも残っている担当を待つ間の指示は、次の仕事の題になる（預かりから渡すときに付ける）
-      if (run.staff[lead.id]?.status !== "done") run = titleJob(run, text);
+      if (run.staff[lead.id]?.status !== "done" && !parallel) run = titleJob(run, text);
+      const now = leadFree(run, lead.id) || parallel;
       run = pushLog(run, { kind: "boss", staffId: null, text, at: input.at,
-        instruction: !input.planning && !input.attached && !input.routine && leadFree(run, lead.id),
-        ...(input.attached && !input.routine && leadFree(run, lead.id) ? { manualAttachment: true } : {}),
-        ...(!input.routine && input.filePoint && leadFree(run, lead.id) && !run.pending?.length
+        instruction: !input.planning && !input.attached && !input.routine && now,
+        ...(input.attached && !input.routine && now ? { manualAttachment: true } : {}),
+        ...(!input.routine && input.filePoint && now && !run.pending?.length
           ? { filePoint: input.filePoint } : {}) });
       run = setStaff(run, lead.id, { task: fresh ? clip(text, 28) : run.staff[lead.id]?.task ?? clip(text, 28) });
       run = { ...run, briefed: true };
-      sendOrHold(`${BOSS_PREFIX}${text}`, input.at, !!lastQ);
+      sendOrHold(`${BOSS_PREFIX}${text}`, input.at, triage, released);
       if (input.planning) run = setStaff(run, lead.id, { planning: true, bubble: t("plan.working") });
       return { run, effects };
     }
@@ -1102,26 +2268,36 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
     }
 
     case "approve": {
-      const ap = run.approval;
-      if (!ap) return { run, effects };
-      // 通知のボタンからの答え：もう別の確認に変わっていたら何もしない（古い通知で新しい確認を通さない）
-      if (input.approvalId !== undefined && input.approvalId !== ap.id) return { run, effects };
+      const ap = shownAsk(run);
+      if (!ap || ap.kind !== "approval") return { run, effects };
+      // どの確認への答えかを番号で確かめる（画面が表示していた確認と違えば何もしない。古い通知・二度押しで別の確認を通さない）。
+      // 番号の無い答えは、仕事に番号の無い会話（前の版の会話）でだけ受け付ける
+      if (input.approvalId !== undefined ? input.approvalId !== ap.id : numbered(run)) return { run, effects };
       // 確認への答えも利用者の発言なので、送っていない依頼の聞き直しをもう1回できるようにする
-      run = { ...run, approval: null, cheerAt: input.ok ? input.at : run.cheerAt, unsentAsked: undefined };
+      run = { ...run, unsentAsked: undefined };
+      if (run.askPause) { run = { ...run }; delete run.askPause; }
+      if (!askLive(run, ap)) {
+        // 確認した仕事が止まった・取り消された：OK も差し戻しも、どの AI にも渡さない
+        run = removeAsks(run, new Set([ap.id]));
+        if (run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id)) run = setStaff(run, lead.id, leadRest(run, locale));
+        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.approvalGone", locale, { title: jobLabel(ap.text, locale) }) });
+        return { run: settle(run, input.at), effects };
+      }
+      run = { ...run, cheerAt: input.ok ? input.at : run.cheerAt };
       const comment = input.comment.trim();
       run = pushLog(run, {
         kind: "boss",
         staffId: null,
-        text: t(input.ok ? "engine.approved" : "engine.rejected", { title: ap.title, comment: comment ? t("engine.comment", { comment }) : "" }),
+        text: t(input.ok ? "engine.approved" : "engine.rejected", { title: ap.text, comment: comment ? t("engine.comment", { comment }) : "" }),
         at: input.at,
       });
-      sendToLead(
-        input.ok
-          ? `【利用者から】「${ap.title}」は OK です。${comment ? `\n${comment}` : ""}\n続きを進めてください。`
-          : `【利用者から】「${ap.title}」は差し戻しです。${comment ? `\n直してほしい点: ${comment}` : "\n直してほしい点は書かれていません。どこを直すかを質問してください。"}`,
-        input.at,
-      );
-      return { run, effects };
+      run = updateAsk(run, ap.id, { state: "answered", answer: input.ok
+        ? `【利用者から】「${ap.text}」は OK です。${comment ? `\n${comment}` : ""}\n続きを進めてください。`
+        : `【利用者から】「${ap.text}」は差し戻しです。${comment ? `\n直してほしい点: ${comment}` : "\n直してほしい点は書かれていません。どこを直すかを質問してください。"}` });
+      // 確認への答えも利用者の発言：預かった報告を渡せるようにする（答えと一緒か、手が空いた次の番で見せ直す）
+      run = releaseHolds(run);
+      run = collectReports(run, office, input.at, effects, locale);
+      return { run: settle(run, input.at), effects };
     }
 
     case "provider_answer": {
@@ -1155,7 +2331,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           redirect: { id, text, ...(who.provider === "codex" && { turn: rt.steerTurn }) } });
       } else effects.push({ t: "permission", staffId: ask.staffId, requestId: ask.requestId, allow: input.allow });
       run = { ...run, permissions: run.permissions.filter((p) => p.id !== ask.id) };
-      if (!input.allow) run = setStaff(run, ask.staffId, { denied: true });
+      // 外へ送る前の確認（OpenCode）を断った：このターンの依頼は AI に届いていない（Rust は送らずに interrupted で終える）
+      if (!input.allow) run = setStaff(run, ask.staffId, { denied: true, ...(ask.requestId.startsWith(SEND_OUTSIDE) ? { unsent: true as const } : {}) });
       const stillAsked = run.permissions.some((p) => p.staffId === ask.staffId);
       if (!stillAsked) run = setStaff(run, ask.staffId, { status: "working", bubble: input.allow ? t("engine.continuing") : t("engine.alternative") });
       return { run: settle(run, input.at), effects };
@@ -1182,19 +2359,11 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       if (unanswered.length) return {run:settle(run,input.at),effects};
       // 「ほぼ全自動」は道具の許可まで。できあがりの確認と質問は、利用者を待ったままにする
       if (level !== "full") return { run: settle(run, input.at), effects };
-      const ap = run.approval;
-      const openQ = [...run.log].reverse().find((m) => m.kind === "question" && !m.answered);
-      if (ap && (run.autoApprovals ?? 0) >= MAX_AUTO_APPROVALS) {
-        // 上限に届いた仕事の確認は、切り替え直しでは通さない（利用者が「OKを出す」を押す）
-      } else if (ap) {
-        run = { ...run, approval: null, cheerAt: input.at, autoApprovals: (run.autoApprovals ?? 0) + 1 };
-        run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoApproved", { title: ap.title, detail: approvalDetail(ap.body, ap.file, locale) }), at: input.at });
-        sendToLead(AUTO_OK(ap.title), input.at, { kind: "approval", approval: ap });
-      } else if (openQ && run.staff[lead.id]?.status === "waiting" && (run.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
-        run = { ...run, autoAnswers: (run.autoAnswers ?? 0) + 1, log: run.log.map((m) => (m.id === openQ.id ? { ...m, answered: true } : m)) };
-        run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoAnswered"), at: input.at });
-        sendToLead(AUTO_ANSWER, input.at, { kind: "answer", questionId: openQ.id });
-      }
+      // 提示中の確認・質問にも、利用者の代わりに答える（回数の上限まで。どの仕事かを確かめる質問は除く）。届けるのは collectReports
+      const shown = shownAsk(run);
+      if (shown && askLive(run, shown) && canAuto(run, shown)) run = updateAsk(run, shown.id, { state: "held" });
+      run = presentAsks(run, office, input.at, effects, locale, true);
+      run = collectReports(run, office, input.at, effects, locale);
       return { run: settle(run, input.at), effects };
     }
 
@@ -1224,7 +2393,10 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         if (rt.started || rt.status === "working" || rt.status === "waiting") effects.push({ t: "stop", staffId: s.id });
         run = setStaff(run, s.id, { started: false, ...clearTurn(), status: rt.status === "working" || (rt.status === "waiting" && !waitsForBoss(run, s.id)) ? "idle" : rt.status, bubble: rt.status === "working" ? null : rt.bubble });
       }
-      run = { ...run, awaiting: [], reports: [], permissions: [] };
+      run = returnTurnNote(run);
+      run = keepsJobs(run)
+        ? haltAll({ ...run, permissions: [] }, input.at, locale, effects.flatMap((e) => (e.t === "stop" && e.staffId !== lead.id ? [e.staffId] : [])))
+        : closeJobs(dropTurn({ ...run, awaiting: [], reports: [], permissions: [] }));
       run = pausePending(run, office, input.at, locale);
       if (input.moved && halted) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.movedAway"), at: input.at });
       return { run: settle(run, input.at), effects };
@@ -1244,12 +2416,18 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         }
       }
       // 止めた仕事の「送っていない依頼」を次の別の指示へ持ち越さない（止めた仕事を再開させない）
-      run = { ...run, awaiting: [], reports: [], permissions: [], approval: null, unsentNote: undefined, unsentAsked: undefined };
+      const cleared = { ...returnTurnNote(run), permissions: [], unsentNote: undefined, unsentAsked: undefined };
+      run = keepsJobs(run)
+        ? haltAll(cleared, input.at, locale, effects.flatMap((e) => (e.t === "stop" && e.staffId !== lead.id ? [e.staffId] : [])))
+        : closeJobs(dropTurn({ ...cleared, awaiting: [], reports: [] }));
       // 停止した定期の質問を次の依頼への返事として扱わない。
       if (run.routineResults?.[0]?.state === "waiting") {
-        run = { ...run, log: run.log.map((m) => m.kind === "question" && !m.answered ? { ...m, answered: true } : m) };
+        const qs = run.asks?.filter((a) => a.kind === "question" && (a.state === "held" || a.state === "shown")) ?? [];
+        if (qs.length) run = removeAsks(run, new Set(qs.map((a) => a.id)));
       }
       run = pausePending(run, office, input.at, locale);
+      // 予算で止めた：まだ渡していない答えは自動で渡さない（質問への答えは止めた指示に残し、本人が選んで送り直す）
+      if (input.budget) run = parkAnswers(run, office, input.at, locale);
       let text = t("engine.stopped");
       if (input.budget && run.usage.tokenBudget) {
         const used = totalTokens(run.usage);
@@ -1495,10 +2673,20 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
           }
           // 答えないまま残った許可は、もう相手に届かない
           if (stopped) run = { ...run, permissions: run.permissions.filter((p) => p.staffId !== who.id) };
+          // 外へ送る前に断った依頼は、担当に届いていない。その担当あての直接の依頼の控えは取りまとめ役へ渡さない（担当が受け取る前の文）
+          // 外すのは、その担当がいま頼まれている仕事の控えだけ（別の仕事に残した同じ担当あての控え・受け取り不明で戻した控えは残す）
+          if (stopped && rt.unsent && !who.lead) {
+            const home = jobOf(run, who.id);
+            const inHome = (r: OfficeReport) => (home ? r.job === home.id : !r.job || !run.jobs?.length);
+            run = { ...run, reports: run.reports.filter((r) => !(r.staffId === NOTE && r.directTo === who.id && !r.failed && !r.uncertain && inHome(r))) };
+          }
           // どの AI で動くかは起動のときに決まる。外へ送るのを断ったあと、Ollama を起動して頼み直せるように、次は起動から始める。
           if (stopped && restartsAfterRefusal(who.provider, ev.subtype)) effects.push({ t: "stop", staffId: who.id });
           // 道具の前に預けた依頼も同じく届けない
-          run = setStaff(run, who.id, { before: undefined, ...(stopped ? { draft: unfinishedPlain(rt.draft), carried: undefined } : {}) });
+          // 振り分けの合図を先に外してから途中の文にする（外したあとに別の合図の形が残っても、途中の文の処理で取り除く）
+          run = setStaff(run, who.id, { before: undefined, ...(stopped ? { draft: stoppedDraft(rt.draft), carried: undefined } : {}) });
+          // 許可を断って止まった取りまとめ役の番は返事を終えていない。返事の合図（振り分けの選択を含む）を実行する前に片づける
+          if (stopped && who.lead) run = closeRefusedTurn(run, agentName(office, who), input.at, locale);
           const before = run.log;
           run = finishTurn(run, office, who, input.at, effects, locale, inTok+outTok+(detail.unsplit??0)>0 && ev.subtype==="success");
           if (who.lead) {
@@ -1531,18 +2719,55 @@ function failStaff(run0: OfficeRun, office: Office, staffId: string, message: st
   // 止まった AI が出していた許可の求めは、もう答えられない
   run = { ...run, permissions: run.permissions.filter((p) => p.staffId !== staffId) };
   if (who.lead) {
+    run = returnTurnNote(run);
+    // 返事待ちの間の受け付けを使う会話では、取りまとめ役の1回の番の失敗（枠切れを含む）で、前から頼んでいた担当は止めない。
+    // 止めるのは、失敗した番のうちに道具で始めた依頼だけ（全体の停止・会社の切り替え・開き直しは haltAll）。
+    // 受け付けを使っていない会話でも、いまの仕事の報告を渡している番が止まったら、同じく報告を預かる（閉じると報告が消える）
+    const keepOthers = keepsJobs(run) || (!!run.leadTurn?.delivered?.length && run.leadTurn.job === run.jobId);
+    const before = new Set(run.leadTurn?.staff ?? []);
+    const parkedNow = parkedStaff(run);
+    const halted: string[] = [];
+    let newJob: string | undefined;
     // 主会話が送信中に道具で始めた依頼を、親の失敗後に取り残さない。
     for (const id of run.awaiting) {
       const member = office.staff.find(s => !s.lead && s.id === id);
       const active = run.staff[id];
-      if (!member || !active || run.reports.some(r => r.staffId === id)) continue;
+      if (!member || !active || run.reports.some(r => r.staffId === id && r.job === jobOf(run, id)?.id && !r.uncertain)) continue;
+      if (keepOthers && (before.has(id) || parkedNow.has(id))) continue;
+      halted.push(id);
       run = keepUnfinished(run, office, member, active, at, locale, true);
       run = endDelegation(run, id, "interrupted", at);
       run = setStaff(run, id, { status: "idle", started: false, bubble: null, ...clearTurn() });
       run = { ...run, permissions: run.permissions.filter(p => p.staffId !== id) };
       effects.push({ t: "stop", staffId: id });
     }
-    run = { ...run, awaiting: [], reports: [] };
+    if (keepOthers && halted.length) {
+      // この番のうちに頼んで止めた依頼は、実行されたか分からない。同じ仕事の中では自動で頼み直さない
+      // 番号の無い仕事（最初の番の失敗など）には番号を付ける（別の仕事の依頼まで止めないように）。
+      // 付けるのは渡していた報告を戻したあと（戻すときに番の仕事と照合するため）
+      // 受け付けを使っていない会話（報告を預かるためだけにこの扱いにした）では、番号を付けない（答えの受け取り方が変わる）
+      // （受け取り不明の報告を見せ直している会話でも、受け付けを使っていなければ付けない）
+      const job = run.leadTurn?.job ?? run.jobId ?? (run.parallel || run.jobs?.length ? (newJob = uid("job", at)) : undefined);
+      // 同じ担当でも、別の仕事で止めた記録は上書きしない（仕事と担当の組で持つ）
+      run = { ...run, heldDispatch: [...(run.heldDispatch ?? []).filter((h) => !(halted.includes(h.staff) && h.job === job)),
+        ...halted.map((staff) => {
+          // 止めた依頼の番号も持つ（利用者がその依頼を再開したときに、その記録だけを外す）
+          const task = lastDelegation(run, staff)?.id;
+          return { staff, at, ...(job ? { job } : {}), ...(task ? { task } : {}) };
+        })].slice(-20) };
+      // 止めた依頼の記録にも仕事の番号を付ける（担当は待ちから外すので、番号を付けるときの対象から漏れる。続きから頼むときの戻り先にする）
+      if (job) run = stampTasks(run, job, run.heldDispatch!.filter((h) => h.job === job && halted.includes(h.staff)));
+    }
+    if (keepOthers) {
+      // 渡していた報告は、取りまとめ役が受け取ったかを確かめられない（途中で止まった）。いまの仕事に戻し、自動では渡し直さない。
+      // 利用者が次に話しかけたら、同じ作業を繰り返さないよう断りを付けて渡す。ほかの仕事・担当はそのまま続ける
+      const n = run.leadTurn?.job === run.jobId ? run.leadTurn?.delivered?.length ?? 0 : 0;
+      run = markStopping(restoreDelivered({ ...run, awaiting: run.awaiting.filter((id) => !halted.includes(id)) }, true), halted);
+      if (newJob) run = ensureJobId(run, at, () => newJob!);
+      run = { ...run, holdDelivery: true };
+      run = setStaff(run, who.id, leadRest(run, locale));
+      run = pushLog(run, { kind: "system", staffId: null, at, text: jobT(n ? "jobs.deliveryHeld" : "jobs.deliveryPaused", locale, { name: agentName(office, who), n }) });
+    } else run = closeJobs(dropTurn({ ...run, awaiting: [], reports: [] }));
     run = pushLog(run, {
       kind: "system",
       staffId: null,
@@ -1560,53 +2785,152 @@ function failStaff(run0: OfficeRun, office: Office, staffId: string, message: st
   // 同じ失敗の知らせが続けて来ても、会話には1行だけ残す（間に依頼や返事が入れば、次の失敗は別の行）
   const lastLine = run.threads?.[staffId]?.at(-1);
   if (!(lastLine?.role === "system" && lastLine.text === threadText(displayMessage))) run = pushThread(office, run, who, "system", displayMessage, at);
-  // 同じ人の失敗を2回数えない
-  if (run.awaiting.includes(staffId) && !run.reports.some((r) => r.staffId === staffId)) {
+  // 同じ人の失敗を2回数えない（止めた別の仕事に同じ担当の報告が残っていても、いまの仕事の失敗は届ける）
+  const ownJob = jobOf(run, staffId)?.id;
+  // 受け取り不明で戻した前の報告は数えない（同じ担当への新しい依頼の失敗を、報告として届ける）
+  if (run.awaiting.includes(staffId) && !run.reports.some((r) => r.staffId === staffId && r.job === ownJob && !r.uncertain)) {
     run = endDelegation(run, staffId, rt?.denied ? "denied" : "failed", at);
-    run = { ...run, reports: [...run.reports, { staffId, text: mayRelay(office, message) ? `作業の途中で止まりました。起きたこと: ${message}` : t("task.private"), files: [], failed: true }] };
+    const job = ownJob;
+    // 担当が依頼を受け取っていた印（返事の文・道具・出力があった）。添付つきの直接の依頼でも、受け取ったあとの失敗は届ける
+    const received = !!rt && !rt.unsent && (!!rt.draft.trim() || Object.keys(rt.tools).length > 0 || rt.turnOut > 0);
+    run = { ...run, reports: [...run.reports, { staffId, text: mayRelay(office, message) ? `作業の途中で止まりました。起きたこと: ${message}` : t("task.private"), files: [], failed: true,
+      ...(job ? { job } : {}), ...(received ? { received: true as const } : {}) }] };
     run = collectReports(run, office, at, effects, locale);
   }
   return run;
 }
 
-/** 待っていた報告が全部そろったら、依頼を受ける AIに渡す。 */
-function collectReports(run0: OfficeRun, office: Office, at: number, effects: OfficeEffect[], locale: Locale): OfficeRun {
+/**
+ * 取りまとめ役へ渡す番を1つ選んで渡す（答え・報告の受け渡しはここ1か所）。
+ * どの仕事かを確かめる質問への答えを先に。次に、いまの仕事、なければ止めて置いた仕事から、利用者の答えを待っておらず、
+ * 回答済みの答えがあるか報告がそろった仕事を1件だけ選ぶ。渡す文は答えが先、報告がそろっていれば続けて報告。
+ */
+function collectReports(run0: OfficeRun, office: Office, at: number, effects: OfficeEffect[], locale: Locale, onlyCurrent = false): OfficeRun {
   const t = (key: OfficeKey, vars?: Record<string, string | number>) => officeT(key, locale, vars);
   let run = run0;
   const lead = leadOf(office);
   if (!lead) return run;
-  const got = new Set(run.reports.map((r) => r.staffId));
   // 主会話がまだ道具を使っている場合は、返事の終了時まで結果を預かる。
   if (run.staff[lead.id]?.status === "working" || run.permissions.some(p => p.staffId === lead.id)) return run;
-  const note = run.reports.filter((r) => r.staffId === NOTE).map((r) => mayRelay(office, r.text) ? r.text : t("task.private")).join("\n\n");
-  const remaining = run.awaiting.filter((id) => !got.has(id));
-  if (remaining.length > 0) {
-    const names = remaining.map((id) => agentName(office, office.staff.find((s) => s.id === id))).join(locale === "en" ? ", " : "・");
-    run = setStaff(run, lead.id, { bubble: t("engine.waitingReports", { names }) });
-    return run;
+  // 取りまとめ役の番が失敗したあとは、利用者が話しかけるまで渡さない（受け取り不明の報告を勝手に渡し直さない）
+  // （預かりの間に最後の報告が届いたら、取りまとめ役を待ちのままにしない＝定期実行を受け付ける）
+  if (run.holdDelivery) return run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id) ? setStaff(run, lead.id, leadRest(run, locale)) : run;
+  // 仕事に番号の無い会話（仕事が1つだけ）は、確認・答えを待つ間は報告を渡さない（答えの前に別の判断を進めない）
+  if (bossBlocks(run)) return run;
+  run = withReportIds(run, at);
+  const busy = () => !!run.staff[lead.id]?.planning || !!run.staff[lead.id]?.compaction;
+  const triage = onlyCurrent ? undefined : run.asks?.find((a) => a.state === "answered" && a.route === "triage");
+  if (triage) return busy() ? run : deliverTriage(run, lead, triage, effects, locale);
+  // 受け取り不明で戻した前の報告は、同じ担当への新しい依頼の報告として数えない
+  const mineReady = () => {
+    const mine = currentAwaiting(run), reports = currentReports(run);
+    return (mine.length > 0 || reports.length > 0) && mine.every((id) => reports.some((r) => r.staffId === id && !r.uncertain));
+  };
+  let parkedJob = false;
+  if (jobWaits(run, run.jobId) || (!mineReady() && !answersFor(run, run.jobId).length)) {
+    // onlyCurrent：付け替えた仕事の知らせに、別の仕事の報告を混ぜない（その報告は次の番で1件ずつ渡す）
+    // 利用者が話しかけるまで預かっている仕事（held）は、答えがあっても選ばない（預かりが解かれてから答えと報告を渡す）
+    const ready = onlyCurrent ? undefined : run.jobs?.find((job) => isActive(job) && !job.held && !jobWaits(run, job.id) &&
+      (jobReady(run, job) || answersFor(run, job.id).length > 0));
+    if (!ready) {
+      const got = new Set(currentReports(run).filter((r) => !r.uncertain).map((r) => r.staffId));
+      const names = currentAwaiting(run).filter((id) => !got.has(id)).map((id) => agentName(office, office.staff.find((s) => s.id === id))).join(locale === "en" ? ", " : "・");
+      if (names && !jobWaits(run, run.jobId)) run = setStaff(run, lead.id, { bubble: t("engine.waitingReports", { names }) });
+      return run;
+    }
+    if (busy()) return run;
+    // 止めて置いた仕事へ切り替えるだけ（版は進めない。その仕事の確認・質問の宛先はそのまま生きる）
+    run = unpark(parkCurrent(run, at, () => uid("job", at)), ready);
+    parkedJob = true;
   }
-  if (run.reports.length === 0) return run;
+  const answers = answersFor(run, run.jobId);
+  const mineNow = currentReports(run);
+  // 受け取り不明で戻した前の報告は、同じ担当の新しい報告が届くまで待つ理由を消さない（新しい報告を取りこぼさない）
+  const got = new Set(mineNow.filter((r) => !r.uncertain).map((r) => r.staffId));
+  const remaining = currentAwaiting(run).filter((id) => !got.has(id));
+  // 担当の報告が1件も無い直接の依頼の控え（担当が受け取る前に止まった依頼を、止めて置いた仕事から付け替えたときなど）は、
+  // 取りまとめ役へ渡さない。利用者が担当に頼んだ文を、担当の報告なしに別の AI へ送らない。控えはここで外す
+  // （残すと、渡さない控えが直接の依頼の受け付けを止め続ける）
+  const orphanNote = !remaining.length && mineNow.length > 0 && mineNow.every((r) => r.staffId === NOTE);
+  const complete = !remaining.length && mineNow.length > 0 && !orphanNote;
+  if (!answers.length) {
+    if (remaining.length) {
+      const names = remaining.map((id) => agentName(office, office.staff.find((s) => s.id === id))).join(locale === "en" ? ", " : "・");
+      return setStaff(run, lead.id, { bubble: t("engine.waitingReports", { names }) });
+    }
+    if (!mineNow.length) return run;
+  }
+  // 直接の依頼の控え（failed なし）は、宛先の担当がこの仕事で報告（作業の途中で止まった報告を含む）を返したときだけ渡す。
+  // 宛先の分からない控え（前の版）や、宛先の担当がまだ報告していない控えは渡さない（報告と一緒に外す）。
+  // アプリの知らせ（failed。宛先の分からない依頼を送らなかったこと）は、利用者の文を含まないのでそのまま渡す
+  const sentNotes = mineNow.filter((r) => r.staffId === NOTE && (r.failed || (!!r.directTo && mineNow.some((x) => x.staffId === r.directTo))));
+  const note = sentNotes.map((r) => mayRelay(office, r.text) ? r.text : t("task.private")).join("\n\n");
+  // いまの仕事の担当と報告だけを外す（止めて置いた仕事の待ちと報告は残す）
+  const parked = parkedStaff(run);
+  const clearMine = (r: OfficeRun): OfficeRun => r.jobs?.length
+    ? { ...r, awaiting: r.awaiting.filter((id) => parked.has(id)), reports: r.reports.filter((x) => x.job) }
+    : { ...r, awaiting: [], reports: [] };
+  if (orphanNote) {
+    // 添付つきの依頼だったら、今までどおり転送を止めたことを会話に残す
+    const attachedNote = mineNow.some((r) => r.directAttachment);
+    run = clearMine(run);
+    if (!answers.length) {
+      run = setStaff(run, lead.id, leadRest(run, locale));
+      return attachedNote ? pushLog(run, { kind: "system", staffId: null, text: t("attach.noReport"), at }) : run;
+    }
+  }
   // 添付を確認できなかった依頼や、担当を外した後の依頼を、依頼を受ける AIが本文だけで進めないようにする。
-  if (run.reports.some((r) => r.staffId === NOTE && r.directAttachment) &&
-      !run.reports.some((r) => r.staffId !== NOTE && !r.failed)) {
+  // 担当が受け取ったあとに途中で止まった報告（received）は届ける（受け取った依頼の結果を消さない）
+  if (!answers.length && mineNow.some((r) => r.staffId === NOTE && r.directAttachment) &&
+      !mineNow.some((r) => r.staffId !== NOTE && (!r.failed || r.received))) {
     run = setStaff(run, lead.id, { status: "idle", task: null, bubble: null });
-    run = { ...run, awaiting: [], reports: [] };
+    run = clearMine(run);
     return pushLog(run, { kind: "system", staffId: null, text: t("attach.noReport"), at });
   }
-  const text = reportsMessage(
-    run.reports.filter((r) => r.staffId !== NOTE).map((r) => ({
-      name: agentName(office, office.staff.find((s) => s.id === r.staffId)),
-      text: r.text,
-      files: r.files,
-      failed: r.failed,
-      questionTo: r.questionTo,
-    })),
-    note,
-  );
-  run = { ...run, awaiting: [], reports: [] };
-  run = setStaff(run, lead.id, { status: "working", bubble: t("engine.readingReports"), ...clearTurn() });
-  effects.push({ t: "send", staffId: lead.id, text });
+  // ほかにも仕事が開いているときは、どの仕事の答え・報告かを前に置く（別の仕事を完了にしないように）
+  const others = parkedJob || !!run.jobs?.some(isActive);
+  const title = aiJobTitle(run.usage.title, run.usage.titleDirect);
+  const parts: string[] = [];
+  let before: string | undefined;
+  if (answers.length === 1) {
+    // 1件だけの答えは本文を利用者の文のまま渡し、知らせは前に添える（本文の照合・利用者の発言の扱いを変えない）
+    before = [others ? jobAnswerHeader(title) : "", answers[0].note ?? ""].filter(Boolean).join("\n\n") || undefined;
+    parts.push(answers[0].answer ?? "");
+  } else if (answers.length) {
+    parts.push([others ? jobAnswerHeader(title) : "", ...answers.map((a) => [a.note, askAnswerNote(a.kind, canQuote(office, a.text) ? clip(a.text, 200) : "…"), a.answer].filter(Boolean).join("\n"))]
+      .filter(Boolean).join("\n\n"));
+  }
+  if (complete) parts.push((others ? jobReportHeader(title) + "\n\n" : "") + reportsText(office, mineNow, note));
+  const ids = answers.map((a) => a.id), autoIds = answers.filter((a) => a.auto).map((a) => a.id);
+  if (ids.length) {
+    const sending = new Set(ids);
+    run = { ...run, asks: run.asks!.map((a) => (sending.has(a.id) ? { ...a, state: "sending" as const } : a)),
+      turnPlan: { ...run.turnPlan, answers: [...(run.turnPlan?.answers ?? []), ...ids] } };
+  }
+  // この番に渡した報告（番が失敗・停止したら、止めた仕事の報告として残す）
+  // 渡さなかった控え（宛先の担当の報告が無いもの）は記録しない（番が失敗して戻すときに、渡していない控えを未配信へ戻さない）
+  if (complete) run = clearMine({ ...run, turnPlan: { ...run.turnPlan, delivered: mineNow.filter((r) => r.staffId !== NOTE || sentNotes.includes(r)) } });
+  run = setStaff(run, lead.id, { status: "working", bubble: t(complete ? "engine.readingReports" : "engine.thinking"), ...clearTurn() });
+  if (parkedJob) run = setStaff(run, lead.id, { task: run.usage.title ? clip(run.usage.title, 28) : run.staff[lead.id]?.task ?? null });
+  effects.push({ t: "send", staffId: lead.id, text: parts.join("\n\n"), ...(before ? { before } : {}),
+    ...(ids.length ? { answers: ids } : {}), ...(autoIds.length ? { auto: { kind: "asks" as const, ids: autoIds } } : {}) });
   return run;
+}
+
+/**
+ * 取りまとめ役へ渡す報告の文。受け取り不明で戻した報告にだけ「再提示」を付け、やり直さないよう断る
+ * （どの経路で渡しても同じ組み立てにする。新しい報告まで「前に渡した」と読ませない）。
+ */
+function reportsText(office: Office, reports: OfficeReport[], note = ""): string {
+  const body = reportsMessage(reports.filter((r) => r.staffId !== NOTE).map((r) => ({
+    name: agentName(office, office.staff.find((s) => s.id === r.staffId)),
+    text: r.text,
+    files: r.files,
+    failed: r.failed,
+    questionTo: r.questionTo,
+    ...(r.uncertain ? { retry: true } : {}),
+  })), note);
+  return (reports.some((r) => r.uncertain) ? deliveryRetryNote() + "\n\n" : "") + body;
 }
 
 /** 記録だけを確定し、次の依頼や確認への返事は進めない。 */
@@ -1620,9 +2944,12 @@ function recordFinishedTurn(run: OfficeRun, office: Office, who: Staff, rt: Staf
     usage: { ...run.usage, leadTurns: run.usage.leadTurns + (who.lead ? 1 : 0), staffTurns: run.usage.staffTurns + (who.lead ? 0 : 1) },
   };
   if (arts.length > 0) {
+    // どの仕事の成果物か（止めて置いた仕事の担当ならその仕事、ほかはいまの仕事）
+    const job = run.jobs?.find((j) => isActive(j) && j.staff.includes(who.id))?.id ?? run.jobId;
     run = {
       ...run,
-      deliveries: [...arts.map((a) => ({ id: uid("d", at), staffId: who.id, agent: agentStamp(office, who), artifact: a, at })).reverse(), ...run.deliveries].slice(0, MAX_DELIVERIES),
+      deliveries: [...arts.map((a) => ({ id: uid("d", at), staffId: who.id, agent: agentStamp(office, who), artifact: a, at,
+        ...(job ? { job } : {}) })).reverse(), ...run.deliveries].slice(0, MAX_DELIVERIES),
     };
     run = pushNotice(office, run, who.id, t("engine.delivered", { name: agentName(office, who), file: arts[arts.length - 1].name, more: arts.length > 1 ? t("engine.moreFiles", { n: arts.length - 1 }) : "" }), at);
   }
@@ -1675,16 +3002,35 @@ function begunKey(staffId: string, text: string) {
  * - 送っていない依頼の知らせ（あれば頭に1回だけ）
  * - 利用者の発言には、ほかの AI への最後の依頼の状態（記録の無いことを「作業中」と答えないため）
  */
-function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, lead: Staff, routine: boolean) {
+function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, lead: Staff, routine: boolean, locale: Locale = "ja"): { run: OfficeRun; effects: OfficeEffect[]; jobNote?: string } {
   if (!effects.some((e) => e.t === "send" && e.staffId === lead.id)) return { run, effects };
+  // 添えた仕事の知らせ。番の記録に持たせ、番が送れなかったら戻す（restoreDelivered）
+  let jobNote: string | undefined;
   // 本文は変えない（送る前の照合＝添付・共有・再開は利用者の原文で行う）。添える事実は別の欄に置き、送る直前につなぐ。
   const out = effects.map((e) => {
     if (e.t !== "send" || e.staffId !== lead.id) return e;
-    let before: string | undefined;
-    let after: string | undefined;
+    let before = e.before;
+    let after = e.after;
     if (run.unsentNote) {
-      before = run.unsentNote;
+      // 答えの頭の知らせ（どの仕事の答えか・質問と同じ返事の依頼を送っていない）を消さず、前に足す
+      before = [run.unsentNote, before].filter(Boolean).join("\n\n");
       run = { ...run, unsentNote: undefined, unsentAsked: true };
+    }
+    // 別の仕事で手がふさがっていて渡さなかった依頼・利用者が取り消した仕事（1回だけ）
+    if (run.busyNote) {
+      before = [before, run.busyNote].filter(Boolean).join("\n\n");
+      run = { ...run, busyNote: undefined };
+    }
+    if (run.jobNote) {
+      before = [before, run.jobNote].filter(Boolean).join("\n\n");
+      jobNote = run.jobNote;
+      run = { ...run, jobNote: undefined };
+    }
+    // どの仕事への指示かを選んでもらう番には、候補の一覧と選び方を添える（題と担当の名前だけ。本文は送らない）
+    const choices = run.turnPlan?.choices;
+    if (choices?.length) {
+      const rows = jobRows(run, office, choices);
+      if (rows.length) after = jobsChoiceNote(rows);
     }
     // 利用者の発言・確認への答えから始まる文だけ（相談の引用に含まれる印・定期実行・完全自動の代わりの返事では添えない）
     const user = fromUser(e, routine);
@@ -1693,11 +3039,11 @@ function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, 
         const row = s.lead ? null : lastDelegation(run, s.id);
         return row ? [{ name: agentName(office, s), state: row.delegation.state, at: row.delegation.changedAt }] : [];
       }).sort((a, b) => b.at - a.at).slice(0, 8);
-      after = delegationStateNote(rows) || undefined;
+      after = [delegationStateNote(rows) || undefined, after].filter(Boolean).join("\n\n") || undefined;
     }
     return before || after ? { ...e, ...(before && { before }), ...(after && { after }) } : e;
   });
-  return { run, effects: out };
+  return { run, effects: out, ...(jobNote ? { jobNote } : {}) };
 }
 
 /**
@@ -1706,9 +3052,10 @@ function withLeadFacts(run: OfficeRun, effects: OfficeEffect[], office: Office, 
  * 時刻では比べない（道具の出来事と依頼の受け付けの届く順は前後する・時計は戻る）。
  * 同じ宛先への別の依頼や書き直しも、送ったかは取りまとめ役にしか分からないので知らせる。
  */
-function unsentList(run: OfficeRun, office: Office, rt: StaffRuntime, last: ReturnType<typeof parseLeadDirectives>["delegations"]) {
+function unsentList(run: OfficeRun, office: Office, rt: StaffRuntime, last: ReturnType<typeof parseLeadDirectives>["delegations"], held = false) {
   const key = (to: string, text: string) => begunKey(findStaffByAddress(office, to)?.id ?? to, text);
-  const waiting = run.awaiting.length > 0;
+  // held＝どの仕事かを確かめる質問の番。最後の依頼も道具の前の依頼も送らない（全部その質問に結び付ける）
+  const waiting = held || currentAwaiting(run).length > 0;
   const sent = new Set([...(waiting ? [] : last.map((g) => key(g.to, g.text))), ...(rt.begun ?? [])]);
   const items = [...(rt.carried ?? []), ...(waiting ? last : [])];
   const out: { name: string; text: string }[] = [];
@@ -1727,7 +3074,7 @@ function unsentList(run: OfficeRun, office: Office, rt: StaffRuntime, last: Retu
 function askAboutUnsent(run: OfficeRun, lead: Staff, effects: OfficeEffect[], locale: Locale): OfficeRun | null {
   const note = run.unsentNote;
   if (!note) return null;
-  if (run.unsentAsked || run.awaiting.length || run.approval || waitingForBoss(run) || run.pending?.length) return null;
+  if (run.unsentAsked || currentAwaiting(run).length || run.approval || waitingForBoss(run) || run.pending?.length) return null;
   run = { ...run, unsentNote: undefined, unsentAsked: true };
   run = setStaff(run, lead.id, { status: "working", bubble: officeT("engine.thinking", locale), ...clearTurn() });
   effects.push({ t: "send", staffId: lead.id, text: note });
@@ -1735,6 +3082,84 @@ function askAboutUnsent(run: OfficeRun, lead: Staff, effects: OfficeEffect[], lo
 }
 
 /** 1回の返事（ターン）が終わったとき。 */
+/** 合図を実行しない返事も、利用者に見える文と作業の記録は残す。 */
+function keepLeadText(run: OfficeRun, office: Office, who: Staff, rt: StaffRuntime, text: string, at: number, locale: Locale): OfficeRun {
+  const work = turnWork(rt, at, locale);
+  return text || work ? pushLog(run, { kind: "lead", agent: agentStamp(office, who), staffId: who.id,
+    text: text || officeT("engine.workRecord", locale), at, work, workOnly: !text }) : run;
+}
+
+/**
+ * 取りまとめ役が選んだ仕事へ振り分ける。番号は、この番を送ったときの一覧（turn.choices）とだけ照合する。
+ * handled=false：いまの仕事への指示なので、この返事の合図をそのまま実行する。
+ */
+function routeChoice(run: OfficeRun, office: Office, who: Staff, rt: StaffRuntime, turn: LeadTurn, choice: JobChoice, said: string,
+    fresh: ReadonlySet<string>, at: number, effects: OfficeEffect[], locale: Locale): { run: OfficeRun; handled: boolean; note?: string } {
+  const id = turn.choices?.[choice.n - 1];
+  const parked = id === undefined ? undefined : run.jobs?.find((j) => j.id === id && j.state !== "cancelled" && !stopPending(run, j));
+  const current = id !== undefined && id === run.jobId;
+  const plain = () => keepLeadText(run, office, who, rt, parseLeadDirectives(said).plain, at, locale);
+  // 選べない番号・取り消しの返事に書かれた確認・質問は、どの仕事のものか決められない（OK・答えを受け付けない記録にする）
+  const loose = (r: OfficeRun) => recordAsks(r, office, who, parseLeadDirectives(said), "unassigned", turn, at, locale).run;
+  if (!current && !parked) {
+    run = noteDroppedDelegations(loose(plain()), office, who, rt, said, at, locale);
+    run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.badChoice", locale, { name: agentName(office, who) }) });
+    return { run: collectReports(setStaff(run, who.id, leadRest(run, locale)), office, at, effects, locale), handled: true };
+  }
+  const raw = current ? run.usage.title : parked?.title;
+  const rawDirect = current ? run.usage.titleDirect : parked?.titleDirect;
+  if (choice.intent === "cancel") {
+    run = noteDroppedDelegations(loose(plain()), office, who, rt, said, at, locale);
+    run = cancelAndStop(run, office, id!, at, effects, locale, "lead");
+    return { run: collectReports(setStaff(run, who.id, leadRest(run, locale)), office, at, effects, locale), handled: true };
+  }
+  if (current) {
+    return { run: pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.routed", locale, { name: agentName(office, who), title: jobLabel(raw, locale) }) }), handled: false };
+  }
+  // 止めて置いた仕事・止めた仕事への指示：対象を付け替えて、その仕事の続きとして進めてもらう。
+  // 同じ仕事へ戻るだけ（止めて置いた動いている仕事を選び、この返事に担当への依頼・確認が無く、この番に道具で頼んだ担当もいない）なら
+  // 版を進めない：その仕事の回答済みでまだ渡していない答えは、元の仕事・版のまま一度だけ渡す（止めた指示へ落とさない）。
+  // 内容・担当・権限を変える付け替え（依頼・確認を書いた・道具で頼んだ）と、止めた仕事の再開は版を進め、前の版への答えは渡さない
+  const directives = parseLeadDirectives(said);
+  const sameWork = !!parked && isActive(parked) && fresh.size === 0 && !directives.delegations.length && !directives.approvals.length;
+  // 付け替えた仕事について利用者に質問しているなら、付け替えだけして質問を出す（続きは利用者の答えのあと。付け替えたことは次の番の頭で伝える）
+  if (directives.question) {
+    run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.routed", locale, { name: agentName(office, who), title: jobLabel(raw, locale) }) });
+    run = parkCurrent(run, at, () => uid("job", at), fresh);
+    run = unpark(run, run.jobs!.find((j) => j.id === id)!, !sameWork);
+    // 付け替えの知らせは、この質問への答えと一緒にだけ渡す（答える前に取り消した・止めたときに、古い知らせを残さない）
+    return { run: setStaff(run, who.id, { task: raw ? clip(raw, 28) : null }), handled: false, note: jobRoutedMessage(aiJobTitle(raw, rawDirect)) };
+  }
+  run = plain();
+  run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.routed", locale, { name: agentName(office, who), title: jobLabel(raw, locale) }) });
+  const prevJob = run.jobId;
+  run = parkCurrent(run, at, () => uid("job", at), fresh);
+  run = moveFreshDeliveries(unpark(run, run.jobs!.find((j) => j.id === id)!, !sameWork), fresh, prevJob, turn.at);
+  run = setStaff(run, who.id, { status: "waiting", bubble: null, task: raw ? clip(raw, 28) : null });
+  // この番で新しく頼んだ担当に、付け替えた仕事の前の報告が残っていれば、それはここで渡す
+  // （前の報告を新しい依頼の報告として数えると、新しい報告が届いても渡されない）
+  const earlier = currentReports(run).filter((r) => fresh.has(r.staffId));
+  if (earlier.length) run = { ...run, reports: run.reports.filter((r) => !earlier.includes(r)) };
+  // 付け替えた仕事の報告がそろっていれば、付け替えの知らせと一緒に渡す（別の仕事の報告は混ぜない）
+  const from = effects.length;
+  run = collectReports(run, office, at, effects, locale, true);
+  const before = earlier.length ? reportsText(office, earlier) : "";
+  if (earlier.length) run = { ...run, turnPlan: { ...run.turnPlan, delivered: [...(run.turnPlan?.delivered ?? []), ...earlier] } };
+  const routed = [jobRoutedMessage(aiJobTitle(raw, rawDirect), parseLeadDirectives(said).delegations.length > 0), before].filter(Boolean).join("\n\n");
+  const i = effects.findIndex((e, k) => k >= from && e.t === "send" && e.staffId === who.id);
+  if (i >= 0) {
+    const e = effects[i] as Extract<OfficeEffect, { t: "send" }>;
+    effects[i] = { ...e, text: `${routed}\n\n${e.text}` };
+  } else {
+    run = setStaff(run, who.id, { status: "working", bubble: officeT("engine.thinking", locale), ...clearTurn() });
+    effects.push({ t: "send", staffId: who.id, text: routed });
+  }
+  run = { ...run, busy: true, usage: openClock(run.usage, at) };
+  // 付け替えた仕事の確認は、その仕事（付け替えた版）に結び付けて出す（答えは付け替えた番のあとで渡す）
+  run = recordAsks(run, office, who, { approvals: parseLeadDirectives(said).approvals, questions: [] }, "bound", turn, at, locale).run;
+  return { run, handled: true };
+}
+
 function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, effects: OfficeEffect[], locale: Locale, measured:boolean): OfficeRun {
   const t = (key: OfficeKey, vars?: Record<string, string | number>) => officeT(key, locale, vars);
   let run = run0;
@@ -1747,6 +3172,13 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
   const draft = rt.draft;
   // 計画文に例として現れた依頼や完了の合図も、そのまま資料として表示する。
   if (who.lead && rt.planning) {
+    // 計画の番も返事を終えて閉じた：この番で渡した報告・答えは渡し終えた（開き直しで受け取り不明として戻さない＝二重に渡さない）
+    const planned = run.leadTurn;
+    if (planned) {
+      run = { ...run };
+      delete run.leadTurn;
+      if (planned.answers?.length) run = removeAsks(run, new Set(planned.answers));
+    }
     run = pushLog(run, { kind: "lead", agent: agentStamp(office, who), staffId: who.id,
       text: t("plan.result") + "\n\n" + (draft.trim() || t("plan.empty")), at, work: turnWork(rt, at, locale) });
     return setStaff(run, who.id, { status: "idle", bubble: null });
@@ -1766,8 +3198,12 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     if (delegated) {
       run = endDelegation(run, who.id, rt.denied ? "denied" : withheld ? "withheld" : questionTo ? "question" : "reported", at);
       const text = withheld ? t("task.private") : rt.denied ? `${draft}\n利用者が許可を断ったので、途中で終えました。`.trim() : draft;
+      const job = jobOf(run, who.id)?.id;
+      // 許可を断って途中で終えた報告でも、担当が依頼を受け取ったあと（返事の文・道具・出力があった）なら、受け取った印を付ける
+      // （添付つきの直接の依頼で、受け取った依頼の結果と控えを取りまとめ役へ届ける。外へ送る前に断った依頼は担当に届いていない）
+      const received = !withheld && !!rt.denied && !rt.unsent && (!!draft.trim() || Object.keys(rt.tools).length > 0 || rt.turnOut > 0);
       run = { ...run, reports: [...run.reports, { staffId: who.id, text, files: withheld ? [] : files,
-        failed: withheld || !!rt.denied, ...(questionTo ? { questionTo } : {}) }] };
+        failed: withheld || !!rt.denied, ...(questionTo ? { questionTo } : {}), ...(job ? { job } : {}), ...(received ? { received: true as const } : {}) }] };
       if (withheld) run = pushLog(run, { kind: "system", staffId: who.id, text, at });
       else run = pushNotice(office, run, who.id, t("engine.reported", { name: agentName(office, who), lead: agentName(office, lead) }), at);
       run = collectReports(run, office, at, effects, locale);
@@ -1775,9 +3211,59 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     return run;
   }
 
+  // この番が向いていた仕事・版といまが違えば（取り消し・付け替えのあと）、返事の合図は実行しない
+  const turn = run.leadTurn;
+  if (turn) { run = { ...run }; delete run.leadTurn; }
+  // 番が返事を終えて閉じた：この番で渡した答えは渡し終えた（古い番の返事でも、受け取りは済んでいる）
+  if (turn?.answers?.length) run = removeAsks(run, new Set(turn.answers));
+  let said = draft;
+  if (turn && !turnMatches(run, turn)) {
+    run = keepLeadText(run, office, who, rt, parseLeadDirectives(parseJobChoice(draft).text).plain, at, locale);
+    run = pushLog(run, { kind: "system", staffId: null, text: jobT("jobs.stale", locale, { name: agentName(office, who) }), at });
+    run = setStaff(run, who.id, leadRest(run, locale));
+    return collectReports(run, office, at, effects, locale);
+  }
+  // 番号の無い仕事で報告を読んだ番が、並行受付をオンにしたあとに終わった：このあと仕事に番号を付けるので、
+  // この番で渡した報告の依頼の記録にも同じ番号を付けておく（番の記録はここで消えるため）
+  if (turn?.delivered?.some((r) => !r.job) && run.parallel && !run.jobId) {
+    run = ensureJobId({ ...run, leadTurn: turn, jobAt: run.jobs?.length ? at : run.jobAt }, at, () => uid("job", at));
+    run = { ...run };
+    delete run.leadTurn;
+  }
+  // この番で仕事が決まったか（決まっていない「どの仕事か」の番の質問は、答えのあとでもう一度選んでもらう）
+  let decided = !turn?.choices;
+  let routedNote: string | undefined;
+  if (turn?.choices) {
+    const picked = parseJobChoice(draft);
+    said = picked.text;
+    const fresh = freshStaff(run, turn);
+    const withCurrent = !!turn.job && turn.choices[0] === turn.job;
+    if (picked.choice?.intent === "new") {
+      // 新しい仕事。いまの仕事（待ち・報告・確認や質問）は止めて置いて、続けて待つ。
+      // 候補の並びは出したときのまま（振り分けの答えを渡すまでに、いまの仕事が候補の別の仕事に替わっていることがある）なので、
+      // いまの仕事に番号があれば、候補の先頭でなくても新しい番号にする（別件の確認・質問を、いまの仕事の番号にしない）
+      // いまの仕事に番号が無くても新しい仕事にする（前の仕事の題・受け付けた時刻のまま完了を記録しない）
+      run = startNewJob(run, who, turn, fresh, at, locale);
+      decided = true;
+    } else if (picked.choice) {
+      const routed = routeChoice(run, office, who, rt, turn, picked.choice, said, fresh, at, effects, locale);
+      if (routed.handled) return routed.run;
+      run = routed.run;
+      routedNote = routed.note;
+      decided = true;
+    } else if (!parseLeadDirectives(said).question) {
+      // 合図が無い：新しい仕事にはしない（「止めて」「直して」の合図漏れで別の仕事を作らない）。
+      // 候補がいまの仕事1件だけなら、その続きとして扱う（同じ返事の確認もこの仕事のもの）。ほかの仕事も候補にあれば、どれかに黙って当てず利用者に確かめる。
+      // 合図の無い質問は、候補が1件でも振り分けの質問のまま（答えの番で、続けるか新しい仕事にするかを選べる）
+      if (!withCurrent || turn.choices.length > 1) return askWhichJob(run, office, who, rt, turn, said, at, effects, locale);
+      run = pushLog(run, { kind: "system", staffId: null, at, text: jobT("jobs.noChoice", locale, { name: agentName(office, who), title: jobLabel(run.usage.title, locale) }) });
+      decided = true;
+    }
+  }
+
   // 依頼を受ける AI：合図を読む
   const goal=run.localGoal?.status==="active" && run.usage.forGoal ? run.localGoal : undefined;
-  if (run.localGoal && run.usage.forGoal && !goal && !run.awaiting.length) {
+  if (run.localGoal && run.usage.forGoal && !goal && !currentAwaiting(run).length) {
     // 不許可の後に届いた本文は残す。完了・続行・追加の委任は実行しない。
     const work=turnWork(rt,at,locale);
     const text=unfinishedPlain(draft);
@@ -1785,14 +3271,22 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       text:text || t("engine.workRecord"),at,work,workOnly:!text});
     return setStaff(run,who.id,{status:"idle",bubble:null});
   }
-  const signal=goal && goalSignal(draft);
-  const d = parseLeadDirectives(signal==="next"?draft.trim().slice(0,-"[[目標続行]]".length).trimEnd():draft);
+  const signal=goal && goalSignal(said);
+  const parsed = parseLeadDirectives(signal==="next"?said.trim().slice(0,-"[[目標続行]]".length).trimEnd():said);
+  const d = parsed;
   const retryingRecipient = run.checkingRecipient;
   if (retryingRecipient) run = { ...run, checkingRecipient: undefined };
   const work = turnWork(rt, at, locale);
   if (d.plain || work) run = pushLog(run, { kind: "lead", agent: agentStamp(office, who), staffId: who.id, text: d.plain || t("engine.workRecord"), at, work, workOnly: !d.plain });
   if (rt.denied) run = pushLog(run, { kind: "system", staffId: null, text: t("engine.deniedEnd"), at });
-  const unsent = rt.denied ? [] : unsentList(run, office, rt, d.delegations);
+  // どの仕事かを確かめる質問と同じ返事の依頼は、その質問の記録（note）で答えの番に知らせる。会話共通の知らせには入れない
+  // （入れると、先に届いた別の仕事の報告の番に、その依頼の本文と頼み直しの案内が混ざる）
+  // 道具の前に書いて持ち越した依頼も同じ（同じ依頼を道具の前後に書いても、会話共通の知らせに残さない）
+  const asking = !!(turn?.choices && parsed.question);
+  const held = rt.denied || !asking ? [] : unsentList(run, office, rt, d.delegations, true);
+  // 利用者の記録にも残す（質問が閉じた・宛先が決まらない・届いたか分からない、になっても、送っていない事実は消えない）
+  if (held.length) run = noteHeldDelegations(run, office, who, rt, d.delegations, at, locale);
+  const unsent = rt.denied || asking ? [] : unsentList(run, office, rt, d.delegations);
   if (unsent.length) {
     const names = [...new Set(unsent.map((x) => x.name))].join(locale === "en" ? ", " : "・");
     // 2回目は聞き直さない（同じ書き方を繰り返す AI で往復が続かないように）。画面には毎回残す。
@@ -1800,8 +3294,17 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       text: t(run.unsentAsked ? "engine.unsentKept" : "engine.unsentAsk", { name: agentName(office, who), names }) });
     run = { ...run, unsentNote: run.unsentAsked ? undefined : unsentDelegationMessage(unsent) };
   }
-  if (run.awaiting.length) {
+  // どの仕事への指示かを確かめる質問（振り分けの番）は、報告を待っていても利用者へ出す。
+  // そのときは同じ返事の依頼・確認は実行しない（送っていない依頼として取りまとめ役に知らせてある）
+  // 別の仕事だけを待っているとき（いまの仕事に待ちが無い）も同じ（対象が決まる前に依頼を送らない）
+  // 質問と同じ返事の依頼は送らない。黙って落とさず、その質問の答えを渡す番の頭で取りまとめ役に知らせる
+  // （会話共通の知らせに置くと、先に届いた別の仕事の報告の番で使われてしまう。質問の記録に持たせる）
+  const unsentNote = held.length > 0 ? jobAskUnsentNote() : undefined;
+  if (currentAwaiting(run).length && !asking) {
     // 同じ返事で再度書かれた依頼や完了の合図より、実際に始まった仕事の受け取りを優先する。
+    // 担当の報告を待つ間に書かれた確認・質問も、この仕事に結び付けて利用者に出す（ほかの仕事は止めない）。
+    // 答えはその仕事の確認・質問がそろってから、報告と一緒に渡す（collectReports）
+    run = recordAsks(run, office, who, d, "bound", turn, at, locale, routedNote).run;
     run = setStaff(run, lead.id, { status: "waiting", bubble: t("boss.waitOthers") });
     return collectReports(run, office, at, effects, locale);
   }
@@ -1824,7 +3327,15 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     return !!s && !!rt.begun?.includes(begunKey(s.id, g.text));
   });
   // 目標で使用量が不明のまま子の作業を増やしたり、確認の区切りを超えて依頼したりしない。
-  if (d.delegations.length > 0 && (!goal || (measured && run.usage.leadTurns<goalChecks))) {
+  let asksRecorded = false;
+  if (!asking && d.delegations.length > 0 && (!goal || (measured && run.usage.leadTurns<goalChecks))) {
+    // 同じ返事の確認・質問は、依頼の分岐（送る・送れない・宛先の聞き直し）で返事を終えるときも、この仕事の確認・質問として積む
+    // （記録から落とさない。依頼を始めて仕事の番号が決まったあとで積む。出すのは presentAsks）
+    const keepAsks = () => {
+      if (asksRecorded || (!d.approvals.length && !d.questions.length)) return;
+      run = recordAsks(run, office, who, d, "bound", turn, at, locale, routedNote).run;
+      asksRecorded = true;
+    };
     const unknown: string[] = [];
     const targets: { staff: Staff; text: string; job?: string }[] = [];
     const again: Staff[] = [];
@@ -1836,6 +3347,13 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       }
       else if (blockedAssignment(run, s.id)) {
         run = pushLog(run, { kind: "system", staffId: null, text: t("task.blocked", { name: agentName(office, s) }), at });
+      }
+      else if (heldFor(run, s.id)) run = noteHeld(run, office, s, at, locale);
+      // 別の仕事で作業中の担当には送らない（同じ会話の AI に2本の依頼を同時に渡さない）
+      else if (busyStaff(run).has(s.id)) {
+        const name = agentName(office, s);
+        run = pushLog(run, { kind: "system", staffId: null, text: jobT("jobs.busy", locale, { name }), at });
+        run = { ...run, busyNote: [run.busyNote, jobBusyNote(name, mayRelay(office, g.text) ? clip(g.text, 200) : "（共有できない内容のため省略）")].filter(Boolean).join("\n") };
       }
       // この返事のうちに道具（delegate_task）で始めた依頼は、最後の文に書き直されていても二度送らない
       else if (rt.begun?.includes(begunKey(s.id, g.text))) { if (!again.includes(s)) again.push(s); }
@@ -1853,25 +3371,26 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       for (const x of targets) {
         run = startDelegation(office, run, lead, x.staff, x.text, at, effects, locale, undefined, {}, { name: x.job });
       }
-      run = { ...run, awaiting: targets.map((x) => x.staff.id), reports: [] };
+      // 止めて置いた仕事の待ちと報告は残す
+      const parked = parkedStaff(run);
+      // 受け取り不明で戻した前の報告は残す（取りまとめ役へもう一度見せるまで消さない）
+      run = { ...run, awaiting: [...run.awaiting.filter((id) => parked.has(id)), ...targets.map((x) => x.staff.id)], reports: run.reports.filter((r) => r.job || r.uncertain) };
       if (unknown.length > 0) {
-        run = { ...run, reports: [{ staffId: NOTE, text: unknownStaffMessage(office), files: [], failed: true }] };
+        run = { ...run, reports: [...run.reports, { staffId: NOTE, text: unknownStaffMessage(office), files: [], failed: true }] };
       }
       const names = targets.map((x) => agentName(office, x.staff)).join(locale === "en" ? ", " : "・");
       run = setStaff(run, lead.id, { status: "waiting", bubble: t("engine.handedOff", { names }) });
+      keepAsks();
       return run;
     }
     // 道具で送り済みの依頼を書き直しただけなら、同じ返事の確認・質問・完了の扱いへ進む
     if (!onlyAgain) {
+    keepAsks();
     if (!unknown.length) return askAboutUnsent(run, lead, effects, locale) ?? setStaff(run, lead.id, { status: "idle", bubble: null, task: null });
     // 宛先を一度訂正しても全員不明なら、同じ問い合わせを延々と繰り返さない。
     if (retryingRecipient) {
-      const text = t("engine.unknownRecipient");
-      run = pushLog(run, { kind: "question", agent: agentStamp(office, who), staffId: who.id, text, at, answered: false });
-      run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer") });
-      run = pushNotice(office, run, who.id, t("engine.question", { name: agentName(office, who) }), at);
-      effects.push({ t: "attention", staffId: who.id, title: agentName(office, who), body: text });
-      return run;
+      run = recordAsks(run, office, who, { approvals: [], questions: [t("engine.unknownRecipient")] }, "bound", turn, at, locale).run;
+      return setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer") });
     }
     run = { ...run, checkingRecipient: true };
     run = setStaff(run, lead.id, { status: "working", bubble: t("engine.checkingStaff"), ...clearTurn() });
@@ -1880,46 +3399,13 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     }
   }
 
-  if (d.approval) {
-    if (autoLevelOf(office) === "full" && (run.autoApprovals ?? 0) >= MAX_AUTO_APPROVALS) run = noteAutoLimit(run, "autoApprovals", MAX_AUTO_APPROVALS, at, locale);
-    else if (autoLevelOf(office) === "full") {
-      // 最後まで自動で進める設定：確認を待たずに OK として続ける（題・書かれていた内容・見せるはずだったファイルを記録に残す）
-      run = { ...run, cheerAt: at, autoApprovals: (run.autoApprovals ?? 0) + 1 };
-      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoApproved", { title: d.approval.title, detail: approvalDetail(d.approval.body, d.approval.file, locale) }), at });
-      run = setStaff(run, who.id, { status: "working", bubble: t("engine.thinking"), ...clearTurn() });
-      effects.push({ t: "send", staffId: who.id, text: AUTO_OK(d.approval.title), auto: { kind: "approval", approval: { id: uid("a", at), staffId: who.id, title: d.approval.title, body: d.approval.body, file: d.approval.file, at } } });
-      return run;
-    }
-    const approvalId = uid("a", at);
-    run = { ...run, approval: { id: approvalId, staffId: who.id, title: d.approval.title, body: d.approval.body, file: d.approval.file, at } };
-    run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.review") });
-    run = pushNotice(office, run, who.id, agentName(office, who) + " · " + t("engine.reviewNotice", { title: d.approval.title }), at);
-    effects.push({
-      t: "attention", staffId: who.id,
-      title: agentName(office, who) + " · " + t("engine.reviewReady"),
-      body: clip(d.approval.title, 80),
-      ask: { tag: `approval:${approvalId}`, actions: [{ id: "ok", label: t("approval.ok") }, { id: "open", label: t("notify.open") }] },
-    });
-    return run;
-  }
-
-  if (d.question) {
-    if (autoLevelOf(office) === "full" && (run.autoAnswers ?? 0) < MAX_AUTO_ANSWERS) {
-      // 最後まで自動で進める設定：質問は記録に残し、おすすめの案で進めてもらう
-      run = pushLog(run, { kind: "question", agent: agentStamp(office, who), staffId: who.id, text: d.question, at, answered: true });
-      const autoQid = run.log[run.log.length - 1]?.id ?? null;
-      run = pushLog(run, { kind: "system", staffId: null, text: t("engine.autoAnswered"), at });
-      run = { ...run, autoAnswers: (run.autoAnswers ?? 0) + 1 };
-      run = setStaff(run, who.id, { status: "working", bubble: t("engine.thinking"), ...clearTurn() });
-      effects.push({ t: "send", staffId: who.id, text: AUTO_ANSWER, auto: { kind: "answer", questionId: autoQid } });
-      return run;
-    }
-    if (autoLevelOf(office) === "full") run = noteAutoLimit(run, "autoAnswers", MAX_AUTO_ANSWERS, at, locale);
-    run = pushLog(run, { kind: "question", agent: agentStamp(office, who), staffId: who.id, text: d.question, at, answered: false });
-    run = setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer") });
-    run = pushNotice(office, run, who.id, t("engine.question", { name: agentName(office, who) }), at);
-    effects.push({ t: "attention", staffId: who.id, title: t("engine.question", { name: agentName(office, who) }), body: clip(d.question, 80) });
-    return run;
+  if (d.approvals.length || d.questions.length) {
+    // 確認・質問は正本に積み、1件ずつ利用者に出す（presentAsks。完全自動の答えと回数の上限もそこで扱う）。
+    // どの仕事か決まらない番の質問は、出したときの候補で振り分けの番へ答えを渡す。確認は受け付けない（宛先の決まらない記録）
+    const note = [routedNote, unsentNote].filter(Boolean).join("\n") || undefined;
+    const rec = recordAsks(run, office, who, d, decided ? "bound" : "triage", turn, at, locale, note);
+    run = rec.run;
+    if (rec.open) return setStaff(run, who.id, { status: "waiting", bubble: t("engine.answer") });
   }
 
   if (goal) {
@@ -1948,15 +3434,32 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
     }
     return run;
   }
+  // まだ渡していない報告（受け取り不明で戻した報告の再提示など）が残ったまま完了の合図が来たら、先に報告を渡して判断し直してもらう
+  // （完了の確認・RUNner への記録が、報告を見せる前に出ないように）。渡せないときは今までどおり進める
+  if (d.done && keepsJobs(run) && currentReports(run).some((r) => r.staffId !== NOTE)) {
+    const from = effects.length;
+    const next = collectReports(setStaff(run, who.id, { status: "waiting", bubble: t("boss.waitOthers") }), office, at, effects, locale);
+    if (effects.slice(from).some((e) => e.t === "send" && e.staffId === who.id)) return next;
+  }
+  // 預かった報告（受け取ったか分からない報告）を渡せないまま完了の合図が来たら、完了にしない
+  // （RUNner に記録せず、次の仕事に前の報告を混ぜない。利用者が次に話しかけたとき、報告を見せ直して判断し直してもらう）
+  if (d.done && run.holdDelivery && currentReports(run).some((r) => r.staffId !== NOTE)) {
+    return setStaff(run, who.id, { status: "idle", bubble: null });
+  }
   // 送っていない依頼があれば、完了にせず先に取りまとめ役に確かめてもらう
   const asked = askAboutUnsent(run, who, effects, locale);
   if (asked) return asked;
   // 完了、または合図なしの返事（＝利用者の番）
-  run = setStaff(run, who.id, { status: d.done ? "done" : "idle", bubble: d.done ? t("engine.jobDone") : null });
+  // ほかに開いている仕事があれば、この仕事が終わっても会話全体は終わりにしない（報告を待つ）
+  // 預かった仕事（held）だけが残っているときは待ちにしない（利用者が話しかけるまで渡さない。自動で待つものは無い）
+  run = setStaff(run, who.id, run.jobs?.some((j) => isActive(j) && !j.held) ? { status: "waiting", bubble: t("boss.waitOthers") }
+    : { status: d.done ? "done" : "idle", bubble: d.done ? t("engine.jobDone") : null });
   if (d.done) {
+    // 番号の無い仕事の完了：その仕事への「届いたか分からない」答えを、次の仕事へ送り直さない
+    if (!numbered(run)) run = endLooseAsks(run);
     run = pushNotice(office, run, who.id, t("engine.jobFinished"), at);
     effects.push({ t: "attention", staffId: who.id, title: agentName(office, who) + " · " + t("engine.finished"), body: clip(d.plain || run.staff[who.id]?.task || "", 80) });
-    const all = run.deliveries.filter((x) => run.usage.startedAt !== null && x.at >= run.usage.startedAt).map((x) => x.artifact);
+    const all = finishedFiles(run);
     if (all.length > 0) effects.push({ t: "preview", artifacts: all });
     // RUNner につながっている PC なら、この仕事を RUNner に「済んだタスク」として書き込む（題＝この仕事の最初の指示）
     const startedAt = run.usage.startedAt;
@@ -1967,7 +3470,8 @@ function finishTurn(run0: OfficeRun, office: Office, who: Staff, at: number, eff
       // 題は200字で切ってあるので、切る前の指示の全体でも確かめる（切れ目にかかった鍵の頭を出さない）
       const risky = !shareable(said) || (run.usage.title ? titleRisky(run) : first !== undefined && !shareable(first.text));
       const title = said && risky ? t("work.privateTool") : said;
-      if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: startedAt });
+      // 別の仕事として受けた仕事は、受け付けた時刻で分ける（同じ会話の別の仕事を同じ記録にしない）
+      if (title) effects.push({ t: "runner_done", title, summary: d.plain ?? "", jobKey: run.jobAt ?? startedAt });
     }
   } else if (d.plain) {
     effects.push({ t: "attention", staffId: who.id, title: t("engine.reply", { name: agentName(office, who) }), body: clip(d.plain, 80) });

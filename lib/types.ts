@@ -485,6 +485,8 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   ctrlEnterToSend?: boolean | "multiline";
   /** 取りまとめ役に手で送る文を、受け付け中だけ同じ依頼に追加する。 */
   followUpBehavior?: "steer";
+  /** false＝ほかの AI の報告を待つ間に届いた指示を、今までどおり預かる。未指定は別の仕事として取りまとめ役へ渡す。 */
+  parallelJobs?: false;
   /** 受け取った入力候補は、会話にも設定にも保存しない。 */
   promptSuggestions?: boolean;
   /** 担当を選んだときに中央で会話を開く。指定がなければ右欄で依頼を展開する。 */

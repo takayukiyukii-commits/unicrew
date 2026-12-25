@@ -8,6 +8,7 @@
 - Cargo.lockは必ずコミット（gitignore禁止。CIがフレッシュ解決して上流非互換を掴む）
 - 署名鍵（Ed25519）はリポジトリ外のローカル鍵保管場所で管理する。**紛失すると配布済みユーザーの自動更新が永久に停止する**ためバックアップ必須
 - 新しいウィンドウを追加したら capabilities/default.json の windows 配列に必ず登録（漏れると該当ウィンドウ内のfs/event全拒否）
+- Windows のメイン窓は OS の題名の行（アイコン・窓の名前・3つのボタンの行）を出さない（`src-tauri/src/conversation_window.rs` が窓を作るときに外し、画面に印を置く）。窓の3つのボタンは `components/WindowButtons.tsx` が右上に出し、許可は `capabilities/window-frame.json`（Windows のメイン窓だけ）。窓のいちばん上に来る行には `data-window-grab`（つかんで窓を動かす）、右上の角に来ることがある行には `ref={windowRow}`（ボタンと重なる間だけ右に余白。ボタンの高さと上下の位置はその行に合わせる）を付ける。確認の小窓や設定の画面が開いている間も、外側の地（窓いっぱいの暗い所・`<dialog>` の外側）ごしに窓のボタンといちばん上の帯のつかみが効く（`lib/window-frame.ts` の `onCover`。小窓の中身が重なる所は中身が勝つ）。上に重ねて出す欄（`.unicrew-side[data-overlay=true]`）は、ボタンがあるときは上の行の下から始める（`app/globals.css`）。macOS・Linux と、エディタ・プレビュー・会話の別窓は OS の題名の行のまま
 - claude CLIのログインは非TTYでprintモード化→portable-ptyで実行（v0.2.32で根治済み）
 - IMEカーソルは実カーソル信頼（VS Code方式）。スクレイピング補正はclaude UI刷新で壊れる
 - リリース手順: 版数は package.json を正本に**7か所**（package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json / src-tauri/Cargo.lock / package-lock.json / lib/whatsnew.ts の fallback / next.config.ts は package.json を読む実装のまま）＋ `public/whatsnew/<version>.md` を用意（ロック2本は `cargo check` と `npm install --ignore-scripts --no-audit --no-fund` で同期する。`npm version` は使わない＝勝手にタグを切る）→ **`python scripts/verify_version_sync.py` が ERROR 0**（`--selftest` で毒味可・check.yml でも走る）→タグpush→CI 3OS success確認→Draft/Publish はメンテナが判断

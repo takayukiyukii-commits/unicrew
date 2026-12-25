@@ -60,7 +60,7 @@ describe("会話とPRの関連", () => {
     expect(category(state, { pull, unread: true }, {}, 500, office)).toBe("active");
   });
 
-  it("検索・保存・復元は会話の設定だけ。変更と公開の設定は維持", () => {
+  it("検索・保存・復元は会話の設定だけ。Git と GitHub の設定は維持", () => {
     const base = { authMode: "subscription" as const, advancedMode: false, showActivity: true, prWriting: true };
     const prefs = { ...base, chatKeepPulls: true, chatSettleMerged: false };
     expect(syncLiveSettings(base, prefs)).toEqual(prefs);

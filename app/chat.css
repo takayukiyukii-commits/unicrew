@@ -195,18 +195,18 @@
   overflow-wrap: anywhere;
 }
 .crew-list-item > .crew-return { width: 100%; padding-inline-end: 35px; }
+/* 一覧の行：デスクトップ60px・タッチ64px。角8px・始め側10px（終わり側は操作ボタンの分を空ける）・題13px/600・補助11px・行間4px。選んでも寸法を変えない（設計 2026-12-21 §4） */
 .crew-project {
-  display: flex; flex-direction: column; width: 100%; min-width: 0;
+  display: flex; flex-direction: column; justify-content: center; gap: 4px; width: 100%; min-width: 0; min-height: 60px;
   text-align: start;
-  border-radius: 7px;
-  padding: 5px 9px;
+  border-radius: 8px;
+  padding: 5px 10px;
   padding-inline-end: 35px;
   color: var(--crew-ink);
 }
-.crew-project > span { display: flex; min-width: 0; align-items: center; gap: 5px; font-size: .71875rem; color: var(--crew-muted); line-height: 16px; }
+.crew-project > span { display: flex; min-width: 0; align-items: center; gap: 5px; font-size: .6875rem; color: var(--crew-muted); line-height: 16px; }
 .crew-project > .crew-thread-title { color: var(--crew-ink); }
-.crew-project strong { font-size: .84375rem; font-weight: 500; line-height: 21px; }
-.crew-project[aria-current] strong { font-weight: 650; }
+.crew-project strong { font-size: .8125rem; font-weight: 600; line-height: 20px; }
 .crew-project [data-attention] { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--crew-focus); }
 .crew-project [data-attention=waiting] { background: #b45309; }
 [data-thread-menu] button { display: flex; align-items: center; gap: 8px; width: 100%; border-radius: 6px; text-align: start; padding: 7px 9px; }
@@ -226,6 +226,7 @@
 .crew-agent-rename:hover { background: var(--crew-hover); color: var(--crew-ink); }
 .crew-agent-rename:focus-visible { opacity: 1; outline: 2px solid var(--crew-ring); outline-offset: -2px; }
 @media (pointer: coarse) {
+  .crew-project { min-height: 64px; }
   .crew-agent-rename { opacity: 1; width: 36px; height: 36px; top: 3px; }
   .crew-agent-item > .crew-agent-row { padding-inline-end: 42px; }
 }

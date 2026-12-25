@@ -3,6 +3,13 @@ import { afterBranchChange, branchNeighbors, changeFolder, localBranches, type B
 import { emptyRun } from "./engine";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { isRoutineTarget, sameTarget, targetOf } from "../routine-target";
+import { branchError } from "../../components/office/BranchActions";
+
+it("ほかの操作が進行中なら枝の切替を待つように伝える", () => {
+  expect(branchError("ACTION_BUSY")).toBe("git.busy");
+  expect(branchError(new Error("ACTION_BUSY"))).toBe("git.busy");
+  expect(branchError("UNKNOWN")).toBe("git.error");
+});
 
 const workspace = "D:/example";
 const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "作業", workspace, now: 1 });

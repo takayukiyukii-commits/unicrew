@@ -8,7 +8,7 @@ def choose(page, lang, section, ja, en):
     if mobile.count():
         mobile.select_option(section)
     else:
-        page.locator(".settings-page-links:visible").get_by_text(
+        page.locator(".settings-page-links:visible").get_by_role("button", name=
             ja if lang == "ja" else en, exact=True).first.click()
 
 
@@ -66,7 +66,7 @@ def verify(browser, lang, width):
         key("Tab")
         expect(side.locator('[aria-pressed="true"]')).to_have_count(0)
         assert tabs() == reordered and saved()["sideTabs"]["order"] == reordered
-        choose(page, lang, "audio", "音声と画面の取り込み", "Voice & capture")
+        choose(page, lang, "audio", "音声入力と読み上げ", "Voice input & read aloud")
         page.get_by_test_id("setting-voiceMicrophones").click()
         mic = page.locator("[data-mic-order]")
         picks = mic.locator("[data-order-handle]")

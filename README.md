@@ -34,7 +34,7 @@ UNICREW は、AI に仕事を頼む **チャット**（起動時の画面）と�
 
 - **ターミナル** — 1ページ6分割×4ページで CLI を操作します。選択した文字は「AI に渡す」でチャットに送れます。ペインで開けるAI＝Claude / Codex / Gemini CLI / Grok CLI / OpenCode / Qwen Code / Kimi CLI / Goose / Antigravity CLI / Muse Code（Windows では Muse Code (Windows) と Muse Code (WSL) から選択）/ Pi / fx（Windows は WSL）/ Cursor Agent（Windows を除く）。ペインの見出しの AI の名前を押すと、そのペインの中で別の AI に切り替えられます（同じ場所で開き直し、いまの会話は終わります。作業フォルダはそのペインで最後に分かっているフォルダを使い（シェル統合を入れていないと cd の移動は追えません）、無くなっていればいつもの作業フォルダで開きます。ターミナルで開く OpenCode は、OpenCode 自身の設定のまま動きます）
 - **RUNner連動** — このPCにあるRUNnerの記録を読み、仕事の進み具合をサイドバーの「RUNner」に流します。そこから［止める］と［追加の指示］を出せます。仕事が終わったあとは「この仕事に入る」で、同じAIとの会話の続きをターミナルで開けます。承認はRUNner（UNIHUB）の画面で行います
-- **自分の PC につなぐ（受付の開始前）**　PC 側で共有を始め、UNIHUB の同じアカウントで別の端末からつなぐ機能です。0.10.3 の公開時点でも、接続の受付はまだ始めていません。その間にサインインしようとすると「現在は接続を受け付けていません」と表示され、手元の機能はそのまま使えます。受付が始まると、表示された番号と権限を見比べて許可する形でつなげます。見るだけの接続と、パスキーで確かめて操作する接続があります。別の自分の PC には、会話や作業を選んで引き継げます。受付を始めるときに、アプリの更新は要りません
+- **自分の PC につなぐ（受付の開始前）**　PC 側で共有を始め、UNIHUB の同じアカウントで別の端末からつなぐ機能です。0.11.0 の公開時点でも、接続の受付はまだ始めていません。その間にサインインしようとすると「現在は接続を受け付けていません」と表示され、手元の機能はそのまま使えます。受付が始まると、表示された番号と権限を見比べて許可する形でつなげます。見るだけの接続と、パスキーで確かめて操作する接続があります。別の自分の PC には、会話や作業を選んで引き継げます。受付の開始時に、必要なアプリのバージョンと接続方法をお知らせします
 - **報告を見せる（受付の開始前）**　招待した相手に、選んだ報告と受け入れたコメントを見せる機能です。上と同じ受付を使うため、受付が始まってから使えます。招待された人は会話全体を読んだり、PC や AI を操作したりできません。共有はいつでも終了できます
 
 **どの画面でも**
@@ -381,12 +381,13 @@ PC の中で完結させたいときは、OpenCode がこの PC の Ollama に�
 
 - 本アプリは **Apache License 2.0** に基づき提供されます（[LICENSE](./LICENSE)、[NOTICE](./NOTICE)）。
 - 個人利用・商用利用ともに無料。改変・再配布も Apache-2.0 の範囲で自由です。
+- [brand-marks/](./brand-marks/) の画像（各社のロゴ）は Apache-2.0 の対象外です。各社の著作物・商標で、出典と利用条件は [brand-marks/sources.json](./brand-marks/sources.json) に控えています。
 - 利用規約: [TERMS.md](./TERMS.md)
 - プライバシーポリシー: [PRIVACY.md](./PRIVACY.md)（会話の内容・ファイルの中身・APIキーを自動では収集しません。当社へ届くもの・声の送り先・止め方をまとめています）
 
 ### 商標について
 
-UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc. / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Ollama / GitHub, Inc. とは無関係の独立したクライアントアプリ**です。
+UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc. / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Earendil / Ollama / GitHub, Inc. とは無関係の独立したクライアントアプリ**です。
 
 - Claude / Anthropic は Anthropic, PBC の商標です。
 - ChatGPT / Codex / GPT / Whisper は OpenAI, Inc. の商標です。
@@ -402,9 +403,10 @@ UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI
 - OpenCode は sst の OSS プロジェクトです。
 - Codex-ACP は Zed Industries, Inc. の OSS プロジェクトです。
 - Kiro は AWS / kirodotdev の製品です。
+- Pi は Earendil の製品です。
 - ACP（Agent Client Protocol）は Zed Industries, Inc. 主導のオープンプロトコルです。
 
-UNICREW は各社のロゴ画像を使用していません（独自ロゴのみ使用）。
+モデル選択の一覧では、各社が公開しているロゴの原本を、どの製品かを示す目的でそのまま表示しています（Claude / OpenAI / Gemini CLI / Antigravity / Cursor / OpenCode / Pi / Goose / Qwen Code / Kimi / Kiro）。これらのロゴは各社の商標・著作物で、表示は各社との提携・後援・公認を意味しません。出典・利用条件・許可の状態は [brand-marks/sources.json](./brand-marks/sources.json) に控えています。それ以外の画面では各社のロゴ画像を使用していません。
 
 ---
 

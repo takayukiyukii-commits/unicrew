@@ -64,7 +64,7 @@ phrase("conversation", "会話", "chat", "conversationView.pair", "terminalDock.
    "terminalDock.tile", "top.leadTurns", "crew.leadSection", "crew.leadSettings", "crew.parentBar",
    "board.organize", "staff.cantDeleteLead", "staff.choose", "review.small", "side.terminal", "split.start",
    "split.active", "command.side", "assign.centerHint");
-phrase("conversation", "会話", "Chat", "settingsNav.conversation");
+phrase("conversation", "会話", "Conversation", "settingsNav.conversation");
 phrase("conversation", "会話", "conversations", "sidebar.pastConversations", "settingsItem.deviceUsage",
    "settingsItem.handoffHint", "palette.search.label", "palette.placeholder", "list.title");
 phrase("conversation", "会話", "Conversation", "timeline.history", "crew.layoutMore", "settingsItem.automation", "routines.destination", "routines.historyConversation",
@@ -239,6 +239,7 @@ label("pinned", "board.pinned");
 label("later", "board.later");
 phrase("later", "あとで", "", "board.sleepNote");
 label("handled", "board.archived");
+phrase("handled", "対応済み", "Handled", "settingsNav.archive", "settingsHint.archive");
 phrase("handled", "対応済み", "Handled", "board.auto");
 label("idle", "board.idle");
 label("working", "board.working");
@@ -265,10 +266,11 @@ label("copyPath", "explorer.ctx.copyPath", "previewPane.path");
 label("changes", "changes.title");
 phrase("changes", "変更", "changes", "workspaceStrip.open", "reviewSettings.hint", "changes.read",
    "changes.openError", "changes.retry");
-phrase("changes", "変更", "Changes", "settingsNav.changes", "worktree.about", "crew.sideOpen");
+phrase("changes", "変更", "Changes", "worktree.about", "crew.sideOpen");
 phrase("changes", "", "Changes", "reviewSettings.autoHint");
 phrase("changes", "", "changes", "changes.open");
 phrase("diff", "差分", "Diff", "settingsItem.reviewLayout", "settingsItem.reviewColors", "editor.diffTab");
+phrase("diff", "差分", "Diffs", "settingsNav.diffs");
 phrase("diff", "差分", "diff", "editor.diffReadOnly", "editor.diffBinary", "editor.diffTooLarge");
 phrase("diff", "差分", "comparison", "changes.openError");
 phrase("diff", "差分", "", "changes.open", "commits.noFiles");

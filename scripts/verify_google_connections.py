@@ -51,7 +51,7 @@ def verify(browser,lang,width):
             if mobile.count():
                 mobile.select_option("ai")
             else:
-                page.locator(".settings-page-links:visible").get_by_text(
+                page.locator(".settings-page-links:visible").get_by_role("button", name=
                     "AI の接続とモデル" if lang=="ja" else "AI connections & models",exact=True).first.click()
             panel=page.locator("[data-cli-profiles]:visible").first
             if not panel.evaluate("e=>e.open"):

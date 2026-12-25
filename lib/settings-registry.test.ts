@@ -6,10 +6,39 @@ import {
   plannedResets,
   PROVIDER_TARGETS,
   SETTINGS,
+  SETTINGS_GROUPS,
   SETTINGS_SECTIONS,
   settingsInSection,
 } from "./settings-registry";
 import { normalizeForSearch, providerDestination, searchSettings } from "./settings-search";
+
+describe("設定の節の組（T3 v0.1.16 と同じ並び）", () => {
+  it("組の順と、組ごとの節の並びが決めたとおり", () => {
+    const grouped = SETTINGS_GROUPS.map((group) => [group.id, SETTINGS_SECTIONS.filter((s) => s.group === group.id).map((s) => s.id)]);
+    expect(grouped).toEqual([
+      ["preferences", ["general", "appearance", "chat", "diffs", "audio", "shortcuts", "capture"]],
+      ["agents", ["ai", "permissions", "usage", "tools", "conversation", "organization", "preview", "devices", "routines"]],
+      ["code", ["project", "changes", "worktrees"]],
+      ["connections", ["privacy"]],
+      ["more", ["system", "experiments", "about", "archive"]],
+    ]);
+    expect(SETTINGS_GROUPS.filter((g) => g.hidden).map((g) => g.id)).toEqual(["preferences", "more"]);
+  });
+  it("自分の端末・対応済みの会話は入口だけで、保存する値を持たない", () => {
+    for (const [id, section] of [["devicesOpen", "devices"], ["archiveOpen", "archive"]] as const) {
+      const def = SETTINGS.find((s) => s.id === id);
+      expect(def?.section).toBe(section);
+      expect(def?.store).toEqual({ kind: "none" });
+    }
+  });
+  it("分けた節へ、入力・差分・画面の取り込みの項目が移っている（保存の名前は同じ）", () => {
+    const at = (id: string) => SETTINGS.find((s) => s.id === id)?.section;
+    for (const id of ["sendKey", "followUpBehavior", "showSkillsInSlashMenu", "assignmentView", "sideView"]) expect(at(id)).toBe("chat");
+    for (const id of ["reviewLayout", "reviewIgnore", "reviewFold", "reviewColors", "reviewAuto"]) expect(at(id)).toBe("diffs");
+    for (const id of ["windowCapture", "windowCaptureTone", "windowCaptureFlash", "windowCaptureMotion", "windowCaptureSound"]) expect(at(id)).toBe("capture");
+    expect(SETTINGS.find((s) => s.id === "sendKey")?.store).toEqual({ kind: "app", key: "ctrlEnterToSend" });
+  });
+});
 import type { AppSettings } from "./types";
 
 const BASE: AppSettings = { authMode: "subscription", showActivity: false, advancedMode: false, beginnerMode: true };
@@ -60,11 +89,12 @@ describe("設定の台帳", () => {
     expect(plannedResets(next)).toEqual([]);
   });
 
-  it("会話と入力だけを戻すと、送信キーと表示先が戻り、ほかの設定は変わらない", () => {
+  it("チャットだけを戻すと、送信キーと表示先が戻り、会話やほかの設定は変わらない", () => {
     const current: AppSettings = { ...BASE, ctrlEnterToSend: true, followUpBehavior: "steer", assignmentView: "center", sideView: "alone", keepWorkspaceVisible: true, previewWidth: "phone", notifyOnDone: true };
-    const items = plannedResets(current, "conversation");
-    expect(items.map((d) => d.id).sort()).toEqual(["assignmentView", "followUpBehavior", "keepWorkspaceVisible", "sendKey", "sideView"]);
-    expect(applyResets(current, items)).toStrictEqual({ ...BASE, previewWidth: "phone", notifyOnDone: true });
+    const items = plannedResets(current, "chat");
+    expect(items.map((d) => d.id).sort()).toEqual(["assignmentView", "followUpBehavior", "sendKey", "sideView"]);
+    expect(applyResets(current, items)).toStrictEqual({ ...BASE, keepWorkspaceVisible: true, previewWidth: "phone", notifyOnDone: true });
+    expect(plannedResets(current, "conversation").map((d) => d.id)).toEqual(["keepWorkspaceVisible"]);
     expect(plannedResets(current, "general").map((d) => d.id)).toEqual(["notifyOnDone"]);
   });
 

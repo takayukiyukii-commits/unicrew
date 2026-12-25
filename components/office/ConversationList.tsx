@@ -6,6 +6,7 @@ import { movePrompt } from "@/lib/office/close-confirm";
 import { ThreadMenu, threadAnchor } from "../ThreadMenu";
 import { useClock } from "@/components/TimeFormat";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ARCHIVE_JUMP, finishArchive, reportArchived, takeArchiveRequest } from "@/lib/office/archive-jump";
 import { createPortal } from "react-dom";
 import { ArchiveRestore, Check, ChevronDown, ChevronRight, CircleCheck, Clock3, Ellipsis, FolderClosed, GitBranch, ListChecks, Pencil, Pin, Trash2, Undo2, X } from "lucide-react";
 import { nearby, placeRows, readyForListChange, selectable, type ListAction } from "@/lib/office/list-actions";
@@ -13,7 +14,7 @@ import { MAX_SELECTION } from "@/lib/office/list-delete";
 import { ListTitleDialog } from "./ListTitleDialog";
 import {
   activity, arrangement, foldedSections, isReminded, jumpId, keepReceipt, lastReceipt, listChange, listPrefix, listShortcut,
-  listTags, markRead, matchesLabels, tagKey, moveFolds, orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, topicOf, validTopic, visibleDetails,
+  listTags, listTitle, markRead, matchesLabels, tagKey, moveFolds, orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, topicOf, validTopic, visibleDetails,
   type Arrangement, type ConversationRow, type ListSettings, type Revision,
 } from "@/lib/office/conversation-list";
 import { isRunKey, RUN_SAVED } from "@/lib/office/store";
@@ -28,6 +29,7 @@ import { pullHere } from "@/lib/office/chat-pull";
 import { hereLinks } from "@/lib/office/topic-links";
 import { topicName } from "@/lib/office/github-topic";
 import { leadOf } from "@/lib/office/engine";
+import { jobTitle } from "@/lib/office/job-name";
 import type { Office, OfficeRun } from "@/lib/office/types";
 import { nameSearchKey } from "@/lib/display-names/store";
 import { showToast } from "@/lib/toast";
@@ -214,15 +216,65 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
     later: t("board.later"), archived: t("board.archived"), stored: tr("sort.parked"),
     hidden: tr("sort.hidden"), active: t("crew.listTitle"),
   };
-  const matching = rows.filter(({ office: o, project, folder, revision, section }) => {
+  const matching = rows.filter(({ office: o, project, folder, revision, section, activity: state }) => {
     // 探しているときは、絞り込みの外からも見つける。
     if (scope && !query && section !== "waiting" && o.id !== current && project !== scope) return false;
     if (!query || section === "waiting" || (o.id === current && showCurrent) || matchesLabels(revision.value, query) || body.hits.has(o.id)) return true;
     const head = leadOf(o);
-    return [folder, snapshot.entries.get(o)?.label, o.name, o.workspace, o.worktree?.branch, o.localBranch?.current, head && agentName(o, head)]
+    return [folder, snapshot.entries.get(o)?.label, o.name, o.userTitle, state.job, o.workspace, o.worktree?.branch, o.localBranch?.current, head && agentName(o, head)]
       .some((v) => v && nameSearchKey(v).includes(query));
   });
   const folded = (s: string) => !query && !expanded.includes(s) && foldedSections.some((v) => v === s);
+  // 設定の「対応済みの会話」に件数を渡し、そこからの合図で束を開いて見出しへ移る
+  const handledCount = query ? null : matching.filter((r) => r.section === "archived").length;
+  useEffect(() => { reportArchived(handledCount); }, [handledCount]);
+  useEffect(() => () => reportArchived(null), []);
+  const listRoot = useRef<HTMLElement>(null);
+  const currentHandled = useRef(false);
+  currentHandled.current = matching.some((r) => r.office.id === current && r.section === "archived");
+  const [handledJump, setHandledJump] = useState(0);
+  useEffect(() => {
+    const take = () => {
+      if (!takeArchiveRequest("list")) return;
+      setExpanded((prev) => prev.includes("archived") ? prev : [...prev, "archived"]);
+      setHandledJump((n) => n + 1);
+    };
+    take();
+    window.addEventListener(ARCHIVE_JUMP, take);
+    return () => window.removeEventListener(ARCHIVE_JUMP, take);
+  }, []);
+  useEffect(() => {
+    if (!handledJump) return;
+    // 設定を閉じて元の場所へフォーカスが戻ったあとで移る。一覧がまだ隠れていれば（重ねた欄を閉じている途中など）少し待って試し直す
+    let timer = 0;
+    const started = Date.now();
+    // 試し直しの間に本人が操作したら、そこでやめる（フォーカスを取り上げない）
+    const stop = () => { window.clearTimeout(timer); finishArchive(); };
+    const user = (e: Event) => { if (e.isTrusted) stop(); };
+    window.addEventListener("pointerdown", user, true);
+    window.addEventListener("keydown", user, true);
+    const attempt = () => {
+      // 対応済みがいま開いている会話だけのときは、束の見出しが出ないので、その会話の行へ
+      const head = listRoot.current?.querySelector<HTMLElement>('[data-folder="archived"]') ??
+        (currentHandled.current ? listRoot.current?.querySelector<HTMLElement>('.crew-project[aria-current="page"]') : null);
+      const usable = (el: HTMLElement | null | undefined) => !!el && el.getClientRects().length > 0 && !el.closest("[inert]");
+      if (head && usable(head)) {
+        head.scrollIntoView({ block: "nearest" });
+        head.focus({ preventScroll: true });
+        if (document.activeElement === head) return stop();
+      }
+      // 一覧が見えていて移る先が無い（対応済みが無い）なら、そこで終える。一覧を出し直し続けない
+      if (!head && usable(listRoot.current)) return stop();
+      if (Date.now() - started < 3000) timer = window.setTimeout(attempt, 100);
+      else stop();
+    };
+    timer = window.setTimeout(attempt, 50);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", user, true);
+      window.removeEventListener("keydown", user, true);
+    };
+  }, [handledJump]);
   const topicFolded = (key: string) => !query && !!key && foldedTopics.includes(key);
   const setFolds = (next: string[]) => {
     if (String(next) === String(foldedTopics)) return;
@@ -315,7 +367,7 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
     return () => window.removeEventListener("keydown", key);
   });
   const focus = editing && rows.find((r) => r.revision.key === editing.revision.key);
-  return <nav className="crew-projects" aria-label={t("list.title")}>
+  return <nav ref={listRoot} className="crew-projects" aria-label={t("list.title")}>
     {selection && !readOnly && <div className="crew-bulk" data-bulk="">
       <div className="flex w-full items-center justify-between">
         <span role="status">{tr("sort.selectedCount", { n: selection.length })}</span>
@@ -337,6 +389,13 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
       const { office: o, folder, section, revision, activity: state } = row;
       const head = leadOf(o);
       const label = agentName(o, head, t("staff.unset"));
+      // 1行目：本人が付けた題 > いまの仕事の題 > 前からの題。2行目：作業中なら先頭の担当と仕事名（ほかの担当は人数）
+      const shownTitle = listTitle(o, state) ?? t("project.new");
+      const crew = (state.crew ?? []).flatMap((c) => { const s = o.staff.find((x) => x.id === c.id); return s ? [{ staff: s, job: c.job }] : []; });
+      const runner = crew[0];
+      const role = runner && (runner.job && !runner.staff.lead ? jobTitle(runner.job, locale) : agentName(o, runner.staff, t("staff.unset")));
+      const running = runner && t(crew.length > 1 ? "list.runningMore" : "list.running", { role, n: crew.length - 1 });
+      const crewNames = crew.map((c) => c.job && !c.staff.lead ? `${jobTitle(c.job, locale)} (${agentName(o, c.staff)})` : agentName(o, c.staff)).join(", ");
       const branch = o.worktree?.branch ?? o.localBranch?.current;
       const active = o.id === current;
       const restorable = section === "archived" || section === "later" || section === "stored";
@@ -363,7 +422,7 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
       const labels = [...(topic && !inTopic ? [topic] : []), ...(tags ?? []).map((tag) => "#" + tag)];
       const projectName = snapshot.entries.get(o)?.label;
       const hit = body.hits.get(o.id);
-      const hint = [projectName, folder, o.name, branch, label, topic, ...(tags ?? []),
+      const hint = [projectName, folder, shownTitle, branch, running ? crewNames : label, topic, ...(tags ?? []),
         number && number <= 9 && (shortcutSystem() === "mac" ? "Cmd+" : "Ctrl+") + number].filter(Boolean).join(" · ");
       return <div className="min-w-0" key={revision.key}>
         {first && (section !== "active" || (i > 0 && !topicStart)) && (canFold && !query &&
@@ -404,7 +463,7 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
                 {state.attention && <i role="img" aria-label={titles[state.attention]} data-attention={state.attention} />}
                 {unread && <span role="img" aria-label={tr("sort.unread")} className="h-2 w-2 shrink-0 rounded-full bg-current" />}
                 {position?.mode === "pinned" && <Pin className="shrink-0" size={12} aria-label={t("board.pinned")} />}
-                <bdi className="min-w-0 flex-1 truncate">{o.name}</bdi>
+                <bdi data-row-title="" className="min-w-0 flex-1 truncate">{shownTitle}</bdi>
               </strong>
               {draftIds?.has(o.id)&&<small data-has-draft="" className="shrink-0 rounded border border-current px-1 text-[10px] font-medium text-[var(--crew-muted)]">{t("draft.available")}</small>}
               {details.includes("date") && at > 0 && Number.isFinite(at) && <time className="shrink-0 text-[11px] font-normal tabular-nums text-[var(--crew-muted)]" title={clock.date(at)}>
@@ -423,7 +482,10 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
             <span>
               {details.includes("folder") && <><FolderClosed size={12} aria-hidden />
                 <bdi className="min-w-0 truncate">{projectName || folderLabel(folder) || t("company.workspaceNone")}</bdi></>}
-              <bdi className="ml-auto max-w-[60%] shrink-0 truncate" title={label}><AgentIcon provider={head?.provider} />{label}</bdi>
+              {running
+                ? <bdi data-list-running="" className="ml-auto max-w-[70%] shrink-0 truncate" title={crewNames}>
+                  <AgentIcon provider={runner.staff.provider} />{running}</bdi>
+                : <bdi className="ml-auto max-w-[60%] shrink-0 truncate" title={label}><AgentIcon provider={head?.provider} />{label}</bdi>}
             </span>
             {branch && details.includes("branch") && <span><GitBranch size={12} aria-label={t("crew.branch")} /><bdi className="min-w-0 truncate" title={branch}>{branch}</bdi></span>}
             {linked && <span className="min-w-0" data-list-pull="">
@@ -470,7 +532,7 @@ export function ConversationList({ offices, run, settings, now, current, scope, 
         : !matching.length && noResults && <p className="py-1">{tr("sort.bodyNone")}</p>}
       {!body.searching && body.unreadable > 0 && <p className="py-1">{tr("sort.bodyUnreadable", { n: body.unreadable })}</p>}
     </div>
-    {renaming && onRename && !readOnly && <ListTitleDialog initial={renaming.office.name} close={() => setRenaming(undefined)}
+    {renaming && onRename && !readOnly && <ListTitleDialog initial={renaming.office.userTitle ?? renaming.office.name} close={() => setRenaming(undefined)}
       save={async (name) => sameRow(renaming) && readyForListChange([renaming], current, run) && onRename(renaming.office, name)} />}
     {editing && focus && !readOnly && <ChatOrganization row={editing} settings={settings}
       topics={rows.map(row=>row.revision.value)}

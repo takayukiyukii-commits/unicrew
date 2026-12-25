@@ -27,12 +27,12 @@ export function previousModel(office: Office, staff: Staff, provider: Provider, 
   return isModelChoice(choice, provider) && !choice.ultrathink ? copyModelChoice(choice) : undefined;
 }
 
-export function pickerTitle(id: ChatModel, t: Translate, compact = false) {
+export function pickerTitle(id: ChatModel, t: Translate) {
   if (id === GLIMMER_ID) return t("picker.glimmer");
   const provider = id.slice(0, -1);
   return id.endsWith(":") && namedProvider(provider)
     ? t(acpProvider(provider) ? "model.session" : "model.titleDefault", { name: agentTitle(provider) })
-    : modelTitle(id, compact);
+    : modelTitle(id);
 }
 
 export function pickerLabel(choice: ModelChoice, t: Translate, bars = false) {
@@ -53,7 +53,7 @@ export function switchLabel(provider: Provider, profileName: string | undefined,
   if (model === GLIMMER_ID) return t("picker.switchGlimmer", { name, model: t("picker.glimmer") });
   if (model === "codex-default" || model === "live:default" || model === provider + ":")
     return t("picker.switch", { name: t(acpProvider(provider) ? "model.session" : "model.titleDefault", { name }) });
-  return t("picker.switchModel", { name, model: pickerTitle(model, t, true) });
+  return t("picker.switchModel", { name, model: pickerTitle(model, t) });
 }
 
 function scheduleNote(id: string, t: Translate) {

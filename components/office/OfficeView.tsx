@@ -51,12 +51,13 @@ import type { TurnPick } from "@/lib/office/turn-model";
 import { rewindActions } from "@/lib/office/rewind-actions";
 import type { ReviewMemo } from "./ReviewPane";
 import { ChatAnnouncements } from "./ChatAnnouncements";
-import { BossDesk, OfficeSide, useDeskEdits } from "@/components/office/OfficePanels";
+import { BossDesk, draftChangedOutside, OfficeSide, useDeskEdits } from "@/components/office/OfficePanels";
 import type { ChatAction } from "@/lib/shortcuts";
 import { adjacentAI, findChatReference } from "@/lib/office/chat-reference";
 import { BranchActions } from "./BranchActions";
 import { copyReference } from "./copy-reference";
 import { destination, emptyTrail, visit, type Direction } from "@/lib/office/navigation";
+import { windowRow } from "@/lib/window-frame";
 import { CrewList, StaffThread } from "@/components/office/CrewChat";
 import { emptyRun, autoLevelOf, leadOf, separateReviews, reconcileRun, canDirect, canTakeInstruction } from "@/lib/office/engine";
 import { restoreImportedChat, type ImportedChat } from "@/lib/office/imported-chat";
@@ -111,7 +112,7 @@ import { canCopyInstruction, canFork, forkConversation, sideConversation, shortC
 import { chatChoices, type ChatJump } from "@/lib/office/chat-choices";
 import { canSeparate, folderProject, isolatedConversation, needsFileCheck } from "@/lib/office/projects";
 import { getLocale, t as commonText } from "@/lib/i18n";
-import { arrangement, joinTopic, keepReceipt, markRead, revise, storedActivity } from "@/lib/office/conversation-list";
+import { arrangement, currentJobTitle, joinTopic, keepReceipt, markRead, revise, storedActivity } from "@/lib/office/conversation-list";
 import { officeT, useOfficeT } from "@/lib/office/i18n";
 import { currentStops, forceStop, hasPendingStop, watchStops } from "@/lib/office/session-stop";
 import { LiveConversations } from "@/lib/office/live-conversations";
@@ -144,6 +145,8 @@ import { enterRunFolder } from "@/lib/office/run-enter";
 import { latestRunOpen, requestRunPane, runLogView, RunStartSeen } from "@/lib/office/run-view";
 import { folderId, forgetEntered, getRunBase, hasPendingDone, loadEntered, noteRunLinked, pendingDoneBases, runBaseOf, setRunBase, settleDone, takeDroppedTasks, taskQueueUnsaved, trackDone } from "@/lib/office/run-done";
 import { doneReady, readDoneResults, sendQueuedTasks, takeDoneNote, withdrawTasks } from "@/lib/office/run-done-io";
+import { attachAskId, sendFromBox } from "@/lib/office/ask-ui";
+import { ARCHIVE_JUMP, pendingArchive } from "@/lib/office/archive-jump";
 
 
 interface Props {
@@ -298,6 +301,24 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide } =
     useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth);
   const sideOpen = layout.overlay;
+  // 設定の「対応済みの会話」から来たら、しまってある会話の一覧を出す
+  // 会話の画面が出ている間だけ動き、一覧が見出しへ移れる（finishArchive）まで出し続ける。
+  // 戻った直後は前の幅が残っていて、測り直しで重ねた一覧が閉じられることがあるため。重ねた右欄（資料・内蔵ブラウザー）は先に閉じる
+  const webShown = !!here?.visible;
+  useEffect(() => {
+    const show = () => {
+      if (!active || !pendingArchive("shell")) return;
+      if (layout.overlay) {
+        if (webShown) setWeb((current) => current && { ...current, visible: false });
+        else setSideOpen(false);
+        return;
+      }
+      if (!layout.left) toggleLeft();
+    };
+    show();
+    window.addEventListener(ARCHIVE_JUMP, show);
+    return () => window.removeEventListener(ARCHIVE_JUMP, show);
+  }, [active, layout.left, layout.overlay, webShown, toggleLeft, setSideOpen]);
   const showingWeb = !!here?.visible && layout.right;
   useEffect(() => {
     if (web && web.officeId !== activeId) setWeb(undefined);
@@ -1765,7 +1786,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         saveFailed.offices || unsaved || !list.includes(target) || !sameConversations(loadOffices(), list) ||
         liveRef.current?.has(target.id) || workerRef.current?.id === target.id || hasPendingStop(target.id) ||
         (opened && opened.filter(id => id === target.id).length !== (selected ? 1 : 0))) return false;
-    const next = { ...target, name, updatedAt: Date.now() };
+    // 本人が付けた題は別に持ち、AI の仕事の題より先に出す（name にも入れて前の版と互換にする）
+    const next = { ...target, name, userTitle: name, updatedAt: Date.now() };
     if (selected) return !!run && canSeparate(run) && !needsRecoverySave(run) && updateOffice(next, target);
     const activity = storedActivity(target);
     if (activity.attention || activity.unknown) return false;
@@ -2461,7 +2483,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         if (handing.current || preparing.current || removingWorktree() || officeRef.current !== office ||
             runRef.current !== run || !runnerRef.current) return false;
         if (sendLater) return !pick && runnerRef.current.queueAttached(text,recipient.id,files);
-        return runnerRef.current.sendAttached(text, recipient.id, files, pick);
+        // 取りまとめ役への添付は、画面が表示していた質問の答えとして渡す（番号が無いと、仕事が2件以上の会話では新しい指示になる）
+        return runnerRef.current.sendAttached(text, recipient.id, files, pick, attachAskId(run, !!recipient.lead));
       } : undefined;
   const a = settings.appearance;
   const appendGitHubDraft = (text: string, keepReview=false) => {
@@ -2471,6 +2494,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     const next = current ? current + "\n\n" + text : text;
     if (commandInput(current) || !canCopyInstruction(next)) return false;
     setDirectDrafts((prev) => ({ ...prev, [key]: next }));
+    draftChangedOutside(office.id);
     setSelected(null);
     if (sideOpen && !keepReview) closeSide();
     if (leftOpen) closeLeft();
@@ -2604,11 +2628,19 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         if (!isRunCurrent(office.id) || officeRef.current !== office) return "stale";
         if (loadSettings().authMode !== settingsRef.current.authMode) return "authChanged";
         if (planning) return runnerRef.current.sendPlan(text, pick) || "stale";
-        if (pick) return runnerRef.current.sendInModel(text, pick) || "modelChanged";
-        dispatch({ t: "boss", text, at: Date.now() });
-        return true;
+        // 画面が表示していた質問の番号を添える（渡すかは、エンジンが番号と仕事の版で決める。表示が替わっていれば渡さずに残す）。
+        // 書き始めたあとに表示している質問が替わったときの照合は、入力欄の部品（BossDesk）が送る前に行う
+        const runner = runnerRef.current;
+        return sendFromBox(run, runRef.current ?? run, text, pick, {
+          inModel: (body, chosen, askId) => runner.sendInModel(body, chosen, undefined, undefined, undefined, false, askId),
+          answer: (body, askId) => runner.sendAnswer(body, askId),
+          instruction: (body) => dispatch({ t: "boss", text: body, at: Date.now() }),
+        });
       }}
-      onApprove={(ok, comment) => dispatch({ t: "approve", ok, comment, at: Date.now() })}
+      onApprove={(ok, comment, approvalId) => { if (!handing.current) runnerRef.current?.answerApproval(approvalId, ok, comment); }}
+      onCancelJob={(jobId) => { if (!handing.current && officeRef.current === office) runnerRef.current?.cancelJob(jobId); }}
+      onResendAsk={(askId) => !handing.current && officeRef.current === office && !!runnerRef.current?.resendAsk(askId)}
+      onDismissAsk={(askId) => !handing.current && officeRef.current === office && !!runnerRef.current?.dismissAsk(askId)}
       onPermission={(askId, allow, note) => dispatch({ t: "permission", askId, allow, note, at: Date.now() })}
       onAnswerProvider={(askId,picks) => dispatch({ t:"provider_answer", askId, picks, at:Date.now() })}
       sharingStatus={toolReview.sharing}
@@ -2632,6 +2664,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     <WindowHost manager={popouts.manager} offices={offices} current={popouts.current}
       standard={standard} width={chatWidth(sharedSettings.chatWidth)} contrast={a?.contrast === "high"}
       options={sharedSettings} stopOnEscape={stopOnEscape}
+      liveJob={run ? { officeId: run.officeId, job: currentJobTitle(run) } : null}
       blocked={windowBlocked} canSwitch={canBrowse} drafts={directDrafts}
       edit={(key, value) => {
         const target = resolveConversationWindow(key, officesRef.current);
@@ -2661,13 +2694,13 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         <LimitWaitBar key={office.id} office={office} run={run} auth={settings.authMode}
           enabled={resumeEnabled} edit={editLimitWait} deliver={deliverAfterLimit} /> : null}
       {afterRequest.view}
-      {queuedMove && queuedMove.id === office?.id && <div className="flex shrink-0 items-center gap-3 border-b bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
+      {queuedMove && queuedMove.id === office?.id && <div ref={windowRow} className="flex shrink-0 items-center gap-3 border-b bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
         <span role="status" className="min-w-0 flex-1 break-all">{t("transfer.queued", {
           folder: queuedMove.from === queuedMove.pair.workspace ? queuedMove.pair.source : queuedMove.pair.workspace,
         })}</span>
         <button className="shrink-0 font-bold underline" type="button" onClick={() => setQueuedMove(null)}>{t("transfer.cancelQueue")}</button>
       </div>}
-      {background && <div className="flex shrink-0 items-center gap-3 border-b bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
+      {background && <div ref={windowRow} className="flex shrink-0 items-center gap-3 border-b bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
         <span role="status" className="min-w-0 flex-1 truncate">
           {t(background.waiting ? "background.waiting" : "background.running", { label: background.label, name: background.name })}
         </span>
@@ -2803,7 +2836,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
               quote={recipient && !unsaved && !transferring ? { key:modelKey(office,recipient), add:addExcerpt } : undefined}
               active={active && showingWeb && !shortcutsBlocked && !leftOpen && !transferring &&
                 panel === "none" && !editId && !unsaved && !creating} />}
-            {!showingWeb && sideOpen && <div className="crew-side-close">
+            {!showingWeb && sideOpen && <div className="crew-side-close" ref={windowRow}>
               <ChatButton label={t("crew.sideClose")} data-close-side="" onClick={closeSide}>
                 <X size={16} aria-hidden />
               </ChatButton>
@@ -2958,10 +2991,10 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         blocked={!navigationEnabled || terminalBusy.current} onApply={changeBranch} />}
       {setupTarget && office && active && sameTarget(setupTarget, targetOf(office)) &&
         <WorktreeSetupDialog target={setupTarget} close={() => setSetupTarget(null)} />}
-      {titleEdit && <ShortTextDialog purpose="title" root={projectRoot(titleEdit.source)} current={titleEdit.source.name}
+      {titleEdit && <ShortTextDialog purpose="title" root={projectRoot(titleEdit.source)} current={titleEdit.source.userTitle ?? titleEdit.source.name}
         initial={localTitle(titleEdit.base.log)} prompt={titleEdit.prompt} writer={writerFor(titleEdit.settings, "title")}
         normalize={validTitle} unchanged={titleCurrent} close={() => setTitleEdit(null)}
-        accept={(name) => updateOffice({ ...titleEdit.source, name, updatedAt: Date.now() }, titleEdit.source)} />}
+        accept={(name) => updateOffice({ ...titleEdit.source, name, userTitle: name, updatedAt: Date.now() }, titleEdit.source)} />}
       {panel === "setup" ? <OfficeSetup key={setup.n} firstProvider={offices.length ? undefined : firstProvider} offices={offices} folder={setup.folder} topic={setup.topic} restore={restoreProject} canCancel={offices.length > 0} onCreate={createOffice} onCancel={() => setPanel("none")}
         covered={shortcutsBlocked || !active} onPrepareAi={onPrepareAi} onFreeAi={onFreeAi} /> : null}
     </div>

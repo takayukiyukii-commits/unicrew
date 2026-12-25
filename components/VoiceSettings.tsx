@@ -171,7 +171,8 @@ function Models({ settings, update }: Props) {
   </div>;
 }
 
-export function VoiceSettings({ settings, update, project }: Props & { project?: string | null }) {
+/** part＝"capture" のときは画面の取り込み（T3 の SnapShots に当たる節）だけを出す。ほかは音声の節 */
+export function VoiceSettings({ settings, update, project, part = "voice" }: Props & { project?: string | null; part?: "voice" | "capture" }) {
   const { bindings } = useShortcuts(project ?? null);
   const captureKey = shortcutFor(bindings, "capture", "office");
   const key = shortcutFor(bindings, "dictation", "office");
@@ -190,6 +191,31 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
       {help && <p className={hint + " mt-1"}>{t(help)}</p>}
     </div>;
   };
+  if (part === "capture") return <section className="space-y-3 break-words text-[13px]" data-capture-settings="">
+    {flag("windowCapture", "capture.hint")}
+    <div className="space-y-1 pl-5">
+      {settings.windowCapture === true && <p className={hint}>
+        {captureKey ? t("capture.key", { key: captureKey }) : t("capture.unassigned")}
+      </p>}
+      {flag("windowCaptureSound")}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex flex-wrap items-center gap-2">
+          {t("settingsItem.windowCaptureTone")}
+          <select data-testid="setting-windowCaptureTone" className="rounded-lg border bg-[var(--color-surface)] px-2 py-1"
+            value={settings.windowCaptureTone??"tone"}
+            onChange={e=>update({windowCaptureTone:e.target.value==="shutter"?"shutter":e.target.value==="pop"?"pop":undefined})}>
+            <option value="tone">{t("capture.tone")}</option>
+            <option value="pop">{t("capture.pop")}</option>
+            <option value="shutter">{t("capture.shutter")}</option>
+          </select>
+        </label>
+        <button type="button" className="rounded-lg border px-2 py-1" data-try-capture-sound=""
+          onClick={()=>playCaptureCue(settings.windowCaptureTone)}>{t("capture.try")}</button>
+      </div>
+      {flag("windowCaptureFlash")}
+      {flag("windowCaptureMotion","capture.motionHint")}
+    </div>
+  </section>;
   return <section className="space-y-3 break-words text-[13px]" data-voice-settings="">
     <label className={row}>
       <span className="font-semibold">{t("settingsItem.voiceInput")}</span>
@@ -252,28 +278,5 @@ export function VoiceSettings({ settings, update, project }: Props & { project?:
     <Dictionary settings={settings} update={update} />
     {flag("readAloud", "voice.readNote")}
     <VoiceDestinations settings={settings} update={update} />
-    {flag("windowCapture", "capture.hint")}
-    <div className="space-y-1 pl-5">
-      {settings.windowCapture === true && <p className={hint}>
-        {captureKey ? t("capture.key", { key: captureKey }) : t("capture.unassigned")}
-      </p>}
-      {flag("windowCaptureSound")}
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex flex-wrap items-center gap-2">
-          {t("settingsItem.windowCaptureTone")}
-          <select data-testid="setting-windowCaptureTone" className="rounded-lg border bg-[var(--color-surface)] px-2 py-1"
-            value={settings.windowCaptureTone??"tone"}
-            onChange={e=>update({windowCaptureTone:e.target.value==="shutter"?"shutter":e.target.value==="pop"?"pop":undefined})}>
-            <option value="tone">{t("capture.tone")}</option>
-            <option value="pop">{t("capture.pop")}</option>
-            <option value="shutter">{t("capture.shutter")}</option>
-          </select>
-        </label>
-        <button type="button" className="rounded-lg border px-2 py-1" data-try-capture-sound=""
-          onClick={()=>playCaptureCue(settings.windowCaptureTone)}>{t("capture.try")}</button>
-      </div>
-      {flag("windowCaptureFlash")}
-      {flag("windowCaptureMotion","capture.motionHint")}
-    </div>
   </section>;
 }

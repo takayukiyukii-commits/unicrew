@@ -140,6 +140,19 @@ describe("保存と復元", () => {
     expect(currentNames("ja").lead).toBe("窓口");
   });
 
+  it("前の版で付けた短い名前（音声・Voice）は、設定の節の名前と重ならず、そのまま使える", async () => {
+    localStorage.setItem(DISPLAY_NAMES_KEY, JSON.stringify({ ja: { voice: "音声", lead: "音声入力と読み上げ" }, en: { conversation: "Voice" } }));
+    // 前の版では有効だった名前は、あとで増えた元の名前（音声入力と読み上げ）と重なっても読み込みを止めない
+    expect(await updateNames("ja", { id: "member", value: "制作者" })).toBeUndefined();
+    expect(currentNames("ja")).toEqual({ voice: "音声", lead: "音声入力と読み上げ", member: "制作者" });
+    // 新しく付けるときは、元の名前と重なる名前を今までどおり断る
+    expect(await updateNames("ja", { id: "member", value: "会話の進め方", original: "制作者" })).toBe("duplicate");
+    expect(currentNames("en")).toEqual({ conversation: "Voice" });
+    const conversation = (commonEn as Record<string, string>)["settingsNav.conversation"];
+    expect(displayText("settingsNav.conversation", conversation, "en", { conversation: "Topics" })).toBe(conversation.replace("Conversation", "Topics"));
+    expect(displayText("settingsNav.conversation", conversation, "en", { conversation: "Topics" })).not.toMatch(/Topicss/);
+  });
+
   it("破損した値を適用・上書きせず、有効な日英の名称は修復後も保つ", async () => {
     const raw = JSON.stringify({ en: { member: "Writer" }, ja: { lead: "窓口", chat: 42, member: "Codex 1", terminal: "a\u202eb" } });
     localStorage.setItem(DISPLAY_NAMES_KEY, raw);

@@ -3,6 +3,7 @@
 import { changeTopic, topicIdentity, uniqueTopic, validGroup, type TopicGroup } from "./topic-group";
 import type { AppSettings } from "../types";
 import { findHiddenChars } from "../hidden-chars";
+import { shareable } from "./shareable";
 import { nameSearchKey } from "../display-names/store";
 import { canSeparate, groupProjects } from "./projects";
 import { idlePeriod, placement, type Choice, type Placement } from "./organize";
@@ -189,6 +190,29 @@ export interface Activity {
   messageAt: number;
   attention: "waiting" | "working" | null;
   unknown?: boolean;
+  /** いまの（最後の）仕事の題。最初の指示の1行目。秘密を含むと判定した指示からは作らない */
+  job?: string;
+  /** 作業中の担当（取りまとめ役が先）。job は取りまとめ役が付けた仕事名 */
+  crew?: { id: string; job?: string }[];
+}
+
+const LIST_TITLE_MAX = 60;
+/** 一覧の行の題：本人が付けた題 > いまの仕事の題 > 前からの題。どれも無ければ undefined（呼ぶ側が「新しい会話」を出す） */
+export function listTitle(office: Office, state: Pick<Activity, "job">): string | undefined {
+  return office.userTitle?.trim() || state.job || office.name.trim() || undefined;
+}
+
+/** いまの（最後の）仕事の題。一覧の行と会話の見出しで同じものを使う。
+ *  0.10.2 までの保存は「出してよいか」の結果（titlePrivate）を持たないので、題そのものを確かめてから出す。 */
+export function currentJobTitle(run: { usage?: { title?: unknown; titlePrivate?: unknown } } | null | undefined): string | undefined {
+  const title = run?.usage?.title;
+  if (typeof title !== "string" || run?.usage?.titlePrivate === true || !shareable(title)) return undefined;
+  return firstLine(title);
+}
+
+function firstLine(text: string | undefined): string | undefined {
+  const line = text?.split(/\r?\n/).map((v) => v.replace(/\s+/g, " ").trim()).find(Boolean);
+  return line ? Array.from(line).slice(0, LIST_TITLE_MAX).join("") : undefined;
 }
 export function activity(office: Office, run: OfficeRun | null): Activity {
   const base = validAt(office.updatedAt) ? office.updatedAt : office.createdAt;
@@ -199,7 +223,12 @@ export function activity(office: Office, run: OfficeRun | null): Activity {
     || run.rewind?.files === "unknown" || run.routineResults?.[0]?.state === "waiting"
     || Object.values(run.staff).some((s) => s.status === "waiting" && !run.awaiting.length);
   const working = !canSeparate(run) || !!run.reports.length || (!!run.limitWait && !run.limitWait.claimedAt) || run.routineResults?.[0]?.state === "running";
-  return { latest: messageAt || base, messageAt, attention: waiting ? "waiting" : working ? "working" : null };
+  const job = currentJobTitle(run);
+  const crew = office.staff.filter((s) => run.staff[s.id]?.status === "working")
+    .sort((a, b) => Number(!!b.lead) - Number(!!a.lead))
+    .map((s) => ({ id: s.id, ...(run.staff[s.id]?.job ? { job: run.staff[s.id]!.job } : {}) }));
+  return { latest: messageAt || base, messageAt, attention: waiting ? "waiting" : working ? "working" : null,
+    ...(job ? { job } : {}), ...(crew.length ? { crew } : {}) };
 }
 
 // 表示だけのために他の会話を再開したり、編集中の会話の保存基準を変えたりしない。

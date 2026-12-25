@@ -61,7 +61,9 @@ export function ChatComposer({
       if (!host.current?.contains(event.target as Node)) setTips(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || owner.querySelector("dialog[open]")) return;
+      // 上に開いた画面（dialog・設定などの aria-modal の窓）があれば、その画面に Esc を任せる
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 ||
+        owner.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return;
       event.stopPropagation();
       event.preventDefault();
       setTips(false);

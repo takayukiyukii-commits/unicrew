@@ -26,7 +26,7 @@ export function delegationOptions(office: Office, run: OfficeRun, caller: Staff,
     if (![s.provider, model, job, address].some(v => v.toLowerCase().includes(needle))) return [];
     return [{ address, provider: s.provider, configuredModel: model, effort: choice?.effort,
       job, status: state.status, task: taskSnapshot(office, run, s) ?? undefined,
-      awaitingReport: run.awaiting.includes(s.id) && !run.reports.some(r => r.staffId === s.id) }];
+      awaitingReport: run.awaiting.includes(s.id) && !run.reports.some(r => r.staffId === s.id && !r.uncertain) }];
   });
   const end = offset + 10;
   return JSON.stringify({ scope: "current-conversation", availabilityChecked: false,

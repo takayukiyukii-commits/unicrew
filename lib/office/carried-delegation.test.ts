@@ -54,6 +54,61 @@ const END: OfficeAgentEvent = { kind: "result", subtype: "success", usage: { inp
 const ask = (to: string, body: string) => `[[依頼:${to}]]\n${body}\n[[/依頼]]`;
 const UNSENT = "誰にも送っていません";
 
+// 第43回の指摘1：担当の報告を待つ間（道具で非同期に頼んだ）の返事の確認・質問を黙って捨てない。
+// 2026-12-22〜：その仕事の確認・質問としてすぐ利用者に出し（run.asks）、答えを先に取りまとめ役へ渡す。報告はその番のあとで渡す。完了は報告を待つ
+describe("担当の報告を待つ間の返事の確認・質問・完了", () => {
+  const begin = (w: ReturnType<typeof world>) => {
+    w.say({ kind: "assistant_text", text: "頼みます。" }, ...tool("t1"));
+    w.send({ t: "delegate", address: agentAddress(w.a), text: "README の見出しを数えて", at: 30 });
+  };
+  const openQuestions = (w: ReturnType<typeof world>) => w.run.log.filter((m) => m.kind === "question" && !m.answered);
+
+  for (const parallel of [false, true]) {
+    for (const kind of ["確認", "質問"] as const) {
+      it(`${parallel ? "受け付けを使う" : "受け付けを使わない"}会話で、${kind}はその仕事の${kind}としてすぐ出し、答えを先に渡して、報告はあとで渡す（同じ返事の依頼は送らない）`, () => {
+        const w = world();
+        if (parallel) w.setRun({ ...w.run, parallel: true });
+        begin(w);
+        const body = kind === "質問" ? "[[質問]]見出しは3つと5つのどちらにしますか？[[/質問]]" : "[[確認:見出し案]]見出しを3案にしました（ファイル: README.md）[[/確認]]";
+        w.say({ kind: "assistant_text", text: `案Aで進めます。${body}\n${ask(agentAddress(w.b), "見出しを英訳して")}` }, END);
+        const shown = w.run.asks?.find((q) => q.state === "shown");
+        expect(shown).toMatchObject({ route: "job", kind: kind === "質問" ? "question" : "approval" });
+        if (kind === "質問") expect(openQuestions(w)).toHaveLength(1);
+        else expect(w.run.approval).toMatchObject({ title: "見出し案" });
+        expect(w.run.awaiting).toEqual([w.a.id]);
+        expect(w.sentTo(w.b.id)).toHaveLength(0);
+        const sent = w.sentTo(w.lead.id).length;
+        if (kind === "質問") w.send({ t: "boss", text: "5つにしてください", at: 40, askId: shown!.id });
+        else w.send({ t: "approve", ok: true, comment: "", at: 40, approvalId: shown!.id });
+        expect(w.sentTo(w.lead.id)).toHaveLength(sent + 1);
+        expect(w.sentTo(w.lead.id).at(-1)).toContain(kind === "質問" ? "5つにしてください" : "「見出し案」は OK です");
+        expect(openQuestions(w)).toHaveLength(0);
+        expect(w.run.approval).toBeNull();
+        // 同じ答えを2回目に送っても、もう渡さない
+        if (kind === "質問") w.send({ t: "boss", text: "5つにしてください", at: 41, askId: shown!.id });
+        else w.send({ t: "approve", ok: true, comment: "", at: 41, approvalId: shown!.id });
+        expect(w.sentTo(w.lead.id)).toHaveLength(sent + 1);
+        // 担当の報告は、答えを読んだ番が終わってから渡す
+        w.say({ kind: "assistant_text", text: "その方針で進めます。" }, END);
+        w.member(w.a.id, "見出しは5件です。");
+        expect(w.sentTo(w.lead.id).at(-1)).toContain("見出しは5件です。");
+        expect(w.sentTo(w.lead.id).filter((s) => s.includes("見出しは5件です。"))).toHaveLength(1);
+      });
+    }
+  }
+
+  it("完了の合図は報告を受け取るまで待つ（確認・質問が無ければ知らせも付けない）", () => {
+    const w = world();
+    begin(w);
+    w.say({ kind: "assistant_text", text: "まとめました。[[完了]]" }, END);
+    expect(w.run.approval).toBeNull();
+    expect(openQuestions(w)).toHaveLength(0);
+    expect(w.run.asks ?? []).toEqual([]);
+    expect(w.run.awaiting).toEqual([w.a.id]);
+    expect(w.run.staff[w.lead.id].bubble).toContain("報告を待って");
+  });
+});
+
 describe("道具の前に書いた依頼", () => {
   it("最後の文で書き直されなければ送らず、画面に出し、取りまとめ役に確かめてもらう（完了にしない）", () => {
     const w = world();

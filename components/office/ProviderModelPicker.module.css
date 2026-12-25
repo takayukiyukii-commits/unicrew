@@ -41,6 +41,9 @@ button.trigger[data-model-trigger] {
 .popup[open], .popup > fieldset { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .popup > fieldset { overflow: auto; max-height: calc(100dvh - 18px); }
 .popup button:disabled { cursor: not-allowed; opacity: .64; }
+/* 左の一覧の使えない接続は、名前と代わりの印だけを薄くする。他社の印そのものには効果を掛けない（利用条件）。 */
+.popup [data-model-picker-sidebar] button:disabled { opacity: 1; }
+.popup [data-model-picker-sidebar] button:disabled > :not([data-official-mark]) { opacity: .64; }
 .popup :focus-visible { outline: 2px solid var(--crew-ring, var(--color-accent)); outline-offset: -2px; }
 @media (width < 40rem) {
   .popup { width: calc(100vw - 16px); }

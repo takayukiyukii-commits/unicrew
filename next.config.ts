@@ -25,6 +25,29 @@ function previewIcons() {
   return JSON.stringify(images);
 }
 
+// モデル選択の左の一覧にだけ出す、他社の製品の印。出典と利用条件を brand-marks/sources.json に控えた物だけを、
+// 配布元の原本と同じ中身か確かめてから組み込む。控えと違う画像が入っていたら、ここで組み立てを止める。
+// light＝明るい背景用、dark＝暗い背景用（無ければ light を両方で使う）、box＝画面に出す幅と高さ（px）。
+type MarkFile = { file: string; sha256: string };
+function officialMarks() {
+  const root = join(process.cwd(), "brand-marks");
+  const manifest = JSON.parse(readFileSync(join(root, "sources.json"), "utf8"));
+  const read = (spec: MarkFile) => {
+    if (!/^[a-z0-9-]+\.(?:svg|png)$/.test(spec.file)) throw new Error(`brand-marks のファイル名が不正です ${spec.file}`);
+    const bytes = readFileSync(join(root, spec.file));
+    if (bytes.length > 65536) throw new Error(`brand-marks の画像が大きすぎます（64KB まで） ${spec.file}`);
+    if (createHash("sha256").update(bytes).digest("hex") !== spec.sha256) throw new Error(`brand-marks の画像が控えた原本と一致しません ${spec.file}`);
+    return `data:image/${spec.file.endsWith(".svg") ? "svg+xml" : "png"};base64,${bytes.toString("base64")}`;
+  };
+  const marks: Record<string, { light: string; dark?: string; box: [number, number] }> = {};
+  for (const [id, spec] of Object.entries<MarkFile & { dark?: MarkFile; box?: [number, number] }>(manifest.marks)) {
+    const [width, height] = spec.box ?? [20, 20];
+    if (!(width >= 16 && width <= 36 && height >= 16 && height <= 36)) throw new Error(`brand-marks の box は 16〜36px にします ${id}`);
+    marks[id] = { light: read(spec), ...(spec.dark ? { dark: read(spec.dark) } : {}), box: [width, height] };
+  }
+  return JSON.stringify(marks);
+}
+
 // PDFを開く時に外部のサーバーは使わない。配布元のファイル名を保ち、
 // 処理用のスクリプトだけはWebViewが判別できる拡張子で同梱する。
 function bundleReaderAssets() {
@@ -90,6 +113,10 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_UNICREW_VERSION: pkgVersion,
     NEXT_PUBLIC_UNICREW_AGENT_ICONS: previewIcons(),
+    NEXT_PUBLIC_UNICREW_OFFICIAL_MARKS: officialMarks(),
+    // 製品名「UNICREW」の横に付ける印。窓やタスクバーに出るアプリのアイコンと同じ絵を、そのまま使う
+    NEXT_PUBLIC_UNICREW_MARK: "data:image/png;base64," +
+      readFileSync(join(process.cwd(), "src-tauri", "icons", "64x64.png")).toString("base64"),
     // 録音開始時に追加のファイルを取得しない。音声処理用のスクリプトも同じビルドに含める。
     NEXT_PUBLIC_UNICREW_VOICE_PROCESSOR: readFileSync(join(process.cwd(), "lib/voice/pcm-worklet.js"), "utf8"),
     // アプリ情報から、ネット接続なしで改変元の許諾文を全文読めるようにする。

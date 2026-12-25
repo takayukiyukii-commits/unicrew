@@ -89,3 +89,18 @@ it("未確認のまま時間がたっても解放せず、後から終了した�
   expect(vi.mocked(agentStop).mock.calls).toEqual([["other"]]);
   expect(vi.mocked(forceAgentStop).mock.calls).toEqual([["first"]]);
 });
+
+it("停止を確かめられなかったら1回だけ失敗を伝え、そのあと強制停止で止まれば止まったと伝える", async () => {
+  vi.mocked(agentStop).mockRejectedValueOnce(new Error("stop"));
+  const stopped = vi.fn();
+  const failed = vi.fn();
+  trackStop("a", "b", "Codex 1", "wire", Promise.resolve(), stopped, failed);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(currentStops()[0].phase).toBe("failed");
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(stopped).not.toHaveBeenCalled();
+  expect(forceStop(currentStops()[0])).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stopped).toHaveBeenCalledTimes(1);
+  expect(failed).toHaveBeenCalledTimes(1);
+});

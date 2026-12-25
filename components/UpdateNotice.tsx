@@ -4,6 +4,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { Download, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { notify } from "@/lib/notices";
+import { windowRow } from "@/lib/window-frame";
 import type { UnicrewUpdate } from "@/lib/use-unicrew-update";
 
 const DISMISSED_KEY = "unicrew.update.dismissed";
@@ -44,7 +45,7 @@ export function UpdateBand() {
   const update = useAvailableUpdate();
   const [closed, setClosed] = useState<string | null>(null);
   if (!update || closed === update.version || dismissedVersion() === update.version) return null;
-  return <div role="status" data-update-band=""
+  return <div ref={windowRow} role="status" data-update-band=""
     className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-1.5 text-[12.5px] text-[var(--color-text)]">
     <Download size={14} aria-hidden className="shrink-0" />
     <span className="min-w-0 [overflow-wrap:anywhere]">{t("appmenu.newVersion", { version: update.version })}</span>

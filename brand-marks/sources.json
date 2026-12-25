@@ -1,0 +1,196 @@
+{
+  "about": "モデル選択の左の一覧にだけ出す、他社の製品の印。配布元が公開している原本を1バイトも変えずに置き、出典・利用条件の場所・確かめた日・許可の状態・守る条件をここに控える。控えの無い画像・中身が控えと違う画像は scripts/verify_public_repo.py と next.config.ts が止める。ほかの画面には出さない。提携・公式アプリを思わせる表示はしない。これらの画像は UNICREW の Apache-2.0 の対象ではない（各社の著作物・商標）。",
+  "decision": "2026-12-24 メンテナの判断：許可が明記されていない会社の印も、配布元の原本をそのまま載せる。permission の欄には許可の状態をそのまま書く（取っていない許可を「取った」と書かない）。配布元から求めがあれば、その印を外して代わりの印に戻す（marks から行を消し、画像を消す）。",
+  "box": "box は画面に出す大きさ（幅・高さの px。書いていなければ 20×20）。原本の縦横比のまま出す。",
+  "marks": {
+    "claude": {
+      "file": "claude-spark-clay.svg",
+      "sha256": "6d53db4be375e899c937c26cf16684a80d6e869b1928d72b37748bef2560e219",
+      "owner": "Anthropic, PBC",
+      "source": "https://www.anthropic.com/press-kit（https://assets.claude.com/ae59ca4ca194dac9c9dc3bc78c5829468cb0e8af.zip へ転送。zip の sha256 c68ac92df86c825f95177e24016fcc9a8863a3fd4ca344fe6f0700b2c1e07151）の Anthropic media resources/Anthropic logos/Claude logos/3 Claude Spark/SVG/Claude Spark - Clay.svg",
+      "terms": "配布キットの中に利用条件の文書は無い。Anthropic の Consumer Terms「Use of our brand」（https://www.anthropic.com/legal/consumer-terms）",
+      "checked": "2026-12-24",
+      "permission": "未取得。規約は、事前の書面の許可なく名前・ロゴを使わないことを求めている（問い合わせ先 marketing@anthropic.com）。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない",
+        "商標の持ち主を明記する（README・TERMS・NOTICE）"
+      ]
+    },
+    "codex": {
+      "file": "oai-openai-blossom-black.svg",
+      "sha256": "75c1e9fffa5e8c437bec1d67197a73992bca45d166c6ff23215185dea8fae92a",
+      "dark": {
+        "file": "oai-openai-blossom-white.svg",
+        "sha256": "01d158767c4eec0e47bd617e67759c33da0accd1438be1a8d29dfdb99ce87285"
+      },
+      "box": [
+        36,
+        36
+      ],
+      "owner": "OpenAI, Inc.",
+      "source": "https://openai.com/brand/ の OpenAI-logos.zip（https://assets.ctfassets.net/kftzwdyauwt9/1HZOG40P2AQ264b9J2jklX/c16adce3ceff2f2c98669a1c5e100dd9/OpenAI-logos.zip。sha256 d47eeb3df0690c346c865255ea8f254998b1eaad295b8dd37645001b2c29d521）の OpenAI-logos/SVGs/OAI_OpenAI-Blossom_Black.svg と OAI_OpenAI-Blossom_White.svg。Codex の製品ロゴ（Blossom と Codex の文字の組み）は幅 36px の欄では読めないので、単独で使える記号（Blossom）を使う",
+      "terms": "https://openai.com/brand/",
+      "checked": "2026-12-24",
+      "permission": "未取得。指針は「許可なく、または規約の外でロゴを使わない」「OpenAI のサービスに直接関係するときだけ使う」としている（問い合わせ先は同じページ）。メンテナの判断で掲載（2026-12-24）",
+      "grant": "The Blossom can be used on its own in contexts that call for a standalone symbol.",
+      "conditions": [
+        "ファイルに含まれる余白を削らない。完全なファイルを置き、余白にほかの要素を置かない（36px の欄いっぱいに置き、名前はその外に出す）",
+        "提供された形のまま使う。OpenAI のものだと明記する",
+        "自分のロゴより目立たせない",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    },
+    "gemini": {
+      "file": "gemini-cli-icon-full-color.svg",
+      "sha256": "d2b511e4d9a97bb849526646cf1e7705ffa028a52eb53d847c6c3de1e9a40a73",
+      "owner": "Google LLC",
+      "source": "https://geminicli.com/brand-kit/ の https://geminicli.com/brandassets/gemini-cli-icon_full-color.svg",
+      "terms": "https://geminicli.com/brandassets/gemini_cli_logo_icon_guidelines.pdf（使い方の決まり）と Google のブランドの一般の決まり（https://about.google/brand-resource-center/）",
+      "checked": "2026-12-24",
+      "permission": "第三者が使ってよいという文は無い（指針は使い方の決まりだけ）。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "素材を変えない。グラデーションを作り直さない",
+        "アイコンは、製品名と離して置く場面で使う",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    },
+    "antigravity": {
+      "file": "antigravity-symbol-full-color.svg",
+      "sha256": "5702c3b196363948b950b853f98d773c6cb37d34bef6dff8e54dd742a5101c1f",
+      "owner": "Google LLC",
+      "source": "https://antigravity.google/press/ の https://antigravity.google/assets/brand/logos/antigravity-symbol-full-color.svg",
+      "terms": "配布ページに利用条件の記載は無い。Google のブランドの一般の決まり（https://about.google/brand-resource-center/）",
+      "checked": "2026-12-24",
+      "permission": "第三者が使ってよいという文は無い。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    },
+    "cursor": {
+      "file": "cursor-cube-2d-light.svg",
+      "sha256": "c483c02f78eb2619778fdd959e72a9adfac4844854472cd2653d4cbfd60e4d71",
+      "dark": {
+        "file": "cursor-cube-2d-dark.svg",
+        "sha256": "cd0e3e5d8991a4cdd4577f8896cd063105207665165c73e25a1ff918dd367eb7"
+      },
+      "owner": "Anysphere, Inc.",
+      "source": "https://cursor.com/brand の cursor-brand-assets.zip（https://ptht05hbb1ssoooe.public.blob.vercel-storage.com/assets/brand/cursor-brand-assets.zip。sha256 97488a7751914e60f9ff532bc33810cdeaebdddc017548abe6ca2bc29bbc3928）の General Logos/Cube/SVG/CUBE_2D_LIGHT.svg と CUBE_2D_DARK.svg",
+      "terms": "https://cursor.com/brand（名前の書き方の決まりだけ。配布キットの中に利用条件の文書は無い）",
+      "checked": "2026-12-24",
+      "permission": "第三者が使ってよいという文は無い。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "名前は Cursor と書く",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    },
+    "opencode": {
+      "file": "opencode-logo-light.svg",
+      "sha256": "0192e1384d474d2d2d4fef81c02bf6aa0d75d2d47b28a529e86c01a1664c842a",
+      "dark": {
+        "file": "opencode-logo-dark.svg",
+        "sha256": "c6e736136fe3c57f98ea73228907c6ac7cc1ced6216ddef1feb637d84737a2b5"
+      },
+      "box": [
+        16,
+        20
+      ],
+      "owner": "Anomaly",
+      "source": "https://opencode.ai/brand の https://opencode.ai/brand/files/opencode-logo-light.svg と opencode-logo-dark.svg",
+      "terms": "https://opencode.ai/brand",
+      "checked": "2026-12-24",
+      "permission": "ブランドのページが第三者向けの使い方の決まりを示している（許可の文そのものは無い。後援に見せる使い方・製品名や社名・商品への利用は許可が要ると書いてある）。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "16×20px より小さくしない",
+        "周りに線2本ぶんの余白を空ける（16×20px で出すなら 8px）",
+        "ロゴの隣にほかの言葉を置かない（名前は余白の外に出す）",
+        "色を変えない・伸ばさない・影を付けない",
+        "明るい背景には light、暗い背景には dark を使う",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    },
+    "pi": {
+      "file": "pi-logo-on-light.svg",
+      "sha256": "6d88e263d766447efcdb9b21ed64725310f72e79dca009b49859e2c7a0161de1",
+      "owner": "Earendil",
+      "source": "https://pi.dev/ からリンクされた https://elanor.earendil.com/api/logos/files/press-kits/pi-press-kit.zip（sha256 db4eb5ae56fff86ec326ccda80777f06e490bc5986eebf92697eccd8d2d0f574）の pi-press-kit/pi/logo/on-light/pi-logo-on-light.svg。on-dark の同名ファイルと中身は同じ",
+      "terms": "同じ zip の pi-press-kit/BRAND-GUIDELINES.md",
+      "checked": "2026-12-24",
+      "permission": "明記あり（下の grant）",
+      "grant": "You may use the names and unmodified supplied logos to accurately identify or discuss Pi. / For app icons, avatars, and favicons, use the symbol in `logo/`. Use it next to other brands' symbols or where the context identifies the brand.",
+      "conditions": [
+        "提携・後援・公認を思わせる使い方をしない。自分の製品の名前やロゴに取り込まない",
+        "色を変えない。伸ばす・回す・切る・効果を足す・描き直すをしない",
+        "周りに、印の高さの4分の1以上の余白を空ける（20px で出すなら 5px）",
+        "画面では SVG を使う"
+      ]
+    },
+    "goose": {
+      "file": "goose.svg",
+      "sha256": "27cb1fef4a85a1779394dbfd0c7d5285d8cb6b120b36446b1cdbd9aad798da0b",
+      "dark": {
+        "file": "goose-desktop-icon.svg",
+        "sha256": "b4a9ab0aa1da378732f41c0e00733e7a37c9b97bab368ea6fddc25821ddbefc2"
+      },
+      "owner": "goose の開発元（リポジトリは aaif-goose/goose。もとは Block, Inc.）",
+      "source": "https://github.com/aaif-goose/goose の 583482f0b93dd7f33972eade5d6daf3cacda57dc。明るい背景＝documentation/static/img/goose.svg、暗い背景＝ui/desktop/src/images/icon.svg（白い角丸の地が付いたアプリのアイコン。暗い背景用の単色の版は見つからなかった）",
+      "terms": "ロゴの使い方の指針は見つからなかった。ファイルは Apache-2.0 のリポジトリの一部（Apache-2.0 の 6 条は商標の許可を含まない）",
+      "checked": "2026-12-24",
+      "permission": "商標としての許可の文は無い。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない",
+        "Apache-2.0 の表示を NOTICE に残す"
+      ]
+    },
+    "qwen": {
+      "file": "qwen-code-logo.svg",
+      "sha256": "24156c849c9124505e13b38c6583a9d5d85a1f57d996c324d967f480a4d88696",
+      "owner": "Alibaba（QwenLM）",
+      "source": "https://github.com/QwenLM/qwen-code の 11eadfbdee22b7e8168b69412ab11c0be34f5203 の packages/desktop/bootstrap/qwen-code-logo.svg",
+      "terms": "ロゴの使い方の指針は見つからなかった。ファイルは Apache-2.0 のリポジトリの一部（Apache-2.0 の 6 条は商標の許可を含まない）",
+      "checked": "2026-12-24",
+      "permission": "商標としての許可の文は無い。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない",
+        "Apache-2.0 の表示を NOTICE に残す"
+      ]
+    },
+    "kimi": {
+      "file": "kimi-logo.png",
+      "sha256": "dbd00e2ad61ea8832ef0b024662a4a8a5d1b66f0599d5d42e1c9688b9d4cfdf6",
+      "owner": "Moonshot AI",
+      "source": "https://github.com/MoonshotAI/kimi-cli の 9ab1286b8fe4e6bcd116949a27ce5e0ac3389c82 の web/public/logo.png（128×128px）",
+      "terms": "ロゴの使い方の指針は見つからなかった。ファイルは Apache-2.0 のリポジトリの一部（Apache-2.0 の 6 条は商標の許可を含まない）",
+      "checked": "2026-12-24",
+      "permission": "商標としての許可の文は無い。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない",
+        "Apache-2.0 の表示を NOTICE に残す"
+      ]
+    },
+    "kiro": {
+      "file": "kiro-icon.svg",
+      "sha256": "774cbc1c7ecec8c935a6091595583d7a92fc8289d6f1db3f071c0f50c61c369f",
+      "owner": "Amazon Web Services（kirodotdev）",
+      "source": "https://kiro.dev/icon.svg（公式サイトのアイコン）。配布キットは見つからなかった。公式リポジトリ kirodotdev/Kiro の assets/kiro-icon.png は 2048px・1.3MB の PNG なので使っていない",
+      "terms": "AWS Trademark Guidelines（https://aws.amazon.com/trademark-guidelines/）",
+      "checked": "2026-12-24",
+      "permission": "未取得。指針は、第三者の利用は文字だけとし、ロゴには事前の書面の許可を求めている。メンテナの判断で掲載（2026-12-24）",
+      "conditions": [
+        "原本の色と形を変えない（伸ばす・切る・効果を足す・描き直すをしない）",
+        "提携・後援・公認を思わせる使い方をしない"
+      ]
+    }
+  },
+  "none": {
+    "grok": "xAI の配布ページを開けなかった（x.ai は自動の取得に 403）。公式リポジトリ xai-org/grok-build にロゴのファイルは無い",
+    "codex-acp": "Zed の部品で、専用の印が無い。OpenAI の印を当てると OpenAI の製品に見えるので当てない",
+    "muse": "Muse Code の配布素材を見つけられなかった",
+    "fx": "公式リポジトリ vercel-labs/fx にロゴのファイルが無い"
+  }
+}

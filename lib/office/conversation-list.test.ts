@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  activity, arrangement, category, foldedTopicsKey, joinTopic, jumpId, listChange, listKey, listShortcut, listTags, matchesLabels,
+  activity, arrangement, category, foldedTopicsKey, joinTopic, jumpId, listChange, listKey, listShortcut, listTags, listTitle, matchesLabels,
   orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, validTopic, visibleDetails, type Activity, type Arrangement, type ListSettings,
 } from "./conversation-list";
 import { emptyRun } from "./engine";
@@ -252,5 +252,45 @@ describe("仕事の整理", () => {
     for (const [term, id] of [["タグ 非表示", "chatHiddenTags"], ["sort conversations", "chatSort"], ["あとで 時刻", "chatReminders"],
       ["左欄 PR", "chatHidePulls"], ["hide issues sidebar", "chatHideIssues"], ["左の一覧で使用量", "chatHideUsage"]])
       expect(searchSettings(term, () => []).map((h) => h.def.id)).toContain(id);
+  });
+});
+
+describe("一覧の行の題と作業中の担当", () => {
+  const titled = (title: string | undefined, extra: Partial<ReturnType<typeof emptyRun>["usage"]> = {}) => {
+    const run = emptyRun(base);
+    return { ...run, usage: { ...run.usage, ...(title !== undefined ? { title } : {}), ...extra } };
+  };
+
+  it("題は、本人が付けた題 > いまの仕事の題 > 前からの題の順。どれも無ければ呼ぶ側に任せる", () => {
+    const job = activity(base, titled("見出しを3案作って\n詳しくは添付を見て")).job;
+    expect(job).toBe("見出しを3案作って");
+    expect(listTitle({ ...base, userTitle: "自分の題" }, { job })).toBe("自分の題");
+    expect(listTitle(base, { job })).toBe("見出しを3案作って");
+    expect(listTitle(base, {})).toBe("同じ題");
+    expect(listTitle({ ...base, name: " ", userTitle: " " }, {})).toBeUndefined();
+  });
+
+  it("仕事の題は1行目だけを短くして作り、秘密を含むと判定した指示からは作らない", () => {
+    expect(activity(base, titled("  \n  長い   空白の\t指示  \n2行目")).job).toBe("長い 空白の 指示");
+    expect(Array.from(activity(base, titled("あ".repeat(200))).job!).length).toBe(60);
+    expect(activity(base, titled("鍵は sk-xxxx", { titlePrivate: true })).job).toBeUndefined();
+    // 0.10.2 までの保存は判定の結果を持たない。題そのものに秘密らしい文字があれば出さない
+    expect(activity(base, titled("token: 架空の値 で記事を直して")).job).toBeUndefined();
+    expect(activity(base, titled("token: 架空の値 で記事を直して", { titlePrivate: false })).job).toBeUndefined();
+    expect(activity(base, titled("記事を直して", { titlePrivate: false })).job).toBe("記事を直して");
+    expect(activity(base, titled(undefined)).job).toBeUndefined();
+    expect(activity(base, null).job).toBeUndefined();
+  });
+
+  it("作業中の担当は取りまとめ役を先に並べ、取りまとめ役が付けた仕事名を添える", () => {
+    const office = { ...base, staff: [...base.staff, { ...base.staff[0], id: "w1", lead: false }, { ...base.staff[0], id: "w2", lead: false }] };
+    const lead = office.staff.find((s) => s.lead)!;
+    const run = emptyRun(office);
+    const working = { ...run, staff: { ...run.staff,
+      w2: { ...run.staff[lead.id], status: "working" as const, job: "コピーライティング" },
+      [lead.id]: { ...run.staff[lead.id], status: "working" as const },
+      w1: { ...run.staff[lead.id], status: "idle" as const } } };
+    expect(activity(office, working).crew).toEqual([{ id: lead.id }, { id: "w2", job: "コピーライティング" }]);
+    expect(activity(office, run).crew).toBeUndefined();
   });
 });

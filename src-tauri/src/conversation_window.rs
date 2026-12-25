@@ -5,6 +5,9 @@ use tauri::{
 };
 
 const PREFIX: &str = "conversation-";
+/// 画面が窓のボタンを自分で出すための印（lib/window-frame.ts が読む）。題名の行を外した窓にだけ置く。
+#[cfg(windows)]
+const OWN_BUTTONS: &str = "window.__UNICREW_WINDOW_BUTTONS__=true;";
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static REQUEST: AtomicU64 = AtomicU64::new(0);
 
@@ -138,6 +141,11 @@ pub(super) fn create_main(app: &AppHandle) -> tauri::Result<()> {
     let owner = app.clone();
     let main = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(move |url, features| child(&owner, url, features));
+    // Windows では OS の題名の行（アイコン・「UNICREW Beta」・3つのボタンの行）を出さない。
+    // 3つのボタンは画面のいちばん上の行の右に出す（components/WindowButtons.tsx）。
+    // 窓を作るときに外す。後から外すと、上の端をつかんで大きさを変える受け口が付かない（tauri-runtime-wry）。
+    #[cfg(windows)]
+    let main = main.decorations(false).initialization_script(OWN_BUTTONS);
     #[cfg(test)]
     let main = main.on_document_title_changed(|window, title| {
         window.set_title(&title).expect("window title");

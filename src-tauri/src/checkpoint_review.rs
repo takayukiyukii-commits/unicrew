@@ -31,14 +31,15 @@ pub(super) struct Checked {
     pub(super) changes: Changes,
 }
 
-pub(super) fn available(app: &AppHandle, top: &Path, others: &[String]) -> Result<(), String> {
+pub(super) async fn available(app: &AppHandle, top: &Path, others: &[String]) -> Result<(), String> {
+    branch_switch::exclusive(top, others).await?;
     if app.get_webview_window("editor").is_some() {
         return Err("CHECKPOINT_EDITOR".into());
     }
     if pty::has_open_terminal()? {
         return Err("CHECKPOINT_TERMINAL".into());
     }
-    branch_switch::exclusive(top, others)
+    Ok(())
 }
 
 pub(super) async fn stopped(state: &AgentState, thread_id: &str, dir: &Path) -> Result<(), String> {
@@ -77,7 +78,7 @@ pub(super) async fn inspect(
             .await
             .map_err(|_| "CHECKPOINT_GIT")?,
     );
-    available(app, &top, others)?;
+    available(app, &top, others).await?;
     if worktree_handoff::unfinished(&top).await? {
         return Err("CHECKPOINT_BUSY".into());
     }

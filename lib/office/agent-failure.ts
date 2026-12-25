@@ -39,6 +39,8 @@ export function restartsAfterRefusal(provider: string, subtype: string): boolean
 
 export function agentFailure(message: string, locale: Locale, limitShown = false): string | undefined {
   if (message === "BACKGROUND_DISCONNECTED") return officeT("providerTask.lost", locale);
+  // 送ったあとに結果も失敗も無いまま番が終わった（src-tauri の forward_events が付ける印）
+  if (message === "TURN_ENDED_SILENTLY") return officeT("engine.endedSilently", locale);
   const claude = claudeError(message);
   if (claude) {
     const kind = failureKind(message);

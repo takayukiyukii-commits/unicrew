@@ -11,7 +11,7 @@ import { useOfficeT, type OfficeKey } from "@/lib/office/i18n";
 import type { WorktreeBase } from "@/lib/worktree";
 
 const errors: Record<string, OfficeKey> = {
-  HANDOFF_BUSY: "git.busy", BRANCH_STOP: "git.stopError",
+  ACTION_BUSY: "git.busy", HANDOFF_BUSY: "git.busy", BRANCH_STOP: "git.stopError",
   BRANCH_BUSY: "git.busy", BRANCH_SHARED: "git.shared", BRANCH_TERMINAL: "git.terminal",
   BRANCH_CHANGED: "git.changed", BRANCH_DETACHED: "changes.detached", BRANCH_EMPTY: "changes.noHistory",
   BRANCH_LOCATION: "git.location", BRANCH_UPSTREAM: "git.noUpstream", BRANCH_FETCH: "git.fetchError",
@@ -19,6 +19,10 @@ const errors: Record<string, OfficeKey> = {
   BRANCH_APPLY: "git.check", BRANCH_CHECK: "git.check", BRANCH_SAVE: "project.notSaved",
   BRANCH_SIZE: "git.large", HANDOFF_SIZE: "git.large",
 };
+
+export function branchError(error: unknown): OfficeKey {
+  return errors[error instanceof Error ? error.message : String(error)] ?? "git.error";
+}
 
 const defaultErrors: Record<string, OfficeKey> = {
   DEFAULT_OPEN: "git.defaultOpen", DEFAULT_BUSY: "git.defaultBusy", DEFAULT_FETCH: "git.defaultFetch",
@@ -86,7 +90,7 @@ export function BranchActions({ project, workspace, branch: shown, head: commit,
       setBranches(choices);
       setLimited(all.length >= 500);
     }).catch((error) => {
-      if (live) setError(errors[error instanceof Error ? error.message : String(error)] ?? "git.error");
+      if (live) setError(branchError(error));
     }).finally(() => { if (live) setReading(false); });
     return () => { live = false; };
   }, [byKey, workspace]);
@@ -99,8 +103,7 @@ export function BranchActions({ project, workspace, branch: shown, head: commit,
       await action();
     } catch (e) {
       setPlan(null);
-      const code = e instanceof Error ? e.message : String(e);
-      setError(errors[code] ?? "git.error");
+      setError(branchError(e));
     } finally {
       setBusy(false);
     }

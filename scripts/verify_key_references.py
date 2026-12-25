@@ -40,8 +40,8 @@ def verify(browser,lang,width):
             if mobile.count():
                 mobile.select_option("audio")
             else:
-                page.locator(".settings-page-links:visible").get_by_text(
-                    "音声と画面の取り込み" if lang=="ja" else "Voice & capture",exact=True).first.click()
+                page.locator(".settings-page-links:visible").get_by_role("button", name=
+                    "音声入力と読み上げ" if lang=="ja" else "Voice input & read aloud",exact=True).first.click()
         open_()
         expect(field).to_have_attribute("data-registration","device")
         expect(field).to_have_value("")

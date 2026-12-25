@@ -14,6 +14,10 @@
    - CLI の login 機能だけを呼び出す。トークンは CLI が自前で `~/.claude/credentials` 等に持つ
 3. **公式ロゴ画像（Anthropic / OpenAI / Claude / ChatGPT / Google / Gemini 等）を public/ に置かない**
    - テキスト名称・絵文字・カスタム色のみで識別する
+   - 例外は1か所だけ（2026-12-24 メンテナの判断）：モデル選択の左の一覧は、`brand-marks/` に置いた配布元の原本をそのまま出す。ほかの画面には出さない
+   - `brand-marks/sources.json` に、持ち主・出典・利用条件の場所・確かめた日・許可の状態・守る条件を控える。**取っていない許可を「取った」と書かない**（許可が明記されているのは一部だけ）
+   - 足す・替えるときは、配布元の原本を1バイトも変えずに置いて控えを書く。自作・生成・似せた絵は置かない。公式の素材が無い会社は、代わりの印（lucide）のままにして `none` に理由を書く
+   - `python scripts/verify_public_repo.py`（控えと中身の照合）と `tests/model-rail-marks.test.tsx` を通す。配布元から求めがあれば、その印を外す
 4. **「Official Claude app」「Powered by Anthropic」等の提携訴求を書かない**
    - 各社とは無関係の独立アプリと明記する
 5. **OSS エージェント（Apache-2.0 / MIT 系）を内蔵する場合は NOTICE 同梱と About 表記を必須**

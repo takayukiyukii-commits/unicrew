@@ -12,8 +12,10 @@ import { useOfficeT } from "@/lib/office/i18n";
 import { staffDisplayName } from "@/lib/office/job-name";
 import { chatTitle, readChatTitles } from "@/lib/office/chat-titles";
 import type { Office, Staff } from "@/lib/office/types";
+import { currentJobTitle, listTitle } from "@/lib/office/conversation-list";
 import { AgentIcon } from "./AgentIcon";
 import { ChatButton } from "./ChatHint";
+import { windowRow } from "@/lib/window-frame";
 
 export interface ChatNavigation {
   menu: ReactNode;
@@ -56,7 +58,7 @@ export function ChatHeader({ office, recipient, run, navigation, left, right, to
   onPopOut?: () => void;
   office: Office; recipient: Staff | null | undefined; navigation?: ChatNavigation;
   /** 仕事名を出すための「いま」（無ければ AI の名前だけ） */
-  run?: { staff: Record<string, { job?: string } | undefined> } | null;
+  run?: { staff: Record<string, { job?: string } | undefined>; usage?: { title?: string; titlePrivate?: boolean } } | null;
   browser?: { showing: boolean; toggle: () => void };
   left: boolean; right: boolean; toggleLeft: () => void; toggleSide: () => void;
   slot: Ref<HTMLDivElement>; sideRef: Ref<HTMLButtonElement>; leftRef: Ref<HTMLButtonElement>;
@@ -65,10 +67,12 @@ export function ChatHeader({ office, recipient, run, navigation, left, right, to
   const { t: tr } = useTranslation();
   const role = recipient?.lead ? names.lead : names.member;
   const name = staffDisplayName(office, run, recipient, locale, t("staff.unset"));
+  // 一覧の行と同じ題（本人が付けた題 > いまの仕事の題 > 前からの題）
+  const heading = listTitle(office, { job: currentJobTitle(run) }) ?? t("project.new");
   // 本人が付けたチャット名は見出しの先に出し、AI の名前（と仕事名）を役目の位置に残す
   const titles = useSyncExternalStore(subscribePreferences, () => readChatTitles(office.id) ?? null, () => null);
   const custom = chatTitle(titles, recipient?.id);
-  return <header className="crew-header">
+  return <header className="crew-header" ref={windowRow} data-window-grab="">
     <div className="crew-breadcrumb">
       {!left && <>
         <ChatButton ref={leftRef} label={tr("sidebar.expandShort")} aria-expanded={false} aria-keyshortcuts={ariaBinding(navigation?.hint?.("sidebar"))} hint={navigation?.hint?.("sidebar")}
@@ -78,7 +82,7 @@ export function ChatHeader({ office, recipient, run, navigation, left, right, to
       {office.workspace && <span className="crew-crumb-folder" title={office.workspace}>
         <FolderClosed size={15} aria-hidden /><ProjectCrumb office={office} /><span aria-hidden>/</span>
       </span>}
-      <h1 className="truncate" title={office.name}><bdi>{office.name}</bdi></h1>
+      <h1 className="truncate" title={heading}><bdi>{heading}</bdi></h1>
       <h2 className="crew-recipient" title={[custom, name, role].filter(Boolean).join(" · ")}>
         <AgentIcon provider={recipient?.provider} size={16} /><bdi>{custom ?? name}</bdi>
         {custom ? <bdi className="crew-role truncate">{name}</bdi> : recipient && role && <bdi className="crew-role truncate">{role}</bdi>}

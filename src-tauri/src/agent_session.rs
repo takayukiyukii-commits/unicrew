@@ -189,7 +189,7 @@ mod tests {
         (Arc::new(Control::new("main".into(), Box::new(fake))), seen)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn force_interrupts_only_the_selected_write_or_permission() {
         for permission in [false, true] {
             let (agent, observed) = fixture(false);
@@ -225,7 +225,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn force_releases_a_stalled_close_and_normal_stop_does_not_repeat_it() {
         let (agent, observed) = fixture(false);
         timeout(Duration::from_secs(2), async {

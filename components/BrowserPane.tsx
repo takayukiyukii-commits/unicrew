@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, AppWindow, ExternalLink, Globe, History, MousePointer2, RotateCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { normalizeTextScale } from "@/lib/appearance";
 import { useTranslation } from "@/lib/i18n";
+import { windowRow } from "@/lib/window-frame";
 import { useShortcuts } from "@/lib/use-shortcuts";
 import { ariaBinding, shortcutFor, type PreviewAction } from "@/lib/shortcuts";
 import { previewKeys, repeats, resolvePreviewKey, stepZoom } from "@/lib/preview-keys";
@@ -166,7 +167,7 @@ export function BrowserPane({ settings, visit, active, onClose, project = null, 
   return <section data-web-pane="" ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[inherit] bg-[var(--crew-panel,var(--color-surface))] text-xs text-[var(--color-text)] [overflow-wrap:anywhere]"
     aria-label={t("web.title")}>
     <div className="max-h-[65%] shrink-0 overflow-auto p-1.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+      <div ref={windowRow} className="flex min-w-0 flex-wrap items-center gap-0.5">
         <ChatButton label={t("web.back")} disabled={loading || !state.back} onClick={() => action("back")}>
           <ArrowLeft size={16} aria-hidden /></ChatButton>
         <ChatButton label={t("web.forward")} disabled={loading || !state.forward} onClick={() => action("forward")}>

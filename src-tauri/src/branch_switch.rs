@@ -328,9 +328,9 @@ async fn inspect(ws: &Path, target: Option<&str>) -> Result<Plan, String> {
     Ok(plan)
 }
 
-pub(super) fn exclusive(top: &Path, others: &[String]) -> Result<(), String> {
+pub(super) async fn exclusive(top: &Path, others: &[String]) -> Result<(), String> {
     let top = real(top)?;
-    crate::project_action::ensure_idle(&top)?;
+    crate::project_action::check_switch(&top).await?;
     for raw in others {
         let path = Path::new(raw);
         if !path.try_exists().map_err(|_| "BRANCH_LOCATION")? {
@@ -356,7 +356,7 @@ async fn apply(ws: &Path, expected: &Plan, others: &[String]) -> Result<(), Stri
     }
     let top = Path::new(&plan.root);
     let original = real(ws)?;
-    exclusive(top, others)?;
+    exclusive(top, others).await?;
     if !clean(top).await?
         || !destinations(top, &plan.files, &plan.added)
         || resolve(top, &plan.target, plan.update).await? != plan.commit
@@ -553,7 +553,7 @@ pub(super) async fn branch_check(
     if !plan.can_apply || plan != expected {
         return Err("BRANCH_CHANGED".into());
     }
-    exclusive(Path::new(&plan.root), &other_workspaces)
+    exclusive(Path::new(&plan.root), &other_workspaces).await
 }
 
 #[cfg(test)]

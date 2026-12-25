@@ -52,6 +52,27 @@ fn job(folder: &Path, id: &str) -> (Job, oneshot::Receiver<()>) {
     )
 }
 
+#[tokio::test(start_paused = true)]
+async fn switch_waits_for_the_list_and_checks_the_actual_running_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let top = root.path().canonicalize().unwrap();
+    let child = top.join("child");
+    let other = top.join("other");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let book = Mutex::new(Book::default());
+    let mut guard = book.lock().await;
+    let check = check_switch_in(&book, &top);
+    tokio::pin!(check);
+    // 一覧が読めるまで成功にも失敗にもせず、解放直前に始まった仕事も判定に含める。
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(1), &mut check).await.is_err());
+    let (task, _receive) = job(&child, "running");
+    guard.jobs.push(task);
+    drop(guard);
+    assert_eq!(check.await.unwrap_err(), BUSY);
+    assert!(check_switch_in(&book, &other).await.is_ok());
+}
+
 #[test]
 fn locked_until_exit_and_never_prune_an_active_job() {
     let temp = tempfile::tempdir().unwrap();

@@ -148,12 +148,29 @@ it("各ページだけを表示し、ページ移動で書きかけの設定や�
   expect(sections.length).toBeGreaterThan(15);
   const key = find<HTMLInputElement>("voiceKey");
   await type("draft");
-  for (const [i, button] of buttons.entries()) {
+  // 一覧の並び（まとまりごと）と本文の並びは同じでなくてよい。ボタンの名前の節だけが見える
+  expect(new Set(buttons.map((b) => b.dataset.settingsPage))).toEqual(new Set(sections.map((s) => s.dataset.settingsSec)));
+  for (const button of buttons) {
     await act(async () => button.click());
-    expect(sections.filter((s) => !s.hidden)).toEqual([sections[i]]);
+    expect(sections.filter((s) => !s.hidden).map((s) => s.dataset.settingsSec)).toEqual([button.dataset.settingsPage]);
     expect(button.getAttribute("aria-current")).toBe("true");
   }
   expect(find("voiceKey")).toBe(key);
   expect(key.value).toBe("draft");
-  expect(host.querySelector(".settings-body")!.parentElement!.parentElement!.className).toContain("max-w-[80rem]");
+  // 窓の大きさは CSS の .settings-panel で決める（幅と高さは scripts/verify_settings_frame.py が実画面で測る）。
+  expect(host.querySelector(".settings-body")!.closest(".settings-main")!.parentElement!.parentElement!.className).toContain("settings-panel");
+});
+
+it("閉じたあと、開く前にフォーカスがあった所へ戻る（開いた直後の検索の欄の自動フォーカスを、開いた所と取り違えない）", async () => {
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  const render = (open: boolean) => act(async () => root.render(<SettingsModal open={open} appUpdate={appUpdate} settings={settings} onClose={() => {}} onSave={save} />));
+  await render(false);
+  outside.focus();
+  await render(true);
+  expect(document.activeElement).not.toBe(outside);
+  await render(false);
+  await act(async () => { await new Promise((done) => requestAnimationFrame(() => done(null))); });
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
 });

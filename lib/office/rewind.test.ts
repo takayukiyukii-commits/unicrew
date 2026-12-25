@@ -151,6 +151,7 @@ it("別窓と処理中の会話を除く。保存先が変わったときは再�
   expect(canRewind(office, { ...run, log: [{ ...run.log[0], kind: "question" }] })).toBe(false);
   expect(rewindError(new Error("CHECKPOINT_UNCERTAIN"))).toBe("rewind.uncertain");
   expect(rewindError("CHECKPOINT_HEAD")).toBe("rewind.head");
+  expect(rewindError(new Error("ACTION_BUSY"))).toBe("rewind.busy");
 });
 
 it("ファイルの状態が未確認の間は裏の予定、取りまとめと担当への指示を止める。確認後だけ受け付ける", () => {
@@ -205,11 +206,17 @@ it("やり直しで消す欄は、ここに並べた物だけ", () => {
     history: run.history!, limits: run.limits!, threads: run.threads!,
     // 戻す前の返事で送っていなかった依頼の知らせは、戻した先には持ち込まない
     unsentNote: "送っていない依頼", unsentAsked: true,
+    // 返事待ちの間に受けた別の仕事の記録は戻した先に持ち込まない（設定の写しも、次の指示でまた付く）
+    jobs: [{ id: "job-1", staff: [], at: 30, title: "前の仕事" }], jobId: "job-2", jobAt: 31, busyNote: "渡していない依頼", parallel: true,
+    jobRev: 1, ctx: 2, leadTurn: { id: "lt-1", rev: 1, ctx: 2, results: [], at: 32 }, turnPlan: { choices: ["job-1"] }, stopping: ["x"], pendingTriage: true, holdDelivery: true, heldDispatch: [{ staff: "x", job: "job-1", at: 1 }], jobNote: "取り消した", questionJob: "job-2", questionNote: "付け替えた", questionId: "q-1", autoAnswering: "q-1",
+    deferredAsks: [{ job: "job-2", staff: ["x"], kind: "question", text: "報告を待つ間に書いた質問", at: 33 }],
+    // 戻す前の確認・質問は、戻した先の会話の仕事ではないので持ち込まない
+    asks: [{ id: "a-1", kind: "question", route: "job", job: "job-2", rev: 1, staffId: "x", text: "戻す前の質問", state: "shown", at: 34 }], askPause: true,
     // 確認待ち・利用枠待ち・送信待ち・別のPCへの移動中や移動後は、やり直しを押せない
     reviewRoster: undefined as never, limitWait: undefined as never, deviceMove: undefined as never };
   const next = rewindRun(office, full, "2", 45, "ja");
   const gone = (Object.keys(full) as (keyof OfficeRun)[]).filter((key) => next[key] === undefined);
-  expect(gone.sort()).toEqual(["checkingRecipient", "continuation", "deviceMove", "interruption", "limitWait", "localGoal", "pending", "pendingTarget", "reviewRoster", "unsentAsked", "unsentNote"]);
+  expect(gone.sort()).toEqual(["askPause", "asks", "autoAnswering", "busyNote", "checkingRecipient", "continuation", "ctx", "deferredAsks", "deviceMove", "heldDispatch", "holdDelivery", "interruption", "jobAt", "jobId", "jobNote", "jobRev", "jobs", "leadTurn", "limitWait", "localGoal", "parallel", "pending", "pendingTarget", "pendingTriage", "questionId", "questionJob", "questionNote", "reviewRoster", "stopping", "turnPlan", "unsentAsked", "unsentNote"]);
   expect(next.pausedRequests).toEqual(full.pausedRequests);
   expect(next.waitingFiles).toEqual(full.waitingFiles);
   expect(()=>rewindRun(office,{...run,deviceMove:{state:"received",at:44,receipt:crypto.randomUUID(),peer:"PC"}},"2",46,"ja")).toThrow("CHECKPOINT_BUSY");

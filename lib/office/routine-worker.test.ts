@@ -154,6 +154,7 @@ it("別の会話の作業先を変更したら、表示名の違う同じ場所�
 
 it("全窓へ同じ確認操作が届いても、発行元の新しい会話だけが一度受け取る", async () => {
   const lead = office.staff.find((s) => s.lead)!;
+  loadRun(office);
   let run = step(emptyRun(office), office, { t: "boss", text: "点検", at: 1 }).run;
   let current = true;
   const host = {

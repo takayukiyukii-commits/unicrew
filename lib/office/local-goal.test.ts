@@ -54,6 +54,19 @@ describe("会話の中の目標",()=>{
     expect(later.run.usage.forGoal).toBeUndefined();
     expect(s.end(done).effects.some(e=>e.t==="runner_done")).toBe(true);
   });
+  it("同じ目標の再開では、届いたか分からない答えを閉じない。新しい目標では閉じる",()=>{
+    const s=setup();
+    s.action();s.end(more);
+    const paused=s.input({t:"stop",at:40}).run;
+    const goal=paused.localGoal!;
+    expect(goal.status).toBe("paused");
+    const ask={id:"q-1",route:"job" as const,rev:paused.jobRev ?? 0,kind:"question" as const,staffId:s.lead.id,text:"期限は？",at:41,state:"unknown" as const};
+    const withAsk:OfficeRun={...paused,asks:[ask]};
+    const resumed=step(withAsk,s.office,{t:"goal",change:{action:"resume",goal},at:42}).run;
+    expect(resumed.asks?.find(a=>a.id==="q-1")?.ended).toBeUndefined();
+    const fresh=step({...withAsk,localGoal:undefined},s.office,{t:"goal",change,at:42}).run;
+    expect(fresh.asks?.find(a=>a.id==="q-1")?.ended).toBe(true);
+  });
   it("一時停止と再開で残量を引き継ぎ、越えた返事では続行も完了もしない",()=>{
     const s=setup();
     s.action();s.end(more,19000);

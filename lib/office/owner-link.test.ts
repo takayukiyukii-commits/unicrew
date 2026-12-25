@@ -22,6 +22,8 @@ it("人が待つ間だけ短く確かめ、動きのない時間は手元の許�
   expect(checkEvery({ ...at("live"), retrying:true }, 1e9)).toBe(4000);
   expect(checkEvery(at("paired", { closing:true }), 1e9)).toBe(4000);
   expect(checkEvery(at("paired"), 1e9)).toBe(600_000);
+  expect(checkEvery(at("paired"), 1e9, false, true)).toBe(60_000);
+  expect(checkEvery(at("live"), 0, false, true)).toBe(4000);
   expect(checkEvery({ ...at("paired"), open:true }, 0)).toBe(20_000);
   expect(checkEvery({ ...at("paired"), open:true }, 1e9)).toBe(600_000);
   expect(checkEvery(at("paired"), 0, true)).toBe(60_000);

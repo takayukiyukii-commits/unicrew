@@ -1,0 +1,21 @@
+// 管理と中継の Workers＋Durable Objects の形（手元の wrangler dev で動かす。費用 0・ログインなし・外へ出さない）。
+// このファイルだけでは何も開かない：札の鍵（DEV_KEYS）・偽の管理の口（HUB_HTTP と HUB_TOKEN）・操作の口（DEV_CONTROL と DEV_TOKEN）は、
+// 起動するときに --var で渡したときだけ開く（workers/driver.mjs）。本番の鍵の置き場所・名前・アカウントは決めていない。
+// 操作の口は2通り：DEV_CONTROL=1＝試験の操作を全部（手元だけ）／DEV_CONTROL=admin＝管理の代わりの操作だけ（時計・何でも札・形のまま渡す・わざと失敗は受けない）。
+{
+  "name": "uc-remote-relay-local",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "send_metrics": false,
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "PC_ROOM", "class_name": "PcRoom" },
+      { "name": "OWNER_ROOM", "class_name": "OwnerRoom" },
+      { "name": "KEYS", "class_name": "Keys" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PcRoom", "OwnerRoom", "Keys"] }],
+  "vars": { "RELAY_ID": "relay-0" }
+}

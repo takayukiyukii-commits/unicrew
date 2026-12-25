@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Bot, Braces, Check, EyeOff, Feather, Flower2, Gem, Ghost, Layers, Moon, MousePointer2, Music, Orbit, Pi, Search, Sparkles, SquareFunction, Star, WandSparkles, X, Zap } from "lucide-react";
 import { colorOf } from "@/lib/providerCategories";
@@ -38,6 +39,30 @@ export function ProviderMark({ provider, size = 16 }: { provider: Provider; size
   const Icon = marks[PROVIDER_MARK[provider]] ?? Bot;
   return <AgentIcon provider={provider} size={size}
     fallback={<Icon size={size} className="shrink-0" color={colorOf(provider)} aria-hidden />} />;
+}
+
+// モデル選択の左の一覧だけ、他社の製品の印を、配布元の原本のまま出す（出典・利用条件・許可の状態は brand-marks/sources.json）。
+// 印は 36×36px の欄の真ん中に、控えた大きさ（box）で置く。名前は欄の外（下）に出すので、印の周りには
+// 少なくとも 8px（OpenAI の印はファイルに含まれる余白）が空く。色・形・縦横比は変えない。
+// 暗い背景用の原本がある印は、背景の明暗（data-canvas-side）で入れ替える。
+// 控えの無い会社は、これまでどおり代わりの印（lucide）で示す。ほかの画面には出さない。
+type OfficialMark = { light: string; dark?: string; box: [number, number] };
+const official: Record<string, OfficialMark> = JSON.parse(process.env.NEXT_PUBLIC_UNICREW_OFFICIAL_MARKS ?? "{}");
+const original = /^data:image\/(?:svg\+xml|png);base64,/;
+
+function RailMark({ provider }: { provider: Provider }) {
+  const mark = Object.hasOwn(official, provider) ? official[provider] : undefined;
+  if (!mark || !original.test(mark.light) || (mark.dark !== undefined && !original.test(mark.dark))) {
+    return <span className="grid size-9 shrink-0 place-items-center"><ProviderMark provider={provider} size={20} /></span>;
+  }
+  const [width, height] = mark.box;
+  const image = (src: string, side: "light" | "dark" | "both") => <Image unoptimized src={src} width={width} height={height} alt="" aria-hidden="true"
+    data-mark-side={side} style={{ width, height }}
+    className={side === "light" ? "[[data-canvas-side=dark]_&]:hidden" : side === "dark" ? "hidden [[data-canvas-side=dark]_&]:block" : undefined} />;
+  return <span data-official-mark={provider} className="grid size-9 shrink-0 place-items-center">
+    {image(mark.light, mark.dark ? "light" : "both")}
+    {mark.dark && image(mark.dark, "dark")}
+  </span>;
 }
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerSidebar.tsx と ui/tooltip.tsx。
@@ -81,13 +106,14 @@ function Sidebar({ connections, selected, search, choose }: {
       <button type="button" aria-label={label} aria-pressed={key === selected} disabled={c?.disabled}
         data-provider-id={c && !c.entry ? c.provider : undefined} data-cli-entry={c?.entry?.provider}
         tabIndex={key === selected ? 0 : -1}
-        className="relative flex aspect-square w-full flex-col items-center justify-center rounded-md transition-colors enabled:hover:bg-[var(--picker-hover)] focus-visible:bg-[var(--picker-hover)] disabled:opacity-50"
+        className={"relative flex w-full flex-col items-center rounded-md transition-colors enabled:hover:bg-[var(--picker-hover)] focus-visible:bg-[var(--picker-hover)] " +
+          (c ? "h-12" : "aspect-square justify-center")}
         onFocus={e => show(e.currentTarget)} onBlur={() => setTip(undefined)} onClick={e => {
           choose(key);
           setTip(undefined);
           if (!e.currentTarget.ownerDocument.defaultView?.matchMedia?.("(pointer: coarse)").matches) search.current?.focus();
         }}>
-        {c ? <><ProviderMark provider={c.provider} size={20} />
+        {c ? <><RailMark provider={c.provider} />
           <span aria-hidden className="max-w-full truncate text-[10px] leading-3">
             {c.entry?.name ?? agentTitle(c.provider)}
           </span></> : <Star size={20} fill="currentColor" aria-hidden />}
@@ -101,7 +127,7 @@ function Sidebar({ connections, selected, search, choose }: {
       <div className="relative flex min-h-full flex-col gap-1 p-1">
         {index >= 0 && <span aria-hidden data-model-picker-selected-indicator=""
           className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-[var(--crew-focus,var(--color-accent))] transition-[top] duration-200 ease-out motion-reduce:transition-none forced-colors:bg-[Highlight]"
-          style={{ top: `calc(${0.75 + index * 2.5}rem + ${index ? 5 : 0}px)` }} />}
+          style={{ top: index ? `calc(${index * 3.25}rem + 5px)` : "0.75rem" }} />}
         {button()}
         <div className="border-b border-[var(--picker-border)]" />
         {connections.map(c => button(c))}

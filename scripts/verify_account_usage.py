@@ -39,7 +39,7 @@ def verify(browser, lang, width):
         if mobile.count():
             mobile.select_option("usage")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
                 "使用量と単価" if lang == "ja" else "Usage and prices", exact=True).first.click()
         summary = page.get_by_test_id("setting-deviceUsage").first
         summary.click()

@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PROVIDERS } from "../provider-registry";
 import type { AppSettings } from "../types";
 import { catalogRound, keepCatalog, keptCatalog } from "./wsl-catalog";
+import { attachmentStates, clearKeptAttachments, keptAgent, keptAttachment } from "./attach-hold";
 import { answerConversationTool, agentModelCatalog, agentPermissionResponse, checkWorktree, currentBranch, agentSend, steerAgent, agentStart, agentStop, forceAgentStop, getApiKeyState, listenAgentEvents } from "../tauri";
 import { shareQuestion, stopShare } from "./question-share";
 import { LiveConversations } from "./live-conversations";
@@ -1063,18 +1064,105 @@ it("添付を一通だけ別モデルに渡し、下書きや履歴に添付本�
 });
 
 it("直接依頼では担当だけが添付を受け取り、報告には添付を複製しない", async () => {
-  const { runner, member, event, state } = await withFiles();
+  const { runner, member, event, state, office } = await withFiles();
+  clearKeptAttachments();
   expect(runner.sendAttached("確認", member.id, attached)).toBe(true);
+  expect(attachmentStates(office.id, member.id)).toEqual(["sending"]);
   await vi.advanceTimersByTimeAsync(1);
+  // 書き終えただけでは受け取ったと数えない（書き込み済み・受け取りは未確認のまま手元に残す。本人には見せない）
+  expect(attachmentStates(office.id, member.id)).toEqual(["written"]);
+  expect(keptAttachment(office.id, member.id)).toBeUndefined();
   expect(agentStart).toHaveBeenCalledWith(expect.objectContaining({ provider: "codex" }));
   expect(vi.mocked(agentSend).mock.calls[0][1]).toContain("内容はここだけ");
   expect(JSON.stringify(state())).not.toContain("内容はここだけ");
   event({ kind: "assistant_text", text: "確認した結果" });
   event({ kind: "result", subtype: "success" });
+  // その番の結果が成功で返ったら、受け取ったとして消す
+  expect(attachmentStates(office.id, member.id)).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   expect(agentSend).toHaveBeenCalledTimes(2);
   expect(agentSend).toHaveBeenLastCalledWith(expect.any(String), expect.stringContaining("確認した結果"));
   expect(JSON.stringify(vi.mocked(agentSend).mock.calls[1])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
+  runner.dispose();
+});
+
+it.each(["失敗の結果", "エラー", "停止"])("添付つきの依頼を書いたあとに%sで番が終わったら、届いたか分からないとして手元に残す", async (how) => {
+  const { runner, member, event, office } = await withFiles();
+  clearKeptAttachments();
+  expect(runner.sendAttached("確認", member.id, attached)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attachmentStates(office.id, member.id)).toEqual(["written"]);
+  // ほかの番の知らせ（途中の文）は受け取りの証拠にしない
+  event({ kind: "assistant_text", text: "途中" });
+  expect(attachmentStates(office.id, member.id)).toEqual(["written"]);
+  if (how === "失敗の結果") event({ kind: "result", subtype: "error_during_execution" });
+  if (how === "エラー") event({ kind: "error", message: "切断しました" });
+  if (how === "停止") runner.dispatch({ t: "stop", at: Date.now() });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(keptAttachment(office.id, member.id)).toMatchObject({ state: "unknown", text: "確認", files: attached });
+  runner.dispose();
+});
+
+it("添付つきの依頼を書いたあとに AI のプログラムが返事も失敗の知らせも無いまま終わったら、届いたか分からないとして見せ、待ち続けない", async () => {
+  const { runner, member, event, office, state } = await withFiles();
+  clearKeptAttachments();
+  expect(runner.sendAttached("確認", member.id, attached)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attachmentStates(office.id, member.id)).toEqual(["written"]);
+  // src-tauri の forward_events が、結果も失敗も無いまま番が終わったときに送る印
+  event({ kind: "error", message: "TURN_ENDED_SILENTLY" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(keptAttachment(office.id, member.id)).toMatchObject({ state: "unknown", text: "確認", files: attached });
+  expect(state().staff[member.id]?.status).not.toBe("working");
+  // 担当の失敗として理由を言葉で残す（印のまま見せない）
+  expect(JSON.stringify(state())).toContain(officeT("engine.endedSilently", "ja"));
+  expect(JSON.stringify(state())).not.toContain("TURN_ENDED_SILENTLY");
+  runner.dispose();
+});
+
+it("添付つきの依頼を続けて2つ受け付けても、先の結果であとの控えを消さない", async () => {
+  const { runner, lead, event, office, state } = await withFiles();
+  clearKeptAttachments();
+  expect(runner.sendAttached("先の依頼", lead.id, attached)).toBe(true);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(attachmentStates(office.id, lead.id)).toEqual(["written"]);
+  expect(runner.queueAttached("あとの依頼", lead.id, attached)).toBe(true);
+  expect(attachmentStates(office.id, lead.id)).toEqual(["written", "sending"]);
+  expect(state().waitingFiles?.state).toBe("queued");
+  // 先の依頼の番が成功で終わる＝先の控えだけ消える。あとの依頼はこのあと送る
+  event({ kind: "assistant_text", text: "済みました。[[完了]]" }, lead.id);
+  event({ kind: "result", subtype: "success" }, lead.id);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(vi.mocked(agentSend).mock.calls.at(-1)?.[1]).toContain("あとの依頼");
+  expect(attachmentStates(office.id, lead.id)).toEqual(["written"]);
+  // あとの依頼を書いたあとに切れたら、あとの依頼が「届いたか分からない」として見える
+  event({ kind: "error", message: "切断しました" }, lead.id);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(keptAttachment(office.id, lead.id)).toMatchObject({ state: "unknown", text: "あとの依頼", files: attached });
+  runner.dispose();
+});
+
+it("同じ担当枠で AI を替えたら、前の AI に送った控えは新しい AI の窓に出さない", async () => {
+  const { runner, member, office } = await withFiles();
+  clearKeptAttachments();
+  expect(runner.sendAttached("確認", member.id, attached)).toBe(true);
+  runner.dispatch({ t: "stop", at: Date.now() });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(keptAttachment(office.id, member.id, keptAgent(member))?.state).toMatch(/unsent|unknown/);
+  expect(keptAttachment(office.id, member.id, "claude")).toBeUndefined();
+  // 同じ種類の AI でも、CLI の接続を替えたら前の接続の控えは出さない
+  expect(keptAttachment(office.id, member.id, keptAgent({ ...member, cliProfile: "other-profile" }))).toBeUndefined();
+  runner.dispose();
+});
+
+it("順番待ちのまま停止した添付つきの依頼は、送らなかったものとして手元に残す（黙って消さない）", async () => {
+  const { runner, member, office } = await withFiles();
+  clearKeptAttachments();
+  expect(runner.sendAttached("確認", member.id, attached)).toBe(true);
+  runner.dispatch({ t: "stop", at: Date.now() });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(agentSend).not.toHaveBeenCalled();
+  expect(keptAttachment(office.id, member.id)).toMatchObject({ state: "unsent", text: "確認" });
   runner.dispose();
 });
 
@@ -1093,8 +1181,11 @@ it.each(["宛先変更", "起動失敗", "送信失敗", "早い失敗通知", "
     }
   });
   if (failure === "送信失敗") vi.mocked(agentSend).mockRejectedValueOnce(new Error("内容はここだけ"));
+  clearKeptAttachments();
   expect(runner.sendAttached("依頼", member.id, attached)).toBe(true);
   await vi.advanceTimersByTimeAsync(1);
+  // 送れなかった添付は手元の控えに残す（書き始めたあとの失敗は「届いたか分からない」、書く前に止めたら「送らなかった」）
+  expect(keptAttachment(office.id, member.id)).toMatchObject({ state: failure === "送信失敗" ? "unknown" : "unsent", text: "依頼", files: attached });
   expect(agentSend).toHaveBeenCalledTimes(failure === "送信失敗" ? 1 : 0);
   expect(agentStart).toHaveBeenCalledTimes(1);
   expect(state()).toMatchObject({ busy: false, awaiting: [], reports: [] });
@@ -2308,7 +2399,9 @@ it.each(["確認","停止","別窓","担当変更","失敗","取消","質問","�
   const {office,runner,state,event,lead}=await withFiles();
   runner.dispatch({t:"boss",text:"仕事",at:Date.now()});
   await vi.advanceTimersByTimeAsync(2);
+  clearKeptAttachments();
   expect(runner.queueAttached("選び直す文",lead.id,attached)).toBe(true);
+  expect(attachmentStates(office.id,lead.id)).toEqual(["sending"]);
   const waiting=state().waitingFiles!;
   if(reason==="確認")event({kind:"permission_request",request_id:"qa",tool_name:"Read",input:{file_path:"note.md"}},lead.id);
   if(reason==="停止")runner.dispatch({t:"stop",at:Date.now()});
@@ -2325,14 +2418,18 @@ it.each(["確認","停止","別窓","担当変更","失敗","取消","質問","�
   expect(JSON.stringify([state(),localStorage])).not.toMatch(/test\.md|内容はここだけ|UE5HREFUQQ/);
   if(reason==="取消")expect(state().waitingFiles).toBeUndefined();
   else expect(state().waitingFiles?.state).toBe("reselect");
+  // 送らなかった添付は手元の控えに残す（本人が取り消したときも見せる。消すのは本人）
+  expect(keptAttachment(office.id,lead.id)).toMatchObject({state:"unsent",text:"選び直す文",files:attached});
+  expect(attachmentStates(office.id,lead.id)).toEqual(["unsent"]);
   runner.dispose();
 });
 
 it("通常の質問には添付して答えられる。待っている別の文や許可の返事とは混ぜない",async()=>{
   const {runner,state,event,lead}=await withFiles();
-  runner.dispatch({t:"boss",text:"日取りを決めて",at:Date.now()});
+  // 仕事に番号の無い会話（並行受付オフ）：質問への答えは表示中の質問に渡り、預かった指示はそのあと
+  runner.dispatch({t:"boss",text:"日取りを決めて",at:Date.now(),parallel:false});
   await vi.advanceTimersByTimeAsync(2);
-  runner.dispatch({t:"boss",text:"あとの指示",at:Date.now()});
+  runner.dispatch({t:"boss",text:"あとの指示",at:Date.now(),parallel:false});
   event({kind:"assistant_text",text:"[[質問]]候補日は？[[/質問]]"},lead.id);
   event({kind:"result",subtype:"success"},lead.id);
   expect(state().log.some(m=>m.kind==="question"&&!m.answered)).toBe(true);

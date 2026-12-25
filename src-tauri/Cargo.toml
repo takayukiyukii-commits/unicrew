@@ -1,6 +1,6 @@
 [package]
 name = "unicrew"
-version = "0.10.4"
+version = "0.11.0"
 description = "UNICREW - AIを動かすことに特化したマルチAIデスクトップ。"
 authors = ["uniLinks / ZUBOLAND"]
 edition = "2021"
@@ -60,6 +60,12 @@ dirs = "5.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "rustls-native-certs", "multipart", "json"] }
 async-trait = "0.1"
 thiserror = "2.0"
+# 端末接続の PC 側（src/remote_relay/）。Noise_IK_25519_ChaChaPoly_BLAKE2s だけを使う。版は固定し、機能は使う暗号だけに絞る。
+snow = { version = "=0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"] }
+# 中継への線の TLS（wss）。reqwest が使っているものと同じ rustls の系統（版はロックのまま）。自前の暗号は足さない。
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# 配布版の中継では、OS が信頼する証明書を使う。
+rustls-native-certs = "0.8"
 
 # 業界標準 ACP（Agent Client Protocol）— Zed 主導のオープンプロトコル。
 # Goose / OpenCode / Codex-acp / Kiro 等の ACP 対応 agent と型付き JSON-RPC で通信する。
@@ -84,6 +90,12 @@ webview2-com = "=0.38.2"
 windows = { version = "=0.61.3", features = ["Win32_System_Com_StructuredStorage"] }
 wry = { version = "=0.55.1", default-features = false, features = ["os-webview"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_Environment", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Globalization"] }
+
+[dev-dependencies]
+# 停止や番の終了を待つ試験だけ、負荷や OS の時計合わせに依存しない仮想時計を使う。
+tokio = { version = "1.40", features = ["test-util"] }
+# 試験の中の TLS の相手役に、その場で証明書を作る（鍵をリポに置かない）。試験だけ。
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 tao = { version = "=0.35.2", default-features = false, features = ["rwh_06"] }

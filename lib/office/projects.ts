@@ -2,6 +2,7 @@ import { worktreeBranch, type WorktreeOptions } from "../worktree";
 import type { Office } from "./types";
 import { projectKey } from "../project-settings";
 import { hasProviderWork } from "./provider-tasks";
+import { pendingStaff } from "./jobs";
 
 export interface Project {
   id: string;
@@ -63,7 +64,8 @@ export function losesWork(run: import("./types").OfficeRun) {
 }
 
 export function canSeparate(run: import("./types").OfficeRun) {
-  return !run.deviceMove && !needsFileCheck(run) && !run.busy && !run.awaiting.length && !run.approval && !run.permissions.length && !run.pending?.length
+  // 報告を預かっている間に報告を返し終えた担当は、待つものに数えない（預かった報告だけなら定期実行を受け付ける）
+  return !run.deviceMove && !needsFileCheck(run) && !run.busy && !pendingStaff(run).length && !run.approval && !run.permissions.length && !run.pending?.length
     && !run.log.some((m) => m.kind === "question" && !m.answered)
     && Object.values(run.staff).every((s) => !hasProviderWork(s) && (s.status === "idle" || s.status === "done"));
 }

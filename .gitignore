@@ -7,6 +7,7 @@ build
 # Tauri
 src-tauri/target
 scripts/release-check/target
+scripts/remote-relay/device-noise/target
 
 # OS
 .DS_Store
@@ -48,6 +49,8 @@ scripts/*.py
 # 出荷前ゲートの検査（verify_*.py）は CI（check.yml）が読むので必ず追跡する（2026-09-04・verify_version_sync.py が黙って ignore されていた）
 !scripts/verify_*.py
 !scripts/release_draft.py
+!scripts/prepare_winget.py
+!scripts/test_prepare_winget.py
 !scripts/build_tauri.js
 # 検証スクリプトは追跡する（次に触る人が同じ手順で測り直せないと意味がない）
 !scripts/verify_image_attachment.py
@@ -65,6 +68,10 @@ GEMINI.md
 
 # 手元で他社のロゴを見比べるための置き場。公開リポジトリには入れない
 local-review/
+
+# wrangler（手元の Workers の形の中継）の作業用のフォルダ。接続元の地域などの控え（cf.json）が入ることがある。コミットしない
+# （試験の道具 scripts/remote-relay/workers/driver.mjs は、ここではなく状態のフォルダの中で動かす。手で wrangler を動かしたときの備え）
+.wrangler/
 
 # 表示用の同梱ファイル。版を固定した依存からNextの起動時に用意する。
 /public/unicrew-readers/

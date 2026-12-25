@@ -1,11 +1,13 @@
 "use client";
 
 import { BetaBadge } from "@/components/BetaBadge";
+import { BrandMark } from "@/components/BrandMark";
 import { useAvailableUpdate } from "@/components/UpdateNotice";
 import { useTranslation } from "@/lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download } from "lucide-react";
 import clsx from "clsx";
+import { windowRow } from "@/lib/window-frame";
 
 export interface MenuAction {
   label: string;
@@ -35,6 +37,12 @@ export function AppMenuBar({ menus }: Props) {
   const update = useAvailableUpdate();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  // この行は窓のいちばん上に来る。右上の窓のボタンと重なる間は、右に余白を足してもらう
+  const wrap = useCallback((el: HTMLDivElement | null) => {
+    wrapRef.current = el;
+    const stop = windowRow(el);
+    return () => { wrapRef.current = null; stop?.(); };
+  }, []);
 
   // 外側クリックで閉じる
   useEffect(() => {
@@ -63,11 +71,13 @@ export function AppMenuBar({ menus }: Props) {
 
   return (
     <div
-      ref={wrapRef}
+      ref={wrap}
+      data-window-grab=""
       className="shrink-0 flex items-stretch bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] text-[12.5px] select-none"
       style={{ height: 32 }}
     >
       <div className="px-3 flex items-center font-bold tracking-tight text-[13px] text-[var(--color-text)]">
+        <BrandMark className="mr-1.5" />
         UNICREW
         <BetaBadge />
       </div>

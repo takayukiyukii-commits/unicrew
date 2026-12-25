@@ -9,7 +9,11 @@ import type { Office } from "./types";
 export type Attachment =
   | { kind: "text"; name: string; body: string; size: number }
   | { kind: "image"; name: string; mime: "image/png" | "image/jpeg"; data: string; size: number };
-export type AttachmentSend = (text: string, files: readonly Attachment[]) => boolean;
+/**
+ * 添付して送る。false＝会話や宛先が変わったので送らない（窓は中止の表示になる）。
+ * { notice }＝いまは送らないが、窓の文と添付はそのまま残して知らせを出す（確かめてもう一度押せば送れる）。
+ */
+export type AttachmentSend = (text: string, files: readonly Attachment[]) => boolean | { notice: string };
 
 export const fileTypes = ".txt,.md,.csv,.tsv,.json,.yaml,.yml,.toml,.js,.jsx,.ts,.tsx,.css,.html,.py,.rs,.sql,.log,.png,.jpg,.jpeg";
 const textBytes = 48_000;
@@ -110,4 +114,5 @@ export function attachmentPayload(files: readonly Attachment[]) {
   return { appendix, snapshots };
 }
 
-export type AttachmentDelivery = ReturnType<typeof attachmentPayload> & { target: string; staffId: string };
+/** keep＝手元の控え（attach-hold）の番号。受け付けた依頼ごとに付ける */
+export type AttachmentDelivery = ReturnType<typeof attachmentPayload> & { target: string; staffId: string; keep?: string };

@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "window-frame",
+  "description": "OS の題名の行を出さないメイン窓（Windows）が、画面の上の行と自分のボタンで、窓を動かす・小さくする・大きくする・閉じるための許可。ほかの窓と、ほかの OS には付けない。",
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "windows"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close"
+  ]
+}

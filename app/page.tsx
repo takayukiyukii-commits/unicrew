@@ -51,6 +51,7 @@ import { OutsidePanel } from "@/components/OutsidePanel";
 import { showOutside } from "@/lib/office/outside-connect";
 import { DevicesPanel, useDevicesOpen } from "@/components/DevicesPanel";
 import { showDevices } from "@/lib/office/owner-link";
+import { ARCHIVE_JUMP, pendingArchive, requestArchive } from "@/lib/office/archive-jump";
 import type { CreateRoutineWorkspace } from "@/lib/routine-target";
 import OfficeView from "@/components/office/OfficeView";
 import { openPromptAction } from "@/components/office/PromptLinks";
@@ -93,6 +94,7 @@ import NoticeHost from "@/components/NoticeHost";
 import { useDeviceNotices } from "@/components/useDeviceNotices";
 import { useStarPrompt } from "@/components/useStarPrompt";
 import { defaultWorkspacePath, getApiKeyState, isTauri, pickEditorFile, pickWorkspace } from "@/lib/tauri";
+import { windowRow } from "@/lib/window-frame";
 
 import { registerWindow } from "@/lib/worktree-window";
 
@@ -191,6 +193,13 @@ function Application() {
   const chatShell = mainView === "office" && !!conversationId;
   const backgroundStatus = useBackgroundFetch(chatShell && clientReady ? conversationId : null, officeWorkspace, settings);
   const filesOverlay = useExplorerOverlay(chatShell && explorerOpen);
+  // 設定の「対応済みの会話」から来たとき、会話の上に重なるファイル一覧は閉じる（ターミナルから戻ったあとに重なる場合も）
+  useEffect(() => {
+    const close = () => { if (filesOverlay && pendingArchive("shell")) setExplorerOpen(false); };
+    close();
+    window.addEventListener(ARCHIVE_JUMP, close);
+    return () => window.removeEventListener(ARCHIVE_JUMP, close);
+  }, [filesOverlay]);
   const chatSidebar = useRef<(() => void) | null>(null);
   // 同じターミナルを左右表示と全体表示で使う。会話の切替や表示幅によって起動し直さない。
   const hasTerminal = !!conversationId && clientReady && isTauri();
@@ -1029,7 +1038,7 @@ function Application() {
       <div inert={shortcutOverlay || paletteOpen} className="flex min-h-0 flex-1 flex-col">
       {!chatShell && <AppMenuBar menus={menuDefs} />}
       <UpdateBand />
-      {pendingTerminal.length > 0 && <div className="max-h-[28vh] shrink-0 overflow-y-auto border-b border-amber-300 bg-amber-50 text-sm text-amber-950">
+      {pendingTerminal.length > 0 && <div ref={windowRow} className="max-h-[28vh] shrink-0 overflow-y-auto border-b border-amber-300 bg-amber-50 text-sm text-amber-950">
         {pendingTerminal.map((item) => {
           const ready = !!item.target && sameTarget(item.target, terminalTarget);
           return <div key={item.id} className="flex flex-wrap items-center gap-3 border-b px-4 py-2">
@@ -1054,7 +1063,7 @@ function Application() {
           </div>;
         })}
       </div>}
-      {deliveryError && <div role="alert" className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm flex flex-wrap items-center gap-3">
+      {deliveryError && <div ref={windowRow} role="alert" className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm flex flex-wrap items-center gap-3">
         <span>{tr(`officeDelivery.${deliveryError}`)}</span>
         <button type="button" className="underline" onClick={() => setMainView("office")}>{tr("past.openOffice")}</button>
         <button type="button" className="underline" onClick={() => setDeliveryError(null)}>{tr("common.close")}</button>
@@ -1089,7 +1098,7 @@ function Application() {
           className={below ? "flex h-[40%] min-h-0 shrink-0 flex-col border-t bg-[#faf9f6]" :
             docked ? "flex w-[46%] min-w-0 shrink-0 flex-col border-l bg-[#faf9f6]" :
             mainView === "terminal" ? "flex min-h-0 min-w-0 flex-1 flex-col bg-[#faf9f6]" : "hidden"}>
-          {(hasTerminal || dockTarget) && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b bg-white px-2 py-1 text-xs text-slate-800">
+          {(hasTerminal || dockTarget) && <div ref={windowRow} className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b bg-white px-2 py-1 text-xs text-slate-800">
             {docked && <span className="mr-auto">{tr("terminalDock.folder")}</span>}
             {canShowBelow && !below && <button type="button" className="rounded border px-2 py-1 hover:bg-slate-100"
               onClick={() => openTerminal("bottom")}>{tr("terminalDock.below")}</button>}
@@ -1128,7 +1137,9 @@ function Application() {
         forceOpenCategory={setupCategory} forceOpenAccordionKey={setupTick}
         onAddSession={(session) => addSession.current?.(session) ?? "failed" /* plainwords-ok 保存結果の値。画面では AcpSessions が保存できない理由と対処を示す。 */}
         onOpenAiGuard={() => { setSettingsView("closed"); setAiGuardOpen(true); }}
-        onOpenRoutines={() => { setSettingsView("closed"); setRoutinesOpen(true); }} onSave={(next, base) => {
+        onOpenRoutines={() => { setSettingsView("closed"); setRoutinesOpen(true); }}
+        onOpenDevices={() => { setSettingsView("closed"); void showDevices(); }}
+        onOpenArchive={() => { setSettingsView("closed"); setMainView("office"); requestArchive(); }} onSave={(next, base) => {
         // 変わった項目だけを、保存されている最新に重ねる（古い画面の全体で、別の所で変えた値を戻さない＝R1）。
         // 末尾の［保存］は開いたときの値を base に渡す（開いている間に別の所で変えた値を戻さない）
         const r = saveChanges(base ?? settings, next);

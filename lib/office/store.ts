@@ -7,6 +7,8 @@ import { readGoal } from "./local-goal";
 import { readContinuation } from "./continue-after-close";
 import { markPaused, restorePaused } from "./paused-requests";
 import { readWaitingFiles } from "./waiting-files";
+import { readDeferredAsks, repairJobs, repairLeadTurn } from "./jobs";
+import { readAsks } from "./asks";
 /**
  * 会社（Office）と、その「いま」（OfficeRun）の保存。
  *
@@ -480,6 +482,7 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
   if (typeof usage.startedAt !== "number") usage.startedAt = null;
   if (typeof usage.title !== "string" || !usage.title) delete usage.title;
   if (typeof usage.titlePrivate !== "boolean") delete usage.titlePrivate;
+  if (usage.titleDirect !== true) delete usage.titleDirect;
   if (typeof usage.activeSince !== "number") usage.activeSince = null;
   const held = restorePaused(office.id, arr<OfficeRun["log"][number]>(s.log, base.log)
     .filter(m => typeof m.text === "string"), s.pausedRequests);
@@ -522,7 +525,15 @@ export function repairRun(saved: unknown, office: Office): OfficeRun | null {
     limits: readLimits(s.limits),
     limitWait: readLimitWait(s.limitWait),
     awaiting: Array.isArray(s.awaiting) ? s.awaiting.filter((x): x is string => typeof x === "string") : [],
-    reports: arr(s.reports, base.reports),
+    reports: arr(s.reports, base.reports).map((r) => {
+      // 渡すときに files を並びとして読むので、形の違う値は空にする（読み込みで落とさない）
+      let out = Array.isArray(r.files) && r.files.every((f) => typeof f === "string") ? r : { ...r, files: Array.isArray(r.files) ? r.files.filter((f): f is string => typeof f === "string") : [] };
+      if (out.job !== undefined && typeof out.job !== "string") { const { job: _job, ...rest } = out; out = rest; }
+      if (out.id !== undefined && typeof out.id !== "string") { const { id: _id, ...rest } = out; out = rest; }
+      if (out.uncertain !== undefined && out.uncertain !== true) { const { uncertain: _u, ...rest } = out; out = rest; }
+      return out;
+    }),
+    ...readJobs(s),
     pausedRequests: held.pausedRequests,
     waitingFiles: readWaitingFiles(s.waitingFiles),
     pendingTarget: typeof s.pendingTarget === "string" && /^[a-f0-9]{64}$/.test(s.pendingTarget) ? s.pendingTarget : undefined,
@@ -1133,4 +1144,51 @@ export function pruneLegacyRecords(): { removed: string[]; kept: number } | null
     console.warn("前の版の記録を片付けられませんでした", error);
     return null;
   }
+}
+
+/** 返事待ちの間に受けた別の仕事の記録（lib/office/jobs.ts）。形が違うものは捨てる。 */
+type JobFields = "jobs" | "jobId" | "jobAt" | "busyNote" | "parallel" | "jobRev" | "ctx" | "leadTurn" | "stopping" | "pendingTriage" | "holdDelivery" | "heldDispatch" | "jobNote" | "questionJob" | "questionNote" | "questionId" | "autoAnswering" | "deferredAsks" | "asks" | "askPause";
+function readJobs(s: Record<string, unknown>): Pick<OfficeRun, JobFields> {
+  const out: Pick<OfficeRun, JobFields> = {};
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+  if (count(s.jobRev)) out.jobRev = s.jobRev;
+  if (count(s.ctx)) out.ctx = s.ctx;
+  const turn = repairLeadTurn(s.leadTurn);
+  if (turn) out.leadTurn = turn;
+  if (Array.isArray(s.stopping)) {
+    const stopping = s.stopping.filter((x): x is string => typeof x === "string").slice(0, 50);
+    if (stopping.length) out.stopping = stopping;
+  }
+  if (s.pendingTriage === true) out.pendingTriage = true;
+  if (s.holdDelivery === true) out.holdDelivery = true;
+  if (Array.isArray(s.heldDispatch)) {
+    const held = s.heldDispatch.flatMap((h): { staff: string; job?: string; task?: string; at: number }[] => {
+      const x = h as Record<string, unknown> | null;
+      if (!x || typeof x.staff !== "string" || !Number.isSafeInteger(x.at)) return [];
+      return [{ staff: x.staff, at: x.at as number, ...(typeof x.job === "string" ? { job: x.job } : {}),
+        ...(typeof x.task === "string" ? { task: x.task } : {}) }];
+    }).slice(-20);
+    if (held.length) out.heldDispatch = held;
+  }
+  if (typeof s.jobNote === "string" && s.jobNote) out.jobNote = s.jobNote.slice(0, 4000);
+  if (typeof s.questionJob === "string" && s.questionJob && s.questionJob.length <= 80) out.questionJob = s.questionJob;
+  if (out.questionJob && typeof s.questionNote === "string" && s.questionNote) out.questionNote = s.questionNote.slice(0, 4000);
+  // 質問の番号が無い古い保存は、開いている質問が1件でも推し量って結び付けない（engine が宛先の決まらない記録として残す）
+  if (out.questionJob && typeof s.questionId === "string" && s.questionId && s.questionId.length <= 80) out.questionId = s.questionId;
+  // 前の版の、送り終えた知らせの無い完全自動の答え（読み込んだあと、engine が「届いたか分からない」記録として正本へ移す。自動では送り直さない）
+  if (typeof s.autoAnswering === "string" && s.autoAnswering && s.autoAnswering.length <= 80) out.autoAnswering = s.autoAnswering;
+  // 前の版の後送りの記録（読み込んだあと、engine が確認・質問の正本へ移す）
+  const deferred = readDeferredAsks(s.deferredAsks);
+  if (deferred) out.deferredAsks = deferred;
+  // 確認・質問の正本（渡している途中の記録は、読み直した時点で「届いたか分からない」）
+  const asks = readAsks(s.asks);
+  if (asks) out.asks = asks;
+  if (s.askPause === true) out.askPause = true;
+  const jobs = repairJobs(s.jobs);
+  if (jobs) out.jobs = jobs;
+  if (typeof s.jobId === "string" && s.jobId && s.jobId.length <= 80) out.jobId = s.jobId;
+  if (typeof s.jobAt === "number" && Number.isFinite(s.jobAt)) out.jobAt = s.jobAt;
+  if (typeof s.busyNote === "string" && s.busyNote) out.busyNote = s.busyNote.slice(0, 4000);
+  if (s.parallel === true) out.parallel = true;
+  return out;
 }

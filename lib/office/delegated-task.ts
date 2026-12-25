@@ -2,9 +2,11 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { agentAddress, agentSessionKey } from "./agents";
 import { findStaffByAddress } from "./protocol";
-import type { Office, OfficeRun, Staff, ThreadLine } from "./types";
+import type { Office, OfficeJob, OfficeRun, Staff, ThreadLine } from "./types";
 import { canQuote } from "./shareable";
 import { cleanJobName } from "./job-name";
+import { isActive, MAX_OPEN_JOBS, openJobCount, stopPending } from "./jobs";
+import { numbered } from "./asks";
 
 const direction = {
   implementation: "実装を担当します。必要な変更を絞り、動作を確かめてください。",
@@ -60,6 +62,10 @@ export interface Delegation extends TaskLimits {
   previous?: string;
   stoppedBy?: "lead" | "user";
   continued?: true;
+  /** 頼んだときの仕事の番号（返事待ちの間に別の仕事を受けるとき）。続きから頼むときの戻り先はこれだけで決める。 */
+  job?: string;
+  /** 頼んだときの仕事を取り消した（仕事の記録が一覧から消えたあとも、続きから頼まない）。 */
+  cancelled?: true;
 }
 type TaskRow = ThreadLine & { delegation: Delegation };
 
@@ -82,8 +88,14 @@ export function beginDelegation(office: Office, run: OfficeRun, member: Staff, p
   const row = lines?.at(-1);
   if (!lines || !row || row.role !== "in" || row.delegation) return run;
   const delegation: Delegation = { ...limits, binding: binding(office, member, row, limits), state: "working", changedAt: row.at,
-    ...(previous ? { previous, continued: true } : {}) };
+    ...(previous ? { previous, continued: true } : {}), ...(jobFor(run, lines, previous) ? { job: jobFor(run, lines, previous) } : {}) };
   return { ...run, threads: { ...run.threads, [member.id]: [...lines.slice(0, -1), { ...row, delegation }] } };
+}
+
+/** 新しい依頼の記録に付ける仕事の番号。続きから頼んだ依頼は、前の依頼の仕事が動いていればそれを引き継ぐ。 */
+function jobFor(run: OfficeRun, lines: ThreadLine[], previous?: string): string | undefined {
+  const before = previous ? lines.find((l) => l.id === previous)?.delegation?.job : undefined;
+  return before !== undefined && (before === run.jobId || run.jobs?.some((j) => j.id === before && isActive(j))) ? before : run.jobId;
 }
 
 export function lastDelegation(run: OfficeRun, id: string): TaskRow | null {
@@ -94,6 +106,8 @@ export function lastDelegation(run: OfficeRun, id: string): TaskRow | null {
       (row.delegation.approvalRequired !== undefined && row.delegation.approvalRequired !== true) ||
       (row.delegation.previous !== undefined &&
         (typeof row.delegation.previous !== "string" || !taskIdFormat.test(row.delegation.previous))) ||
+      (row.delegation.job !== undefined && (typeof row.delegation.job !== "string" || !row.delegation.job || row.delegation.job.length > 80)) ||
+      (row.delegation.cancelled !== undefined && row.delegation.cancelled !== true) ||
       !["working", "stopped", "interrupted", "failed", "denied", "question", "reported", "withheld"].includes(row.delegation.state)) return null;
   return row as TaskRow;
 }
@@ -119,6 +133,18 @@ export function endDelegation(run: OfficeRun, id: string, state: TaskState, at: 
   return { ...run, threads: { ...run.threads, [id]: lines } };
 }
 
+/** 取り消した仕事の依頼に印を付ける（停止を確かめて仕事の記録が消えたあとも、その依頼を続きから頼めないようにする）。 */
+export function markCancelledJob(run: OfficeRun, job: string): OfficeRun {
+  if (!run.threads) return run;
+  let threads = run.threads;
+  for (const id of Object.keys(run.threads)) {
+    const row = lastDelegation(run, id);
+    if (!row || row.delegation.job !== job || row.delegation.cancelled) continue;
+    threads = { ...threads, [id]: run.threads[id].map(l => l !== row ? l : { ...row, delegation: { ...row.delegation, cancelled: true as const } }) };
+  }
+  return threads === run.threads ? run : { ...run, threads };
+}
+
 export function interruptDelegations(run: OfficeRun, at: number, stoppedBy?: "user") {
   for (const id of run.awaiting) run = endDelegation(run, id, stoppedBy ? "stopped" : "interrupted", at, stoppedBy);
   return run;
@@ -136,16 +162,18 @@ export function taskFor(office: Office, run: OfficeRun, taskId: string) {
 }
 
 export function canStopTask(run: OfficeRun, member: Staff, row: TaskRow) {
+  // 受け取り不明で戻した前の報告は数えない（同じ担当の新しい依頼が作業中なら止められる）
   return row.delegation.state === "working" && run.awaiting.includes(member.id) &&
-    !run.reports.some(r => r.staffId === member.id) &&
+    !run.reports.some(r => r.staffId === member.id && !r.uncertain) &&
     (run.staff[member.id]?.status === "working" || run.permissions.some(p => p.staffId === member.id));
 }
 
 export function canResumeTask(office: Office, run: OfficeRun, member: Staff, row: TaskRow, by: "user" | "lead") {
   const job = row.delegation;
-  if (!["stopped", "failed", "interrupted"].includes(job.state) ||
-      !office.workspace || run.importedChat || run.approval || run.usage.budgetStopped ||
-      run.limitWait || run.permissions.length || run.pending?.length || run.log.some(m => m.kind === "question" && !m.answered) ||
+  if (!["stopped", "failed", "interrupted"].includes(job.state) || run.stopping?.includes(member.id) ||
+      // 確認・質問の答えを待つ間に止めるのは、仕事に番号の無い会話（仕事が1つだけ）だけ。番号の付いた会話では、待つのはその仕事だけ
+      !office.workspace || run.importedChat || (!numbered(run) && (!!run.approval || run.log.some(m => m.kind === "question" && !m.answered))) ||
+      run.usage.budgetStopped || run.limitWait || run.permissions.length || run.pending?.length ||
       run.routineResults?.[0]?.state === "running" || run.routineResults?.[0]?.state === "waiting" ||
       run.staff[member.id]?.status !== "idle" || row.text.length > 4000 || !row.text.trim() ||
       row.privateQuote || job.binding !== binding(office, member, row, row.delegation) || !mayRelay(office, row.text)) return false;
@@ -153,7 +181,27 @@ export function canResumeTask(office: Office, run: OfficeRun, member: Staff, row
   if (by === "lead" && (job.state !== "failed" || job.continued ||
       run.log.some(m => m.kind === "boss" && m.at > row.at))) return false;
   if (by === "user" && run.busy && !run.awaiting.includes(member.id)) return false;
-  return !run.awaiting.includes(member.id) || run.reports.some(r => r.staffId === member.id && r.failed);
+  if (job.cancelled || (by === "user" && !resumeHome(run, row))) return false;
+  return !run.awaiting.includes(member.id) || run.reports.some(r => r.staffId === member.id && r.failed && !r.uncertain);
+}
+
+/**
+ * 利用者が「続きから頼む」とき、その依頼を戻す仕事（返事待ちの間に別の仕事を受ける会話だけ）。
+ * - 頼んだときの仕事がいまの仕事なら、いまの仕事のまま（"current"）
+ * - 止めて置いた・止めた仕事なら、その仕事（取り消した・止まったか確かめ中の仕事、上限を超える再開は断る）
+ * - 戻り先が分からない（古い記録・仕事がもう無い）なら、ほかに動いている仕事が無いときだけいまの仕事で続ける
+ *   （担当の名前だけで仕事を当てない。ほかの仕事の報告・完了に混ぜない）
+ */
+export function resumeHome(run: OfficeRun, row: TaskRow): "current" | OfficeJob | null {
+  // 取り消した仕事の依頼は、仕事の記録が消えたあとも戻さない（いまの仕事に入れない）
+  if (row.delegation.cancelled) return null;
+  const id = row.delegation.job;
+  if (id !== undefined && id === run.jobId) return "current";
+  const home = id === undefined ? undefined : run.jobs?.find((j) => j.id === id);
+  if (!home) return run.jobs?.some(isActive) ? null : "current";
+  if (home.state === "cancelled" || stopPending(run, home)) return null;
+  if (!isActive(home) && openJobCount(run) >= MAX_OPEN_JOBS) return null;
+  return home;
 }
 
 export function taskSnapshot(office: Office, run: OfficeRun, member: Staff) {

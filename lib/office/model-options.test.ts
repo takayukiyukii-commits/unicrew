@@ -103,15 +103,15 @@ it("端末の一覧をモデル別に絞る。別の版の強さや別の AI の
   expect(readCatalog("codex", { ...data, models: [...data.models, data.models[0]] })).toBeNull();
 });
 
-it("固定版・いつも最新・おまかせを区別して表示言語の言葉で出し、別名に推論の強さを付けない", () => {
+it("固定版・版を書かない呼び名・おまかせを表示言語の言葉で出し、別名に注記と推論の強さを付けない", () => {
   expect(modelLabel(astra)).toBe("GPT-6.3 Astra · Persistent");
   expect(modelLabel(opus)).toBe("Claude Opus 5.5 · Max");
   expect(modelTitle("gpt-5.5")).toBe("GPT-5.5");
   expect(modelTitle("claude-fable-5-2")).toBe("Claude Fable 5.2");
   setLocale("ja");
-  expect([modelTitle("sonnet"), modelTitle("codex-default")]).toEqual(["Claude Sonnet（いつも最新）", "Codex（おまかせ）"]);
+  expect([modelTitle("sonnet"), modelTitle("codex-default")]).toEqual(["Claude Sonnet", "Codex（おまかせ）"]);
   setLocale("en");
-  expect([modelTitle("sonnet"), modelTitle("codex-default")]).toEqual(["Claude Sonnet (latest)", "Codex (default)"]);
+  expect([modelTitle("sonnet"), modelTitle("codex-default")]).toEqual(["Claude Sonnet", "Codex (default)"]);
   for (const model of ["haiku", "codex-default", "unknown", "constructor", "gpt-5.5 test"]) {
     expect(isModelChoice({ model, effort: "low" })).toBe(false);
   }

@@ -1851,6 +1851,26 @@ export async function agentSend(
   });
 }
 
+/**
+ * 従量制の接続で、送る本文を本人に確かめるだけ（書き込まない）。確かめたら true、従量制でなければ false。
+ * 確かめたあと、呼び出し側が仕事・版・宛先を照合し直してから同じ本文で agentSend を呼ぶ（Rust 側は同じ本文なら確認を出し直さない）。
+ */
+export async function agentSendReview(sessionId: string, text: string): Promise<boolean> {
+  if (!isTauri()) throw new Error("agentSendReview は Tauri 環境のみ対応");
+  const invoke = await loadInvoke();
+  return await invoke<boolean>("agent_send_review", { sessionId, text });
+}
+
+/**
+ * agentSendReview で本人が確かめた本文として送る。従量制で確かめが揃わない（期限切れ・使い済み・本文や接続先の違い）ときは、
+ * Rust 側は窓を出し直さず CLI_PROFILE_REVIEW_STALE で断る（書き込まない）。呼び出し側は確かめと照合からやり直す。
+ */
+export async function agentSendReviewed(sessionId: string, text: string): Promise<void> {
+  if (!isTauri()) throw new Error("agentSend は Tauri 環境のみ対応");
+  const invoke = await loadInvoke();
+  await invoke("agent_send", { req: { session_id: sessionId, text, images: [], reviewed: true } });
+}
+
 /** 対象の依頼を指定して追送する。受領確認に失敗したとき、新しい依頼に変えて再送しない。 */
 export async function steerAgent(sessionId: string, turn: string, text: string): Promise<void> {
   if (!isTauri()) throw new Error("STEER_UNAVAILABLE");

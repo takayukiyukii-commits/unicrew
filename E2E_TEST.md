@@ -140,5 +140,5 @@ python scripts/verify_public_repo.py
 
 Rust の試験は `check` の `cargo` の仕事で動く（Windows は試験まで、macOS・Linux はコンパイルまで）。
 実機では導入・ログイン・会話の開始・指示・確認・納品までを各対象OSで確認する。
-Aboutの独立アプリ表記とOSS表記、公式ロゴ画像を使っていないことも確認する。
+Aboutの独立アプリ表記とOSS表記、各社のロゴ画像がモデル選択の左の一覧のほかに出ていないことも確認する。
 CLIを起動できない場合は設定の導入・ログイン状態、CLIのPATHを確認する。Claudeの導入は公式ネイティブインストーラを使用し、Windowsで失敗した場合のみwingetへフォールバックする。

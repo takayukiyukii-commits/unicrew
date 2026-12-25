@@ -712,31 +712,60 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   .crew-icon-button, .crew-tooltip { border: 1px solid ButtonText; }
   .crew-icon-button:disabled { opacity: 1; color: GrayText; }
 }
-.settings-mobile-page { display: none; }
 .settings-body > [data-settings-sec] > section.border { border-color: transparent; }
+/* 本文の入れ物：T3 Code v0.1.16 の WorkspacePageContainer（readable＝最大56rem・中央）と同じ余白。
+   上24px・下48px・左右20px（40rem 以上は24px）。節の中の並びは20px、節と節（section・fieldset どうし）の間は32px。
+   節の見出し（節の直下の h3、節の section・fieldset の先頭の見出し）は16px・semibold。 */
+.settings-body { padding: 1.5rem 1.25rem 3rem; }
+@media (min-width: 40rem) { .settings-body { padding-inline: 1.5rem; } }
+.settings-page { max-width: 56rem; margin-inline: auto; container: settings-page / inline-size; }
+.settings-page:not([hidden]) { display: flex; flex-direction: column; gap: 1.25rem; }
+.settings-page > :is(section, fieldset) + :is(section, fieldset) { margin-top: .75rem; }
+.settings-page > h3,
+.settings-page > :is(section, fieldset) > :is(h3, h4, legend):first-child { font-size: 1rem; line-height: 1.75rem; font-weight: 600; }
+/* 検索で選んだ行を少しのあいだ枠で示す（T3 の一時の強調）。動きを減らす設定・OS の設定では動かさない */
+.settings-body [data-settings-flash] { outline: 2px solid var(--color-accent); outline-offset: 4px; border-radius: .5rem; animation: settings-flash 1.6s ease-out forwards; }
+@keyframes settings-flash { 0%, 60% { outline-color: var(--color-accent); } 100% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .settings-body [data-settings-flash] { animation: none; } }
+html[data-motion="reduce"] .settings-body [data-settings-flash] { animation: none !important; }
+/* いまの状態では出ない項目を選んだときの理由。本文の上に留める */
+/* 空のときも読み上げの入れ物として残す（display:none にすると、文字を入れても読まれないことがある） */
+.settings-note:empty { height: 0; margin: 0; padding: 0; border: 0; overflow: hidden; }
+.settings-note { position: sticky; top: 0; z-index: 1; max-width: 56rem; margin: 0 auto 1rem; padding: .5rem .75rem; border: 1px solid var(--color-border); border-radius: .5rem; background: var(--color-panel, var(--color-bg)); font-size: .8125rem; }
+/* 行の幅が32rem 未満なら、名前と説明の下に切り替えを置く（T3 の SettingsRow と同じ折り返し） */
+@container settings-page (max-width: 31.99rem) {
+  .settings-body .settings-page label:has(> input[type="checkbox"]) { flex-direction: column; align-items: flex-start; }
+  .settings-body label:has(> input[type="checkbox"]) > input[type="checkbox"] { margin-inline: 0; align-self: flex-start; }
+}
 
-/* 小さな窓は検索と一覧を上にして、選択欄と説明に横幅を残す。 */
-@media (max-width: 42rem) {
-  .settings-mobile-page { display: block; }
-  .settings-page-links { display: none; }
-  .settings-overlay { padding: 0; }
-  .settings-overlay > div { height: 100dvh; border-radius: 0; }
-  .settings-overlay > div > :is(:first-child,:last-child) { padding: .45rem .75rem; }
-  .settings-columns { flex-direction: column; }
-  .settings-columns > nav {
-    width: 100%;
-    max-height: min(13rem, 30dvh);
-    border-right-width: 0;
+/* 設定の窓の形：T3 Code v0.1.16（AppRouteModal・SettingsSidebarNav）と同じ寸法。
+   40rem 未満は全画面（上下は安全域）。40rem 以上は周りに24px・64rem 以上は40px、最大 80rem × 60rem・角16px・枠線。 */
+.settings-panel { width: 100%; height: 100%; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+@media (min-width: 40rem) {
+  .settings-overlay { padding: 1.5rem; }
+  .settings-panel { max-width: 80rem; max-height: 60rem; border-radius: 1rem; border: 1px solid var(--color-border); padding: 0; }
+}
+@media (min-width: 64rem) { .settings-overlay { padding: 2.5rem; } }
+.settings-search-open { display: none; }
+/* 48rem 未満は節の列を絵だけの56pxにし、検索は虫眼鏡で開いて本文の上に広げる */
+@media (max-width: 47.99rem) {
+  .settings-nav:not([data-searching]) { width: 3.5rem; }
+  .settings-nav:not([data-searching]) .settings-search { display: none; }
+  .settings-nav:not([data-searching]) .settings-search-open {
+    display: flex; width: 2.5rem; height: 2.5rem; align-items: center; justify-content: center; border-radius: .375rem;
+    color: var(--color-secondary-text);
   }
-  .settings-columns > nav > :first-child { flex: none; }
-  .settings-columns > nav > :last-child { flex: 1 1 auto; min-height: 0; }
-  .settings-columns > .settings-body { min-height: 0; padding: .75rem; }
+  .settings-nav:not([data-searching]) .settings-search-open:hover { background: var(--color-panel, var(--color-bg)); }
+  .settings-nav:not([data-searching]) .settings-page-link { justify-content: center; padding-inline: 0; height: 2.5rem; }
+  /* 細い列ではまとまりの見出しを読み上げだけにし、まとまりの間を線で分ける（T3 と同じ） */
+  .settings-nav-group + .settings-nav-group { border-top: 1px solid var(--color-border); padding-top: 1rem; }
+  .settings-nav:not([data-searching]) :is(.settings-nav-label, .settings-nav-heading) {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  .settings-nav[data-searching] { position: absolute; inset-block: 0; inset-inline-start: 0; z-index: 10; width: 100%; }
+  .settings-head { padding-inline-start: .75rem; }
   .settings-body :is(input,select,textarea) { max-width: 100%; min-width: 0; }
   .settings-body :is(button,label) { overflow-wrap: anywhere; }
-}
-@media (min-width: 31rem) and (max-width: 42rem) and (max-height: 28rem) {
-  .settings-columns { flex-direction: row; }
-  .settings-columns > nav { width: 35%; max-height: none; }
 }
 @media (forced-colors: active) {
   [data-user-card], [data-chat-composer] { outline: 1px solid CanvasText; }
@@ -863,3 +892,49 @@ html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type
   border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
   padding-top: .75rem;
 }
+
+/* ───── 窓のボタン（OS の題名の行を出さない窓＝Windows のメイン窓だけ）─────
+   3つのボタンは窓の右上に固定する。確認の小窓や設定の画面（z-index 50 以上）よりは下に置く
+   ＝小窓が角まで広がっても、小窓の「閉じる」と窓の「閉じる」が重ならない。
+   小窓が開いている間は、その外側の地ごしに押せる（lib/window-frame.ts。指している間は data-hover が付く）。
+   高さと上下の位置は、下にある行に合わせる（同じ所が --window-buttons-height と --window-buttons-top を置く）。 */
+.window-buttons {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 45;
+  display: flex;
+  height: var(--window-buttons-height, 32px);
+  color: var(--color-text);
+  user-select: none;
+}
+.window-buttons button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding-top: var(--window-buttons-top, 0px);
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  transition: background-color .08s;
+}
+.window-buttons button:is(:hover, [data-hover]) { background: color-mix(in srgb, currentColor 10%, transparent); }
+.window-buttons button:active { background: color-mix(in srgb, currentColor 17%, transparent); }
+.window-buttons button[data-window-close]:is(:hover, [data-hover]) { background: #c42b1c; color: #fff; }
+.window-buttons button[data-window-close]:active { background: #b3271a; color: #fff; }
+@media (forced-colors: active) {
+  .window-buttons button:is(:hover, [data-hover]) { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+/* 右上のボタンと重なっている行は、ボタンの幅（46px×3）と少しの間だけ右を空ける。 */
+[data-under-window-buttons] { padding-right: 144px !important; }
+/* 会話の上に重ねて出す欄（変更・納品などの欄、ページを見る欄）は、角が窓のボタンに掛からないよう、
+   いちばん上の行（44px）の下から始める。窓の高さいっぱいに出す差分の欄は、上の端からのまま。 */
+body:has(> .window-buttons) .crew-shell .unicrew-side[data-overlay=true]:not(:has(.unicrew-review)),
+body:has(> .window-buttons) .crew-shell .unicrew-side[data-web=true][data-overlay=true] {
+  inset-block-start: 50px;
+  max-height: calc(100% - 60px);
+}
+body:has(> .window-buttons) .crew-shell .unicrew-side[data-web=true][data-overlay=true] { height: calc(100% - 60px); }
+/* 設定の画面も、いちばん上の行（44px）の下から始める＝窓の幅が狭いとき（周りの余白 24px）も、窓のボタンの絵が画面の角で切れない。 */
+body:has(> .window-buttons) .settings-overlay { padding-top: 3rem; }

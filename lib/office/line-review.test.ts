@@ -78,7 +78,7 @@ describe("会話の横の比較", () => {
     expect(reviewOptions({ ...base, reviewAuto: "yes" as unknown as true }).autoOpen).toBe(false);
     const selected = { ...base, reviewLayout: "split", reviewColors: "blueOrange", reviewExpand: true,
       reviewIgnore: true, reviewAuto: true, reviewGuide: true } as const;
-    const defs = plannedResets(selected, "changes");
+    const defs = plannedResets(selected, "diffs");
     expect(defs.map((s) => s.id).sort()).toEqual(["reviewAuto", "reviewColors", "reviewFold", "reviewIgnore", "reviewLayout"]);
     expect(applyResets(selected, defs)).toEqual({ ...base, reviewGuide: true });
     for (const q of ["50行", "large changes"]) {

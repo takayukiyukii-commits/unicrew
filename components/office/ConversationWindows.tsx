@@ -28,6 +28,7 @@ import { UserMessage } from "@/components/UserAvatar";
 import { AgentIcon } from "./AgentIcon";
 import { ChatButton } from "./ChatHint";
 import { HeaderSlot, ProjectCrumb } from "./ChatHeader";
+import { currentJobTitle, listTitle } from "@/lib/office/conversation-list";
 import { ChatTimeline } from "./ChatTimeline";
 
 function subscribe(update: () => void) {
@@ -110,14 +111,29 @@ interface Props {
   standard: boolean;
   width: string;
   contrast: boolean;
+  /** 本体で開いている会話の、いまの仕事の題（保存を待たずに別窓の見出しへ出す） */
+  liveJob?: { officeId: string; job?: string } | null;
   children: ReactNode;
 }
 
-function Frame({ item, manager, offices, current, canSwitch, blocked, options, stopOnEscape, activate, drafts, edit, standard, width, contrast, children }:
+function Frame({ item, manager, offices, current, canSwitch, blocked, options, stopOnEscape, activate, drafts, edit, standard, width, contrast, liveJob, children }:
   Props & { item: ConversationWindow }) {
   const { t } = useOfficeT();
   const { t: tr } = useTranslation();
   const target = useMemo(() => resolveConversationWindow(item.key, offices), [item, offices]);
+  // 見出しは本体の一覧・見出しと同じ題（本人が付けた題 > いまの仕事の題 > 前からの題）。
+  // 本体で開いている会話は本体の題をそのまま使い、ほかの会話は保存した記録から読む
+  const savedRun = useSyncExternalStore(subscribe, () => target ? savedConversation(target.office) : null, () => null);
+  const heading = useMemo(() => {
+    if (!target) return "";
+    if (liveJob && liveJob.officeId === target.office.id) return listTitle(target.office, { job: liveJob.job }) ?? t("project.new");
+    let job: string | undefined;
+    try {
+      const record = savedRun ? JSON.parse(savedRun) : null;
+      if (record?.officeId === target.office.id) job = currentJobTitle(record);
+    } catch { /* 読めない記録は仕事の題なしとして扱う */ }
+    return listTitle(target.office, { job }) ?? t("project.new");
+  }, [savedRun, target, t, liveJob]);
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const active = current === item.key;
   const [failed, setFailed] = useState(false);
@@ -173,7 +189,7 @@ function Frame({ item, manager, offices, current, canSwitch, blocked, options, s
           {target && <>
             {target.office.workspace && <span className="crew-crumb-folder" title={target.office.workspace}>
               <ProjectCrumb office={target.office} /> /</span>}
-            <h1 className="truncate"><bdi>{target.office.name}</bdi></h1>
+            <h1 className="truncate"><bdi>{heading}</bdi></h1>
             <h2 className="crew-recipient"><AgentIcon provider={target.member.provider} size={16} />
               <bdi>{agentName(target.office, target.member)}</bdi></h2>
           </>}

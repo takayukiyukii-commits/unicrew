@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>UNICREW 端末のページ（開発用）</title>
+<style>
+  :root { color-scheme: light; --ink: #1f2933; --sub: #5b6672; --line: #d9dee4; --soft: #f5f7f9; --accent: #1d5fd0; --warn: #8a5a00; --warn-bg: #fff6df; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 16px/1.7 system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: var(--sub); font-size: 13px; margin: 0 0 12px; }
+  #status { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+  #status[hidden], [hidden] { display: none !important; }
+  #lines { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 8px; }
+  #lines li { padding: 10px 12px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  #lines li:first-child { border-top: 0; }
+  #lines .name { display: block; font-size: 12px; color: var(--sub); }
+  #empty { color: var(--sub); padding: 16px 12px; border: 1px dashed var(--line); border-radius: 8px; margin: 0 0 12px; }
+  pre { background: var(--soft); border-radius: 8px; padding: 10px 12px; overflow: auto; font-size: 13px; margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #question { border: 1px solid var(--accent); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
+  #question p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { font: inherit; min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea { font: inherit; width: 100%; min-height: 88px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; }
+  #result { color: var(--warn); margin: 8px 0 0; min-height: 1.7em; }
+  details { margin: 20px 0 0; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; color: var(--sub); }
+  code { overflow-wrap: anywhere; font-size: 12px; }
+</style>
+</head>
+<body data-phase="loading">
+<main>
+  <h1 id="title">UNICREW</h1>
+  <p class="sub" id="dev-note"></p>
+  <p id="status" role="status" hidden></p>
+  <div class="row" id="retry-row" hidden><button id="retry" type="button"></button></div>
+  <p id="empty" hidden></p>
+  <ul id="lines" hidden></ul>
+  <pre id="terminal" hidden></pre>
+  <pre id="diff" hidden></pre>
+  <section id="question" hidden>
+    <p id="question-text"></p>
+    <p class="sub" id="question-note" hidden></p>
+    <div class="row"><button class="primary" id="approve" type="button"></button><button id="deny" type="button"></button></div>
+  </section>
+  <form id="form" hidden>
+    <label class="sub" for="text" id="text-label"></label>
+    <textarea id="text" maxlength="4000"></textarea>
+    <div class="row"><button class="primary" id="send" type="submit"></button><button id="stop" type="button" hidden></button></div>
+  </form>
+  <p id="view-only" class="sub" hidden></p>
+  <p id="result" role="status"></p>
+  <details>
+    <summary id="device-summary"></summary>
+    <p id="device-note"></p>
+    <p><span id="device-id-label"></span><br><code id="device-id"></code></p>
+    <p><span id="device-public-label"></span><br><code id="device-public"></code></p>
+  </details>
+</main>
+<script type="module" src="page.js"></script>
+</body>
+</html>

@@ -5,6 +5,8 @@ import { composeMove, publicHistory, receivedOffice, reviewMove, visibleLayers }
 import { repairRun } from "./store";
 import { canSeparate } from "./projects";
 import { activePeer, mayTransfer } from "./device-move";
+import { bindOwner, ownerStatus } from "./owner-link";
+import type { OwnerContext } from "./owner-view";
 
 const setup=()=>{
   const office=buildOffice({name:"資料の確認",template:OFFICE_TEMPLATES[0],workspace:"D:/test"});
@@ -54,6 +56,22 @@ describe("別のPCとの会話移動",()=>{
     expect(await reviewMove({...transfer,history:JSON.stringify(history)})).toBeNull();
     expect(await reviewMove({...transfer,title:"隠し\u200B文字"})).toBeNull();
     expect(await reviewMove({...transfer,history:"{"})).toBeNull();
+  });
+  it("本人が付けた題を送り、受け取った側でも本人の題として残す（AIが変えた名前や次の仕事の題で置き換えない）",async()=>{
+    const {office,run,host}=setup();
+    const mine=(await composeMove({...office,name:"AIが変えた名前",userTitle:"自分の題"},run,host,"確認"))!;
+    expect(mine.transfer.title).toBe("自分の題");
+    const got=receivedOffice(setup().office,mine)!.office;
+    expect([got.name,got.userTitle]).toEqual(["自分の題","自分の題"]);
+    const plain=(await composeMove(office,run,host,"確認"))!;
+    expect(plain.transfer.title).toBe("資料の確認");
+    expect(receivedOffice(setup().office,plain)!.office.userTitle).toBe("資料の確認");
+  });
+  it("移す前の確認にも、送るのと同じ本人の題を出す",()=>{
+    const {office,run}=setup();
+    const unbind=bindOwner(()=>({office:{...office,name:"AIが変えた名前",userTitle:"自分の題"},run,move:{ready:true}} as unknown as OwnerContext));
+    expect(ownerStatus().source?.title).toBe("自分の題");
+    unbind();
   });
   it("新しい作業場所と都度確認だけを採用、送受信する前の会話と個別指示は温存",async()=>{
     const {office,run,host}=setup();

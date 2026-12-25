@@ -6,6 +6,7 @@ import { useOfficeT, type OfficeKey } from "@/lib/office/i18n";
 import { compareLines, displayRows, lineDraft, reviewLines, reviewOptions, reviewRange,
   type ReviewLine, type ReviewRequest, type ReviewRow } from "@/lib/office/line-review";
 import { readReview, type FileDiff } from "@/lib/tauri";
+import { windowRow } from "@/lib/window-frame";
 import type { AppSettings } from "@/lib/types";
 import { PreviewFrame, usePreviewSize } from "../PreviewWidth";
 import { htmlSample, isHtmlDocument } from "@/lib/office/html-sample";
@@ -224,7 +225,7 @@ function LineReview({ request, settings, onBack, onDraft, memo, onMemo, working,
         else onBack();
       }}>
       <div className="max-h-[46%] space-y-2 overflow-auto border-b p-2">
-        <div className="flex flex-wrap items-center gap-1">
+        <div ref={windowRow} className="flex flex-wrap items-center gap-1">
           <button type="button" ref={back} className={control} onClick={onBack} disabled={!!picked}>
             <ArrowLeft className="mr-1 inline" size={13} />{t("review.back")}
           </button>

@@ -30,35 +30,52 @@ export const PROVIDER_TARGETS: readonly { id: ProviderId | "ollama"; group: Prov
 ];
 
 /** 左の一覧の項目。番号は設定の計画 3.2 の20項目の番号をそのまま使う（中身のある項目だけ）。 */
-export type SettingsSectionId = "general" | "appearance" | "conversation" | "shortcuts" | "ai" | "permissions" | "usage" | "organization" | "project" | "changes" | "worktrees" | "routines" | "tools" | "audio" | "preview" | "privacy" | "system" | "experiments" | "about";
+export type SettingsSectionId = "general" | "appearance" | "chat" | "diffs" | "audio" | "shortcuts" | "capture" | "conversation" | "ai" | "permissions" | "usage" | "organization" | "project" | "changes" | "worktrees" | "routines" | "tools" | "preview" | "devices" | "privacy" | "system" | "experiments" | "about" | "archive";
+
+/** 左の一覧のまとまり（T3 Code v0.1.16 の設定と同じ5つ）。最初と最後は見出しを読み上げだけにする */
+export type SettingsGroupId = "preferences" | "agents" | "code" | "connections" | "more";
+export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; labelKey: string; hidden?: true }[] = [
+  { id: "preferences", labelKey: "settingsNav.group.preferences", hidden: true },
+  { id: "agents", labelKey: "settingsNav.group.agents" },
+  { id: "code", labelKey: "settingsNav.group.code" },
+  { id: "connections", labelKey: "settingsNav.group.connections" },
+  { id: "more", labelKey: "settingsNav.group.more", hidden: true },
+];
 
 export interface SettingsSection {
   id: SettingsSectionId;
-  /** 設定の計画 3.2 の番号（01〜20） */
+  /** 設定の計画 3.2 の番号（01〜20）。2026-12-23 に分けた節は元の番号に a を付ける */
   no: string;
   labelKey: string;
+  group: SettingsGroupId;
 }
 
+// 並びは依頼の順（一般→見た目→チャット→差分→音声→キー操作→画面の取り込み→AI→…）。独自の節（任せる範囲・使用量・仕事の整理）は近い節の後ろに置く
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
-  { id: "general", no: "01", labelKey: "settingsNav.general" },
-  { id: "appearance", no: "02", labelKey: "settingsNav.appearance" },
-  { id: "conversation", no: "03", labelKey: "settingsNav.conversation" },
-  { id: "shortcuts", no: "04", labelKey: "settingsNav.shortcuts" },
-  { id: "ai", no: "05", labelKey: "settingsNav.ai" },
-  { id: "permissions", no: "06", labelKey: "settingsNav.permissions" },
-  { id: "usage", no: "07", labelKey: "settingsNav.usage" },
-  { id: "organization", no: "08", labelKey: "settingsNav.organization" },
-  { id: "project", no: "09", labelKey: "settingsNav.project" },
-  { id: "changes", no: "10", labelKey: "settingsNav.changes" },
-  { id: "worktrees", no: "11", labelKey: "settingsNav.worktrees" },
-  { id: "routines", no: "12", labelKey: "settingsNav.routines" },
-  { id: "tools", no: "13", labelKey: "settingsNav.tools" },
-  { id: "audio", no: "14", labelKey: "settingsNav.audio" },
-  { id: "preview", no: "15", labelKey: "settingsNav.preview" },
-  { id: "privacy", no: "17", labelKey: "settingsNav.privacy" },
-  { id: "system", no: "18", labelKey: "settingsNav.system" },
-  { id: "experiments", no: "19", labelKey: "settingsNav.experiments" },
-  { id: "about", no: "20", labelKey: "settingsNav.about" },
+  { id: "general", no: "01", labelKey: "settingsNav.general", group: "preferences" },
+  { id: "appearance", no: "02", labelKey: "settingsNav.appearance", group: "preferences" },
+  { id: "chat", no: "03a", labelKey: "settingsNav.chat", group: "preferences" },
+  { id: "diffs", no: "10a", labelKey: "settingsNav.diffs", group: "preferences" },
+  { id: "audio", no: "14", labelKey: "settingsNav.audio", group: "preferences" },
+  { id: "shortcuts", no: "04", labelKey: "settingsNav.shortcuts", group: "preferences" },
+  { id: "capture", no: "14a", labelKey: "settingsNav.capture", group: "preferences" },
+  { id: "ai", no: "05", labelKey: "settingsNav.ai", group: "agents" },
+  { id: "permissions", no: "06", labelKey: "settingsNav.permissions", group: "agents" },
+  { id: "usage", no: "07", labelKey: "settingsNav.usage", group: "agents" },
+  { id: "tools", no: "13", labelKey: "settingsNav.tools", group: "agents" },
+  { id: "conversation", no: "03", labelKey: "settingsNav.conversation", group: "agents" },
+  { id: "organization", no: "08", labelKey: "settingsNav.organization", group: "agents" },
+  { id: "preview", no: "15", labelKey: "settingsNav.preview", group: "agents" },
+  { id: "devices", no: "15a", labelKey: "settingsNav.devices", group: "agents" },
+  { id: "routines", no: "12", labelKey: "settingsNav.routines", group: "agents" },
+  { id: "project", no: "09", labelKey: "settingsNav.project", group: "code" },
+  { id: "changes", no: "10", labelKey: "settingsNav.changes", group: "code" },
+  { id: "worktrees", no: "11", labelKey: "settingsNav.worktrees", group: "code" },
+  { id: "privacy", no: "17", labelKey: "settingsNav.privacy", group: "connections" },
+  { id: "system", no: "18", labelKey: "settingsNav.system", group: "more" },
+  { id: "experiments", no: "19", labelKey: "settingsNav.experiments", group: "more" },
+  { id: "about", no: "20", labelKey: "settingsNav.about", group: "more" },
+  { id: "archive", no: "20a", labelKey: "settingsNav.archive", group: "more" },
 ];
 
 export type SettingStore =
@@ -125,7 +142,7 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "backgroundGit", section: "system", labelKey: "settingsItem.backgroundGit", keywords: ["Git の自動取得先", "Automatic Git fetch targets", "リモート", "接続先", "ブランチ", "取得", "間隔", "許可", "branch", "background", "remote", "git", "fetch", "target", "permission"], scope: "device", store: { kind: "app", key: "backgroundGit" }, bulkResettable: true },
   { id: "ghqCloneLayout", section: "project", labelKey: "settingsItem.ghqCloneLayout", keywords: ["取得元ごとにフォルダを分ける", "Group folders by Git source", "ghq", "git", "clone", "HTTPS", "GitHub", "リポジトリ", "複製", "保存先", "取り込み", "init", "directory", "layout", "repository", "download"], scope: "device", store: { kind: "app", key: "ghqCloneLayout" }, bulkResettable: true },
   { id: "fastWorktreeCheckout", section: "worktrees", labelKey: "settingsItem.fastWorktreeCheckout", keywords: ["別フォルダの作成を速くする", "Create worktrees faster", "作業場所", "高速", "並列", "速く", "試験中", "Git", "SSD", "checkout", "workers", "parallel", "faster", "experimental"], scope: "device", store: { kind: "app", key: "fastWorktreeCheckout" }, bulkResettable: true },
-  { id: "showSkillsInSlashMenu", section: "conversation", labelKey: "settingsItem.showSkillsInSlashMenu", keywords: ["/ にスキルを表示", "Show skills in the / menu", "スラッシュ", "スキル", "入力", "候補", "Slash", "menu", "skills", "suggestions"], scope: "device", store: { kind: "app", key: "showSkillsInSlashMenu" }, bulkResettable: true },
+  { id: "showSkillsInSlashMenu", section: "chat", labelKey: "settingsItem.showSkillsInSlashMenu", keywords: ["/ にスキルを表示", "Show skills in the / menu", "スラッシュ", "スキル", "入力", "候補", "Slash", "menu", "skills", "suggestions"], scope: "device", store: { kind: "app", key: "showSkillsInSlashMenu" }, bulkResettable: true },
   { id: "conversationTools", section: "tools", labelKey: "settingsItem.conversationTools", keywords: ["会話に途中経過や結果を表示", "Show progress and results in chat", "途中", "報告", "道具", "MCP", "Markdown", "HTML", "図", "send_to_user", "tool_search", "tool_call", "html_render", "result", "Claude", "Code", "Codex"], scope: "device", store: { kind: "app", key: "conversationTools" }, bulkResettable: true },
   { id: "conversationJson", section: "tools", labelKey: "settingsItem.conversationJson", keywords: ["JSON の返却形式", "JSON result format", "JSON", "形式", "結果", "出力", "スキーマ", "schema", "submit_output", "result", "format"], scope: "device", store: { kind: "app", key: "conversationJson" }, bulkResettable: true },
   { id: "keepWorkspaceVisible", section: "conversation", labelKey: "settingsItem.keepWorkspaceVisible", keywords: ["ブランチ", "作業場所", "フォルダ", "入力欄", "Git", "branch", "worktree", "workspace", "folder", "composer context"], scope: "device", store: { kind: "app", key: "keepWorkspaceVisible" }, bulkResettable: true },
@@ -144,11 +161,12 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "startAgent", section: "ai", labelKey: "settingsItem.startAgent", keywords: ["プロジェクト", "新しい会話", "既定モデル", "AI", "推論", "エフォート", "強さ", "default", "new chat", "model", "reasoning", "effort", "project"], scope: "project", store: { kind: "local", key: "unicrew.project.preferences.v1.newChat" }, bulkResettable: false },
   { id: "automation", section: "permissions", labelKey: "settingsItem.automation", keywords: ["毎回聞く", "毎回開く", "ほぼ全自動", "全自動", "完全自動", "自動で進める度合い", "権限", "許可", "確認", "How much runs automatically", "Ask every time", "Almost automatic", "Fully automatic", "automation", "permission", "approvals"], scope: "conversation", store: { kind: "conversation" }, bulkResettable: false },
   { id: "responseStreamingMode", section: "conversation", labelKey: "settingsItem.responseStreamingMode", keywords: ["返信", "返事", "返事の流し方", "流し方", "応答", "段落ごと", "まとめて", "一括", "途中", "streaming", "reply", "paragraph", "response", "full", "turn"], scope: "device", store: { kind: "app", key: "responseStreamingMode" }, bulkResettable: true },
-  { id: "assignmentView", section: "conversation", labelKey: "settingsItem.assignmentView", keywords: ["担当", "依頼", "子の仕事", "右欄", "右パネル", "中央", "team", "assignment", "center", "panel"], scope: "device", store: { kind: "app", key: "assignmentView" }, bulkResettable: true },
-  { id: "sideView", section: "conversation", labelKey: "settingsItem.sideView", keywords: ["別の相談", "親の会話", "サイドチャット", "並べる", "単独", "side", "conversation", "original", "alone", "pair"], scope: "device", store: { kind: "app", key: "sideView" }, bulkResettable: true },
+  { id: "assignmentView", section: "chat", labelKey: "settingsItem.assignmentView", keywords: ["担当", "依頼", "子の仕事", "右欄", "右パネル", "中央", "team", "assignment", "center", "panel"], scope: "device", store: { kind: "app", key: "assignmentView" }, bulkResettable: true },
+  { id: "sideView", section: "chat", labelKey: "settingsItem.sideView", keywords: ["別の相談", "親の会話", "サイドチャット", "並べる", "単独", "side", "conversation", "original", "alone", "pair"], scope: "device", store: { kind: "app", key: "sideView" }, bulkResettable: true },
   { id: "promptSuggestions", section: "conversation", labelKey: "settingsItem.promptSuggestions", keywords: ["次の一言", "入力", "提案", "候補", "predict", "prompt", "suggestions"], scope: "device", store: { kind: "app", key: "promptSuggestions" }, bulkResettable: true },
-  { id: "followUpBehavior", section: "conversation", labelKey: "settingsItem.followUpBehavior", keywords: ["送信", "実行中", "返信後", "順番", "割り込み", "追加", "キュー", "send", "follow-up", "queue", "steer"], scope: "device", store: { kind: "app", key: "followUpBehavior" }, bulkResettable: true },
-  { id: "sendKey", section: "conversation", labelKey: "settingsItem.sendKey", keywords: ["送信", "改行", "Enter", "Ctrl", "Cmd", "複数行", "1行", "multiline", "multiple lines", "shortcut", "send"], scope: "device", store: { kind: "app", key: "ctrlEnterToSend" }, bulkResettable: true },
+  { id: "parallelJobs", section: "conversation", labelKey: "settingsItem.parallelJobs", keywords: ["並行", "同時", "待つ間", "別の仕事", "振り分け", "報告待ち", "預かり", "parallel", "concurrent", "while waiting", "jobs"], scope: "device", store: { kind: "app", key: "parallelJobs" }, bulkResettable: true },
+  { id: "followUpBehavior", section: "chat", labelKey: "settingsItem.followUpBehavior", keywords: ["送信", "実行中", "返信後", "順番", "割り込み", "追加", "キュー", "send", "follow-up", "queue", "steer"], scope: "device", store: { kind: "app", key: "followUpBehavior" }, bulkResettable: true },
+  { id: "sendKey", section: "chat", labelKey: "settingsItem.sendKey", keywords: ["送信", "改行", "Enter", "Ctrl", "Cmd", "複数行", "1行", "multiline", "multiple lines", "shortcut", "send"], scope: "device", store: { kind: "app", key: "ctrlEnterToSend" }, bulkResettable: true },
   { id: "resourceWarnings", section: "system", labelKey: "settingsItem.resourceWarnings", keywords: ["空き容量","メモリ","不足","保存先","disk","memory","space","pressure"], scope: "device", store: { kind: "app", key: "resourceWarnings" }, bulkResettable: true },
   { id: "cliUpdateNotices", section: "ai", labelKey: "settingsItem.cliUpdateNotices", keywords: ["版","更新","通知","最新版","Claude","Codex","CLI","npm","version","update"], scope: "device", store: { kind: "app", key: "cliUpdateNotices" }, bulkResettable: true },
   { id: "diagnostics", section: "system", labelKey: "settingsItem.diagnostics", keywords: ["診断", "メモリ", "空き容量", "重い", "CPU", "memory", "disk", "diagnostics"], scope: "device", store: { kind: "none" }, bulkResettable: false },
@@ -167,11 +185,11 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "voiceCue", section: "audio", labelKey: "settingsItem.voiceCue", keywords: ["音声", "訂正", "言い直し", "合言葉", "correction cue", "speech"], scope: "device", store: { kind: "app", key: "voiceCue" }, bulkResettable: true },
   { id: "voicePolish", section: "audio", labelKey: "settingsItem.voicePolish", keywords: ["音声", "文章", "文字起こし", "整える", "依頼", "AI", "speech", "cleanup", "post processing", "transcript"], scope: "device", store: { kind: "app", key: "voicePolish" }, bulkResettable: true },
   { id: "readAloud", section: "audio", labelKey: "settingsItem.readAloud", keywords: ["読み上げ", "返信", "声", "音声", "再生", "speech", "read aloud", "playback", "tts"], scope: "device", store: { kind: "app", key: "readAloud" }, bulkResettable: true },
-  { id: "windowCapture", section: "audio", labelKey: "settingsItem.windowCapture", keywords: ["窓", "画面", "切り取り", "取り込み", "撮影", "スクショ", "スクリーンショット", "添付", "capture", "window", "screenshot", "snapshot", "screen shot", "crop", "Ctrl+Shift+E", "Cmd+Shift+E"], scope: "device", store: { kind: "app", key: "windowCapture" }, bulkResettable: true },
-  { id: "windowCaptureTone", section: "audio", labelKey: "settingsItem.windowCaptureTone", keywords: ["撮影音","シャッター","camera","shutter","capture sound"], scope: "device", store: { kind: "app", key: "windowCaptureTone" }, bulkResettable: true },
-  { id: "windowCaptureFlash", section: "audio", labelKey: "settingsItem.windowCaptureFlash", keywords: ["枠","撮影","flash","border","capture feedback"], scope: "device", store: { kind: "app", key: "windowCaptureFlash" }, bulkResettable: true },
-  { id: "windowCaptureMotion", section: "audio", labelKey: "settingsItem.windowCaptureMotion", keywords: ["切り取り","撮影","animations","snapshot motion"], scope: "device", store: { kind: "app", key: "windowCaptureMotion" }, bulkResettable: true },
-  { id: "windowCaptureSound", section: "audio", labelKey: "settingsItem.windowCaptureSound", keywords: ["画面", "撮影", "切り取り", "効果音", "capture", "sound", "screenshot"], scope: "device", store: { kind: "app", key: "windowCaptureSound" }, bulkResettable: true },
+  { id: "windowCapture", section: "capture", labelKey: "settingsItem.windowCapture", keywords: ["窓", "画面", "切り取り", "取り込み", "撮影", "スクショ", "スクリーンショット", "添付", "capture", "window", "screenshot", "snapshot", "screen shot", "crop", "Ctrl+Shift+E", "Cmd+Shift+E"], scope: "device", store: { kind: "app", key: "windowCapture" }, bulkResettable: true },
+  { id: "windowCaptureTone", section: "capture", labelKey: "settingsItem.windowCaptureTone", keywords: ["撮影音","シャッター","camera","shutter","capture sound"], scope: "device", store: { kind: "app", key: "windowCaptureTone" }, bulkResettable: true },
+  { id: "windowCaptureFlash", section: "capture", labelKey: "settingsItem.windowCaptureFlash", keywords: ["枠","撮影","flash","border","capture feedback"], scope: "device", store: { kind: "app", key: "windowCaptureFlash" }, bulkResettable: true },
+  { id: "windowCaptureMotion", section: "capture", labelKey: "settingsItem.windowCaptureMotion", keywords: ["切り取り","撮影","animations","snapshot motion"], scope: "device", store: { kind: "app", key: "windowCaptureMotion" }, bulkResettable: true },
+  { id: "windowCaptureSound", section: "capture", labelKey: "settingsItem.windowCaptureSound", keywords: ["画面", "撮影", "切り取り", "効果音", "capture", "sound", "screenshot"], scope: "device", store: { kind: "app", key: "windowCaptureSound" }, bulkResettable: true },
   { id: "microphone", section: "audio", labelKey: "settingsItem.microphone", keywords: ["マイク", "音声入力", "音量", "声", "mic", "volume", "voice input", "audio"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   { id: "fileLimits", section: "preview", labelKey: "settingsItem.fileLimits", keywords: ["資料", "上限", "EPUB", "電子書籍", "本", "ebook", "book", "Office", "Word", "Excel", "PowerPoint", "DOCX", "XLSX", "PPTX", "ワード", "エクセル", "シート", "スライド", "sheet", "slides", "SQLite", "SQLite3", "DB", "データベース", "database", "ZIP", "圧縮率", "圧縮ファイル", "展開", "archive", "compression", "フォントファイル", "書体見本", "TTF", "OTF", "WOFF", "WOFF2", "font file", "Jupyter", "IPYNB", "ノートブック", "Markdown", "HTML", "1行", "文字数", "line", "text", "notebook", "PDF", "ページ", "検索", "page", "find", "画像", "書き込み", "矢印", "ファイル", "PNG", "SVG", "図", "表", "CSV", "TSV", "file", "document", "image", "draw", "annotation", "size", "limit", "preview", "table"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   { id: "preferredEditor", section: "preview", labelKey: "settingsItem.preferredEditor", keywords: ["外のエディタ", "いつもの", "外部", "メモ帳", "open in", "preferred editor", "external editor", "JetBrains", "code", "Ctrl+Shift+O", "Cmd+Shift+O", ...Object.keys(editorCatalog), ...Object.values(editorCatalog).map((app) => app.label)], scope: "device", store: { kind: "app", key: "preferredEditor" }, bulkResettable: true },
@@ -232,12 +250,12 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "advancedMode", section: "general", labelKey: "settingsItem.advancedMode", keywords: ["詳しい", "advanced", "上級", "開発者"], scope: "device", store: { kind: "app", key: "advancedMode" }, defaultValue: false, bulkResettable: true, notInSettingsScreen: true },
   { id: "addonAutoCheck", section: "general", labelKey: "settingsItem.addonAutoCheck", keywords: ["アドオン", "追加の道具", "addon", "plugin", "更新を確かめる", "追加の道具の更新を確かめる", "Check for add-on updates", "毎日", "自動確認"], scope: "device", store: { kind: "app", key: "autoCheckAddonUpdates" }, defaultValue: undefined, bulkResettable: true },
   { id: "addonAutoApply", section: "general", labelKey: "settingsItem.addonAutoApply", keywords: ["アドオン", "追加の道具", "addon", "plugin", "自動で入れる", "追加の道具の更新を自動で入れる", "Install add-on updates automatically", "自動適用"], scope: "device", store: { kind: "app", key: "autoApplyAddonUpdates" }, defaultValue: undefined, bulkResettable: true },
-  // 10 変更と公開
-  { id: "reviewLayout", section: "changes", labelKey: "settingsItem.reviewLayout", keywords: ["差分", "diff", "縦横", "左右", "上下", "split", "stacked", "unified"], scope: "device", store: { kind: "app", key: "reviewLayout" }, bulkResettable: true },
-  { id: "reviewIgnore", section: "changes", labelKey: "settingsItem.reviewIgnore", keywords: ["差分", "diff", "空白", "タブ", "whitespace", "ignore spaces"], scope: "device", store: { kind: "app", key: "reviewIgnore" }, bulkResettable: true },
-  { id: "reviewFold", section: "changes", labelKey: "settingsItem.reviewFold", keywords: ["差分", "diff", "折りたたみ", "同じ行", "展開", "fold", "collapse"], scope: "device", store: { kind: "app", key: "reviewExpand" }, bulkResettable: true },
-  { id: "reviewColors", section: "changes", labelKey: "settingsItem.reviewColors", keywords: ["差分", "diff", "比較の色", "色覚", "カラー", "白黒", "colors", "contrast", "color blind"], scope: "device", store: { kind: "app", key: "reviewColors" }, bulkResettable: true },
-  { id: "reviewAuto", section: "changes", labelKey: "settingsItem.reviewAuto", keywords: ["差分", "diff", "自動表示", "3ファイル", "50行", "自動で開く", "auto open", "large changes"], scope: "device", store: { kind: "app", key: "reviewAuto" }, bulkResettable: true },
+  // 10 Git と GitHub
+  { id: "reviewLayout", section: "diffs", labelKey: "settingsItem.reviewLayout", keywords: ["差分", "diff", "縦横", "左右", "上下", "split", "stacked", "unified"], scope: "device", store: { kind: "app", key: "reviewLayout" }, bulkResettable: true },
+  { id: "reviewIgnore", section: "diffs", labelKey: "settingsItem.reviewIgnore", keywords: ["差分", "diff", "空白", "タブ", "whitespace", "ignore spaces"], scope: "device", store: { kind: "app", key: "reviewIgnore" }, bulkResettable: true },
+  { id: "reviewFold", section: "diffs", labelKey: "settingsItem.reviewFold", keywords: ["差分", "diff", "折りたたみ", "同じ行", "展開", "fold", "collapse"], scope: "device", store: { kind: "app", key: "reviewExpand" }, bulkResettable: true },
+  { id: "reviewColors", section: "diffs", labelKey: "settingsItem.reviewColors", keywords: ["差分", "diff", "比較の色", "色覚", "カラー", "白黒", "colors", "contrast", "color blind"], scope: "device", store: { kind: "app", key: "reviewColors" }, bulkResettable: true },
+  { id: "reviewAuto", section: "diffs", labelKey: "settingsItem.reviewAuto", keywords: ["差分", "diff", "自動表示", "3ファイル", "50行", "自動で開く", "auto open", "large changes"], scope: "device", store: { kind: "app", key: "reviewAuto" }, bulkResettable: true },
   { id: "chatGrouping", section: "organization", labelKey: "settingsItem.chatGrouping", keywords: ["会話のまとめ方", "Group conversations", "話題", "グループ", "プロジェクト", "フォルダ", "topic", "folder", "project", "groups"], scope: "device", store: { kind: "app", key: "chatGrouping" }, bulkResettable: true },
   { id: "chatSort", section: "organization", labelKey: "settingsItem.chatSort", keywords: ["会話の並び順", "Sort conversations", "最新", "題", "作成", "名前", "recent", "title", "date", "order"], scope: "device", store: { kind: "app", key: "chatSort" }, bulkResettable: true },
   { id: "chatIdleDays", section: "organization", labelKey: "settingsItem.chatIdleDays", keywords: ["対応済みにするまで", "Move to Handled after", "7日", "自動整理", "日数", "対応済み", "自動保管", "idle", "inactive", "days", "automatically", "settle"], scope: "device", store: { kind: "app", key: "chatIdleDays" }, bulkResettable: true },
@@ -288,6 +306,10 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "cliCommand", section: "about", labelKey: "settingsItem.cliCommand", keywords: ["端末", "ターミナル", "コマンド", "unicrew コマンド", "PATH", "PowerShell", "コマンドプロンプト", "terminal", "command line", "shell", "cli"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   { id: "customScreen", section: "about", labelKey: "settingsItem.customScreen", keywords: ["画面を作り変える", "画面の差し替え", "自作の画面", "元の画面", "組み立て", "custom screen", "custom frontend", "normal screen", "build"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   { id: "walkthrough", section: "about", labelKey: "settingsItem.walkthrough", keywords: ["はじめの準備", "初回", "案内", "setup", "welcome", "使い方"], scope: "device", store: { kind: "local", key: "unicrew.walkthroughDone" }, bulkResettable: false, notInSettingsScreen: true },
+  // 15a 自分の端末（T3 の Devices。つなぐ画面そのものは端末の画面に任せる）
+  { id: "devicesOpen", section: "devices", labelKey: "settingsItem.devicesOpen", keywords: ["端末", "自分の端末", "スマホ", "別のPC", "つなぐ", "遠隔", "リモート", "devices", "device", "phone", "remote", "pair", "connect"], scope: "device", store: { kind: "none" }, bulkResettable: false },
+  // 20a 対応済みの会話（T3 の Archive。戻す・開くは会話の一覧で行う）
+  { id: "archiveOpen", section: "archive", labelKey: "settingsItem.archiveOpen", keywords: ["対応済み", "完了", "アーカイブ", "しまった会話", "戻す", "archive", "archived", "handled", "restore"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   // 片付け中（画面から外す予定。台帳には残す）
   { id: "showActivity", section: "general", labelKey: "settingsItem.showActivity", keywords: [], scope: "device", store: { kind: "app", key: "showActivity" }, defaultValue: false, bulkResettable: false, retiring: true },
   // 前のチャットだけに効いた設定。画面は撤去したが、本人が保存した値は消さない
@@ -324,7 +346,7 @@ export const APP_SETTINGS_KEYS = [
   "backgroundActivity", "backgroundGit",
   "ghqCloneLayout",
   "fastWorktreeCheckout",
-  "showSkillsInSlashMenu", "followUpBehavior", "promptSuggestions",
+  "showSkillsInSlashMenu", "followUpBehavior", "parallelJobs", "promptSuggestions",
   "conversationTools", "conversationJson",
   "colorThemes", "appearanceContrast", "glassOpacity", "panelAnimationDurationMs",
   "effortDisplay",

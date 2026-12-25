@@ -2,7 +2,8 @@ import { isTauri } from "../tauri";
 import { autoLevelOf } from "./engine";
 import { openExternal } from "../preview-window";
 import { t } from "../i18n";
-import { ownerAccess, ownerTarget, RemoteView, type OwnerContext, type Sharing, type DirectCommand } from "./owner-view";
+import { moveTitle, ownerAccess, ownerTarget, RemoteView, type OwnerContext, type Sharing, type DirectCommand } from "./owner-view";
+import { RELAY_EVENT, RELAY_TICK_MS, relayContextFor, RelayShare, type RelayMessage } from "../remote/relay-link";
 
 export type Grant = {id:string; name:string; code:string; access:"view"|"control"|"transfer"|"guest"; state:"pending"|"active"; key:string; expires:string};
 export type LinkedPC = {id:string;label:string;available:boolean;link:string|null;state:"pending"|"challenge"|"active"|"detached"|null;expires:string|null};
@@ -49,6 +50,27 @@ let lively=0;
 let missed=false;
 let lastAlert:{key:string;at:number}|undefined;
 const views=new Map<string,RemoteView>();
+// 端末接続の段2（開発用の門の内側だけ）：いまの共有を手元の中継との線へ流す。門が閉じていれば作らない。
+let relay:{stop:()=>void}|undefined;
+let managedRelay=false;
+let relayRevision:number|undefined;
+let relayStart=0;
+
+// 設定変更や本人の再確認で線が後から開く場合にも、現在共有している会話だけを結び直す。
+export function syncRelayStatus(status:{active?:boolean;enabled?:boolean;revision?:number}){
+  const enabled=status.enabled===true;
+  const changed=enabled!==managedRelay;
+  managedRelay=enabled;
+  if(changed&&enabled&&ui.profile)void refreshOwner(true);
+  if(!status.active){
+    relayStart++;
+    relay?.stop();
+    relay=undefined;
+    relayRevision=undefined;
+  }else if(ui.share&&(!relay||relayRevision!==status.revision)){
+    void startRelay(ui.share,epoch);
+  }
+}
 const subscribers=new Set<()=>void>();
 const no=()=>{throw new Error("CONNECTION_REFUSED")};
 function set(values:Partial<Status>) {
@@ -69,7 +91,7 @@ export function connectionError(error:unknown) {
     CONNECTION_NAME:"nameError",CONNECTION_LIMIT:"limit",CONNECTION_PROGRAM:"program",
     CONNECTION_ROUTE:"route",CONNECTION_INSTALL:"installFirst",CONNECTION_OFFLINE:"offline",
     CONNECTION_DESKTOP:"desktop",CONNECTION_PLATFORM:"platform",CONNECTION_SIZE:"size",
-    CONNECTION_ENDED:"ended",CONNECTION_REFUSED:"refused",
+    CONNECTION_ENDED:"ended",CONNECTION_REFUSED:"refused",CONNECTION_INFO:"infoFailed",
     CONNECTION_IDLE:"idle",CONNECTION_POLICY:"policyEnded",CONNECTION_RETRYING:"retrying",CONNECTION_PAUSED:"paused",
   } as Record<string,string>)[code] ?? "problem"));
 }
@@ -108,7 +130,7 @@ export function bindHandoff(fn:Incoming){handoff=fn;return ()=>{if(handoff===fn)
 export function bindOwner(read:()=>OwnerContext|undefined){
   source=read;
   const context=read();
-  const next=context&&!context.run.deviceMove?{title:context.office.name,target:ownerTarget(context.office),ready:!!context.move?.ready}:undefined;
+  const next=context&&!context.run.deviceMove?{title:moveTitle(context.office),target:ownerTarget(context.office),ready:!!context.move?.ready}:undefined;
   if(next?.target!==ui.source?.target||next?.title!==ui.source?.title||next?.ready!==ui.source?.ready)set({source:next});
   if(ui.share && ui.share.target!==next?.target) void disconnect(false,t("devices.moved"));
   return ()=>{if(source===read)source=undefined};
@@ -119,6 +141,8 @@ function closeConnection() {
   release?.();
   release=undefined;
   views.clear();
+  relay?.stop();
+  relay=undefined;
 }
 export async function disconnect(signout:boolean,note?:string) {
   closeConnection();
@@ -129,6 +153,33 @@ export async function disconnect(signout:boolean,note?:string) {
   try {await native(signout?"signout":"stop");return true}
   catch(e){set({error:connectionError(e)});return false}
   finally{set({busy:undefined})}
+}
+
+// 段2の線へ渡す会話。receive の current() と同じ確かめ（同じ共有・同じ会話・実際に効く設定が同じ）。
+// UNIHUB の許可の一覧の代わりに、端末の登録と見るだけ／操作の範囲は PC 役（src-tauri/src/remote_relay/）が確かめる。
+function relayContext(started:Sharing){
+  return relayContextFor(started,ui.share,source?.());
+}
+async function startRelay(started:Sharing,now:number){
+  const request=++relayStart;
+  // 前の共有の線への流しは、ここで止める（止めずに残すと、前の共有が新しい共有の紐付けを外し続ける）
+  relay?.stop();
+  relay=undefined;
+  if(!isTauri())return;
+  try{
+    const {invoke}=await import("@tauri-apps/api/core");
+    // 配布版の既定・開発用の環境変数が無いときは active にならない（何も始めない・画面にも出さない）
+    const status=await invoke<{active?:boolean;revision?:number}>("remote_relay_status");
+    if(status?.active!==true||request!==relayStart||now!==epoch||ui.share!==started)return;
+    const {listen}=await import("@tauri-apps/api/event");
+    const share=new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>ui.profile?.limits});
+    const remove=await listen<RelayMessage>(RELAY_EVENT,e=>{if(now===epoch)void share.receive(e.payload)});
+    if(request!==relayStart||now!==epoch||ui.share!==started){remove();return}
+    const timer=window.setInterval(()=>void share.tick(),RELAY_TICK_MS);
+    relayRevision=status.revision;
+    relay={stop:()=>{window.clearInterval(timer);remove();void share.stop()}};
+    void share.tick();
+  }catch{/* 門が閉じている */}
 }
 
 async function receive({ticket,scope,id,access,request}:Message) {
@@ -170,14 +221,14 @@ async function receive({ticket,scope,id,access,request}:Message) {
 
 // UNIHUBへの確認は回数に応じて費用がかかる。人が待っている間だけ短くし、動きのない時間は空ける。
 // 共有中は45秒、登録だけなら12分で手元の許可が切れるので、それより短く保つ。
-export function checkEvery(now:{profile?:Profile;open:boolean;retrying?:boolean},quiet:number,failed=false) {
+export function checkEvery(now:{profile?:Profile;open:boolean;retrying?:boolean},quiet:number,failed=false,relayOn=false) {
   const p=now.profile;
   if(!p)return Infinity;
   if(p.phase==="new"||p.phase==="matched"||p.closing||now.retrying||p.grants.some(g=>g.state==="pending"))return 4000;
   if(p.phase!=="paired")return quiet<180_000?4000:16_000;
   if(now.open&&quiet<180_000)return 20_000;
   // 外からの合図を受け取る設定がある間と、確認に失敗した後は1分ごと。
-  return failed||hasSignal(p.hooks)?60_000:600_000;
+  return relayOn||failed||hasSignal(p.hooks)?60_000:600_000;
 }
 function hasSignal(hooks:unknown){
   return Array.isArray(hooks)&&hooks.some(h=>!!h&&typeof h==="object"&&(h as {bound?:unknown}).bound===true);
@@ -238,10 +289,19 @@ export async function showDevices() {
   lively=Date.now();
   set({open:true,error:undefined});
   return attempt("info",async()=>{
-    const info=await native<Info>("info")
-    set({info});
+    const info=await readInfo();
     if(info.signed||ui.profile)await refreshOwner(true)
   });
+}
+/** 準備の確かめ（info）。断られるのはメインの窓でない・アプリのフォルダが取れないときだけなので、番号・期限・権限の誤りとは分けて伝える */
+async function readInfo(){
+  const info=await native<Info>("info").catch(error=>{
+    // 前に確かめた結果は使わない（準備できていないのにサインインを押せるままにしない）
+    set({info:undefined});
+    throw new Error(String(error instanceof Error?error.message:error).includes("CONNECTION_DESKTOP")?"CONNECTION_DESKTOP":"CONNECTION_INFO");
+  });
+  set({info});
+  return info;
 }
 // 外のアプリをつなぐ直前に、登録だけの間に変わったかもしれない組織の制限を取り直す。
 export async function verifyLimits(){
@@ -270,7 +330,7 @@ export async function confirmAccount(){
 export async function installProgram(){
   return attempt("install",async()=>{
     await native("install");
-    set({info:await native<Info>("info")});
+    await readInfo();
   });
 }
 export async function readTailAddress(){
@@ -300,6 +360,7 @@ export async function startSharing(target:string,terminal:boolean,file?:string,n
       if(epoch!==now)return;
       const latest=source?.();
       if(!latest||ownerTarget(latest.office)!==target||ownerAccess(latest.office)!==access){await disconnect(false,t("devices.moved"));return}
+      if(ui.share)void startRelay(ui.share,now);
       await refreshOwner(true);
     }catch(e){remove();if(epoch===now){closeConnection();set({share:undefined})}throw e}
   });
@@ -362,7 +423,7 @@ export function maintainOwner() {
     if(ui.share&&(!context||ui.share.access!==ownerAccess(context.office))) {void disconnect(false,t("devices.moved"));return;}
     // 画面を閉じたままでも、組織の変更・切断は次の確認で届く。時計が戻ったときは待たずに確かめる。
     const age=Date.now()-checkedAt;
-    if(age<0||age>=checkEvery(ui,Math.abs(Date.now()-lively),missed)-500)void refreshOwner()
+    if(age<0||age>=checkEvery(ui,Math.abs(Date.now()-lively),missed,managedRelay)-500)void refreshOwner()
   },4000);
   // 窓を切り替えるたびには聞かない。しばらく離れていたときだけ確かめる。
   const resume=()=>{if(document.visibilityState==="visible"&&Math.abs(Date.now()-checkedAt)>=(ui.share?10_000:120_000))void refreshOwner()};

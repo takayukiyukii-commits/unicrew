@@ -99,6 +99,14 @@ static BOOK: Mutex<Book> = Mutex::const_new(Book {
 });
 
 impl Book {
+    fn active_folders(&self) -> Vec<String> {
+        self.jobs
+            .iter()
+            .filter(|job| job.active())
+            .map(|job| job.folder.clone())
+            .collect()
+    }
+
     fn find(&mut self, id: &str) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|job| job.status.job_id == id)
     }
@@ -146,17 +154,25 @@ impl Book {
 }
 
 pub(super) fn active_folders() -> Result<Vec<String>, String> {
-    let book = BOOK.try_lock().map_err(|_| BUSY)?;
-    Ok(book
-        .jobs
-        .iter()
-        .filter(|job| job.active())
-        .map(|job| job.folder.clone())
-        .collect())
+    Ok(BOOK.try_lock().map_err(|_| BUSY)?.active_folders())
 }
 
 pub(super) fn ensure_idle(dir: &Path) -> Result<(), String> {
-    let active = active_folders()?;
+    check_folders(dir, active_folders()?)
+}
+
+/// 一覧の読み取り同士の競合を、作業中のフォルダと取り違えない。
+/// ブランチ変更中は WRITE で新規の起動を止めている。パスの照合前に一覧の錠を離す。
+pub(super) async fn check_switch(dir: &Path) -> Result<(), String> {
+    check_switch_in(&BOOK, dir).await
+}
+
+async fn check_switch_in(book: &Mutex<Book>, dir: &Path) -> Result<(), String> {
+    let active = book.lock().await.active_folders();
+    check_folders(dir, active)
+}
+
+fn check_folders(dir: &Path, active: Vec<String>) -> Result<(), String> {
     if !active.is_empty() {
         let dir = dir.canonicalize().map_err(|_| BUSY)?;
         if active.iter().any(|other| source::overlaps(&dir, other)) {

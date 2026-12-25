@@ -263,6 +263,8 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
   set("color-scheme", isDark(v.bg) ? "dark" : "light");
   const preset = appearancePreset(a, prefersDark);
   root.dataset.themeSide = preset === "dark" || preset === "midnight" ? "dark" : "light";
+  // いま実際に出ている背景の明暗（独自の背景色でも合う）。明暗で絵を入れ替える所が使う。
+  root.dataset.canvasSide = isDark(v.bg) ? "dark" : "light";
   root.dataset.highContrast = String(a?.contrast === "high");
   root.dataset.grayscale = String(a?.grayscale === true);
   root.dataset.motion = a?.motion === "reduce" ? "reduce" : "normal";

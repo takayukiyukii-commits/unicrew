@@ -62,6 +62,7 @@ import { composerEnter, type SendSetting } from "@/lib/office/composer-enter";
 import { ComposerWorkspace, type OpenWorkspace } from "./ComposerWorkspace";
 import { ChatComposer } from "./ChatComposer";
 import { BOSS_PREFIX, canCompact, canPlan, leadFree, MAX_AUTO_LOG, waitingForBoss } from "@/lib/office/engine";
+import { questionChanged, shownQuestionId } from "@/lib/office/ask-ui";
 import { SteadyButton } from "./Steady";
 import { ProviderQuestionCard } from "./ProviderQuestionCard";
 import { DeclineNote } from "./DeclineNote";
@@ -120,6 +121,8 @@ import { openDiffInEditorWindow } from "@/lib/editor-window";
 import { htmlSample, isHtmlDocument } from "@/lib/office/html-sample";
 import { pickEditorFile, readReview, writeClipboardText, isTauri, largeChange, workspaceStatus } from "@/lib/tauri";
 import { usePttTarget } from "./usePttTarget";
+import { AskRecords } from "./AskRecords";
+import { JobList } from "./JobList";
 
 const card = (dark: boolean) =>
   dark
@@ -199,6 +202,17 @@ export function useDeskEdits(officeId?: string, approval?: OfficeRun["approval"]
 /** 送る前の確認に「はい」と答えた内容。答えた時の会話と文にだけ効く。 */
 type Agreed = { officeId: string; text: string; turn: string; again?: boolean; folder?: string | null };
 
+/** 会話ごとの、入力欄の文を書き始めたときに表示していた質問（部品を作り直しても残す。アプリを閉じると消える） */
+const draftQuestions = new Map<string, string | null>();
+/** 書き始めが分からない残った文の印（どの質問とも一致しないので、質問を表示していれば1回止める） */
+const RESTORED_DRAFT = "\u0000restored";
+/** 入力欄の外（担当の画面の GitHub の操作など）から会話の下書きを替えた：書き始めの記録を外し、次に入力欄を出したとき書き始めが分からない文として照合する */
+export function draftChangedOutside(officeId: string) {
+  // 質問への答えとして書き始めていたら、書き始めが分からない印に替える（戻ったときに質問が替わっていても・消えていても1回止める）
+  if (draftQuestions.get(officeId)) draftQuestions.set(officeId, RESTORED_DRAFT);
+  else draftQuestions.delete(officeId);
+}
+
 export function BossDesk({
   projectReview,
   active = true,
@@ -224,9 +238,12 @@ export function BossDesk({
   onSide,
   rewind,
   text,
-  setText,
+  setText: putText,
   ctrlEnter,
   onApprove,
+  onCancelJob,
+  onResendAsk,
+  onDismissAsk,
   onPermission,
   onAnswerProvider,
   sharingStatus,
@@ -262,7 +279,9 @@ export function BossDesk({
   onKeepModel?: KeepModel;
   onProvider?: ChangeProvider;
   onAttach?: (text: string, files: readonly Attachment[], pick?: TurnPick) => boolean;
-  onSend: (text: string, pick?: TurnPick, planning?: boolean) => boolean | "stale" | "modelChanged" | "authChanged";
+  /** answerNotTaken＝表示していた質問への答えを受け付けなかった（理由は会話の記録に出ている。入力欄の文は残す） */
+  /** questionMoved＝送る直前に、画面に出る前の質問に替わっていた（送らない） */
+  onSend: (text: string, pick?: TurnPick, planning?: boolean) => boolean | "stale" | "modelChanged" | "authChanged" | "answerNotTaken" | "questionMoved";
   canSteer: boolean;
   onSteer: (text: string) => boolean;
   rewind?: RewindActions;
@@ -274,7 +293,13 @@ export function BossDesk({
   onContinueAfterClose?: () => boolean;
   onPaused?: (item: PausedRequest, send: boolean) => boolean;
   onCancelFiles?: (item: import("@/lib/office/waiting-files").WaitingFiles) => boolean;
-  onApprove: (ok: boolean, comment: string) => void;
+  /** 表示している確認（approvalId）への OK・差し戻し */
+  onApprove: (ok: boolean, comment: string, approvalId: string) => void;
+  /** 仕事の一覧から、その仕事だけを取り消す（無ければ一覧を出さない） */
+  onCancelJob?: (jobId: string) => void;
+  /** 届いたか分からない答えを送り直す・渡していない記録を消す（無ければ記録の一覧を出さない） */
+  onResendAsk?: (askId: string) => boolean;
+  onDismissAsk?: (askId: string) => boolean;
   onPermission: (askId: string, allow: boolean, note?: string) => void;
   onAnswerProvider?: (askId: string, picks: import("@/lib/office/provider-question").ProviderPick[] | null) => void;
   stopping?: boolean;
@@ -288,6 +313,12 @@ export function BossDesk({
   onPickWorkspace: () => void;
   onOpenWorkspace?: OpenWorkspace;
 }) {
+  // 入力欄の文を、この部品の操作（打つ・選んで入れる・声）で変えたか。画面の外から入った文（開き直して戻した下書きなど）と分ける
+  const typed = useRef(false);
+  const setText = (value: string) => {
+    if (value !== text) typed.current = true;
+    putText(value);
+  };
   const { t, locale } = useOfficeT();
   const clock = useClock();
   /** 取りまとめ役の作業の見せ方（すべて／失敗だけ／出さない） */
@@ -414,6 +445,44 @@ export function BossDesk({
     setRewinding({ base: run, id });
   };
   /** 送る前の確かめ（手で送るときと、押して話すで共通）。"again" は、続けて同じ依頼を送ろうとしている */
+  // 入力欄の文を書き始めたときに表示していた質問（null＝質問を表示していなかった。undefined＝入力欄が空）。
+  // 送る・添付して送るときに、表示している質問が替わっていたら（自動の答えで次の質問に進んだ・質問が現れた・消えた）、
+  // 1回だけ送らずに、いまの質問を名前で知らせる。前の質問への答えのつもりの文を、黙って別の質問の答え・新しい指示にしない
+  // 書き始めの記録は会話ごとに覚えておく（別の会話へ移って戻ったとき＝部品を作り直したときも、前の記録で照合する）。
+  // 記録の無い残った文（アプリを開き直して戻した下書きなど）は、質問を表示していれば書き始めが分からないものとして1回止める
+  const shownQ = shownQuestionId(run);
+  const wroteFor = useRef<string | null | undefined>(undefined);
+  const mounted = useRef(false);
+  const lastText = useRef(text);
+  useEffect(() => {
+    const remember = (value: string | null | undefined) => {
+      wroteFor.current = value;
+      if (value === undefined) draftQuestions.delete(office.id);
+      else draftQuestions.set(office.id, value);
+    };
+    if (!mounted.current) {
+      mounted.current = true;
+      if (text.trim()) return remember(draftQuestions.has(office.id) ? draftQuestions.get(office.id) : shownQ ? RESTORED_DRAFT : null);
+    }
+    const byDesk = typed.current;
+    typed.current = false;
+    const outside = !byDesk && text !== lastText.current;
+    lastText.current = text;
+    if (!text.trim()) remember(undefined);
+    // 画面の外から入った文は、書き始めが分からないものとして扱う（質問を表示していれば1回止める）。
+    // 書きかけの文に外から足したとき（GitHub の画面から指示を足したなど）も同じ
+    else if (wroteFor.current === undefined) remember(byDesk ? shownQ ?? null : shownQ ? RESTORED_DRAFT : null);
+    else if (outside && shownQ) remember(RESTORED_DRAFT);
+  }, [text, shownQ, office.id]);
+  /** 替わっていたら、知らせる文を返す（次に押したときは、いま表示している質問として送る） */
+  const questionMoved = (): string | null => {
+    if (!questionChanged(wroteFor.current, shownQ)) return null;
+    wroteFor.current = shownQ ?? null;
+    draftQuestions.set(office.id, wroteFor.current);
+    const asked = shownQ ? run.asks?.find((a) => a.id === shownQ)?.text ?? "" : "";
+    const question = asked.length > 60 ? asked.slice(0, 60) + "…" : asked;
+    return shownQ ? t("boss.questionChangedTo", { question }) : t("boss.questionGone");
+  };
   const checkSend = (v: string): boolean | "again" => {
     const refuse = (message: string) => { showToast(message, "error"); return false; };
     if (needsFileCheck(run)) return refuse(t("rewind.uncertain"));
@@ -426,9 +495,16 @@ export function BossDesk({
   };
   /** 指示を渡す。受け取られたときだけ true（受け取られなければ理由を出す） */
   const give = (v: string, planning = false) => {
+    // 計画として送るときも同じく照合する（前の質問への答えのつもりの文を、計画の指示として送らない）
+    const moved = questionMoved();
+    if (moved) {
+      showToast(moved, "error");
+      return false;
+    }
     const result = onSend(v, pick, planning);
     if (result !== true) {
-      showToast(t(result === "authChanged" ? "limit.authChanged" : result === "modelChanged" ? "limit.modelChanged" : result === "stale" ? "limit.stale" : "boss.queueFull"), "error");
+      showToast(t(result === "authChanged" ? "limit.authChanged" : result === "modelChanged" ? "limit.modelChanged" : result === "stale" ? "limit.stale"
+        : result === "answerNotTaken" ? "boss.answerNotTaken" : result === "questionMoved" ? "boss.questionShifted" : "boss.queueFull"), "error");
       return false;
     }
     setPicked(null);
@@ -452,6 +528,9 @@ export function BossDesk({
     const v = text.trim();
     if (!v || !office.workspace) return;
     if (record && !canCopyInstruction(v)) return showToast(t("fork.long"), "error");
+    // 追送・ファイルの状態を記録して送るときも、書き始めの質問と照合する（通常の送信は give でも照合する）
+    const moved = questionMoved();
+    if (moved) return showToast(moved, "error");
     const check = checkSend(v);
     if (!check) return;
     if (check === "again" && !agreed?.again) return ask(t("boss.resendConfirm"), { again: true });
@@ -476,7 +555,8 @@ export function BossDesk({
   const live = useRef<{ officeId: string; workspace: string | null; text: string; rewind: typeof rewind; send: (now: boolean, record: boolean, agreed: Agreed) => void }>({ officeId: office.id, workspace: office.workspace, text, rewind, send });
   useEffect(() => { live.current = { officeId: office.id, workspace: office.workspace, text, rewind, send }; });
   const pttFrame = usePttTarget({
-    mark: JSON.stringify([office.id, office.workspace, office.folderVisit, lead?.id, lead?.provider]),
+    // 表示している質問も含める：話している間に質問が替わったら、替わる前のつもりの言葉を新しい質問へ送らない（送らずにクリップボードへ残す）
+    mark: JSON.stringify([office.id, office.workspace, office.folderVisit, lead?.id, lead?.provider, shownQ ?? null]),
     name: agentName(office, lead),
     ready: !!office.workspace,
     insertOnly: !!stopping || !assigned || modelControl.blocked || needsFileCheck(run),
@@ -751,7 +831,7 @@ export function BossDesk({
                         className="w-full resize-none rounded-lg border border-[var(--crew-muted)] bg-[var(--crew-canvas)] p-2 text-[13px] placeholder:text-[var(--crew-muted)]"
                       />
                       <div className="mt-1.5 flex flex-wrap gap-2">
-                        <SteadyButton disabled={!rejectText.trim()} onPress={() => onApprove(false, rejectText)} className="crew-decision-primary">
+                        <SteadyButton disabled={!rejectText.trim()} onPress={() => onApprove(false, rejectText, ap.id)} className="crew-decision-primary">
                           {t("approval.rejectSend")}
                         </SteadyButton>
                         <button type="button" onClick={() => {
@@ -770,7 +850,7 @@ export function BossDesk({
                           {t("approval.view")}
                         </button>
                       ) : null}
-                      <SteadyButton onPress={() => onApprove(true, "")} className="crew-decision-primary">
+                      <SteadyButton onPress={() => onApprove(true, "", ap.id)} className="crew-decision-primary">
                         <Check size={14} aria-hidden="true" />
                         {t("approval.ok")}
                       </SteadyButton>
@@ -785,6 +865,8 @@ export function BossDesk({
             })()
           : null}
 
+        {onResendAsk && onDismissAsk ? <AskRecords office={office} run={run} onResend={onResendAsk} onDismiss={onDismissAsk} /> : null}
+        {onCancelJob ? <JobList office={office} run={run} onCancel={onCancelJob} /> : null}
         <ProviderWork run={run} stop={onStop} />
         {run.busy && lead ? (
           <div className="min-w-0">
@@ -1003,6 +1085,9 @@ export function BossDesk({
             feedback={captureFeedback(settings)} run={run} staff={lead} text={text} setText={setText}
             model={modelControl.value ? modelLabel(modelControl.value) : undefined}
             send={onAttach && !modelControl.blocked && (!pick || canSeparate(run)) ? (message, files) => {
+              // 添付の窓から送るときも同じく照合する（替わっていたら窓に知らせを出し、窓の文と添付はそのまま残す）
+              const moved = questionMoved();
+              if (moved) return { notice: moved };
               if (!onAttach(message, files, pick)) return false;
               followLatest(logRef.current);
               setPicked(null);

@@ -59,6 +59,8 @@ export interface Office {
   folderVisit?: string;
   id: string;
   name: string;
+  /** 本人が一覧から付けた題。AI の仕事の題より先に出し、AI は書き換えない（name にも同じ題を入れて前の版と互換にする） */
+  userTitle?: string;
   /** 会社名の下に出す一言（例: SNS運用代行） */
   tagline: string;
   /** 作業フォルダ。社員はこの中で仕事をする。ターミナルの作業フォルダにもなる */
@@ -119,6 +121,8 @@ export interface StaffRuntime {
   tools: Record<string, { name: string; input: Record<string, unknown>; done: boolean; error: boolean; result?: string; note?: string; diagnostic?: ReturnType<typeof import("./work-details").failureDetail> }>;
   /** このターンで許可を断られ、その後に返事の文がまだ来ていない */
   denied?: boolean;
+  /** このターンの依頼を外へ送る前の確認（OpenCode の send-outside）で断られた：依頼は AI に届いていない */
+  unsent?: true;
   /** この仕事で動いた回数 */
   turns: number;
   inputTokens: number;
@@ -240,6 +244,8 @@ export interface Delivery {
   staffId: string;
   artifact: Artifact;
   at: number;
+  /** 作ったときの仕事（返事待ちの間に別の仕事を受ける会話だけ。完了時のプレビューを仕事ごとに分ける） */
+  job?: string;
 }
 
 export interface Notice {
@@ -279,6 +285,8 @@ export interface JobUsage {
   /** 題を決めたときに、もとの指示（切る前の全体）を確かめた結果。true なら RUNner には題を出さない。
    *  無いのは 0.10.2 までの保存（確かめていない） */
   titlePrivate?: boolean;
+  /** 題は利用者が担当に直接頼んだ文から付けた。AI に渡す候補・知らせでは題を出さない（画面と RUNner には出す） */
+  titleDirect?: true;
   /** 動いていた時間の合計（ミリ秒）。動いている間は startedAt からの経過を足して出す */
   activeMs: number;
   activeSince: number | null;
@@ -341,8 +349,55 @@ export interface OfficeRun {
   unsentNote?: string;
   /** 利用者の次の発言まで、送っていない依頼を取りまとめ役に聞き直さない。 */
   unsentAsked?: true;
-  /** そろうまで預かっている報告 */
-  reports: { staffId: string; text: string; files: string[]; failed: boolean; questionTo?: string; directAttachment?: boolean }[];
+  /** そろうまで預かっている報告。job＝止めて置いた仕事の報告（いまの仕事の報告には付けない） */
+  reports: OfficeReport[];
+  /** 返事待ちの間に別の仕事を受けたとき、止めて置いた仕事（lib/office/jobs.ts）。無ければ仕事は1件 */
+  jobs?: OfficeJob[];
+  /** いまの取りまとめ役の番が受け持つ仕事の番号と受け付けた時刻（別の仕事を受けたときだけ付く） */
+  jobId?: string;
+  jobAt?: number;
+  /** 別の仕事で手がふさがっていて渡さなかった依頼。次に取りまとめ役へ送る文の頭で1回だけ伝える */
+  busyNote?: string;
+  /** 利用者が「返事を待つ間も新しい仕事を受け付ける」を選んでいるか（最後に届いた指示の時点） */
+  parallel?: true;
+  /** いまの仕事の版。取り消し・対象の付け替えで進める。取りまとめ役の返事は、送ったときの版と同じときだけ実行する */
+  jobRev?: number;
+  /** 取りまとめ役が判断に使う事実（報告・仕事の一覧）の版。変わるたびに進める */
+  ctx?: number;
+  /** 取りまとめ役のいまの番が、どの仕事のどの版に向けたものか（lib/office/jobs.ts） */
+  leadTurn?: LeadTurn;
+  /** 次に取りまとめ役へ送る番の予定（送る直前に leadTurn へ移す。保存には残さない） */
+  turnPlan?: TurnPlan;
+  /** 停止を頼んで、まだ止まったと確かめられていない担当 */
+  stopping?: string[];
+  /** 返事待ちの間に預かった指示がある（渡すときに、どの仕事への指示かを取りまとめ役に判断してもらう） */
+  pendingTriage?: true;
+  /** 取りまとめ役の番が失敗した：報告を自動では渡し直さず、利用者が次に話しかけるまで預かる */
+  holdDelivery?: true;
+  /**
+   * 取りまとめ役の番が途中で止まり、実行されたか分からないまま止めた依頼（担当と仕事）。
+   * 同じ仕事の中では、その担当へ自動で頼み直さない。利用者がその依頼を再開するか、その担当に直接話しかけたら外す
+   */
+  heldDispatch?: { staff: string; job?: string; task?: string; at: number }[];
+  /** 取り消した・止めた仕事を、次に取りまとめ役へ送る文の頭で1回だけ伝える */
+  jobNote?: string;
+  /**
+   * 担当の報告を待つ間に取りまとめ役が書いた確認・質問（開かずに残す）。job＝その仕事（番号の無い会話では無し）、
+   * staff＝待っていた担当。その仕事の報告を渡す番の頭で1回だけ伝え、仕事が消えたら捨てる（利用者には書いた時点で記録に見せてある）
+   */
+  deferredAsks?: DeferredAsk[];
+  /** 取りまとめ役の確認・質問の正本（lib/office/asks.ts）。questionJob 以下の4つと deferredAsks は前の版の記録（読み込み時にここへ移す） */
+  asks?: OfficeAsk[];
+  /** 取り消しで提示中の確認・質問が外れた：次の確認・質問は、利用者の次の発言のあとで出す（打ちかけの答えを別の質問に入れない） */
+  askPause?: true;
+  /** 取りまとめ役が、仕事を決めたうえで利用者に質問した（その仕事の番号）。答えはその仕事の続きとして渡し、選び直させない */
+  questionJob?: string;
+  /** questionJob の質問への答えと一緒にだけ渡す知らせ（止めて置いた仕事へ付け替えたこと）。答える前に止めたら渡さない */
+  questionNote?: string;
+  /** questionJob を結び付けた質問（記録の番号）。ほかの経路の質問への答えに、この結び付きを使わない */
+  questionId?: string;
+  /** 完全自動で答えた質問（記録の番号）で、取りまとめ役がまだ受け取った様子が無いもの。送る前に取り消し・停止したら質問を開き直す */
+  autoAnswering?: string;
   /** 仕事が進行中か（社長の番でない） */
   busy: boolean;
   /** 取りまとめ役の手が空くのを待っている指示（作業中・確認待ちの間に届いたもの） */
@@ -366,6 +421,121 @@ export interface OfficeRun {
   threads?: Record<string, ThreadLine[]>;
 }
 
+/** 担当の報告（取りまとめ役へまとめて渡すまで預かる）。job＝止めて置いた仕事の報告 */
+export interface OfficeReport {
+  staffId: string; text: string; files: string[]; failed: boolean; questionTo?: string; directAttachment?: boolean; job?: string;
+  /** 直接の依頼の控え（NOTE）の宛先の担当。担当が受け取る前に止まったら、この担当の控えだけを外す */
+  directTo?: string;
+  /** 途中で止まった報告のうち、担当が依頼を受け取っていた（返事の文・道具・出力があった）もの */
+  received?: true;
+  /** 報告の番号（取りまとめ役のどの番に渡したかを照合する） */
+  id?: string;
+  /** 一度渡したが、その番が途中で止まり、取りまとめ役が受け取ったかを確かめられなかった（渡し直すときに断りを付ける） */
+  uncertain?: true;
+}
+
+/** 止めて置いた仕事（返事待ちの間に別の仕事を受けたとき）。本文は持たず、担当の番号と題だけ。 */
+export interface OfficeJob {
+  id: string;
+  /** この仕事で報告を待っている担当 */
+  staff: string[];
+  /** 受け付けた時刻 */
+  at: number;
+  title?: string;
+  titlePrivate?: boolean;
+  /** 版（取り消し・付け替えで進む） */
+  rev?: number;
+  /** stopped＝止めた（受け取った報告は残す・続きを頼める）／cancelled＝取り消した（担当が止まったと確かめたら消す） */
+  state?: "stopped" | "cancelled";
+  /** 止めるときに作業中だった担当（run.stopping に残っている間は「停止を確認中」） */
+  halted?: string[];
+  /** 開き直しなどで、担当が止まったかを確かめられなかった */
+  uncertain?: true;
+  /** 取りまとめ役の番の失敗で預かった報告の仕事（定期実行で止めて置いた）。利用者が話しかけるまで渡さない */
+  held?: true;
+  /** 題は利用者が担当に直接頼んだ文から付けた（OfficeUsage.titleDirect と同じ） */
+  titleDirect?: true;
+}
+
+/** 取りまとめ役の1回の番。返事の合図は、この仕事・この版にだけ効く。 */
+export interface DeferredAsk { job?: string; staff: string[]; kind: "question" | "approval"; text: string; at: number }
+
+/**
+ * 取りまとめ役の確認・質問の正本（lib/office/asks.ts）。作った時点の宛先（仕事・版・番）を固定し、答えはこの番号で渡す。
+ * held＝未提示／shown＝提示中（写し：run.approval・質問の行）／answered＝回答済み・まだ渡していない／sending＝渡した番が進行中／
+ * unknown＝渡した番が返事を終えずに閉じ、届いたか分からない（自動では送り直さない）／unassigned＝宛先が決まらない（答えを受け付けない）／
+ * closed＝宛先の仕事が止まった・取り消されたまま、利用者が答えずに次の指示を話したので閉じた（宛先は残す。あとの答えは元の仕事の番号つきで止めた指示へ）
+ */
+export interface OfficeAsk {
+  id: string;
+  /** job＝仕事への確認・質問／triage＝アプリの「どの仕事か」の質問（答えは振り分けの番へ） */
+  route: "job" | "triage";
+  /** 作った時点の仕事の番号（番号の無い会話は undefined＝その会話の唯一の仕事） */
+  job?: string;
+  /** 作った時点のその仕事の版（止めた・取り消した・閉じたで進む。違えば宛先は無くなった） */
+  rev: number;
+  /** 書かれた番（LeadTurn.id） */
+  turn?: string;
+  kind: "question" | "approval";
+  staffId: string;
+  agent?: import("./agents").AgentStamp;
+  /** 質問の全文（確認は題） */
+  text: string;
+  body?: string;
+  file?: string | null;
+  /** 答えと一緒にだけ渡す知らせ（止めて置いた仕事へ付け替えたこと） */
+  note?: string;
+  /** triage：出したときの候補（並びのまま）と、元の利用者の発言の記録の番号 */
+  choices?: { job: string; rev: number }[];
+  request?: string;
+  /** triage：元の発言から付けた題（新しい仕事を選んだときの題） */
+  title?: string;
+  titlePrivate?: boolean;
+  state: "held" | "shown" | "answered" | "sending" | "unknown" | "unassigned" | "closed";
+  /** 取りまとめ役へ渡す文（利用者の答え・OK／差し戻し・自動の答え） */
+  answer?: string;
+  auto?: true;
+  /** 番号の無い仕事（返事待ちの受け付けを使っていない会話）が完了・停止で閉じた（その仕事への「届いたか分からない」答えは、もう宛先が無い）。 */
+  ended?: true;
+  at: number;
+}
+
+export interface LeadTurn {
+  id: string;
+  /** 対象の仕事（番号の無い従来の仕事は undefined） */
+  job?: string;
+  rev: number;
+  ctx: number;
+  /** この番で渡した報告の番号と中身（番が失敗したら、止めた仕事として残す） */
+  results: string[];
+  delivered?: OfficeReport[];
+  /** 前の版の記録（読み込み時に run.asks の unknown へ移す） */
+  asks?: DeferredAsk[];
+  /** この番で渡した答え（ask の番号）。番が返事を終えて閉じたら渡し終え、そうでなければ unknown */
+  answers?: string[];
+  /** 番を送ったときに、いまの仕事で報告を待っていた担当（この番のうちに新しく頼んだ担当と分けるため） */
+  staff?: string[];
+  /** 利用者の発言（Request）の記録の番号 */
+  request?: string;
+  /** どの仕事への指示かを選んでもらう候補（番号は 1 から） */
+  choices?: string[];
+  /** 新しい仕事になったときの題 */
+  title?: string;
+  titlePrivate?: boolean;
+  /** この番に添えた仕事の知らせ（jobNote）。番が送れなかった・途中で止まったら戻す（書き直さないでの知らせを失わない） */
+  jobNote?: string;
+  at: number;
+}
+
+/** 次の番の予定。choices があれば、取りまとめ役に対象の仕事を選んでもらう。 */
+export interface TurnPlan {
+  choices?: string[];
+  title?: string;
+  titlePrivate?: boolean;
+  delivered?: OfficeReport[];
+  answers?: string[];
+}
+
 /** 画面や AI から届く出来事。engine.step に渡す。 */
 export type OfficeInput =
   | { t: "goal"; change: import("./local-goal").GoalAction; at: number }
@@ -374,10 +544,28 @@ export type OfficeInput =
   | { t: "task_stop" | "task_resume"; taskId: string; by: "user" | "lead"; at: number }
   | { t: "organize"; staffId: string; choice: import("./organize").Choice; reminders?: import("./organize").Reminders; at: number }
   | { t: "idle_stopped"; staffId: string }
+  /** 停止を頼んだ担当が止まったと確かめられた */
+  | { t: "stop_confirmed"; staffId: string; at: number }
+  /** 停止を頼んだが、止まったと確かめられなかった（「止まったか分からない」として残す） */
+  | { t: "stop_failed"; staffId: string; at: number }
+  /** 利用者が仕事一覧から、その仕事だけを取り消す */
+  | { t: "job_cancel"; job: string; at: number }
+  /**
+   * 利用者が「届いたか分からない」答えを、内容を確かめて送り直すと選んだ（画面のボタンからだけ。自動では出さない）。
+   * 宛先の仕事が続いていれば次の番で渡す。止まっていれば、質問への答えは止めた指示に残し、確認は取り下げる
+   */
+  | { t: "ask_resend"; askId: string; at: number }
+  /** 利用者が、渡さなかった確認・質問の記録（届いたか分からない・宛先が決まらない・閉じた）を一覧から消した */
+  | { t: "ask_dismiss"; askId: string; at: number }
   | { t: "remember_send"; staffId: string; value: import("./continue-after-close").Continuation }
   | { t: "interruption_sent"; value: import("./turn-context").InterruptedWork }
+  /** 完全自動の答えを、その質問の取りまとめ役へ実際に書き込み終えた（送った本人だけが出す。届いた出来事からは推し量らない） */
+  /** 答えを渡す送信を取り下げた（auto＝送る前に完全自動が切られた／unsaved＝送る前の保存ができなかった） */
+  | { t: "send_withdrawn"; staffId: string; asks: string[]; reason: "auto" | "unsaved"; at: number }
   | { t: "direct"; staffId: string; text: string; at: number; attached?: boolean }
-  | { t: "boss"; text: string; at: number; continueWork?: import("./continue-after-close").Continuation; planning?: true; attached?: boolean; filePoint?: import("./rewind").FilePoint; routine?: import("./routine-history").RoutineStart; resume?: import("./paused-requests").PausedRequest }
+  | { t: "boss"; text: string; at: number; continueWork?: import("./continue-after-close").Continuation; planning?: true; attached?: boolean; filePoint?: import("./rewind").FilePoint; routine?: import("./routine-history").RoutineStart; resume?: import("./paused-requests").PausedRequest;
+      /** 返事待ちの間も新しい仕事として受け付ける（設定） */ parallel?: boolean;
+      /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string }
   | { t: "discard_request"; item: import("./paused-requests").PausedRequest; at: number }
   | { t: "steer"; text: string; at: number }
   | { t: "steer_result"; id: string; sent: boolean }
@@ -398,9 +586,7 @@ export type OfficeInput =
   | { t: "sync"; at: number }
   /** 会社を切り替える・消すとき：動いている AI を全部止める（確認待ちの札は残す） */
   | { t: "suspend"; at: number; /** 利用者が別の会話へ移ったため。止めた仕事があれば、会話にそう残す（場所の引っ越しやブランチの切り替えでは付けない） */ moved?: boolean }
-  | { t: "start_failed"; staffId: string; message: string; at: number; attached?: boolean; /** この起動で新しい会話を始めた */ fresh?: boolean; toolSettingsBlocked?: boolean; /** message を言葉に直した後でも分かるように、元の失敗の種類を渡す */ failure?: import("./agent-failure").FailureKind }
-  /** 完全自動の返事を送る直前に、自動が切られていた：送らずに、利用者の判断待ちへ戻す */
-  | { t: "auto_revoked"; staffId: string; auto: AutoReply; at: number };
+  | { t: "start_failed"; staffId: string; message: string; at: number; attached?: boolean; /** この起動で新しい会話を始めた */ fresh?: boolean; toolSettingsBlocked?: boolean; /** message を言葉に直した後でも分かるように、元の失敗の種類を渡す */ failure?: import("./agent-failure").FailureKind };
 
 /** lib/tauri.ts の AgentEvent から session_id を外したもの（誰のものかは staffId で渡す）。 */
 export type OfficeAgentEvent =
@@ -441,15 +627,15 @@ export interface AttentionAsk {
  * 「完全自動」の設定で、利用者の代わりに送る返事（確認の OK・質問へのおすすめ）。
  * 送る直前にまだ完全自動かを確かめ、切られていたら送らずに利用者の判断待ちへ戻すために、元の確認・質問を持たせる。
  */
-export type AutoReply =
-  | { kind: "approval"; approval: Approval }
-  | { kind: "answer"; questionId: string | null };
+export type AutoReply = { kind: "asks"; ids: string[] };
 
 export type OfficeEffect =
   | { t: "compact"; staffId: string; expected: string; idleUntil?: number }
   | { t: "send"; staffId: string; text: string; /** 完全自動の設定で利用者の代わりに送る返事 */ auto?: AutoReply;
       /** 取りまとめ役へ送るときだけアプリが前後に添える事実（送る直前に本文とつなぐ。本文の照合には使わない） */
-      before?: string; after?: string }
+      before?: string; after?: string;
+      /** この送信で渡す答え（ask の番号）。送る前に保存し、保存できなければ送らない */
+      answers?: string[] }
   | { t: "stop"; staffId: string }
   | { t: "permission"; staffId: string; requestId: string; allow: boolean; picks?: import("./provider-question").ProviderPick[];
       redirect?: { id: string; text: string; turn?: string } }

@@ -35,7 +35,7 @@ def verify(browser,lang,width):
         if mobile.count():
             mobile.select_option("tools")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
                 "追加の道具" if lang=="ja" else "Additional tools",exact=True).first.click()
         page.get_by_test_id("setting-mcpServers").click()
         for i,agent in enumerate(("claude","codex")):

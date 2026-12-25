@@ -109,8 +109,10 @@ impl OwnerState {
         self.live.lock().await.as_ref().map(|l| l.pulse.age())
     }
 
-    async fn stop_unexpected(&self, account: &Account, epoch: u64) -> LinkResult<()> {
+    async fn stop_unexpected(&self, window: &WebviewWindow, account: &Account, epoch: u64) -> LinkResult<()> {
         self.cut_if_current(epoch).await?;
+        // 段2も、UNIHUB への知らせの返事（最長4秒）を待たずに止める（門が閉じているときは何もしない）
+        window.state::<crate::remote_relay::app::RelayState>().owner_stopped();
         // 復帰のない回線でも、手元で止めたことを利用者に伝える。サーバーは期限でも失効させる。
         let stopped = timeout(
             Duration::from_secs(4),
@@ -130,9 +132,38 @@ impl OwnerState {
         account: &Arc<Account>,
         epoch: u64,
     ) -> LinkResult<Value> {
+        let sharing = self.live.lock().await.is_some();
+        let result = self.ask(window, local, account, epoch).await;
+        // 照会の中で本体が共有を手元で終えたら（通信断・期限・方針・UNIHUB からの終了）、段2の紐付けもその場で外す。
+        // 窓が終わりを受け取るのを待たない。段2の門が閉じているときは何もしない。
+        let relay = window.state::<crate::remote_relay::app::RelayState>();
+        if sharing && self.live.lock().await.is_none() {
+            relay.owner_stopped();
+        }
+        // 本人と PC の紐付けが済んだ応答だけを使う。番号の照合待ちはサインイン前。
+        match &result {
+            Ok(v) if matches!(v["phase"].as_str(), Some("paired" | "preparing" | "live"))
+                && v["closing"] != true && self.epoch.load(Ordering::Acquire) == epoch => {
+                relay.on_paired(window.app_handle(), account);
+            }
+            // 期限切れは ask 内で接続を破棄し、既存の経路だけ後始末している。
+            _ if local.account.is_none() => {}
+            Err(code) if matches!(*code, OFFLINE | RETRYING | broker::BUSY) => {}
+            _ => relay.pause_managed(),
+        }
+        result
+    }
+
+    async fn ask(
+        &self,
+        window: &WebviewWindow,
+        local: &mut Local,
+        account: &Arc<Account>,
+        epoch: u64,
+    ) -> LinkResult<Value> {
         let budget = self.age().await.map(remaining).unwrap_or(LIMIT);
         if budget.is_zero() {
-            self.stop_unexpected(account, epoch).await?;
+            self.stop_unexpected(window, account, epoch).await?;
             return Err(IDLE);
         }
         // 返事の時刻ではなく、聞いた時刻から数える。
@@ -152,18 +183,21 @@ impl OwnerState {
                         return Err(RETRYING);
                     }
                     if error == OFFLINE {
-                        self.stop_unexpected(account, epoch).await?;
+                        self.stop_unexpected(window, account, epoch).await?;
                         return Err(IDLE);
                     }
                     self.cut_if_current(epoch).await?;
                 }
-                if error == DENIED {
+                if let Some(request) = cleanup_after_denial(
+                    error,
+                    &window.state::<crate::remote_relay::app::RelayState>(),
+                ) {
                     local.peers.remove(None);
                     local.account = None;
                     self.policy.clear();
                     let old = account.clone();
                     tauri::async_runtime::spawn(async move {
-                        if old.post(json!({"action":"signout"})).await.is_err() {
+                        if old.post(request).await.is_err() {
                             eprintln!("期限が切れた接続の終了を確認できませんでした");
                         }
                     });
@@ -173,7 +207,7 @@ impl OwnerState {
         };
         let phase = response["phase"].as_str().unwrap_or_default();
         if !matches!(phase, "new" | "matched" | "paired" | "live" | "preparing") {
-            self.stop_unexpected(account, epoch).await?;
+            self.stop_unexpected(window, account, epoch).await?;
             return Err(ENDED);
         }
         if matches!(phase, "paired" | "live" | "preparing")
@@ -182,7 +216,7 @@ impl OwnerState {
                 .await
                 .is_err()
         {
-            self.stop_unexpected(account, epoch).await?;
+            self.stop_unexpected(window, account, epoch).await?;
             return Err("CONNECTION_POLICY");
         }
         let mut live = self.live.lock().await;
@@ -208,14 +242,14 @@ impl OwnerState {
             let Some(item) = active else {
                 let code = if live.is_some() { IDLE } else { ENDED };
                 drop(live);
-                self.stop_unexpected(account, epoch).await?;
+                self.stop_unexpected(window, account, epoch).await?;
                 return Err(code);
             };
             if !item.running()
                 || response["generation"].as_str() != Some(item.port.service.generation())
             {
                 drop(live);
-                self.stop_unexpected(account, epoch).await?;
+                self.stop_unexpected(window, account, epoch).await?;
                 return Err(ENDED);
             }
             let grants = response["grants"].as_array().filter(|rows| {
@@ -224,7 +258,7 @@ impl OwnerState {
             });
             let Some(grants) = grants else {
                 drop(live);
-                self.stop_unexpected(account, epoch).await?;
+                self.stop_unexpected(window, account, epoch).await?;
                 return Err(ENDED);
             };
             let mut current = HashMap::new();

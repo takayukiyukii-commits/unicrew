@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { emptyRun, leadOf } from "./engine";
 import { importChat, type ImportedChat, type ImportedLine } from "./imported-chat";
 import type { ContentMove, LinkedPC } from "./owner-link";
-import { ownerTarget, publicText, safePath } from "./owner-view";
+import { moveTitle, ownerTarget, publicText, safePath } from "./owner-view";
 import { canSeparate } from "./projects";
 import type { Office, OfficeRun } from "./types";
 import { activeProjectJobs } from "../project-jobs";
@@ -112,13 +112,15 @@ export async function reviewMove(transfer:ContentMove):Promise<ReviewedMove|null
 
 export async function composeMove(office:Office,run:OfficeRun,host:string,summary:string,git?:GitTransfer,receipt:string=crypto.randomUUID()){
   if(!mayTransfer(office,run)||!isTicket(host))return null;
-  if(containsManual(office,office.name)||containsManual(office,summary))return null;
+  // 送る題は本人が付けた題を先に（無ければ前からの題）。受け取り側でも本人の題として残す
+  const title=moveTitle(office);
+  if(containsManual(office,office.name)||containsManual(office,title)||containsManual(office,summary))return null;
   if(git){
     const layers=visibleLayers(git);
     if(!layers||containsManual(office,git.repository)||layers.some(patch=>containsManual(office,patch.replace(/^[ +-]/gm,""))))return null;
   }
   const {messages,omitted}=publicHistory(office,run);
-  const transfer:ContentMove={action:"transfer",receipt,title:office.name.trim(),summary:summary.trim(),
+  const transfer:ContentMove={action:"transfer",receipt,title,summary:summary.trim(),
     history:JSON.stringify({source:{environmentId:host,threadId:office.id,handoffId:receipt},messages}),
     repository:git?.repository??"",base:git?.base??"",patch:git?.patch??""};
   const result=await reviewMove(transfer);
@@ -147,7 +149,8 @@ export function receivedOffice(current:Office,offer:ReviewedMove,work?:SeparateW
   if(!lead||!current.workspace||!!offer.transfer.patch!==!!work||work&&work.start!==offer.transfer.base)return;
   const id=offer.transfer.receipt.replaceAll("-","").slice(0,24);
   const office:Office={
-    id,createdAt:now,updatedAt:now,name:offer.transfer.title,workspace:work?.workspace??current.workspace,
+    id,createdAt:now,updatedAt:now,name:offer.transfer.title,
+    ...(offer.transfer.title.trim()?{userTitle:offer.transfer.title}:{}),workspace:work?.workspace??current.workspace,
     theme:current.theme,tagline:"",staff:[{...lead,manual:"",deptId:null,taskKind:undefined}],
     departments:[],autoLevel:"ask",autoMode:false,importedKey:offer.chat.key,
     ...(work?{worktree:{root:work.path,branch:work.branch,source:current.workspace},

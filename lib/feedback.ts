@@ -176,7 +176,7 @@ export function markFeedbackShown(): void {
 }
 
 export function markFeedbackDismissed(): void {
-  // 表示時刻を更新するだけ。次は14日後。
+  // 表示時刻を更新するだけ。0.10.2 からカードは自動で出ないので、もう一度出ることはない。
   markFeedbackShown();
 }
 

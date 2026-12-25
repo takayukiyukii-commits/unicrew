@@ -32,7 +32,7 @@ def verify(browser, lang, width):
         if mobile.count():
             mobile.select_option("project")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
                 "プロジェクト" if lang == "ja" else "Project", exact=True).first.click()
         page.get_by_test_id("setting-projectRepositories").click()
         check = page.locator("[data-repository-paths]")

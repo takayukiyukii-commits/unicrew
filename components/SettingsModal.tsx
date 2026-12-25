@@ -4,7 +4,7 @@ import { Measurements } from "./Measurements";
 import { DocumentLicenses } from "./DocumentLicenses";
 
 import { BetaBadge } from "@/components/BetaBadge";
-import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore } from "react";
 import {
   X,
   ExternalLink,
@@ -126,7 +126,17 @@ import { normalizeForSearch, providerDestination } from "@/lib/settings-search";
 import { ConversationAutomation, type AutomationControl } from "./ConversationAutomation";
 import type { UnicrewUpdate } from "@/lib/use-unicrew-update";
 import { DisplayNameSettings } from "./DisplayNameSettings";
-import { SettingsNav } from "@/components/SettingsNav";
+import { SettingsNav, type SettingsSearchControl } from "@/components/SettingsNav";
+import { archivedCount, onArchivedCount } from "@/lib/office/archive-jump";
+
+// いまの状態では画面に出ない項目を検索で選んだときの行き先と、その理由（T3 と同じく、理由のある代替先へ移る）
+const WHEN_HIDDEN: Partial<Record<string, { to?: string; reason: string }>> = {
+  voiceLive: { to: "voiceInput", reason: "settingsNav.hidden.voiceLive" },
+  codexWsl: { reason: "settingsNav.hidden.codexWsl" },
+};
+
+// Tab で止まる所（使えないもの・tabIndex -1 は除く）
+const TAB_STOPS = ':is(a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex], [contenteditable="true"]):not([tabindex="-1"])';
 import { ProviderSummary } from "@/components/ProviderOverview";
 import { isTauri } from "@/lib/tauri";
 import { CustomScreenSettings } from "./CustomScreenSettings";
@@ -178,6 +188,10 @@ interface Props {
   forceOpenAccordionKey?: number;
   /** 定期の仕事の画面を開く（12 定期の仕事） */
   onOpenRoutines?: () => void;
+  /** 端末をつなぐ画面を開く（設定は閉じる） */
+  onOpenDevices?: () => void;
+  /** 会話の一覧の「対応済み」を開く（設定は閉じる） */
+  onOpenArchive?: () => void;
 }
 
 type InstallStage = "idle" | "running" | "done" | "failed";
@@ -201,6 +215,8 @@ export function SettingsModal({
   forceOpenAccordionKey,
   onOpenRoutines,
   onOpenAiGuard,
+  onOpenDevices,
+  onOpenArchive,
   onAddSession,
 }: Props) {
   const { locale, t: tr, setLocale: applyLocale } = useTranslation();
@@ -216,9 +232,41 @@ export function SettingsModal({
     setPage({ sec, item, query });
     setNameQuery(item === "displayNames" ? query : "");
   }, []);
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  const flashTimer = useRef(0);
+  const handled = useSyncExternalStore(onArchivedCount, archivedCount, () => null);
+  // 理由を結んだ行。理由を消すときに aria-describedby からも外す
+  const described = useRef<HTMLElement | null>(null);
+  const clearNote = useCallback(() => {
+    if (noteRef.current) noteRef.current.textContent = "";
+    const el = described.current;
+    described.current = null;
+    if (!el) return;
+    const rest = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((id) => id && id !== "settings-note");
+    if (rest.length) el.setAttribute("aria-describedby", rest.join(" "));
+    else el.removeAttribute("aria-describedby");
+  }, []);
+  // 理由を出したあとで本文の設定を変えたら（音声の入力先を切り替えた等）、古い理由を残さない
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!open || !body) return;
+    // 画像を外すなど、change を出さないボタンもあるので、押したときも消す
+    body.addEventListener("change", clearNote);
+    body.addEventListener("click", clearNote);
+    return () => { body.removeEventListener("change", clearNote); body.removeEventListener("click", clearNote); };
+  }, [open, clearNote]);
   useLayoutEffect(() => {
     if (!open || !bodyRef.current) return;
     bodyRef.current.scrollTop = 0;
+    clearNote();
+    let reason = "";
+    // 検索で選んだ行は、フォーカスを移したうえで少しのあいだ枠で示す（動きを減らす設定では動かさない）
+    const flash = (el: HTMLElement) => {
+      bodyRef.current?.querySelectorAll("[data-settings-flash]").forEach((old) => old.removeAttribute("data-settings-flash"));
+      el.setAttribute("data-settings-flash", "");
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = window.setTimeout(() => el.removeAttribute("data-settings-flash"), 1600);
+    };
     let { item } = page;
     const { query } = page;
     const ai = item === "providers" ? providerDestination(query) : undefined;
@@ -233,6 +281,7 @@ export function SettingsModal({
         if (more) more.open = true;
         row?.scrollIntoView({ block: "center" });
         row?.focus({ preventScroll: true });
+        if (row) flash(row);
         return;
       }
     }
@@ -245,7 +294,23 @@ export function SettingsModal({
       if (claude !== voice) target = voice ? lookup("voiceKey") : lookup("claudeKey") ?? lookup("authMode");
     }
     // 自分の画像を使っている間は、文字と背景色を変える欄が隠れる。画像は外さない。
-    if (!target && (item === "userEmoji" || item === "userAccent")) target = lookup("userAvatar");
+    if (!target && (item === "userEmoji" || item === "userAccent")) {
+      target = lookup("userAvatar");
+      if (target) reason = "settingsNav.hidden.avatar";
+    }
+    // いまの状態では出ない項目は、理由を出して代わりの行へ（代わりが無ければ節の先頭）
+    if (!target && item && item !== "providers") {
+      const hidden = WHEN_HIDDEN[item];
+      reason = hidden?.reason ?? "settingsNav.hidden.other";
+      if (hidden?.to) target = lookup(hidden.to);
+      // 代わりの行が無ければ、いまの節の先頭の見出しへ
+      if (!target) {
+        const sec = bodyRef.current?.querySelector<HTMLElement>('[data-settings-sec="' + page.sec + '"]');
+        target = sec?.querySelector<HTMLElement>("h3, h4, legend") ?? sec ?? undefined;
+        if (target && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+      }
+    }
+    if (reason && noteRef.current) noteRef.current.textContent = tr(reason);
     if (target?.matches(":disabled")) target = target.closest<HTMLElement>("label,section") ?? target;
     if (target) {
       // 音声の鍵など、検索上の分類と実際に入力するページが違う場合もある。
@@ -258,11 +323,17 @@ export function SettingsModal({
         details.open = true;
       }
       if (!target.hasAttribute("tabindex") && target.matches("label,section")) target.tabIndex = -1;
+      if (reason) {
+        const ids = (target.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+        if (!ids.includes("settings-note")) target.setAttribute("aria-describedby", [...ids, "settings-note"].join(" "));
+        described.current = target;
+      }
       target.scrollIntoView?.({ block: "center" });
       target.focus({ preventScroll: true });
+      flash(target);
       return;
     }
-  }, [open, page]);
+  }, [open, page, tr, clearNote]);
   useEffect(() => {
     if (open && showProviders) jumpTo("ai", "providers");
     else if (open && showAutomation) jumpTo("permissions", "automation");
@@ -691,6 +762,30 @@ export function SettingsModal({
     };
   }, [refreshStatus, updateAcpState]);
 
+  // 開いた所へ、閉じたあとにフォーカスを戻す（ほかの画面がフォーカスを取っていたらそのまま）。
+  // 開いた瞬間には検索の欄がフォーカスを取っているので、閉じている間に最後にフォーカスがあった所を覚えておく
+  const openerRef = useRef<HTMLElement | null>(null);
+  const searchControl = useRef<SettingsSearchControl>(null);
+  useEffect(() => {
+    if (open) return;
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) openerRef.current = document.activeElement;
+    // 開いた直後の検索の欄の自動フォーカスは、開いた所として覚えない
+    const keep = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && !event.target.closest(".settings-overlay")) openerRef.current = event.target;
+    };
+    document.addEventListener("focusin", keep);
+    return () => document.removeEventListener("focusin", keep);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      const back = openerRef.current;
+      requestAnimationFrame(() => {
+        if (back?.isConnected && (!document.activeElement || document.activeElement === document.body)) back.focus();
+      });
+    };
+  }, [open]);
+
   if (!open) return null;
 
   /**
@@ -869,23 +964,65 @@ export function SettingsModal({
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={tr("settings.title")} className="settings-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="[--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] rounded-2xl shadow-xl w-full max-w-[80rem] max-h-[60rem] overflow-hidden h-[calc(100dvh-2rem)] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-3 bg-[var(--color-surface)]">
-          <h2 className="min-w-0 font-bold text-[15px] [overflow-wrap:anywhere]">{tr("settings.title")}</h2>
+    // 窓の形は T3 Code v0.1.16 の設定（AppRouteModal）に合わせる：狭い窓（40rem 未満）は全画面、
+    // それより広ければ周りに24px（64rem 以上は40px）空け、最大 80rem × 60rem・角16px・枠線。
+    // 本文の列の上に48pxの見出し（いまの節と閉じる）を置き、節の列と本文は別々に送る
+    <div role="dialog" aria-modal="true" aria-label={tr("settings.title")}
+      onKeyDown={(e) => {
+        // Tab は設定の窓の中だけを回る（端まで来たら反対の端へ）。中の確認画面にいるときは、その画面に任せる
+        if (e.key === "Tab" && !e.defaultPrevented && !(e.target instanceof Element && e.target.closest("dialog"))) {
+          const panel = e.currentTarget.querySelector<HTMLElement>(".settings-panel");
+          // 細い列で検索を本文の上に重ねている間は、覆われた本文へは進まない
+          const covered = !!panel?.querySelector(".settings-nav[data-searching]") && window.matchMedia("(max-width: 47.99rem)").matches;
+          const stops = panel ? Array.from(panel.querySelectorAll<HTMLElement>(TAB_STOPS))
+            .filter((el) => el.getClientRects().length > 0 && !el.closest("[inert]") && !(covered && !el.closest(".settings-nav"))) : [];
+          if (!stops.length) return;
+          const now = document.activeElement as HTMLElement | null;
+          const at = now ? stops.indexOf(now) : -1;
+          if (at === -1 || covered) {
+            // 検索で移った見出し（tabIndex -1）など一覧に無い所からは、文書の順で次・前を決める
+            const next = at !== -1 ? at + 1 : now && panel?.contains(now)
+              ? stops.findIndex((s) => now.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING) : 0;
+            const after = next === -1 ? stops.length : next;
+            const before = at !== -1 ? at - 1 : after - 1;
+            e.preventDefault();
+            (e.shiftKey ? stops[before >= 0 ? before : stops.length - 1] : stops[after < stops.length ? after : 0]).focus();
+            return;
+          }
+          if (e.shiftKey ? at === 0 : at === stops.length - 1) {
+            e.preventDefault();
+            (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+          }
+          return;
+        }
+        // Esc は閉じるボタンと同じ道で閉じる（打ち直した鍵の保存の確認を通す）。中の確認画面・キーの記録中は、その画面に任せる
+        if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.target instanceof Element && e.target.closest("dialog,[data-record-shortcut]")) return;
+        e.preventDefault();
+        // 検索中なら、どこにフォーカスがあっても検索だけを閉じる
+        if (searchControl.current?.active()) { searchControl.current.close(); return; }
+        void close();
+      }}
+      className="settings-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/30">
+      <div className="settings-panel [--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-xl overflow-hidden flex flex-col">
+        <div className="settings-columns relative flex flex-1 min-h-0">
+        <SettingsNav active={activeSec} onJump={jumpTo} hasProject={!!shortcutProject} control={searchControl} />
+        <div className="settings-main flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="settings-head flex h-12 shrink-0 items-center gap-3 border-b border-[var(--color-border)] ps-5 pe-2">
+          <h2 data-settings-current="" className="min-w-0 flex-1 truncate font-semibold text-[15px]">
+            {tr(SETTINGS_SECTIONS.find((s) => s.id === activeSec)?.labelKey ?? "settings.title")}
+          </h2>
           <button
             onClick={() => void close()}
-            className="p-1 hover:bg-[var(--color-surface)] rounded transition"
+            className="shrink-0 rounded-md p-1.5 hover:bg-[var(--color-surface)] transition"
             aria-label={tr("common.close")}
           >
             <X size={18} />
           </button>
-        </div>
-
-        <div className="settings-columns flex flex-1 min-h-0">
-        <SettingsNav active={activeSec} onJump={jumpTo} hasProject={!!shortcutProject} />
-        <div ref={bodyRef} className="settings-body p-5 overflow-y-auto flex-1 min-w-0 [overflow-wrap:anywhere]">
-          <div id="settings-sec-general" data-settings-sec="general" hidden={activeSec !== "general"} className="space-y-5">
+        </header>
+        <div ref={bodyRef} className="settings-body overflow-y-auto flex-1 min-h-0 min-w-0 [overflow-wrap:anywhere]">
+          <p ref={noteRef} id="settings-note" role="status" data-settings-note="" className="settings-note" />
+          <div id="settings-sec-general" data-settings-sec="general" hidden={activeSec !== "general"} className="settings-page">
           <section>
             <h3 data-testid="setting-language" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
@@ -1030,7 +1167,7 @@ export function SettingsModal({
           </section>
 
           </div>
-          <div id="settings-sec-appearance" data-settings-sec="appearance" hidden={activeSec !== "appearance"} className="space-y-5">
+          <div id="settings-sec-appearance" data-settings-sec="appearance" hidden={activeSec !== "appearance"} className="settings-page">
           <section>
             <h3 data-testid="setting-appearance" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("appearance.heading")}</h3>
             <PaletteSettings settings={settings} onSave={onSave} />
@@ -1159,12 +1296,54 @@ export function SettingsModal({
           </section>
 
           </div>
-          <div id="settings-sec-conversation" data-settings-sec="conversation" hidden={activeSec !== "conversation"} className="space-y-5">
+          <div id="settings-sec-conversation" data-settings-sec="conversation" hidden={activeSec !== "conversation"} className="settings-page">
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
             <h4 className="font-semibold">{tr("settingsNav.conversation")}</h4>
             <button type="button" className="block underline" onClick={() => jumpTo("permissions", "automation")}>
               {tr("settingsItem.automation")}
             </button>
+            <label className="flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                {tr("settingsItem.parallelJobs")}
+                <span id="parallel-jobs-help" className="mt-0.5 block text-xs opacity-75">{tr("parallelJobs.help")}</span>
+              </span>
+              <input type="checkbox" role="switch" data-testid="setting-parallelJobs" className="shrink-0" aria-describedby="parallel-jobs-help"
+                checked={settings.parallelJobs !== false}
+                onChange={(e)=>saveNow({...settings,parallelJobs:e.target.checked?undefined:false})} />
+            </label>
+            <label className="flex items-center justify-between gap-3">
+              <span className="min-w-0">
+                {tr("settingsItem.promptSuggestions")}
+                <span className="mt-0.5 block text-xs opacity-75">{tr("nextSuggestion.help")}</span>
+              </span>
+              <input type="checkbox" role="switch" data-testid="setting-promptSuggestions" className="shrink-0"
+                checked={settings.promptSuggestions === true}
+                onChange={(e)=>saveNow({...settings,promptSuggestions:e.target.checked||undefined})} />
+            </label>
+            <label className="flex items-center justify-between gap-2">
+              {tr("settingsItem.keepWorkspaceVisible")}
+              <input data-testid="setting-keepWorkspaceVisible" type="checkbox" role="switch"
+                className="h-4 w-4 shrink-0 accent-indigo-600"
+                checked={settings.keepWorkspaceVisible === true}
+                onChange={(e) => saveNow({ ...settings, keepWorkspaceVisible: e.target.checked || undefined })} />
+            </label>
+            <ShortWriterSettings kind="titleWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+            <label className="flex flex-wrap items-center justify-between gap-2">
+              {tr("settingsItem.responseStreamingMode")}
+              <select data-testid="setting-responseStreamingMode" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
+                value={settings.responseStreamingMode === "turn" ? "turn" : "paragraph"}
+                onChange={(e) => saveNow({ ...settings, responseStreamingMode: e.target.value === "turn" ? "turn" : undefined })}>
+                <option value="paragraph">{tr("stream.paragraph")}</option>
+                <option value="turn">{tr("stream.turn")}</option>
+              </select>
+            </label>
+          </section>
+
+
+          </div>
+          <div id="settings-sec-chat" data-settings-sec="chat" hidden={activeSec !== "chat"} className="settings-page">
+          <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
+            <h4 className="font-semibold">{tr("settingsNav.chat")}</h4>
             <label className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
               {tr("settingsItem.sendKey")}
               <select data-testid="setting-sendKey" className="min-w-0 max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
@@ -1189,36 +1368,10 @@ export function SettingsModal({
               </select>
             </label>
             <label className="flex items-center justify-between gap-3">
-              <span className="min-w-0">
-                {tr("settingsItem.promptSuggestions")}
-                <span className="mt-0.5 block text-xs opacity-75">{tr("nextSuggestion.help")}</span>
-              </span>
-              <input type="checkbox" role="switch" data-testid="setting-promptSuggestions" className="shrink-0"
-                checked={settings.promptSuggestions === true}
-                onChange={(e)=>saveNow({...settings,promptSuggestions:e.target.checked||undefined})} />
-            </label>
-            <label className="flex items-center justify-between gap-3">
               {tr("settingsItem.showSkillsInSlashMenu")}
               <input data-testid="setting-showSkillsInSlashMenu" type="checkbox" role="switch" className="shrink-0"
                 checked={settings.showSkillsInSlashMenu !== false}
                 onChange={(e) => saveNow({ ...settings, showSkillsInSlashMenu: e.target.checked ? undefined : false })} />
-            </label>
-            <label className="flex items-center justify-between gap-2">
-              {tr("settingsItem.keepWorkspaceVisible")}
-              <input data-testid="setting-keepWorkspaceVisible" type="checkbox" role="switch"
-                className="h-4 w-4 shrink-0 accent-indigo-600"
-                checked={settings.keepWorkspaceVisible === true}
-                onChange={(e) => saveNow({ ...settings, keepWorkspaceVisible: e.target.checked || undefined })} />
-            </label>
-            <ShortWriterSettings kind="titleWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
-            <label className="flex flex-wrap items-center justify-between gap-2">
-              {tr("settingsItem.responseStreamingMode")}
-              <select data-testid="setting-responseStreamingMode" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
-                value={settings.responseStreamingMode === "turn" ? "turn" : "paragraph"}
-                onChange={(e) => saveNow({ ...settings, responseStreamingMode: e.target.value === "turn" ? "turn" : undefined })}>
-                <option value="paragraph">{tr("stream.paragraph")}</option>
-                <option value="turn">{tr("stream.turn")}</option>
-              </select>
             </label>
             <label className="flex flex-wrap items-center justify-between gap-2">
               {tr("settingsItem.assignmentView")}
@@ -1241,13 +1394,11 @@ export function SettingsModal({
             </label>
             <p id="side-view-hint" className="text-xs text-[var(--color-muted)]">{tr("conversationView.hint")}</p>
           </section>
-
-
           </div>
-          <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" hidden={activeSec !== "shortcuts"} className="space-y-5">
+          <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" hidden={activeSec !== "shortcuts"} className="settings-page">
           <ShortcutSettings project={shortcutProject} />
           </div>
-          <div id="settings-sec-ai" data-settings-sec="ai" hidden={activeSec !== "ai"} className="space-y-5">
+          <div id="settings-sec-ai" data-settings-sec="ai" hidden={activeSec !== "ai"} className="settings-page">
           <NewChatSettings part="agent" target={automation?.project} projectRef={projectAgent} />
           <ModelListSettings />
           <ShortWriterSettings kind="shortWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
@@ -2016,7 +2167,7 @@ export function SettingsModal({
           })()}
 
           </div>
-          <div id="settings-sec-permissions" data-settings-sec="permissions" hidden={activeSec !== "permissions"} className="space-y-5">
+          <div id="settings-sec-permissions" data-settings-sec="permissions" hidden={activeSec !== "permissions"} className="settings-page">
           <section className="space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]">
             <h4 className="font-semibold">{tr("settingsNav.permissions")}</h4>
             {onOpenAiGuard && <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2115,8 +2266,8 @@ export function SettingsModal({
             </p>
           </section>
           </div>
-          <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="space-y-5">
-          <section className="mb-3 space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
+          <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="settings-page">
+          <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <label className="flex items-center gap-2">
               <input type="checkbox" role="switch" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
                 onChange={(e) => saveNow({ ...settings, usageSpent: e.target.checked || undefined })} />
@@ -2151,11 +2302,11 @@ export function SettingsModal({
           <PriceSettings />
 
           </div>
-          <div id="settings-sec-organization" data-settings-sec="organization" hidden={activeSec !== "organization"} className="space-y-5">
+          <div id="settings-sec-organization" data-settings-sec="organization" hidden={activeSec !== "organization"} className="settings-page">
           <ConversationSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
           <SideTabsSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
           </div>
-          <div id="settings-sec-project" data-settings-sec="project" hidden={activeSec !== "project"} className="space-y-5">
+          <div id="settings-sec-project" data-settings-sec="project" hidden={activeSec !== "project"} className="settings-page">
           <ProjectSettings settings={settings} target={automation?.project} onStart={(part) => {
             if (part === "agent") {
               projectAgent.current?.();
@@ -2173,8 +2324,14 @@ export function SettingsModal({
           </label>
           <RecentWorkspaces />
           </div>
-          <div id="settings-sec-changes" data-settings-sec="changes" hidden={activeSec !== "changes"} className="space-y-5">
+          <div id="settings-sec-diffs" data-settings-sec="diffs" hidden={activeSec !== "diffs"} className="settings-page">
           <ReviewSettings settings={settings} onChange={saveNow} />
+          <button type="button" className="text-start text-[13px] underline underline-offset-2"
+            data-web-pr-settings="" onClick={() => jumpTo("preview", "browserPulls")}>
+            {tr("web.pullSettings")}
+          </button>
+          </div>
+          <div id="settings-sec-changes" data-settings-sec="changes" hidden={activeSec !== "changes"} className="settings-page">
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <h4 className="font-semibold">{tr("settingsNav.changes")}</h4>
             <p>{tr("worktree.shared")}</p>
@@ -2194,19 +2351,27 @@ export function SettingsModal({
                 onChange={(event) => saveNow({ ...settings, prWriting: event.target.checked || undefined })} />
               {tr("settingsItem.prWriting")}
             </label>
-            <button type="button" className="text-start underline underline-offset-2"
-              data-web-pr-settings="" onClick={() => jumpTo("preview", "browserPulls")}>
-              {tr("web.pullSettings")}
-            </button>
           </section>
           </div>
-          <div id="settings-sec-worktrees" data-settings-sec="worktrees" hidden={activeSec !== "worktrees"} className="space-y-5">
+          <div id="settings-sec-worktrees" data-settings-sec="worktrees" hidden={activeSec !== "worktrees"} className="settings-page">
           <WorktreeSettings settings={settings} onChange={(patch) => {
             const current = settingsRef.current;
             if (!onSave({ ...current, ...patch }, current)) showToast(tr("settings.saveFailed"), "error");
           }} />
           </div>
-          <div id="settings-sec-routines" data-settings-sec="routines" hidden={activeSec !== "routines"} className="space-y-5">
+          <div id="settings-sec-devices" data-settings-sec="devices" hidden={activeSec !== "devices"} className="settings-page">
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
+            <h4 className="font-semibold text-[13px]">{tr("settingsNav.devices")}</h4>
+            <p id="devices-help" className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("devices.description")}</p>
+            {onOpenDevices && (
+              <button type="button" data-testid="setting-devicesOpen" aria-describedby="devices-help" onClick={() => void leave(onOpenDevices)}
+                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]">
+                {tr("settingsItem.devicesOpen")}
+              </button>
+            )}
+          </section>
+          </div>
+          <div id="settings-sec-routines" data-settings-sec="routines" hidden={activeSec !== "routines"} className="settings-page">
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
             <h4 className="font-semibold text-[13px]">{tr("settingsNav.routines")}</h4>
             <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settings.routinesIntro")}</p>
@@ -2231,7 +2396,7 @@ export function SettingsModal({
             )}
           </section>
           </div>
-          <div id="settings-sec-tools" data-settings-sec="tools" hidden={activeSec !== "tools"} className="space-y-5">
+          <div id="settings-sec-tools" data-settings-sec="tools" hidden={activeSec !== "tools"} className="settings-page">
           <section className="space-y-2 rounded-xl p-4">
             <h4 className="text-[13px] font-semibold">{tr("settingsNav.tools")}</h4>
             <ConversationToolSettings settings={settings} onSave={onSave} />
@@ -2239,7 +2404,7 @@ export function SettingsModal({
             <SkillSettings key={JSON.stringify(automation?.project)} target={automation?.project} />
           </section>
           </div>
-          <div id="settings-sec-audio" data-settings-sec="audio" hidden={activeSec !== "audio"} className="space-y-5">
+          <div id="settings-sec-audio" data-settings-sec="audio" hidden={activeSec !== "audio"} className="settings-page">
           <VoiceSettings settings={settings} project={shortcutProject} update={(patch) => {
             const current = settingsRef.current;
             const ok = onSave({ ...current, ...patch }, current);
@@ -2294,7 +2459,15 @@ export function SettingsModal({
             </div>
           </section>
           </div>
-          <div id="settings-sec-preview" data-settings-sec="preview" hidden={activeSec !== "preview"} className="space-y-5">
+          <div id="settings-sec-capture" data-settings-sec="capture" hidden={activeSec !== "capture"} className="settings-page">
+          <VoiceSettings part="capture" settings={settings} project={shortcutProject} update={(patch) => {
+            const current = settingsRef.current;
+            const ok = onSave({ ...current, ...patch }, current);
+            if (!ok) showToast(tr("settings.saveFailed"), "error");
+            return ok;
+          }} />
+          </div>
+          <div id="settings-sec-preview" data-settings-sec="preview" hidden={activeSec !== "preview"} className="settings-page">
           <BrowserSettings settings={settings} onChange={(patch) => {
             const current = settingsRef.current;
             const ok = onSave({ ...current, ...patch }, current);
@@ -2345,7 +2518,7 @@ export function SettingsModal({
             <p>{tr("fileLimits.graph")}</p>
           </details>
           </div>
-          <div id="settings-sec-privacy" data-settings-sec="privacy" hidden={activeSec !== "privacy"} className="space-y-5">
+          <div id="settings-sec-privacy" data-settings-sec="privacy" hidden={activeSec !== "privacy"} className="settings-page">
           <h3 data-testid="setting-apiKey" tabIndex={-1} className="font-semibold text-sm">{tr("settingsItem.apiKey")}</h3>
           <button type="button" className="block text-[12.5px] underline" onClick={() => jumpTo("audio", "voiceKey")}>
             {tr("settingsItem.voiceKey")}
@@ -2439,7 +2612,7 @@ export function SettingsModal({
           </section>
 
           </div>
-          <div id="settings-sec-system" data-settings-sec="system" hidden={activeSec !== "system"} className="space-y-5">
+          <div id="settings-sec-system" data-settings-sec="system" hidden={activeSec !== "system"} className="settings-page">
           <h3 className="px-3 text-sm font-semibold">{tr("settingsNav.system")}</h3>
           <div className="space-y-1 rounded-lg border border-[var(--color-border)] p-3 text-[13px]">
             <label className="flex items-center gap-2 font-medium">
@@ -2471,7 +2644,7 @@ export function SettingsModal({
             {resets.length ? <button type="button" className="rounded-md border px-3 py-1.5" onClick={() => resetSelected(resets)}>{tr("settings.resetAll")}</button> : tr("settings.noReset")}
           </details>
           </div>
-          <div id="settings-sec-experiments" data-settings-sec="experiments" hidden={activeSec !== "experiments"} className="space-y-5">
+          <div id="settings-sec-experiments" data-settings-sec="experiments" hidden={activeSec !== "experiments"} className="settings-page">
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <h4 className="font-semibold">{tr("settingsNav.experiments")}</h4>
             <button type="button" className="block text-[var(--color-text)] underline"
@@ -2489,14 +2662,14 @@ export function SettingsModal({
             </label>
           </section>
           </div>
-          <div id="settings-sec-about" data-settings-sec="about" hidden={activeSec !== "about"} className="space-y-5">
+          <div id="settings-sec-about" data-settings-sec="about" hidden={activeSec !== "about"} className="settings-page">
           <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} update={appUpdate} />
           <CliCommandSection />
 
           <section className="border-t border-[var(--color-border)] pt-4 text-[12px] text-[var(--color-muted)] leading-relaxed">
-            <div className="font-semibold text-[var(--color-text)] mb-1">
+            <h4 className="font-semibold text-[var(--color-text)] mb-1">
               {tr("settings.about.heading")}
-            </div>
+            </h4>
             <p className="leading-relaxed mb-2">
               {tr("settings.about.body1Pre")}<strong>{tr("settings.about.body1Strong")}</strong>{tr("settings.about.body1Post")}
             </p>
@@ -2531,10 +2704,23 @@ export function SettingsModal({
           </section>
           <CustomScreenSettings />
           </div>
-        </div>
+          <div id="settings-sec-archive" data-settings-sec="archive" hidden={activeSec !== "archive"} className="settings-page">
+          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
+            <h4 className="font-semibold text-[13px]">{tr("settingsNav.archive")}</h4>
+            <p id="archive-help" className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settingsHint.archive")}</p>
+            {handled !== null && <p id="archive-count" className="text-[12px]">{handled ? tr("settingsHint.archiveCount", { n: handled }) : tr("settingsHint.archiveNone")}</p>}
+            {onOpenArchive && (
+              <button type="button" data-testid="setting-archiveOpen" aria-describedby={handled === null ? "archive-help" : "archive-help archive-count"}
+                disabled={handled === 0} onClick={() => void leave(onOpenArchive)}
+                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50">
+                {tr("settingsItem.archiveOpen")}
+              </button>
+            )}
+          </section>
+          </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="settings-foot flex shrink-0 items-center justify-end gap-2 px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
           {footerFailed && (
             <p role="alert" className="mr-auto border-l-2 border-red-500 pl-2 text-[12px] font-medium text-[var(--color-text)]">
               {tr("settings.saveFailed")}
@@ -2547,6 +2733,8 @@ export function SettingsModal({
           >
             {tr("settings.footer.close")}
           </button>
+        </div>
+        </div>
         </div>
       </div>
     </div>

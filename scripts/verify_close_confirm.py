@@ -73,7 +73,7 @@ def verify(browser, lang, width):
         if mobile.count():
             mobile.select_option("general")
         else:
-            page.locator(".settings-page-links:visible").get_by_text(
+            page.locator(".settings-page-links:visible").get_by_role("button", name=
                 "一般" if lang == "ja" else "General", exact=True).first.click()
 
         def setting(key):

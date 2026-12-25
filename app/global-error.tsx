@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { ownsWindowButtons } from "@/lib/window-frame";
+
+const still = () => () => {};
 
 /**
  * 最終防壁。RootLayout 自体（または error.tsx）が落ちた時だけ発火する。
@@ -16,6 +19,8 @@ export default function GlobalError({
   useEffect(() => {
     console.error("[UNICREW] fatal layout error:", error);
   }, [error]);
+  // OS の題名の行を出さない窓（Windows のメイン窓）では、右上の × も一緒に消えている。閉じる道をここに置く
+  const frameless = useSyncExternalStore(still, ownsWindowButtons, () => false);
 
   return (
     <html lang="ja">
@@ -87,6 +92,28 @@ export default function GlobalError({
             >
               アプリを再読み込み / Reload
             </button>
+            {frameless && (
+              <button
+                data-window-close=""
+                onClick={() => {
+                  void import("@tauri-apps/api/window")
+                    .then(({ getCurrentWindow }) => getCurrentWindow().close())
+                    .catch(() => window.close());
+                }}
+                style={{
+                  padding: "10px 16px",
+                  borderRadius: 6,
+                  border: "1px solid #e5e7eb",
+                  background: "#fff",
+                  color: "#1a1a1a",
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: "pointer",
+                }}
+              >
+                アプリを閉じる / Close
+              </button>
+            )}
           </div>
         </div>
       </body>

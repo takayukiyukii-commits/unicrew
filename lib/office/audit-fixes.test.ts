@@ -326,15 +326,19 @@ describe("自分の直しの監査（第4・5回）で見つかった点", () =>
     expect(w.run.pending).toEqual([]);
   });
 
-  it("質問で止まったら、預かった指示は返事と一緒に渡す（質問を未回答のまま置き去りにしない）", () => {
+  it("質問で止まったら、答えを先に渡して質問を閉じ、預かった指示はその番が終わってから渡す（どちらも失わない・混ぜない）", () => {
     const w = world();
     w.send({ t: "boss", text: "資料A", at: 1 });
     w.send({ t: "boss", text: "議事録B", at: 2 });
     w.say(w.lead.id, "[[質問]]納期は？[[/質問]]");
     expect(w.sends()).toHaveLength(1);
     w.send({ t: "boss", text: "金曜です", at: 5 });
-    expect(w.sends()[1].text).toBe("【利用者から】\n金曜です\n\n【利用者から】\n議事録B");
+    expect(w.sends()[1].text).toBe("【利用者から】\n金曜です");
     expect(w.run.log.filter((m) => m.kind === "question" && !m.answered)).toEqual([]);
+    expect(w.run.pending).toEqual(["【利用者から】\n議事録B"]);
+    w.say(w.lead.id, "金曜で進めます。");
+    expect(w.sends()[2].text).toBe("【利用者から】\n議事録B");
+    expect(w.run.pending ?? []).toEqual([]);
   });
 
   it("完了のあとに渡す預かり指示は、新しい仕事として数え直す", () => {
