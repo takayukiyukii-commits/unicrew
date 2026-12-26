@@ -12,6 +12,7 @@ import type { GoogleReader } from "@/lib/browser-workspace/google-totals";
 import { InspectionReport } from "./InspectionReport";
 import { inspectionSession } from "./session";
 import { maxInspectionDuration } from "@/lib/site-inspection/boundary";
+import { watchInspectionHistory } from "@/lib/site-inspection/history";
 import { stamp } from "./text";
 import "./panel.css";
 
@@ -73,9 +74,23 @@ function Panel(props: SiteInspectionPanelProps) {
       setHistory(rows);
       setSelected(rows[0]);
     } catch { setStorageFailed(true); }
+    const unsubscribe = watchInspectionHistory(() => {
+      // 設定で消した記録を、開いたままの点検画面や「前回との差」に残さない。
+      setClearPending(false);
+      try {
+        const rows = inspectionHistory({ jobId, site, profileId, expiresAt });
+        const kept = (r: InspectionRecord) => rows.find(row => row.url === r.url && recordTime(row) === recordTime(r));
+        setHistory(rows);
+        setSelected(current => (current && kept(current)) ?? rows[0]);
+        setRecent(current => current.map(kept).filter((row): row is InspectionRecord => !!row));
+        setStorageFailed(false);
+      } catch {
+        setHistory([]); setSelected(undefined); setRecent([]); setStorageFailed(true);
+      }
+    });
     const expire = () => { setExpired(true); setWatch(undefined); };
     const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()));
-    return () => { window.clearTimeout(timer); active.current?.abort(); active.current = null; };
+    return () => { unsubscribe(); window.clearTimeout(timer); active.current?.abort(); active.current = null; };
   }, [jobId, site, profileId, expiresAt]);
 
   async function run(urls: string[], cycle?: Watch) {
@@ -215,8 +230,8 @@ function Panel(props: SiteInspectionPanelProps) {
     </label>}
     {selected && !busy && <InspectionReport key={selected.url + ":" + recordTime(selected)} {...props}
       record={selected} history={history} language={locale} memory={memory} />}
-    <small className="uci-muted">{ja ? "公開URL・取得時刻・点検結果などを端末に保存します。同じ仕事・区画の各ページ10回、全体で100件までです。" :
-      "Public URLs, timestamps and results stay on this device. Up to 10 checks per page in each job and profile, and 100 overall."}</small>
+    <small className="uci-muted">{ja ? "公開URL・取得時刻・点検結果などを端末に保存します。同じ仕事・区画の各ページ10回、全体で100件までです。以前の仕事の分は設定の「サイト点検の履歴」で確認・削除できます。" :
+      "Public URLs, timestamps and results stay on this device. Up to 10 checks per page in each job and profile, and 100 overall. To review or delete checks from earlier jobs, open Site inspection history in Settings."}</small>
     {history.length > 0 && !busy && !watch && (clearPending ? <div className="uci-box">
       <p>{ja ? "この仕事の全サイト・全区画の点検履歴を消しますか？ タブの操作記録は残ります。" :
         "Clear inspection history for every site and profile in this job? Tab activity will remain."}</p>

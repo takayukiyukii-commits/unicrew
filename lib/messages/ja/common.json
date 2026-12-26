@@ -2078,6 +2078,7 @@
   "conversationView.alone": "相談だけを表示する",
   "conversationView.hint": "次に相談を開いたときに反映します。表示は会話の上でも切り替えられます。",
   "settingsNav.preview": "ブラウザーと表示の幅",
+  "settingsItem.inspectionHistory": "サイト点検の履歴",
   "settingsItem.previewWidth": "HTML プレビューの幅",
   "previewWidth.hint": "HTML ファイルとウェブページを開くときの幅です。プレビューの中でも一時的に変えられます。",
   "previewWidth.default": "設定に合わせる（{size}）",

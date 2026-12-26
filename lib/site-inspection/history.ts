@@ -5,6 +5,7 @@ import type { InspectionRecord, InspectionScope, Observation } from "./types";
 const storageKey = "unicrew.site-inspection.v1";
 const maxHistory = 100;
 const maxPerPage = 10;
+const removedEvent = "unicrew:inspection-history-removed";
 type Store = Pick<Storage, "getItem" | "setItem">;
 
 export function recordTime(record: InspectionRecord): number {
@@ -41,11 +42,51 @@ export function inspectionHistory(scope: InspectionScope, store: Store = localSt
   return stored(store).map(cleanRecord).filter((r): r is InspectionRecord => !!r && sameScope(scope, r));
 }
 
+// 同じ画面には storage イベントが届かない。履歴の内容は渡さず、各画面の範囲で読み直す。
+export function watchInspectionHistory(refresh: () => void) {
+  const changed = (event: StorageEvent) => {
+    if (event.key === storageKey || event.key === null) refresh();
+  };
+  window.addEventListener(removedEvent, refresh);
+  window.addEventListener("storage", changed);
+  return () => {
+    window.removeEventListener(removedEvent, refresh);
+    window.removeEventListener("storage", changed);
+  };
+}
+
+function replaceAfterRemoval(store: Store, remaining: unknown[]) {
+  store.setItem(storageKey, JSON.stringify(remaining));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(removedEvent));
+}
+
+// 本人が設定で開いたときだけ使う。古い仕事を再開したり、新しい仕事に読み込むための経路にはしない。
+export function savedInspectionHistory(store: Store = localStorage) {
+  const snapshot = store.getItem(storageKey);
+  let data: unknown;
+  try { data = snapshot === null ? [] : JSON.parse(snapshot); }
+  catch { data = null; }
+  const raw: unknown[] | undefined = Array.isArray(data) && data.length <= maxHistory ? data : undefined;
+  return {
+    unreadable: !raw,
+    rows: raw?.map(cleanRecord) ?? [],
+    remove(target: number | "all", confirmed: boolean) {
+      if (confirmed !== true) throw new Error("INSPECTION_CONFIRMATION_REQUIRED");
+      if (target !== "all" && (!raw || !Number.isInteger(target) || target < 0 || target >= raw.length)) {
+        throw new Error("INVALID_INSPECTION_INDEX");
+      }
+      // 確認中に新しい記録が入った場合、同じ位置や同じ件数でも消さない。
+      if (store.getItem(storageKey) !== snapshot) throw new Error("INSPECTION_HISTORY_CHANGED");
+      replaceAfterRemoval(store, target === "all" || !raw ? [] : raw.filter((_, i) => i !== target));
+    },
+  };
+}
+
 // 表示を確認した本人の操作からだけ呼ぶ。別の仕事の記録や設定は変えない。
 export function clearJobHistory(scope: InspectionScope, confirmed: boolean, store: Store = localStorage): void {
   if (!validScope(scope) || confirmed !== true) throw new Error("INSPECTION_CONFIRMATION_REQUIRED");
   const remaining = stored(store).filter(r => !isRecord(r) || r.jobId !== scope.jobId);
-  store.setItem(storageKey, JSON.stringify(remaining));
+  replaceAfterRemoval(store, remaining);
 }
 
 export function saveInspections(records: readonly InspectionRecord[], store: Store = localStorage): void {

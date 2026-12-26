@@ -2078,6 +2078,7 @@
   "conversationView.alone": "Show only the side chat",
   "conversationView.hint": "Applies the next time you open a side chat. You can also switch views above the chat.",
   "settingsNav.preview": "Browser and preview width",
+  "settingsItem.inspectionHistory": "Site inspection history",
   "settingsItem.previewWidth": "HTML preview width",
   "previewWidth.hint": "Choose how wide HTML files and web pages open. You can also change the width temporarily in a preview.",
   "previewWidth.default": "Use setting ({size})",

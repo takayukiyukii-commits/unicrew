@@ -111,6 +111,7 @@ import { SideTabsSettings } from "./SideTabsSettings";
 import { androidAvailable, AndroidSettings } from "./AndroidPreview";
 import { BrowserSettings } from "./BrowserSettings";
 import { BrowserAuthSettings } from "./browser-auth";
+import { InspectionHistorySettings } from "./site-inspection/InspectionHistorySettings";
 import { PreviewWidthSetting } from "./PreviewWidth";
 import { fileOpenMode } from "@/lib/document-open";
 import { PreferredEditorSetting } from "./PreferredEditorSetting";
@@ -2475,7 +2476,7 @@ export function SettingsModal({
             if (!ok) showToast(tr("settings.saveFailed"), "error");
             return ok;
           }} />
-          {activeSec === "preview" && <BrowserAuthSettings />}
+          {activeSec === "preview" && <><BrowserAuthSettings /><InspectionHistorySettings /></>}
           <AndroidSettings enabled={settings.androidPreview === true}
             onEnable={(enable) => saveNow({ ...settings, androidPreview: enable || undefined })}
             permissions={() => jumpTo("permissions", "androidProposals")} />

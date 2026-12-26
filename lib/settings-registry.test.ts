@@ -65,6 +65,12 @@ describe("設定の台帳", () => {
     expect(SETTINGS_SECTIONS.every((sec) => settingsInSection(sec.id).length > 0)).toBe(true);
   });
 
+  it("過去の点検履歴を検索でき、設定の一括初期化では消さない", () => {
+    for (const word of ["点検履歴", "inspection history"]) {
+      const result = searchSettings(word, def => [def.labelKey]);
+      expect(result[0].def).toMatchObject({ id: "inspectionHistory", section: "preview", bulkResettable: false });
+    }
+  });
   it("言語と匿名の起動情報は一括の戻しに入らない", () => {
     const byId = Object.fromEntries(SETTINGS.map((s) => [s.id, s]));
     expect(byId.language.bulkResettable).toBe(false);

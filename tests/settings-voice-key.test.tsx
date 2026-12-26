@@ -100,6 +100,29 @@ it("鍵を読めなかったとき、空の欄で上書きしない", async () =
   expect(keys.setOpenAiApiKey).not.toHaveBeenCalled();
 });
 
+it("設定から以前の点検履歴を開ける。節を変えた後に一覧や削除の確認は残さない", async () => {
+  const previous = { jobId: "previous-job", profileId: "public", site: "https://example.org", expiresAt: 20,
+    ok: false, url: "https://example.org/old", reason: "timeout", attemptedAt: 10 };
+  const key = "unicrew.site-inspection.v1";
+  localStorage.setItem(key, JSON.stringify([previous]));
+  await open();
+  const go = (page: string) => act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-settings-page="' + page + '"]')!.click());
+  await go("preview");
+  expect(host.textContent).not.toContain(previous.url);
+  await act(async () => find("inspectionHistory").click());
+  expect(host.textContent).toContain(previous.url);
+  const remove = [...host.querySelectorAll<HTMLButtonElement>(".uci-archive button")]
+    .find(button => button.textContent === "すべて消す")!;
+  await act(async () => remove.click());
+  expect(host.textContent).toContain("確認して消す");
+  await go("general");
+  await go("preview");
+  expect(host.textContent).not.toContain(previous.url);
+  expect(host.textContent).not.toContain("確認して消す");
+  expect(localStorage.getItem(key)).toEqual(JSON.stringify([previous]));
+});
+
 it("前のチャットの設定は画面に出さず、オン・オフはトグルとして読み上げる", async () => {
   await open();
   expect(document.querySelector('[data-testid="setting-beginnerMode"]')).toBeNull();

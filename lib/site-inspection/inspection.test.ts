@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { savedInspectionHistory } from "./history";
 import {
   clearJobHistory, counts, flags, findings, inspectionDiff, inspectionHistory, jobEvidence, previousInspection, recoverReference,
   runInspection, saveInspections, type InspectionRecord, type InspectionRequest, type Observation, type PageFacts,
@@ -67,6 +68,60 @@ it("確認前と別の仕事の点検履歴は消さない", () => {
   expect(inspectionHistory(scope)).toHaveLength(0);
   expect(inspectionHistory({ ...scope, profileId: "separate" })).toHaveLength(0);
   expect(inspectionHistory(other)).toHaveLength(1);
+});
+
+it("再起動前と期限後の保存分を本人が確認でき、比較・仕事の証跡は今の範囲から広げない", () => {
+  const old = capture({ jobId: "previous-job", expiresAt: 10, observedAt: 5 });
+  const current = capture({ observedAt: 50 });
+  saveInspections([old, current]);
+  const saved = savedInspectionHistory();
+  expect(saved.rows).toEqual([current, old]);
+  expect(inspectionHistory(scope)).toEqual([current]);
+  expect(previousInspection(current, [old])).toBeUndefined();
+  expect(jobEvidence(scope, [old])).toEqual([]);
+  expect(() => saved.remove(0, false)).toThrow("CONFIRMATION_REQUIRED");
+  expect(() => saved.remove("all", false)).toThrow("CONFIRMATION_REQUIRED");
+  for (const n of [NaN, -1, 0.5, 2]) expect(() => saved.remove(n, true)).toThrow();
+  expect(savedInspectionHistory().rows).toEqual([current, old]);
+  saved.remove(1, true);
+  expect(savedInspectionHistory().rows).toEqual([current]);
+  expect(() => saved.remove("all", true)).toThrow("HISTORY_CHANGED");
+});
+
+it("確認中の追加や同じ件数の入れ替え、書き込み失敗で別の記録を消さない", () => {
+  const one = capture();
+  saveInspections([one]);
+  const saved = savedInspectionHistory();
+  const two = capture({ url: urls[1] });
+  saveInspections([two]);
+  expect(() => saved.remove("all", true)).toThrow("HISTORY_CHANGED");
+  clearJobHistory(scope, true);
+  saveInspections([two]);
+  expect(() => saved.remove(0, true)).toThrow("HISTORY_CHANGED");
+  const readonly = savedInspectionHistory({
+    getItem: key => localStorage.getItem(key),
+    setItem: () => { throw new Error("READ_ONLY"); },
+  });
+  expect(() => readonly.remove("all", true)).toThrow("READ_ONLY");
+  expect(inspectionHistory(scope)).toEqual([two]);
+});
+
+it("壊れた保存分の原文を表示せず、確認した範囲だけ取り除く", () => {
+  const key = "unicrew.site-inspection.v1";
+  const bad = { url: "https://example.org/?private=data" };
+  localStorage.setItem("elsewhere", "keep");
+  localStorage.setItem(key, JSON.stringify([bad, capture()]));
+  const saved = savedInspectionHistory();
+  expect(saved.rows[0]).toBeUndefined();
+  saved.remove(1, true);
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual([bad]);
+  localStorage.setItem(key, "not a list");
+  const damaged = savedInspectionHistory();
+  expect(damaged.unreadable).toBe(true);
+  expect(() => damaged.remove(0, true)).toThrow();
+  damaged.remove("all", true);
+  expect(inspectionHistory(scope)).toEqual([]);
+  expect(localStorage.getItem("elsewhere")).toBe("keep");
 });
 
 it("Job・区画・移動先の不一致や取得拒否では以降を読まず、失敗の証跡に本文を含めない", async () => {

@@ -2,12 +2,13 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SiteInspectionPanel, type SiteInspectionPanelProps } from "@/components/site-inspection";
+import { InspectionHistorySettings } from "@/components/site-inspection/InspectionHistorySettings";
 import {
-  counts, flags, type InspectPage, type InspectionRequest, type PageFacts,
+  counts, flags, inspectionHistory, saveInspections, type InspectPage, type InspectionRequest, type PageFacts,
 } from "@/lib/site-inspection";
 import { createMetricsReader } from "@/lib/marketing-research";
 
-const state = vi.hoisted(() => ({ locale: "ja" }));
+const state = vi.hoisted(() => ({ locale: "ja", t: (key: string) => key }));
 vi.mock("@/lib/i18n", () => ({ useTranslation: () => state }));
 const scope = { jobId: "job-current", site: "https://example.org", profileId: "work", expiresAt: Date.now() + 22 * 86400000 };
 const other = { ...scope, site: "https://alternative.example" };
@@ -300,6 +301,75 @@ it("削除は本人の確認後だけにし、無関係の設定を変えない"
   await click("確認して消す");
   expect(text()).not.toContain("見つかった項目");
   expect(localStorage.getItem("other.setting")).toBe("saved");
+});
+
+it("再起動後の本人用一覧で前の仕事だけを消す。仕事へ渡さず、開いた点検結果も削除に追従する", async () => {
+  const earlier = { ...other, jobId: "job-before", profileId: "separate", expiresAt: 100 };
+  saveInspections([{ ...earlier, url: earlier.site + "/", ok: false, reason: "timeout", attemptedAt: 50 }]);
+  localStorage.setItem("other.setting", "saved");
+  const inspect = vi.fn<InspectPage>(async request => observe(request, { headings: 2 }));
+  const onEvidence = vi.fn();
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => root.render(<>
+    <SiteInspectionPanel scope={scope} inspect={inspect} checkPermission={() => true} onEvidence={onEvidence} />
+    <InspectionHistorySettings />
+  </>));
+  await click("点検を始める");
+  expect(text()).not.toContain(earlier.site);
+  await click("履歴を見る");
+  const list = () => [...node.querySelectorAll(".uci-archive article")];
+  expect(list()).toHaveLength(2);
+  expect(list()[1].textContent).toContain(earlier.site);
+  expect(list()[0].textContent).toContain("大見出し 2");
+  expect(node.querySelector(".uci-archive a")).toBeNull();
+  await act(async () => list()[1].querySelector("button")!.click());
+  await click("戻る");
+  expect(inspectionHistory(earlier)).toHaveLength(1);
+  await act(async () => list()[1].querySelector("button")!.click());
+  await click("確認して消す");
+  expect(text()).not.toContain(earlier.site);
+  expect(inspectionHistory(earlier)).toEqual([]);
+  expect(inspectionHistory(scope)).toHaveLength(1);
+  expect(text()).toContain("見つかった項目");
+  await click("すべて消す");
+  await click("一覧を閉じる");
+  await click("履歴を見る");
+  expect(text()).not.toContain("確認して消す");
+  await click("すべて消す");
+  await click("確認して消す");
+  expect(text()).not.toContain("見つかった項目");
+  expect(text()).toContain("保存した点検 0件");
+  expect(inspectionHistory(scope)).toEqual([]);
+  expect(localStorage.getItem("other.setting")).toBe("saved");
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(onEvidence).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("確認中の追加・保存失敗では完了を表示しない。書き込みを再試行できる", async () => {
+  state.locale = "en";
+  const failed = { ...scope, url: scope.site + "/", ok: false as const, reason: "timeout" as const, attemptedAt: 100 };
+  saveInspections([failed]);
+  await act(async () => root.render(<InspectionHistorySettings />));
+  await click("View history");
+  await click("Delete all");
+  saveInspections([{ ...failed, attemptedAt: 200 }]);
+  await click("Confirm deletion");
+  expect(text()).toContain("History changed");
+  expect(text()).toContain("Saved checks · 2");
+  expect(text()).not.toContain("Confirm deletion");
+  await click("Delete this check");
+  const store = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("local-only"); });
+  await click("Confirm deletion");
+  expect(text()).toContain("Could not delete");
+  expect(text()).not.toContain("local-only");
+  expect(text()).not.toContain("Deleted the selected history");
+  expect(inspectionHistory(scope)).toHaveLength(2);
+  store.mockRestore();
+  await click("Delete this check");
+  await click("Confirm deletion");
+  expect(inspectionHistory(scope)).toEqual([failed]);
 });
 
 it("クリック数が表示回数を上回る場合は率を出さず確認を案内する", async () => {

@@ -18,9 +18,10 @@ console.log(JSON.stringify(Object.fromEntries(result.outputFiles.map(f=>[f.path.
 ENTRY = """
 import {createRoot} from "react-dom/client";
 import {SiteInspectionPanel} from "@/components/site-inspection";
+import {InspectionHistorySettings} from "@/components/site-inspection/InspectionHistorySettings";
 import {makeInspectionResult} from "@/lib/site-inspection";
 import {completedPeriod} from "@/lib/marketing-research";
-const scope={jobId:"local-job",profileId:"public",expiresAt:Date.now()+60000,site:"https://example.org"};
+const scope={jobId:crypto.randomUUID(),profileId:"public",expiresAt:Date.now()+60000,site:"https://example.org"};
 const inspect=async(request,signal)=>{
   const raw=await window.syntheticRead(request);
   return signal.aborted?{ok:false,reason:"cancelled"}:makeInspectionResult(request,raw);
@@ -32,7 +33,8 @@ const googleReader=target=>async request=>{
   return {ok:true, source:"connected", observedAt:now, provider:request.provider, timeZone:target.timeZone,
     period:completedPeriod(request.days,now,target.timeZone),totals:{sessions:48,keyEvents:2}};
 };
-createRoot(document.getElementById("app")).render(<SiteInspectionPanel scope={scope} checkPermission={()=>true} googleReader={googleReader}
+createRoot(document.getElementById("app")).render(sessionStorage.getItem("history-only") ? <InspectionHistorySettings /> :
+  <SiteInspectionPanel scope={scope} checkPermission={()=>true} googleReader={googleReader}
   comparisonScopes={[{...scope, site:"https://other.example"}]} inspect={inspect} />);
 """
 SHELL = """<!doctype html><meta charset="utf-8"><style>
@@ -173,6 +175,7 @@ def main():
             panel.add_style_tag(content=bundle["css"])
             panel.add_script_tag(content=bundle["js"])
             panel.get_by_label("Public URLs to check").fill(TARGET)
+            expect(panel.get_by_text("History for this job", exact=False)).to_have_count(0)
             go("Start inspection")
             go("Ideas and drafts")
             panel.locator("summary").filter(has_text="Your analytics and ad totals").click()
@@ -185,8 +188,39 @@ def main():
                 panel.get_by_text("Google sign-in and quota", exact=True).scroll_into_view_if_needed()
                 check_layout("google-en-" + str(width))
             assert panel.evaluate("window.readCount") == 0 and read == [TARGET, TARGET, OTHER, LOGIN, TARGET]
+            panel.evaluate("sessionStorage.setItem('history-only','1')")
+            for lang in ("en", "ja"):
+                ja = lang == "ja"
+                panel.evaluate("locale => localStorage.setItem('unicrew.locale',locale)", lang)
+                panel.reload()
+                panel.add_style_tag(content=bundle["css"])
+                panel.add_script_tag(content=bundle["js"])
+                expect(panel.get_by_text(OTHER, exact=True)).to_have_count(0)
+                go("履歴を見る" if ja else "View history")
+                rows = panel.locator(".uci-archive article")
+                expect(rows).to_have_count(5)
+                expect(panel.get_by_text(OTHER, exact=True)).to_be_visible()
+                expect(panel.locator(".uci-archive a")).to_have_count(0)
+                rows.first.locator("summary").click()
+                expect(rows.first.get_by_text("大見出し" if ja else "Main headings", exact=False)).to_be_visible()
+                for width in (320, 375, 720):
+                    panel.set_viewport_size({"width": width, "height": 720})
+                    check_layout(f"history-{lang}-{width}")
+                go("すべて消す" if ja else "Delete all")
+                go("戻る" if ja else "Cancel")
+                expect(rows).to_have_count(5)
+            rows.filter(has_text=OTHER).get_by_role("button", name="この1件を消す").click()
+            go("確認して消す")
+            expect(rows).to_have_count(4)
+            expect(panel.get_by_text(OTHER, exact=True)).to_have_count(0)
+            go("すべて消す")
+            go("確認して消す")
+            expect(rows).to_have_count(0)
+            assert panel.evaluate("localStorage.getItem('unicrew.site-inspection.v1')") == "[]"
+            assert panel.evaluate("localStorage.getItem('unicrew.locale')") == "ja"
+            assert read == [TARGET, TARGET, OTHER, LOGIN, TARGET]
             assert not errors and not blocked, (errors, blocked)
-            print("OK: 12 layouts, 5 local reads, 1 simulated aggregate, 0 outbound requests, 0 leaked markers, 0 page errors")
+            print("OK: 18 layouts, history after reload, 5 local reads, 1 simulated aggregate, 0 outbound requests, 0 leaked markers, 0 page errors")
         finally:
             browser.close()
 
