@@ -910,7 +910,7 @@ export function SettingsModal({
     if (items.some((d) => d.store.kind === "app") && !onSave(next)) return rollback();
     if (changed.length) setGuardVersion((v) => v + 1);
     if (items.some((d) => d.id === "authMode")) setAuthMode(next.authMode);
-    if (items.some((d) => d.id === "appearance")) applyAppearance(next.appearance ?? DEFAULT_APPEARANCE, next.colorThemes);
+    if (items.some((d) => d.id === "appearance")) applyAppearance(next.appearance ?? DEFAULT_APPEARANCE, next.colorThemes, next.appearanceContrast);
   };
   const changeAuthMode = (next: AuthMode) => {
     setAuthMode(next);

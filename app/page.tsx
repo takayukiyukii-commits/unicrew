@@ -285,13 +285,13 @@ function Application() {
 
   // 外観設定を画面へ反映（初期ロード・保存・モーダル変更すべてに追従）。
   // 中身が変わったときだけ当て直す（別の項目を即時保存すると外観の参照だけ変わり、設定画面で試している配色を戻していた）
-  const appearanceKey = JSON.stringify([settings.appearance, settings.colorThemes]);
+  const appearanceKey = JSON.stringify([settings.appearance, settings.colorThemes, settings.appearanceContrast]);
   useEffect(() => {
-    applyAppearance(settings.appearance, settings.colorThemes);
+    applyAppearance(settings.appearance, settings.colorThemes, settings.appearanceContrast);
     // 「PC の明るさの設定に合わせる」のときは、PC 側の切り替えにも追従する
     if (settings.appearance?.mode !== "system" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyAppearance(settings.appearance, settings.colorThemes);
+    const onChange = () => applyAppearance(settings.appearance, settings.colorThemes, settings.appearanceContrast);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps

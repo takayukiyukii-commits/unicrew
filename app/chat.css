@@ -216,7 +216,7 @@
 .crew-project:hover, .crew-agent-row:hover { background: var(--crew-hover); }
 .crew-project[aria-current=page] { background: var(--crew-selected); }
 .crew-project[aria-current=page] > span { color: var(--crew-ink); }
-.crew-agent-row[aria-current=true] { background: color-mix(in srgb, var(--crew-selected) 70%, var(--crew-rail)); }
+.crew-agent-row[aria-current=true] { background: var(--rail-picked, color-mix(in srgb, var(--crew-selected) 70%, var(--crew-rail))); }
 .crew-shell .crew-list .crew-agent-row[aria-current=true] :is(.text-slate-500,.text-slate-600) { color: var(--crew-ink); }
 /* チャット名の変更。マウスでは行に乗せたとき・キーでは行に移ったときに出す。指で触る画面では常に出す */
 .crew-agent-item { position: relative; }
@@ -276,9 +276,8 @@
 .crew-shell .crew-list select { max-width: 100%; }
 .crew-shell .crew-list :where(button,summary):hover:not([aria-current],:disabled,[class*="bg-amber"]) { background-color: var(--crew-hover); color: var(--crew-ink); }
 /* 左欄と選択色がほぼ同じときも、会話・メイン・各担当の選択を背景の濃淡だけで区別する。 */
-:root[data-rail-marker] .crew-list-item:has(> .crew-project[aria-current=page]),
-:root[data-rail-marker] .crew-agent-row[aria-current=true] {
-  --crew-selected: color-mix(in srgb, var(--crew-rail), var(--crew-ink) 14%);
+:root[data-rail-marker] .crew-list-item:has(> .crew-project[aria-current=page]) {
+  --crew-selected: var(--rail-picked);
 }
 @container crew-main (max-width: 760px) {
   .crew-header { padding: 5px 8px; gap: 4px; }

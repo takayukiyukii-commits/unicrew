@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyAppearance, contrastRatio, resolveVars, themeVars } from "./appearance";
+import { applyAppearance, contrastRatio, railSelection, resolveVars, themeVars } from "./appearance";
 import { colorFile, parseColorFile, readThemes } from "./color-themes";
 import { CSS_LIMIT, paletteCss, parsePaletteCss } from "./palette-css";
 
@@ -22,14 +22,36 @@ describe("配色のCSSは明暗別の色だけを読み書きする",()=>{
         expect(contrastRatio(get("custom-ring"), get("standard-rail"))).toBeGreaterThanOrEqual(3);
       }
       expect(css).toContain("--crew-ring: var(--custom-ring, var(--crew-focus))");
-      expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-project\[aria-current=page\][^{]+\{\s*--crew-selected: color-mix/);
-      expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-agent-row\[aria-current=true\][^{]+\{\s*--crew-selected: color-mix/);
+      expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-project\[aria-current=page\][^{]+\{\s*--crew-selected: var\(--rail-picked\)/);
+      expect(css).toMatch(/\.crew-agent-row\[aria-current=true\] \{ background: var\(--rail-picked, color-mix\(in srgb, var\(--crew-selected\) 70%, var\(--crew-rail\)\)\)/);
       expect(css).not.toMatch(/\.crew-(project|agent-row)\[aria-current[^{]*\{[^}]*box-shadow/);
       applyAppearance({ preset: "default", accent: "#111111" });
       expect(root.hasAttribute("data-rail-marker")).toBe(false);
       applyAppearance({ accent: "#83b29d" });
     } finally { applyAppearance(undefined); }
     expect(root.hasAttribute("data-rail-marker")).toBe(false);
+  });
+  it("選択色のままなら見分けられても、担当カードの70%合成で近くなれば補正する", () => {
+    expect(contrastRatio("#ffffff", "#f1f1f1")).toBeGreaterThan(1.11);
+    expect(contrastRatio("#ffffff", "#f5f5f5")).toBeLessThan(1.1);
+    expect(railSelection("#ffffff", "#f1f1f1", "#111111", 4.5)).toBeTruthy();
+    expect(railSelection("#ffffff", "#b0b0b0", "#111111", 4.5)).toBeUndefined();
+  });
+  it("標準以外でも左欄から選択背景を区別し、題名の読みやすさを保つ", () => {
+    const root = document.documentElement;
+    const get = (key: string) => root.style.getPropertyValue("--" + key);
+    try {
+      for (const a of [{ preset: "warm" }, { preset: "mint" }, { preset: "slate" },
+        { preset: "default", contrast: "high" as const }, { bg: "#777777", accent: "#777777" }]) {
+        applyAppearance(a);
+        expect(root.hasAttribute("data-rail-marker")).toBe(true);
+        expect(contrastRatio(get("rail-picked"), get("color-surface"))).toBeGreaterThanOrEqual(1.1);
+        expect(contrastRatio(get("rail-picked"), get("color-text"))).toBeGreaterThanOrEqual(a.contrast === "high" ? 7 : 4.5);
+      }
+      applyAppearance(undefined, undefined, 50);
+      expect(get("rail-picked")).not.toBe("");
+    } finally { applyAppearance(undefined); }
+    expect(get("rail-picked")).toBe("");
   });
   it("色の設定前もチャットの標準色と同じ予備の値を使う", () => {
     const css = readFileSync(join(__dirname, "../app/chat.css"), "utf8");

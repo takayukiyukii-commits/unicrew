@@ -2,6 +2,7 @@
 
 import { readThemes, type ColorTheme, type ThemeColors } from "./color-themes";
 import { isTauri } from "./tauri";
+import { surfaceValue } from "./surfaces";
 
 /**
  * 外観カスタマイズ（UNI デザイン哲学：使う人のユニークさを反映）。
@@ -218,7 +219,7 @@ export function pickedColor(v: Vars, contrast: AppearanceSettings["contrast"]) {
  * 外観設定を実画面に反映する。a 未指定なら既定（globals.css）に戻す。
  * SSR 安全（document が無ければ何もしない）。
  */
-export function applyAppearance(a: AppearanceSettings | undefined, themes?: ColorTheme[]): void {
+export function applyAppearance(a: AppearanceSettings | undefined, themes?: ColorTheme[], appearanceContrast?: number): void {
   if (typeof document === "undefined") return;
   const prefersDark = darkPreference()?.matches ?? false;
   const v = resolveVars(a, prefersDark, themes);
@@ -252,8 +253,15 @@ export function applyAppearance(a: AppearanceSettings | undefined, themes?: Colo
   const ink = soft ? CHAT_DEFAULT.text : v.text;
   if (soft) set("--standard-picked", soft);
   else root.style.removeProperty("--standard-picked");
-  // 標準の左欄は選択色と明るさが近いときだけ、印を補う。
-  root.toggleAttribute("data-rail-marker", !!soft && contrastRatio(soft, CHAT_DEFAULT.rail) < 1.1);
+  // 会話は選択色そのまま、担当カードは左欄に70%重ねた色で判定する。
+  const standard = isStandardChat(a);
+  const tone = a?.contrast === "high" ? 1 : Math.min(100, surfaceValue("appearanceContrast", appearanceContrast)) / 100;
+  const rail = mixHex(chat.bg, standard ? CHAT_DEFAULT.rail : v.surface, tone);
+  const row = mixHex(chat.bg, standard ? soft ?? "#bad7c9" : picked, tone);
+  const corrected = railSelection(rail, row, standard ? CHAT_DEFAULT.text : v.text, minimum);
+  root.toggleAttribute("data-rail-marker", !!corrected);
+  if (corrected) set("--rail-picked", corrected);
+  else root.style.removeProperty("--rail-picked");
   set("--standard-focus", soft ? readableOnSurfaces(chat.accent, chatSurfaces, ink, minimum) : CHAT_DEFAULT.accent);
   // 枠に文字用の補正をかけると中間色の背景で色味が消えるため、枠は 3:1 を確保する。
   if (!a?.themeId && a?.contrast !== "high" && (color(a?.bg) || color(a?.accent))) {
@@ -341,6 +349,22 @@ export function themeVars({ canvas: bg, accent, ...custom }: ThemeColors, contra
   const text = readableOnSurfaces(custom.text ?? (dark ? "#e9edf3" : "#1b2432"), on, end, 4.5);
   const muted = readableOnSurfaces(custom.muted ?? (dark ? "#a1acbe" : "#697384"), on, text, 4.5);
   return withContrast({ bg, surface, border: custom.border ?? tint(end, 0.2), text, muted, accent, accentSoft }, contrast);
+}
+
+function mixHex(base: string, top: string, fraction: number) {
+  const from = rgb(base);
+  return "#" + rgb(top).map((n, i) =>
+    Math.round(from[i] + (n - from[i]) * fraction).toString(16).padStart(2, "0")).join("");
+}
+
+// 背景だけで区別する。文字色へ寄せると読みにくくなる中間色では、逆側へ明るさを動かす。
+export function railSelection(rail: string, row: string, ink: string, minimum: number) {
+  const card = mixHex(rail, row, 0.7);
+  if (Math.min(contrastRatio(row, rail), contrastRatio(card, rail)) >= 1.11) return;
+  const shade = mixHex(rail, ink, 0.14);
+  if (contrastRatio(shade, ink) >= minimum && contrastRatio(shade, rail) >= 1.11) return shade;
+  const away = contrastRatio(ink, "#ffffff") > contrastRatio(ink, "#000000") ? "#ffffff" : "#000000";
+  return mixHex(rail, away, 0.25);
 }
 
 function rgb(hex: string) {
