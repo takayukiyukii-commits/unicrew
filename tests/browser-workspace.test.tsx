@@ -23,21 +23,37 @@ let panels: ReturnType<typeof usePreviewTabs>;
 let event: () => void;
 let entry: LoginAccount;
 
-function Office({enabled}: {enabled: boolean}) {
+function Office({enabled, width}: {enabled: boolean; width?: number}) {
   const current = usePreviewTabs("office", true,
-    {conversationTools: enabled, workspaceTools: enabled, browserTools: enabled} as AppSettings, run);
+    {conversationTools: enabled, workspaceTools: enabled, browserTools: enabled, rightPaneWidths: {preview: width}} as AppSettings, run);
   useLayoutEffect(() => { panels = current; }, [current]);
   return current.view;
 }
-const render = (enabled: boolean) => act(async () => root.render(<Office enabled={enabled} />));
+const render = (enabled: boolean, width?: number) => act(async () => root.render(<Office enabled={enabled} width={width} />));
 const click = (label: string) => act(async () => {
   const button = [...document.querySelectorAll("button")].find(node => node.textContent?.includes(label));
   expect(button?.disabled).toBe(false);
   button!.click();
 });
 
+// jsdom には大きさの通知がない。観測中の要素だけに通知し、タブ終了時の解除も確認する。
+const observers = new Set<TestObserver>();
+class TestObserver implements ResizeObserver {
+  private readonly targets = new Set<Element>();
+  constructor(private readonly notify: ResizeObserverCallback) {}
+  observe(el: Element) { this.targets.add(el); observers.add(this); }
+  unobserve(el: Element) { this.targets.delete(el); if (!this.targets.size) this.disconnect(); }
+  disconnect() { this.targets.clear(); observers.delete(this); }
+  changed(el: Element) {
+    if (this.targets.has(el)) {
+      this.notify([{target: el, contentRect: el.getBoundingClientRect()} as ResizeObserverEntry], this);
+    }
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", TestObserver);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   ipc.listen.mockImplementation(async (_: string, notify: () => void) => { event = notify; return () => {}; });
   ipc.invoke.mockImplementation(async (name: string) => {
@@ -51,6 +67,20 @@ afterEach(async () => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
+  expect(observers.size).toBe(0);
+});
+
+it("本人タブは再計測で幅を制限し、窓を広げると設定幅に戻す", async () => {
+  await render(false, 900);
+  await act(async () => { expect(panels.openPersonal?.(site)).toBe(true); });
+  const pane = document.querySelector<HTMLElement>('[data-testid="preview-tabs"]')!;
+  const bar = pane.querySelector<HTMLElement>('[data-resize-pane="preview"]')!;
+  Object.defineProperty(bar, "getClientRects", {value: () => [new DOMRect(0, 0, 12, 640)]});
+  for (const [view, width] of [[1200, "900px"], [900, "740px"], [1200, "900px"]] as const) {
+    vi.stubGlobal("innerWidth", view);
+    observers.forEach((observer) => observer.changed(pane));
+    expect(pane.style.width).toBe(width);
+  }
 });
 
 it("本人はAIの許可がなくても利用でき、AIへの許可を取り消しても本人のタブを閉じない", async () => {
