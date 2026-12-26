@@ -10,7 +10,7 @@ const dark = {canvas:"#111115",accent:"#6699ff"};
 const original = {light,dark};
 const sheet = ':root { --color-bg: #faF; --color-border: #456; }\n:root[data-theme-side="dark"] { --color-bg:#000; --color-muted:#bbbbbb }';
 describe("配色のCSSは明暗別の色だけを読み書きする",()=>{
-  it("左欄と同色に近い選択行では会話は背景だけを変え、担当にだけ左線を付ける", () => {
+  it("左欄と同色に近い選択行でも、会話・メイン・担当は線を付けず背景で区別する", () => {
     const css = readFileSync(join(__dirname, "../app/chat.css"), "utf8");
     const root = document.documentElement;
     const get = (key: string) => root.style.getPropertyValue("--" + key);
@@ -23,8 +23,8 @@ describe("配色のCSSは明暗別の色だけを読み書きする",()=>{
       }
       expect(css).toContain("--crew-ring: var(--custom-ring, var(--crew-focus))");
       expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-project\[aria-current=page\][^{]+\{\s*--crew-selected: color-mix/);
-      expect(css).not.toMatch(/\.crew-project\[aria-current[^{]*\{[^}]*box-shadow/);
-      expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-agent-row\[aria-current\][^{]+\{ box-shadow: inset 3px 0 var\(--crew-ring\)/);
+      expect(css).toMatch(/\[data-rail-marker\][^{]+\.crew-agent-row\[aria-current=true\][^{]+\{\s*--crew-selected: color-mix/);
+      expect(css).not.toMatch(/\.crew-(project|agent-row)\[aria-current[^{]*\{[^}]*box-shadow/);
       applyAppearance({ preset: "default", accent: "#111111" });
       expect(root.hasAttribute("data-rail-marker")).toBe(false);
       applyAppearance({ accent: "#83b29d" });

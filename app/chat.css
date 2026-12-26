@@ -275,12 +275,11 @@
 .crew-shell .crew-list :is(select,input):not([type=search]) { color: var(--crew-ink); background-color: var(--crew-canvas); }
 .crew-shell .crew-list select { max-width: 100%; }
 .crew-shell .crew-list :where(button,summary):hover:not([aria-current],:disabled,[class*="bg-amber"]) { background-color: var(--crew-hover); color: var(--crew-ink); }
-/* 左欄と選択色がほぼ同じときも、会話カードは背景の濃淡だけで区別する。 */
-:root[data-rail-marker] .crew-list-item:has(> .crew-project[aria-current=page]) {
+/* 左欄と選択色がほぼ同じときも、会話・メイン・各担当の選択を背景の濃淡だけで区別する。 */
+:root[data-rail-marker] .crew-list-item:has(> .crew-project[aria-current=page]),
+:root[data-rail-marker] .crew-agent-row[aria-current=true] {
   --crew-selected: color-mix(in srgb, var(--crew-rail), var(--crew-ink) 14%);
 }
-.crew-shell[data-crew-default=false] .crew-agent-row[aria-current],
-:root[data-rail-marker] .crew-shell .crew-agent-row[aria-current] { box-shadow: inset 3px 0 var(--crew-ring); }
 @container crew-main (max-width: 760px) {
   .crew-header { padding: 5px 8px; gap: 4px; }
   .crew-breadcrumb { gap: 6px; }
