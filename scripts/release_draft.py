@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,22 +67,34 @@ def target(call, prefix, tag, commit, body, expected=None):
         })
         require(row["draft"] is True and row["tag_name"] == tag, "下書きが作成できませんでした")
         current = row["id"]
-        require(current == one() and current is not None, "下書きを再確認できませんでした")
+        require(type(current) is int and current > 0, "作成した下書きの番号が不明です")
+        # 作った直後は一覧にまだ載らないことがある。作成は一度だけにし、見つからない間だけ再照会する。
+        listed = one()
+        for delay in (1, 2, 4):
+            if listed is not None:
+                break
+            time.sleep(delay)
+            listed = one()
+        require(current == listed, "下書きを再確認できませんでした")
     check_tag(call, prefix, tag, commit)
     return current
 
 
 def selftest():
+    from unittest.mock import patch
+
     sha = "a" * 40
     other = "b" * 40
     tag = "v0.10.1"
     entry = dict(id=123, tag_name=tag, published_at=None, draft=True, prerelease=False,
                  body="<!-- unicrew-source=" + sha + " -->")
 
-    def fixture(rows, *, annotated=False, moved=False, changed=False, create=False, wrong=False):
+    def fixture(rows, *, annotated=False, moved=False, changed=False, create=False, wrong=False,
+                hidden=0, replaced=False):
         writes = []
         reads = []
         def call(path, body=None):
+            nonlocal hidden
             if "/git/ref/tags/" in path:
                 reads.append(1)
                 obj = {"type": "commit", "sha": other if moved or (changed and len(reads) > 1) else sha}
@@ -89,15 +102,31 @@ def selftest():
             if "/git/tags/" in path:
                 return {"object": {"type": "commit", "sha": sha}}
             if path.endswith("/releases?per_page=100"):
+                if writes and hidden:
+                    hidden -= 1
+                    return [[]]
                 return [[], rows]
             require(create and body["draft"] is True and body["target_commitish"] == sha, "意図しない送信")
+            require(not writes, "作成を繰り返しました")
             writes.append(body)
-            rows.append({**entry, "body": body["body"]})
+            rows.append({**entry, "body": body["body"], "id": 456 if replaced else 123})
             return entry
         result = target(call, "", tag, sha, "案内", 456 if wrong else None)
         require(result == 123 and len(writes) == int(create), "作成数または宛先が違います")
 
     fixture([], create=True)
+    with patch("time.sleep") as wait:
+        fixture([], create=True, hidden=2)
+        assert [step.args[0] for step in wait.call_args_list] == [1, 2]
+    for missing, replaced, delays in [(4, False, [1, 2, 4]), (0, True, [])]:
+        with patch("time.sleep") as wait:
+            try:
+                fixture([], create=True, hidden=missing, replaced=replaced)
+            except ValueError as error:
+                require(str(error) == "下書きを再確認できませんでした", "拒否の理由が違います")
+            else:
+                raise AssertionError("作成した下書きと一致しません")
+            assert [step.args[0] for step in wait.call_args_list] == delays
     fixture([entry])
     fixture([entry], annotated=True)
     for rows, opts in [
@@ -113,7 +142,7 @@ def selftest():
             require(str(error) not in ("意図しない送信", "作成数または宛先が違います"), "配布先の再利用を許可しました")
         else:
             raise AssertionError("配布を止めませんでした")
-    print("OK 作成・再利用・注釈付きタグと、公開済み・重複・対象の変化など10通りの拒否")
+    print("OK 作成・一覧への反映待ち・再利用・注釈付きタグと、公開済み・重複・対象の変化など12通りの拒否")
 
 
 def main():

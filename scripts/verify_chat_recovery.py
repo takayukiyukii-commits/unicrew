@@ -138,35 +138,47 @@ def quote(ctx, direct):
         if not page.locator("aside:visible .crew-agent-row").count():
             page.keyboard.press("Control+b")
         page.locator("aside:visible").get_by_text("Codex", exact=True).first.click()
-    button = page.locator("[data-provider-trigger]:visible").first
+    button = page.locator("[data-model-trigger]:visible").first
     entry = page.locator("[data-chat-composer]:visible textarea").first
-    dialog = page.locator("[data-provider-list]:visible").first
+    dialog = page.locator("[data-model-menu][open]").first
+    source = "codex" if direct else "claude"
     target = "claude" if direct else "codex"
-    expect(button).to_contain_text("Codex" if direct else "Claude")
+
+    def choose_target():
+        # ボタンに出るのはモデル名。切り替える前の接続は一覧で確かめる。
+        button.click()
+        expect(dialog.locator(f"[data-provider-id={source}]")).to_have_attribute("aria-pressed", "true")
+        dialog.locator(f"[data-provider-id={target}]").click()
+
     entry.fill("Existing draft")
-    button.click()
+    choose_target()
     expect(dialog.locator("[data-provider-quote]")).to_have_count(0)
     page.keyboard.press("Escape")
-    expect(page.locator("[data-provider-list] [data-provider-id]")).to_have_count(0)
+    expect(dialog).to_have_count(0)
     expect(entry).to_have_value("Existing draft")
     entry.fill("")
     for cancel in (True, False):
         page.evaluate("v => window.rejectChange=v", cancel)
-        button.click()
-        dialog.locator("summary").click()
+        choose_target()
+        dialog.locator("details:has([data-provider-quote]) > summary").click()
         check = dialog.locator("[data-provider-quote]")
         expect(check).not_to_be_checked()
         check.check()
-        dialog.locator(f"[data-provider-id={target}]").click()
-        expect(page.locator("[data-provider-list] [data-provider-id]")).to_have_count(0)
+        dialog.locator("[data-switch-provider]").click()
         page.wait_for_function("n=>window.dialogs===n", arg=1 if cancel else 2)
         if cancel:
             expect(entry).to_have_value("")
-            expect(button).to_contain_text("Codex" if direct else "Claude")
-    expect(button).to_contain_text("Claude" if direct else "Codex")
+            # 取り消した場合は選択中のメニューを閉じ、次に開いた時に元の接続を再確認する。
+            if dialog.count():
+                page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     expected = "> " + ("Direct " if direct else "") + REPLY
     expect(entry).to_have_value(re.compile(re.escape(expected)))
     assert "Old question" not in entry.input_value()
+    button.click()
+    expect(dialog.locator(f"[data-provider-id={target}]")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     assert not page.evaluate("sent")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 

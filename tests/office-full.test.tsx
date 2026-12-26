@@ -110,6 +110,18 @@ const remove = async () => {
   await wait(20);
 };
 
+it("作業中に閉じた会話は、復旧保存の直後に親の再描画を待たず確認画面から会話に戻る", async () => {
+  list(a, b);
+  const working = talk(a, "再開する会話", { busy: true });
+  const lead = a.staff[0].id;
+  working.staff[lead] = { ...working.staff[lead], status: "working", started: true };
+  localStorage.setItem(NEW + a.id, JSON.stringify(working));
+  await open();
+  expect(JSON.parse(localStorage.getItem(NEW + a.id)!).busy).toBe(false);
+  expect(opened()).toBe(a.id);
+  expect(host.querySelector("main.crew-main")).not.toBeNull();
+});
+
 it("RUNner への記録がオフなら、前の版が残した送り待ちを開いたときに捨てる。オンなら残す", async () => {
   const KEY = "unicrew.run.taskdone.v2";
   const waiting = JSON.stringify([{ key: "a:1", id: "u1_a", title: "前の仕事", summary: "前の返事", at: Date.now() }]);

@@ -881,7 +881,9 @@ html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type
   margin-left: auto;
   margin-top: 0;
 }
-.settings-body label:has(> input[type="checkbox"]) > :not(input) {
+/* チェック欄の前後の説明を選び、会話の入力時にスタイルの再計算が広がるのを防ぐ。 */
+.settings-body label > input[type="checkbox"] ~ :not(input),
+.settings-body label > :not(input):has(~ input[type="checkbox"]) {
   flex: 1 1 auto;
   min-width: 0;
 }

@@ -559,7 +559,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       const persist = (recovery: boolean) => {
         if (runRef.current !== run) return;
         const ok = saveRun(run, recovery);
-        setSaveFailed((cur) => ({ ...cur, run: !ok }));
+        // 復旧では saveRun が React の外にある needsRecoverySave の判定を変えるため、確認画面を必ず更新する。
+        setSaveFailed((cur) => !recovery && cur.run === !ok ? cur : { ...cur, run: !ok });
         setFullRun(ok || !recovery ? null : run);
       };
       if (!needsRecoverySave(run)) return persist(false);
@@ -598,7 +599,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         workerRef.current?.check(offices);
         void runnerRef.current?.recheckFolders(offices, () => showToast(officeT("background.conflict", localeRef.current), "error"));
       }
-      setSaveFailed((cur) => ({ ...cur, offices: !ok }));
+      setSaveFailed((cur) => cur.offices === !ok ? cur : { ...cur, offices: !ok });
     }
   }, [offices, hydrated, saveTick]);
   // 保存できていない間は、ときどき自動でやり直す（空きができたら、何もしなくても保存される）

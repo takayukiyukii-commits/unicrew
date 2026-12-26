@@ -3,7 +3,7 @@ import json
 from verify_chat_recovery import BRIDGE, OUT, REPLY, RUN, URL, VERSION, expect, route, seed, sync_playwright
 
 
-def verify(browser, lang, width, fail_once, old="0.12.0"):
+def verify(browser, lang, width, fail_once, old="0.12.1"):
     assert old != VERSION
     data, _ = seed(lang, None)
     key = "unicrew.lastSeenVersion"
@@ -60,6 +60,6 @@ if __name__ == "__main__":
         for language in ["ja","en"]:
             for size in [1360,390]:
                 for retry in [False,True]:
-                    for previous in ("0.10.0", "0.11.0", "0.12.0"):
+                    for previous in ("0.10.0", "0.11.0", "0.12.0", "0.12.1"):
                         verify(browser, language, size, retry, previous)
         browser.close()

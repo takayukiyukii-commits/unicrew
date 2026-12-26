@@ -127,7 +127,11 @@ function NoticeCard({ n }: { n: Notice }) {
 export default function NoticeHost() {
   const owner = useSyncExternalStore(subscribeNoticeWindow, noticeWindow, () => null);
   const list = useSyncExternalStore(subscribeNotices, getNotices, () => EMPTY);
+  const shown = visibleNotices(list);
+  // 表示中の知らせに期限がある間だけ数える。順番待ちの時間は引かない。
+  const ticking = shown.some((notice) => notice.remainingMs !== null);
   useEffect(() => {
+    if (!ticking) return;
     let last = Date.now();
     const timer = setInterval(() => {
       const now = Date.now();
@@ -137,8 +141,7 @@ export default function NoticeHost() {
       tickNotices(elapsed, isActive());
     }, TICK_MS);
     return () => clearInterval(timer);
-  }, []);
-  const shown = visibleNotices(list);
+  }, [ticking]);
   if (shown.length === 0) return null;
   const notices = (
     <div data-notice-host="" className="fixed right-4 bottom-4 z-[9999] flex flex-col-reverse items-end gap-2 pointer-events-none">
