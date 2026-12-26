@@ -146,6 +146,12 @@ CLI引数の具体は各provider実装を正本にする。Codexの新規・再�
 貼り付け（Ctrl+V・Shift+Insert・右クリックの貼り付け）と一斉送信は `lib/hidden-chars.ts` で見えない文字を探し、見つかれば `PasteGuardDialog.tsx` で貼る前に聞く。
 作業中の判定は `lib/pane-work-state.ts`（Claude はタイトルの合図、他は出力からの推定）。`WorkGuards.tsx` がそれを読んで、作業中は PC を眠らせず（Rust `keep_awake.rs`）、30秒ごとに「動いている」印を書く。前回が途中で止まったかを起動時に見て、帯で知らせる（印は起動ごとの ID。Rust `clean_exit.rs` がふつうに閉じた起動の ID を `clean_exits/` に1つずつ残し、そこに無い ID の古い印を「止まった」と読む。90秒以内の印は約100秒後に見直す）。会話は自動で開かない。
 
+### 仕事用ブラウザー（Windows）
+
+`PreviewTabs.tsx` の仕事用タブは `PreviewDesk` が所有者と状態を管理する。本人の接続は `browser_auth` でサイト・仕事・区画ごとに確認する。停止時に作業用の画面を閉じることと、保存した接続を本人が削除することを分ける。点検はログイン用の画面を使わず、毎回新しい一時画面で指定した公開ページを開く。[操作と保存の範囲](./lib/browser-workspace/README.md)を参照。
+
+解析と広告は、手入力か、本人が画面で都度承認する集計を使う。`lib/browser-workspace/google-totals.ts` が選択中の仕事とタブを照合し、`src-tauri/src/browser_metrics/` が Google の公式ツールを別プロセスで起動する。認証はそのツールが行う。呼び出す操作は GA4 の `run_report` と Google 広告の `search_search` に固定する。[期間と項目](./lib/marketing-research/README.md)以外は指定できない。投稿や広告の変更、定期点検からの取得、AI 用ツールへの登録は行わない。
+
 ### 公式リモコン（Remote Control）
 
 入口は「ファイル」→「スマホから操作（公式リモコン）…」（`RemoteControlModal.tsx`）。Claude・Codex の公式の Remote Control を始めるだけで、UNICREW は中継しない。Codex のサーバーは UNICREW を閉じても動き続けるので、画面に「サーバーを停止」を置く。Codex の Remote Control は Windows 未対応（Codex 公式の制約）。

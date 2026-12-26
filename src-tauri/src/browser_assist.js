@@ -3,7 +3,12 @@
   const refuse = () => { throw new Error("inactive"); };
   const compact = (s, n = 100) => String(s || "").replace(/\s+/gu, " ").trim().slice(0, n);
   const hidden = "script,style,noscript,template,[hidden],[inert],[aria-hidden=true]";
-  const privateField = "input[type=password],input[autocomplete^='cc-'],[autocomplete='one-time-code'],[autocomplete='current-password'],[autocomplete='new-password']";
+  const privateField = [
+    "input[type=password i]", "[autocomplete*='cc-' i]", "[autocomplete~='one-time-code' i]",
+    "[autocomplete~='username' i]", "[autocomplete*='password' i]", "[autocomplete~='webauthn' i]",
+    "input[name*='otp' i]", "input[name*='password' i]", "input[name*='passcode' i]",
+    "input[name*='secret' i]", "[data-private]", "[data-sensitive]",
+  ].join(",");
   const visible = (el) => el instanceof HTMLElement && !el.closest(hidden) && el.getClientRects().length &&
     getComputedStyle(el).visibility === "visible" && getComputedStyle(el).opacity !== "0";
   const blocked = (el) => el.closest("textarea,input,select,option,iframe,object,embed,[contenteditable]");
@@ -44,7 +49,7 @@
     return info;
   };
   const query = (s) => {
-    if (s.length > 512 || /[,\u0000-\u001f]|:(?!nth-(?:child|of-type)\(\d{1,4}\))/iu.test(s)) refuse();
+    if (s.length > 512 || /[,\u0000-\u001f\\]|\[\s*(?:value|data-|nonce)|:(?!nth-(?:child|of-type)\(\d{1,4}\))/iu.test(s)) refuse();
     return document.querySelectorAll(s);
   };
   const single = (s) => {
@@ -95,7 +100,9 @@
     }
     if (p.action === "evaluate") return { ok: true, value: evaluate(p.expression) };
     if (p.action !== "act") refuse();
-    const el = single(p.selector);
+    const nodes = query(p.selector);
+    if (nodes.length !== 1 || !visible(nodes[0])) return {ok: false, stale: true};
+    const el = nodes[0];
     if (el.matches(":disabled,[aria-disabled=true],input[type=hidden],input[type=file]") ||
         el.closest("[contenteditable],iframe,label:has(input[type=file])")) refuse();
     const target = describe(el);
@@ -112,7 +119,7 @@
     }
     const identity = JSON.stringify(target);
     if (!p.expected) return { ok: true, expected: identity, target };
-    if (identity !== p.expected) refuse();
+    if (identity !== p.expected) return {ok: false, stale: true};
     el.scrollIntoView({ block: "center", behavior: "instant" });
     if (p.op === "scroll") return { ok: true, done: true };
     const rect = el.getBoundingClientRect();

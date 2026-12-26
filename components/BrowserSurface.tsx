@@ -3,13 +3,14 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useTranslation } from "@/lib/i18n";
 import type { BrowserProfile } from "@/lib/web-address";
+import type { LoginRequest } from "@/lib/browser-auth";
 import { webDisplay, webWidth } from "@/lib/web-display";
 import { isPreviewAction, type PreviewAction } from "@/lib/shortcuts";
 import type { PreviewKey } from "@/lib/preview-keys";
 import type { PageDisplay } from "@/lib/preview-display";
 import { onPageUpdate, operate, type Operation, type WebState } from "@/lib/web-view";
 
-export type Page = { url: string; profile: BrowserProfile; key: string; assisted?: boolean };
+export type Page = { url: string; profile: BrowserProfile; key: string; assisted?: boolean; personal?: boolean; workspace?: LoginRequest };
 export type WebControls = { send: (op: Operation) => Promise<WebState | undefined> };
 export type PageUpdate = "loading" | "ready" | "blocked" | "failed" | "problem" | "findFailed" | "keysFailed";
 
@@ -36,11 +37,12 @@ function covered(area: HTMLElement, rect: DOMRect) {
   return false;
 }
 
-export function BrowserSurface({ page, active, display, hostScale, controls, update, status, visible, keys, onShortcut }: {
+export function BrowserSurface({ page, active, display, hostScale, controls, update, status, visible, connected, keys, onShortcut }: {
   keys: PreviewKey[];
   onShortcut: (action: PreviewAction) => void;
   page: Page; active: boolean; display: PageDisplay; hostScale: number; controls: Ref<WebControls>;
   visible?: (id?: string) => void;
+  connected?: (id?: string) => void;
   update: (phase: PageUpdate) => void; status: (state: WebState) => void;
 }) {
   const { t } = useTranslation();
@@ -60,20 +62,20 @@ export function BrowserSurface({ page, active, display, hostScale, controls, upd
     return () => { handleKey.current = undefined; };
   }, [active, hidden, onShortcut]);
   useLayoutEffect(() => {
-    if (!owner) return;
+    if (!owner || page.workspace) return;
     let live = true;
     void operate(owner, { action: "shortcuts", bindings: keys }).catch(() => {
       if (live) update("keysFailed");
     });
     return () => { live = false; };
-  }, [owner, keys, update]);
+  }, [owner, keys, update, page.workspace]);
   useImperativeHandle(controls, () => ({
     send: async (request) => pending.current?.send(request),
   }), []);
 
   useLayoutEffect(() => {
     // 開き直すごとに新しい印を使い、古い窓の応答・終了を新しい枠へ渡さない。
-    const id = (page.assisted ? "ucp-" : "") + crypto.randomUUID();
+    const id = (page.workspace ? "ucw-" : page.personal ? "ucm-" : page.assisted ? "ucp-" : "") + crypto.randomUUID();
     let live = true;
     let started = false;
     let ready = false;
@@ -105,11 +107,14 @@ export function BrowserSurface({ page, active, display, hostScale, controls, upd
       if (!live) { unlisten(); return; }
       stop = unlisten;
       started = true;
-      const state = await operate(id, { action: "open", url: page.url, profile: page.profile });
+      const state = await operate(id, page.workspace
+        ? { action: "workspace", url: page.url, lease: page.workspace }
+        : { action: "open", url: page.url, profile: page.profile });
       if (!live) return;
       ready = true;
       status(state);
       pending.current = { send };
+      connected?.(id);
       setOwner(id);
     }
     void connect().catch(() => { if (live) update("failed"); });
@@ -117,11 +122,12 @@ export function BrowserSurface({ page, active, display, hostScale, controls, upd
       live = false;
       stop?.();
       pending.current = null;
+      connected?.();
       if (started) void operate(id, { action: "close" }).catch(() => {
         console.warn("ページの表示枠を閉じられませんでした");
       });
     };
-  }, [page, status, update]);
+  }, [page, status, update, connected]);
 
   useLayoutEffect(() => {
     const box = area.current;

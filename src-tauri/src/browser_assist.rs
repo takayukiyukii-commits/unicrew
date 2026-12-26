@@ -7,6 +7,7 @@ use tauri::WebviewWindow;
 
 const INVALID: &str = "PREVIEW_INACTIVE";
 const CHECK: &str = include_str!("browser_assist.js");
+const COLLECT: &str = include_str!("../../lib/site-inspection/collect.js");
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,7 @@ pub(crate) enum Query {
         text: Option<String>,
     },
     Snapshot {},
+    SiteInspection {},
     Evaluate {
         expression: String,
     },
@@ -52,7 +54,7 @@ fn valid(request: &Query) -> bool {
     let small = |s: &str| input(s, 512);
     let value_ok = |s: &String| s.len() <= 2048 && !s.chars().any(char::is_control);
     match request {
-        Query::Dialog {} | Query::Snapshot {} => true,
+        Query::Dialog {} | Query::Snapshot {} | Query::SiteInspection {} => true,
         Query::Answer {
             ticket,
             accept,
@@ -88,7 +90,87 @@ fn script(expected_url: &str, request: &Query) -> Result<String, &'static str> {
         return Err(INVALID);
     }
     let json = serde_json::to_string(&(expected_url, request)).map_err(|_| INVALID)?;
+    if matches!(request, Query::SiteInspection {}) {
+        return Ok(format!("(() => {{const r=({COLLECT})({json});return r.ok ? {{...r,...window.__ucInspectionCounts()}} : r;}})()"));
+    }
     Ok(format!("({CHECK})({json})"))
+}
+
+// 通常のタブと一時点検の入口を取り違えない。保護枠はどちらにも含めない。
+fn accepts(id: &str, request: &Query, background: bool) -> bool {
+    match request {
+        Query::SiteInspection {} => id.starts_with("uci-") && background,
+        _ => id.starts_with("ucp-"),
+    }
+}
+
+fn inspection_reply(raw: Value) -> Option<Value> {
+    use serde_json::json;
+    if raw.get("ok")?.as_bool()? {
+        let mut result = json!({"ok":true});
+        for field in ["facts", "console", "network"] {
+            if let Some(object) = raw.get(field) {
+                let mut filtered = json!({});
+                for (k, value) in object.as_object()? {
+                    if matches!(
+                        k.as_str(),
+                        "description"
+                            | "viewport"
+                            | "canonical"
+                            | "noIndex"
+                            | "ogTitle"
+                            | "ogDescription"
+                            | "ogImage"
+                            | "overflow"
+                            | "mixedContent"
+                            | "placeholder"
+                            | "measurement"
+                            | "privacy"
+                            | "terms"
+                            | "commerce"
+                            | "price"
+                            | "trial"
+                            | "contact"
+                            | "proof"
+                            | "faq"
+                            | "form"
+                            | "ctaAboveFold"
+                            | "truncated"
+                            | "titleLength"
+                            | "bodyLength"
+                            | "width"
+                            | "headings"
+                            | "brokenImages"
+                            | "missingAlt"
+                            | "brokenLinks"
+                            | "localLinks"
+                            | "callsToAction"
+                            | "errors"
+                            | "warnings"
+                            | "requests"
+                            | "failed"
+                            | "clientErrors"
+                            | "serverErrors"
+                    ) && (value.is_boolean() || value.as_u64().is_some_and(|n| n <= 1_000_000))
+                    {
+                        filtered[k] = value.clone();
+                    }
+                }
+                result[field] = filtered;
+            }
+        }
+        if let Some(status @ 200..=599) = raw.get("status").and_then(Value::as_u64) {
+            result["status"] = json!(status);
+        }
+        Some(result)
+    } else {
+        match raw.get("reason")?.as_str()? {
+            reason @ ("auth" | "unavailable" | "scope") => {
+                Some(json!({"ok":false,"reason":reason}))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[tauri::command]
@@ -97,11 +179,13 @@ pub(crate) async fn inspect_page(
     id: String,
     url: String,
     request: Query,
+    background: Option<bool>,
 ) -> Result<Value, String> {
+    let background = background.unwrap_or(false);
     if window.label() != "main"
         || !valid_id(&id)
-        || !id.starts_with("ucp-")
-        || destination(&url).is_err()
+        || !accepts(&id, &request, background)
+        || !destination(&url).is_ok_and(|site| crate::browser_surface::public_location(&site))
         || !valid(&request)
     {
         return Err(INVALID.to_owned());
@@ -111,7 +195,7 @@ pub(crate) async fn inspect_page(
         Err(INVALID.to_owned())
     }
     #[cfg(windows)]
-    native::perform(&window, id, url, request)
+    native::perform(&window, id, url, request, background)
         .await
         .map_err(str::to_owned)
 }
@@ -384,7 +468,9 @@ mod native {
             expected,
         };
         let before = ask(click(None));
-        assert_eq!(ask(click(Some("changed".to_owned())))["ok"], false);
+        let stale = ask(click(Some("changed".to_owned())));
+        assert_eq!(stale["ok"], false);
+        assert_eq!(stale["stale"], true);
         let expected = before["expected"].as_str().unwrap().to_owned();
         let (sender, mut signal) = tokio::sync::oneshot::channel();
         *dialogs.opened.borrow_mut() = Some(sender);
@@ -427,35 +513,136 @@ mod native {
         assert!(result.get().unwrap().contains("yes"));
     }
 
+    // 外部通信なし。非表示の WebView2 でも作業と点検ができ、秘密欄の出現で止まることを確かめる。
+    #[test]
+    #[ignore = "Windows の WebView2 を独立した試験プロセスで実行"]
+    fn background_webview_inspection() {
+        use std::time::Instant;
+        use tao::{
+            event_loop::{ControlFlow, EventLoopBuilder},
+            platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows},
+            window::WindowBuilder,
+        };
+        use wry::WebViewBuilderExtWindows;
+        let mut events = EventLoopBuilder::new().with_any_thread(true).build();
+        let host = WindowBuilder::new()
+            .with_visible(false)
+            .build(&events)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = wry::WebContext::new(Some(dir.path().to_path_buf()));
+        let view = crate::browser_surface::native::builder(&mut context, true)
+            .with_https_scheme(true)
+            .with_initialization_script(include_str!("browser_diagnostics.js"))
+            .with_custom_protocol("sample".into(), |_, _| {
+                let html = r#"<!doctype html><meta charset="utf-8"><title>Test</title>
+                    <h1>Public</h1><button id="action" onclick="document.title='Complete'">Try</button>
+                    <script>console.warn("DO_NOT_SHARE");console.error("DO_NOT_SHARE")</script>"#;
+                wry::http::Response::builder().header("Content-Type","text/html; charset=utf-8")
+                    .body(std::borrow::Cow::Borrowed(html.as_bytes())).unwrap()
+            }).with_url("sample://localhost/inspection")
+            .build_as_child(&host).unwrap();
+        view.set_bounds(wry::Rect {
+            position: tao::dpi::PhysicalPosition::new(0, 0).into(),
+            size: tao::dpi::PhysicalSize::new(1280, 800).into(),
+        })
+        .unwrap();
+        let mut wait = |ready: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(8);
+            events.run_return(|_, _, flow| {
+                *flow = if ready() || Instant::now() >= until {
+                    ControlFlow::Exit
+                } else {
+                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
+                };
+            });
+            assert!(ready());
+        };
+        wait(&|| view.url().is_ok_and(|s| s.ends_with("/inspection")));
+        let url = view.url().unwrap();
+        let mut eval = |code: &str| {
+            let result = std::sync::Arc::new(std::sync::OnceLock::new());
+            let copy = result.clone();
+            view.evaluate_script_with_callback(code, move |raw| copy.set(raw).unwrap())
+                .unwrap();
+            wait(&|| result.get().is_some());
+            serde_json::from_str::<Value>(result.get().unwrap()).unwrap()
+        };
+        let until = Instant::now() + Duration::from_secs(6);
+        while eval("document.readyState") != "complete" && Instant::now() < until {}
+        assert_eq!(eval("document.hasFocus()"), false);
+        let check = script(&url, &Query::SiteInspection {}).unwrap();
+        let report = inspection_reply(eval(&check)).unwrap();
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["facts"]["headings"], 1);
+        assert_eq!(report["console"]["warnings"], 1);
+        assert_eq!(report["console"]["errors"], 1);
+        assert!(!report.to_string().contains("DO_NOT_SHARE"));
+        let click = |expected| {
+            script(
+                &url,
+                &Query::Act {
+                    op: Operation::Click,
+                    selector: "#action".into(),
+                    value: None,
+                    expected,
+                },
+            )
+            .unwrap()
+        };
+        let before = eval(&click(None));
+        let expected = before["expected"].as_str().unwrap().to_owned();
+        assert_eq!(eval(&click(Some(expected)))["done"], true);
+        assert_eq!(eval("document.title"), "Complete");
+        assert_eq!(eval("document.hasFocus()"), false);
+        eval(
+            r#"document.body.insertAdjacentHTML("beforeend",'<input type=password value="DO_NOT_SHARE">')"#,
+        );
+        assert_eq!(eval(&check), json!({"ok":false,"reason":"auth"}));
+        assert_eq!(
+            eval(&script(&url, &Query::Snapshot {}).unwrap()),
+            json!({"ok":false})
+        );
+        assert_eq!(eval(&click(None)), json!({"ok":false}));
+    }
+
     pub(super) async fn perform(
         window: &WebviewWindow,
         id: String,
         url: String,
         request: Query,
+        background: bool,
     ) -> Result<Value, &'static str> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (opened, waiting) = tokio::sync::oneshot::channel();
         let parent = window.clone();
         window
             .run_on_main_thread(move || {
-                let Ok(page) = present("main", &id) else {
+                let inspecting = matches!(request, Query::SiteInspection {});
+                if crate::browser_auth::authenticating() || !accepts(&id, &request, background) {
+                    return;
+                }
+                let Ok(page) = (if inspecting {
+                    crate::browser_surface::native::inspection(&id)
+                } else {
+                    present("main", &id)
+                }) else {
                     return;
                 };
-                let Some(dialogs) = &page.dialogs else {
-                    return;
-                };
+                let dialogs = page.dialogs.as_ref();
                 let view = &page.view;
                 let mut shown = Default::default();
                 if !parent.is_visible().unwrap_or(false)
                     || parent.is_minimized().unwrap_or(true)
                     || unsafe { view.controller().IsVisible(&mut shown) }.is_err()
-                    || !shown.as_bool()
+                    || shown.as_bool() == background
                     || view.url().as_deref().ok() != Some(url.as_str())
                 {
                     return;
                 }
                 match request {
                     Query::Dialog {} => {
+                        let Some(dialogs) = dialogs else { return };
                         let _ = tx.send(Ok(dialogs.details()));
                     }
                     Query::Answer {
@@ -463,10 +650,11 @@ mod native {
                         accept,
                         text,
                     } => {
+                        let Some(dialogs) = dialogs else { return };
                         let _ = tx.send(dialogs.answer(&ticket, accept, text));
                     }
                     op => {
-                        if dialogs.pending.borrow().is_some() {
+                        if dialogs.is_some_and(|dialogs| dialogs.pending.borrow().is_some()) {
                             return;
                         }
                         let Ok(code) = script(&url, &op) else {
@@ -480,6 +668,7 @@ mod native {
                                 ..
                             }
                         ) {
+                            let Some(dialogs) = dialogs else { return };
                             *dialogs.opened.borrow_mut() = Some(opened);
                         }
                         let channel = RefCell::new(Some(tx));
@@ -488,12 +677,24 @@ mod native {
                                 let Some(reply) = channel.borrow_mut().take() else {
                                     return;
                                 };
+                                if crate::browser_auth::authenticating() {
+                                    let _ = reply.send(Err(INVALID));
+                                    return;
+                                }
                                 let value = (raw.len() <= 32768)
                                     .then(|| serde_json::from_str::<Value>(&raw).ok())
                                     .flatten()
-                                    .filter(|v| {
-                                        v.is_object()
-                                            && v.get("ok").and_then(Value::as_bool) == Some(true)
+                                    .and_then(|v| {
+                                        if inspecting {
+                                            inspection_reply(v)
+                                        } else if v.get("stale").and_then(Value::as_bool)
+                                            == Some(true)
+                                        {
+                                            Some(json!({"ok":false,"stale":true}))
+                                        } else {
+                                            (v.get("ok").and_then(Value::as_bool) == Some(true))
+                                                .then_some(v)
+                                        }
                                     });
                                 let _ = reply.send(value.ok_or(INVALID));
                             })
@@ -517,6 +718,34 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspaces_and_inspections_cannot_be_used_as_preview_tabs() {
+        let snapshot = Query::Snapshot {};
+        let check = Query::SiteInspection {};
+        for id in ["ucw-01234567", "01234567", "uci-01234567", "ucm-01234567"] {
+            assert!(!accepts(id, &snapshot, false));
+            assert!(!accepts(id, &snapshot, true));
+        }
+        assert!(!accepts("ucw-01234567", &check, true));
+        assert!(!accepts("ucp-01234567", &check, true));
+        assert!(!accepts("uci-01234567", &check, false));
+        assert!(accepts("uci-01234567", &check, true));
+        assert!(accepts("ucp-01234567", &snapshot, true));
+        let report = inspection_reply(serde_json::json!({
+            "ok":true,"name":"DO_NOT_SHARE","url":"DO_NOT_SHARE",
+            "facts":{"description":true,"titleLength":3,"bodyLength":"DO_NOT_SHARE","unlisted":true},
+            "console":{"errors":1,"log":"DO_NOT_SHARE"},"network":{"requests":2,"headers":"DO_NOT_SHARE"}
+        })).unwrap();
+        assert_eq!(
+            report,
+            serde_json::json!({"ok":true,"facts":{"description":true,"titleLength":3},
+            "console":{"errors":1},"network":{"requests":2}})
+        );
+        assert!(
+            inspection_reply(serde_json::json!({"ok":false,"reason":"DO_NOT_SHARE"})).is_none()
+        );
+    }
     use serde_json::json;
     #[test]
     fn arguments_are_data_and_no_raw_code_is_an_operation() {

@@ -209,6 +209,11 @@ mod capture {
                     let _ = tx.send(Ok(Vec::new()));
                     return;
                 }
+                if crate::browser_auth::authenticating() {
+                    rec.cancel(view, Some(&session));
+                    let _ = tx.send(Err(PROTECTED));
+                    return;
+                }
                 let mut visible = Default::default();
                 // 非表示のページからは画像を受け取らない。画面スレッドで操作中の窓と照合。
                 let shown = unsafe { view.controller().IsVisible(&mut visible) }.is_ok()

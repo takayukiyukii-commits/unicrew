@@ -6198,6 +6198,8 @@ mod document_open;
 mod external_editor;
 mod browser_keys;
 mod browser_surface;
+mod browser_auth;
+mod browser_metrics;
 mod preview_services;
 mod browser_record;
 mod browser_assist;
@@ -7034,6 +7036,8 @@ pub fn run() {
                     attention::forget_editor_quit();
                 }
                 if window.label() == "main" {
+                    #[cfg(windows)]
+                    browser_auth::release();
                     #[cfg(desktop)]
                     conversation_window::close_views(window.app_handle());
                     keep_awake::release_on_exit();
@@ -7133,6 +7137,15 @@ pub fn run() {
             browser_surface::browser_window,
             browser_surface::browser_take,
             browser_surface::browser_surface,
+            browser_auth::request_login,
+            browser_auth::browser_auth_status,
+            browser_auth::browser_auth_accounts,
+            browser_auth::browser_auth_register,
+            browser_auth::browser_auth_stop,
+            browser_auth::browser_auth_action,
+            browser_auth::browser_auth_cli,
+            browser_metrics::read_site_totals,
+            browser_metrics::stop_site_totals,
             browser_record::record_page,
             browser_assist::inspect_page,
             browser_quote::pick_web_quote,

@@ -35,6 +35,7 @@ beforeEach(async () => {
   root = createRoot(host);
 });
 afterEach(async () => {
+  if (vi.isFakeTimers()) vi.useRealTimers();
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
@@ -92,11 +93,14 @@ it("Mac・Linux の file:/// も、/ から始まる場所として読む", asyn
 
 it("マウスで1回押すと少し待って開く。ダブルクリックで名前を選んだときと、待つ間に会話を離れたときは開かない", async () => {
   await draw(reply("`a.md`"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const click = (detail: number) => act(async () => { links()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
-  const wait = () => act(async () => { await new Promise((r) => setTimeout(r, 350)); });
+  const wait = (ms = 350) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   await click(1);
+  await wait(299);
   expect(invoke).not.toHaveBeenCalled();
-  await wait();
+  await wait(1);
+  expect(invoke).toHaveBeenCalledTimes(1);
   expect(open.mock.calls).toEqual([["D:/work/a.md"]]);
   await click(1);
   await click(2);
@@ -113,6 +117,7 @@ it("マウスで1回押すと少し待って開く。ダブルクリックで名
 });
 
 it("探している間に会話を離れた・文字を選び始めたときは、後から開かない・知らせない", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let finish: (found: string | Error) => void = () => {};
   invoke.mockImplementation(() => new Promise((yes, no) => { finish = (found) => typeof found === "string" ? yes(found) : no(found); }));
@@ -120,10 +125,10 @@ it("探している間に会話を離れた・文字を選び始めたときは�
     await draw(reply("`a.md`"));
     await act(async () => {
       links()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
-      await new Promise((r) => setTimeout(r, 350));
+      await vi.advanceTimersByTimeAsync(350);
     });
   };
-  const end = (found: string | Error) => act(async () => { finish(found); await new Promise((r) => setTimeout(r)); });
+  const end = (found: string | Error) => act(async () => { finish(found); await vi.advanceTimersByTimeAsync(0); });
   for (const found of ["D:/work/a.md", "", new Error("x")]) {
     await start();
     await draw(reply("終わり"));

@@ -18,6 +18,81 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn isolated(id: &str) -> bool {
+    id.starts_with("ucp-")
+        || id.starts_with("ucw-")
+        || id.starts_with("uci-")
+        || id.starts_with("ucm-")
+}
+
+// この4項目は本人が承認した接続の照合用。保存先は認証側で決め、外へ渡さない。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Lease {
+    site: String,
+    profile: String,
+    job: String,
+    #[serde(rename = "connectionID")]
+    connection_id: String,
+}
+
+fn workspace_target(url: &Url, site: &str) -> bool {
+    url.scheme() == "https"
+        && url.origin().ascii_serialization() == site
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+// 認証の戻り値を含むアドレスを表示状態や一般の読み取り API に渡さない。
+pub(crate) fn public_location(url: &Url) -> bool {
+    let ordinary = |url: &Url| {
+        url.query_pairs().all(|(key, _)| {
+            let name = key.to_ascii_lowercase().replace('-', "_");
+            ![
+                "token",
+                "session",
+                "password",
+                "passcode",
+                "secret",
+                "signature",
+                "credential",
+                "cookie",
+            ]
+            .iter()
+            .any(|word| name.contains(word))
+                && !name.split('_').any(|part| {
+                    matches!(
+                        part,
+                        "code"
+                            | "state"
+                            | "key"
+                            | "auth"
+                            | "authorization"
+                            | "otp"
+                            | "sig"
+                            | "sid"
+                            | "ticket"
+                            | "assertion"
+                            | "samlresponse"
+                            | "jwt"
+                    )
+                })
+                && name != "apikey"
+        })
+    };
+    if !ordinary(url) {
+        return false;
+    }
+    if let Some(hash) = url.fragment() {
+        let mut fragment = url.clone();
+        fragment.set_query(Some(hash.rsplit('?').next().unwrap_or_default()));
+        if !ordinary(&fragment) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn destination(input: &str) -> Result<Url, &'static str> {
     if input.len() > 8192
         || input.trim() != input
@@ -109,6 +184,10 @@ pub(crate) enum Action {
         profile: String,
         url: String,
     },
+    Workspace {
+        lease: Lease,
+        url: String,
+    },
     Place {
         display: Display,
     },
@@ -156,6 +235,7 @@ pub(crate) async fn browser_window(
     window: WebviewWindow,
     url: Option<String>,
     profile: Option<String>,
+    new_only: Option<bool>,
 ) -> Result<(), String> {
     use tauri::{Emitter, EventTarget, Manager};
     if !cfg!(windows) || window.label() != "main" {
@@ -170,6 +250,7 @@ pub(crate) async fn browser_window(
     let mut waiting = NEXT.lock().await;
     let app = window.app_handle();
     let floating = match app.get_webview_window("browser") {
+        Some(_) if new_only == Some(true) => return Err(INACTIVE.to_owned()),
         Some(existing) => existing,
         None => {
             *waiting = None;
@@ -254,6 +335,11 @@ pub(crate) fn release(label: &str) {
 }
 
 #[cfg(windows)]
+pub(crate) fn revoke_workspace(job: &str) {
+    native::revoke(job);
+}
+
+#[cfg(windows)]
 pub(crate) mod native {
     use super::*;
     use std::{
@@ -276,6 +362,8 @@ pub(crate) mod native {
         pub(crate) recording: crate::browser_record::Recording,
         pub(crate) dialogs: Option<crate::browser_assist::Dialogs>,
         origin: Option<String>,
+        inspection_address: Option<Url>,
+        lease: Option<Lease>,
         shortcuts: crate::browser_keys::Shortcuts,
         report_find: Box<dyn Fn()>,
         _context: WebContext,
@@ -294,7 +382,7 @@ pub(crate) mod native {
 
     // 主画面の通常のブラウザーとは別に、依頼用タブだけを最大4枚保持する。
     fn key(label: &str, id: &str) -> String {
-        if id.starts_with("ucp-") {
+        if isolated(id) {
             format!("{label}/{id}")
         } else {
             label.to_owned()
@@ -305,10 +393,18 @@ pub(crate) mod native {
         let old = PAGES.with(|pages| {
             let key = key(label, id);
             let mut pages = pages.borrow_mut();
-            if id.starts_with("ucp-")
+            if isolated(id)
                 && (label != "main"
                     || pages.contains_key(&key)
-                    || pages.keys().filter(|k| k.starts_with("main/")).count() >= 4)
+                    || if id.starts_with("uci-") {
+                        pages.keys().any(|k| k.starts_with("main/uci-"))
+                    } else {
+                        pages
+                            .keys()
+                            .filter(|k| k.starts_with("main/") && !k.starts_with("main/uci-"))
+                            .count()
+                            >= 4
+                    })
             {
                 return Err(ERROR);
             }
@@ -343,7 +439,38 @@ pub(crate) mod native {
         drop(old);
     }
 
+    pub(super) fn revoke(job: &str) {
+        let ids = PAGES.with(|pages| {
+            pages
+                .borrow()
+                .values()
+                .filter_map(|slot| {
+                    let lease = slot.page.as_ref()?.lease.as_ref()?;
+                    (lease.job == job).then(|| slot.id.clone())
+                })
+                .collect::<Vec<_>>()
+        });
+        for id in ids {
+            release("main", Some(&id));
+        }
+    }
+
+    // 一般の引用・録画・DOM 読み取りには認証済みの枠も点検中の枠も返さない。
     pub(crate) fn present(label: &str, id: &str) -> Result<Rc<Surface>, &'static str> {
+        if isolated(id) && !id.starts_with("ucp-") {
+            return Err(INACTIVE);
+        }
+        lookup(label, id)
+    }
+
+    pub(crate) fn inspection(id: &str) -> Result<Rc<Surface>, &'static str> {
+        if !id.starts_with("uci-") {
+            return Err(INACTIVE);
+        }
+        lookup("main", id)
+    }
+
+    fn lookup(label: &str, id: &str) -> Result<Rc<Surface>, &'static str> {
         PAGES.with(|pages| {
             pages
                 .borrow()
@@ -449,18 +576,33 @@ pub(crate) mod native {
         Ok(())
     }
 
+    fn authorized(window: &WebviewWindow, lease: &Lease) -> Result<PathBuf, &'static str> {
+        crate::browser_auth::workspace_directory(
+            window,
+            &lease.site,
+            &lease.profile,
+            &lease.job,
+            &lease.connection_id,
+        )
+        .map_err(|_| INACTIVE)
+    }
+
     fn create(
         window: &WebviewWindow,
         id: &str,
         profile: &str,
         url: &Url,
+        lease: Option<Lease>,
     ) -> Result<Surface, &'static str> {
         let root = window
             .app_handle()
             .path()
             .app_local_data_dir()
             .map_err(|_| ERROR)?;
-        let (dir, temporary) = directory(&root, profile)?;
+        let (dir, temporary) = match &lease {
+            Some(access) => (authorized(window, access)?, None),
+            None => directory(&root, profile)?,
+        };
         let mut context = WebContext::new(Some(dir));
         let notify = {
             let owner = window.label().to_owned();
@@ -491,13 +633,29 @@ pub(crate) mod native {
         let denied = notify.clone();
         let popup = notify.clone();
         let download = notify.clone();
-        let origin = id
-            .starts_with("ucp-")
-            .then(|| url.origin().ascii_serialization());
+        let origin = isolated(id).then(|| url.origin().ascii_serialization());
         let approved = origin.clone();
-        let frame = builder(&mut context, temporary.is_some())
+        let inspection_address = id.starts_with("uci-").then(|| url.clone());
+        let inspection_url = inspection_address.clone();
+        let frame = builder(&mut context, temporary.is_some());
+        let frame = if inspection_url.is_some() {
+            frame
+                .with_bounds(frame_for_inspection())
+                .with_initialization_script(include_str!("browser_diagnostics.js"))
+        } else if id.starts_with("ucp-") {
+            // 背景のまま開く場合も、100px 幅の初期枠で判定しない。
+            frame.with_bounds(frame_for_inspection())
+        } else {
+            frame
+        };
+        let frame = frame
             .with_navigation_handler(move |raw| {
-                if destination(&raw).is_ok_and(|url| allowed(&url, approved.as_deref())) {
+                if destination(&raw).is_ok_and(|url| {
+                    allowed(&url, approved.as_deref())
+                        && inspection_url
+                            .as_ref()
+                            .is_none_or(|expected| expected == &url)
+                }) {
                     return true;
                 }
                 denied("blocked");
@@ -514,7 +672,7 @@ pub(crate) mod native {
             .with_on_page_load_handler(move |event, _| {
                 notify(match event {
                     wry::PageLoadEvent::Started => {
-                        if let Ok(page) = present(&label, &page_id) {
+                        if let Ok(page) = lookup(&label, &page_id) {
                             page.recording.cancel(&page.view, None);
                             if let Some(dialogs) = &page.dialogs {
                                 dialogs.cancel();
@@ -531,11 +689,23 @@ pub(crate) mod native {
             frame.with_url(url.as_str())
         };
         let view = frame.build_as_child(window).map_err(|_| UNSUPPORTED)?;
-        let dialogs = if origin.is_some() {
+        if lease.is_some() {
+            crate::browser_auth::secure_workspace(&view).map_err(|_| INACTIVE)?;
+        }
+        let dialogs = if id.starts_with("ucp-") {
             Some(crate::browser_assist::Dialogs::attach(
                 &view, window, id, url,
             )?)
         } else {
+            if origin.is_some() {
+                // 専用枠の確認ダイアログをAIやメッセージ履歴へ流さない。
+                unsafe {
+                    view.webview()
+                        .Settings()
+                        .and_then(|s| s.SetAreDefaultScriptDialogsEnabled(false))
+                }
+                .map_err(|_| ERROR)?;
+            }
             None
         };
         watch_history(&view, move || history("history"))?;
@@ -550,6 +720,8 @@ pub(crate) mod native {
         Ok(Surface {
             dialogs,
             origin,
+            inspection_address,
+            lease,
             view,
             shortcuts,
             report_find: Box::new(move || find_failed("findFailed")),
@@ -557,6 +729,38 @@ pub(crate) mod native {
             _context: context,
             _temporary: temporary,
         })
+    }
+
+    fn frame_for_inspection() -> wry::Rect {
+        frame(Bounds {
+            x: 0,
+            y: 32,
+            width: 1280,
+            height: 800,
+        })
+    }
+
+    fn surface_status(page: &Surface) -> Status {
+        if page.lease.is_some() {
+            return Status {
+                url: page.origin.clone(),
+                ..Status::default()
+            };
+        }
+        let mut current = status(&page.view);
+        if page.origin.is_some() {
+            current.url = current.url.filter(|address| {
+                destination(address).is_ok_and(|url| {
+                    allowed(&url, page.origin.as_deref())
+                        && public_location(&url)
+                        && page
+                            .inspection_address
+                            .as_ref()
+                            .is_none_or(|expected| expected == &url)
+                })
+            });
+        }
+        current
     }
 
     fn status(view: &WebView) -> Status {
@@ -618,21 +822,66 @@ pub(crate) mod native {
         request: Action,
     ) -> Result<Status, &'static str> {
         let label = window.label();
+        if isolated(&id)
+            && crate::browser_auth::authenticating()
+            && !matches!(
+                request,
+                Action::Close | Action::Hide | Action::Place { .. } | Action::State
+            )
+        {
+            return Err(INACTIVE);
+        }
+        if id.starts_with("uci-")
+            && !matches!(request, Action::Open { .. } | Action::State | Action::Close)
+        {
+            return Err(ERROR);
+        }
         match request {
-            Action::Open { profile, url } => {
-                let site = destination(&url)?;
-                profile_key(&profile)?;
-                if id.starts_with("ucp-") && profile != "private" {
-                    return Err(ERROR);
-                }
+            Action::Open { .. } | Action::Workspace { .. } => {
+                let (profile, site, lease) = match request {
+                    Action::Open { profile, url } => {
+                        let site = destination(&url)?;
+                        profile_key(&profile)?;
+                        if id.starts_with("ucw-")
+                            || (isolated(&id) && profile != "private")
+                            || (id.starts_with("uci-")
+                                && (site.scheme() != "https"
+                                    || site.query().is_some()
+                                    || site.fragment().is_some()))
+                        {
+                            return Err(ERROR);
+                        }
+                        (profile, site, None)
+                    }
+                    Action::Workspace { lease, url } => {
+                        let site = destination(&url)?;
+                        if !id.starts_with("ucw-")
+                            || label != "main"
+                            || !workspace_target(&site, &lease.site)
+                        {
+                            return Err(ERROR);
+                        }
+                        (String::new(), site, Some(lease))
+                    }
+                    _ => return Err(ERROR),
+                };
                 start(label, &id)?;
-                let page = match create(window, &id, &profile, &site) {
+                let page = match create(window, &id, &profile, &site, lease) {
                     Ok(page) => Rc::new(page),
                     Err(error) => {
                         release(label, Some(&id));
                         return Err(error);
                     }
                 };
+                // 作成中にも失効の通知が届く。挿入前にもう一度確認する。
+                if page
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| authorized(window, lease).is_err())
+                {
+                    release(label, Some(&id));
+                    return Err(INACTIVE);
+                }
                 let placed = PAGES.with(|pages| {
                     let mut map = pages.borrow_mut();
                     let Some(slot) = map.get_mut(&key(label, &id)).filter(|slot| slot.id == id)
@@ -645,14 +894,29 @@ pub(crate) mod native {
                 if !placed {
                     return Err(INACTIVE);
                 }
-                Ok(status(&page.view))
+                Ok(surface_status(&page))
             }
             Action::Close => {
                 release(label, Some(&id));
                 Ok(Status::default())
             }
             operation => {
-                let page = present(label, &id)?;
+                let page = lookup(label, &id)?;
+                if let Some(lease) = &page.lease {
+                    if authorized(window, lease).is_err() {
+                        release(label, Some(&id));
+                        return Err(INACTIVE);
+                    }
+                    if !matches!(
+                        operation,
+                        Action::Place { .. }
+                            | Action::Hide
+                            | Action::State
+                            | Action::Navigate { .. }
+                    ) {
+                        return Err(ERROR);
+                    }
+                }
                 let view = &page.view;
                 match operation {
                     Action::Place { display } => {
@@ -661,7 +925,12 @@ pub(crate) mod native {
                     }
                     Action::Navigate { url } => {
                         let target = destination(&url)?;
-                        if !allowed(&target, page.origin.as_deref()) {
+                        if !allowed(&target, page.origin.as_deref())
+                            || page
+                                .lease
+                                .as_ref()
+                                .is_some_and(|lease| !workspace_target(&target, &lease.site))
+                        {
                             return Err(ERROR);
                         }
                         view.load_url(target.as_str()).map_err(|_| ERROR)?;
@@ -693,7 +962,7 @@ pub(crate) mod native {
                     Action::State => {}
                     _ => return Err(ERROR),
                 }
-                Ok(status(view))
+                Ok(surface_status(&page))
             }
         }
     }
@@ -1005,10 +1274,49 @@ mod tests {
         }
         for bad in [
             r#"{"action":"open","url":"https://example.com","profile":"work","dataDir":"D:/tmp"}"#,
+            r#"{"action":"workspace","url":"https://example.com","lease":{"site":"https://example.com","profile":"work","job":"job","connectionID":"id","path":"dir"}}"#,
             r#"{"action":"script","text":"pass"}"#,
             r#"{"action":"place","display":{"theme":"red"}}"#,
         ] {
             assert!(serde_json::from_str::<Action>(bad).is_err());
         }
+    }
+
+    #[test]
+    fn private_return_values_are_not_browser_status() {
+        for path in [
+            "/?%63ode=fixture",
+            "/#token=fixture",
+            "/path#return?state=fixture",
+            "/?API_KEY=fixture",
+            "/?access%5Ftoken=fixture",
+            "/?sessionId=fixture",
+            "/?samlresponse=fixture",
+        ] {
+            assert!(!public_location(
+                &destination(&format!("https://example.org{path}")).unwrap()
+            ));
+        }
+        assert!(public_location(
+            &destination("https://example.org/docs?q=guide#top").unwrap()
+        ));
+    }
+
+    #[test]
+    fn signed_in_navigation_uses_the_same_https_site_without_login_parameters() {
+        let site = "https://example.org";
+        for raw in [
+            "http://example.org",
+            "https://other.example.org",
+            "https://example.org:8443",
+            "https://example.org/?code=test",
+            "https://example.org/#return",
+        ] {
+            assert!(!workspace_target(&destination(raw).unwrap(), site));
+        }
+        assert!(workspace_target(
+            &destination("https://example.org/reports").unwrap(),
+            site
+        ));
     }
 }

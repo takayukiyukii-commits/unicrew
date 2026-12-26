@@ -23,13 +23,15 @@ import { PreviewControls, usePreviewSize } from "./PreviewWidth";
 export interface WebVisit { url?: string; profile?: BrowserProfile }
 const empty: WebState = { url: null, back: false, forward: false };
 
-export function BrowserPane({ settings, visit, active, onClose, project = null, folder = project, quote }: {
+export function BrowserPane({ settings, visit, active, onClose, project = null, folder = project, quote, onReview }: {
+  onReview?: (url: string) => boolean;
   quote?: QuoteTarget;
   folder?: string | null;
   project?: string | null;
   settings: AppSettings; visit: WebVisit; active: boolean; onClose?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const [reviewError, setReviewError] = useState(false);
   const root = useRef<HTMLElement>(null);
   const address = useRef<HTMLInputElement>(null);
   const controls = useRef<WebControls>(null);
@@ -168,6 +170,13 @@ export function BrowserPane({ settings, visit, active, onClose, project = null, 
     aria-label={t("web.title")}>
     <div className="max-h-[65%] shrink-0 overflow-auto p-1.5">
       <div ref={windowRow} className="flex min-w-0 flex-wrap items-center gap-0.5">
+        {onReview && <button type="button" disabled={!active || loading || !state.url?.startsWith("https://")}
+          className="rounded-lg px-2 py-1 font-medium hover:bg-black/5 disabled:opacity-50"
+          title={locale==="ja"?"履歴やログインを引き継がず、このサイトを本人専用タブで開きます":"Open this site in a personal tab without sharing history or sign-in"}
+          onClick={()=>{
+            const site=webUrl(state.url)?.origin;
+            setReviewError(!site || !onReview(site));
+          }}>{locale==="ja"?"ログイン・点検":"Sign in & inspect"}</button>}
         <ChatButton label={t("web.back")} disabled={loading || !state.back} onClick={() => action("back")}>
           <ArrowLeft size={16} aria-hidden /></ChatButton>
         <ChatButton label={t("web.forward")} disabled={loading || !state.forward} onClick={() => action("forward")}>
@@ -199,6 +208,7 @@ export function BrowserPane({ settings, visit, active, onClose, project = null, 
         {onClose && <ChatButton label={t("web.close")} data-close-side="" onClick={onClose}>
           <X size={16} aria-hidden /></ChatButton>}
       </div>
+      {onReview && reviewError && <p role="alert">{locale==="ja"?"録画中、またはタブが4枚あります。録画を止めるか、不要なタブを閉じてください。":"Stop recording or close a tab before opening another."}</p>}
       <div className="flex min-w-0 flex-wrap items-center gap-1">
       <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
         event.preventDefault();

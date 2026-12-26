@@ -28,6 +28,7 @@ export type WebDisplay = {
 };
 export type Operation =
   | { action: "open"; profile: BrowserProfile; url: string }
+  | { action: "workspace"; url: string; lease: import("./browser-auth").LoginRequest }
   | { action: "place"; display: WebDisplay }
   | { action: "navigate"; url: string }
   | { action: "shortcuts"; bindings: PreviewKey[] }
@@ -43,10 +44,10 @@ export async function onPageUpdate(receive: (event: WebEvent) => void) {
   return listen<WebEvent>("web-view://change", ({ payload }) => receive(payload));
 }
 
-export async function openFloatingPage(url?: string, profile?: BrowserProfile) {
+export async function openFloatingPage(url?: string, profile?: BrowserProfile, newOnly = false) {
   if (url !== undefined && !webUrl(url)) throw new Error("WEB_URL");
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("browser_window", { url: url ?? null, profile: profile ?? null });
+  await invoke("browser_window", { url: url ?? null, profile: profile ?? null, ...(newOnly ? {newOnly} : {}) });
 }
 
 /** いつものブラウザやメールで開く。この製品だけが使う通信の中継を、開いた先に引き継がせない。 */

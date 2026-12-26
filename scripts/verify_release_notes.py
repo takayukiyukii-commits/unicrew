@@ -3,8 +3,7 @@ import json
 from verify_chat_recovery import BRIDGE, OUT, REPLY, RUN, URL, VERSION, expect, route, seed, sync_playwright
 
 
-def verify(browser, lang, width, fail_once):
-    old = "0.10.0"
+def verify(browser, lang, width, fail_once, old="0.11.0"):
     assert old != VERSION
     data, _ = seed(lang, None)
     key = "unicrew.lastSeenVersion"
@@ -52,7 +51,7 @@ def verify(browser, lang, width, fail_once):
         assert seen == [expected] * (2 if fail_once else 1)
         assert page.evaluate("key=>JSON.parse(localStorage.getItem(key)).log[1].text", RUN+"demo") == REPLY
         assert page.evaluate("sent.filter(x=>x==='agent_send').length") == 0 and not errors
-        print(lang, width, "retry" if fail_once else "update", "OK", flush=True)
+        print(old, lang, width, "retry" if fail_once else "update", "OK", flush=True)
 
 
 if __name__ == "__main__":
@@ -61,5 +60,6 @@ if __name__ == "__main__":
         for language in ["ja","en"]:
             for size in [1360,390]:
                 for retry in [False,True]:
-                    verify(browser, language, size, retry)
+                    for previous in ("0.10.0", "0.11.0"):
+                        verify(browser, language, size, retry, previous)
         browser.close()

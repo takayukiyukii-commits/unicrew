@@ -34,7 +34,7 @@ export function workspaceGuide(groups: ToolGroup[]) {
     "手元での一括開始は create_threads、個別の開始は thread_launch。自分の会話を止めない。手動で開いた端末には代わりに入力せず、必要な範囲の引用を利用者に頼む。",
   ];
   if (groups.includes("workflow")) lines.push("手順をつなぐ仕事は workflow。中止は workflow_stop。");
-  if (groups.includes("browser")) lines.push("ブラウザー操作を頼まれたら preview_status から。専用タブだけを使い、要素は preview_snapshot で確認。ログインや支払いは本人に任せ、録画は依頼時だけ。");
+  if (groups.includes("browser")) lines.push("ブラウザー操作を頼まれたら preview_status から。この仕事の専用タブだけを使い、要素は preview_snapshot で確認。ログインは本人が選んだ loginRequest をそのまま request_login へ渡す。秘密値を求めない。支払いは本人に任せ、録画は依頼時だけ。");
   if (groups.includes("device")) lines.push("Android の見本は device_list で選び、device_open 後に device_screenshot。本人が開いた端末の停止は必ず対象を確認する。");
   if (groups.includes("github")) lines.push("GitHub は pull_request_read / read_issue で確認後、該当する会話に link_pull_request / link_issue。更新・書き込み・マージは本人の承認が必要。");
   if (groups.includes("feedback")) lines.push("不具合報告の依頼時だけ feedback。本文や個人情報を含めない。");

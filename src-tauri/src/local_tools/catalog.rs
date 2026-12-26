@@ -223,6 +223,7 @@ fn allowed(name: &str, groups: &[super::ToolGroup]) -> bool {
         "request_secret" => Private,
         "environment_links" | "environment_link" | "environment_unlink" | "thread_handoff" => Links,
         "submit_output" => Output,
+        "request_login" => Browser,
         n if n.starts_with("preview_") => Browser,
         n if n.starts_with("device_") => Device,
         n if n.contains("pull_request") || n.contains("issue") || n.starts_with("ci_") => Github,
@@ -247,7 +248,7 @@ fn disabled_groups_are_not_found_by_name_or_by_category() {
     assert!(github_tools.len() >= 26 && github_tools.iter().all(|t|
         !allowed(t.name, &[]) && allowed(t.name, &[Github])));
     for (name,group) in [("task_status",Delegation),("project_read",Project),("mcp_server_update",Mcp),
-        ("question_read",Question),("preview_act",Browser),("device_list",Device),("feedback",Feedback),
+        ("question_read",Question),("preview_act",Browser),("request_login",Browser),("device_list",Device),("feedback",Feedback),
         ("environment_link",Links),("environment_links",Links),("environment_unlink",Links),("thread_handoff",Links),
         ("request_secret",Private),("workflow",Workflow),("submit_output",Output)] {
         assert!(!allowed(name,&[]));

@@ -7,8 +7,10 @@
   const clicks = __CLICKS__;
   const keys = __KEYS__;
   if (globalThis[key] || window !== window.top || !document.body) return false;
-  const protectedField = 'input[type="password" i],[autocomplete~="current-password" i],[autocomplete~="new-password" i],'
-    + '[autocomplete~="one-time-code" i],[autocomplete~="cc-number" i],[autocomplete~="cc-csc" i]';
+  const protectedField = 'input[type="password" i],[autocomplete*="password" i],[autocomplete~="username" i],'
+    + '[autocomplete~="one-time-code" i],[autocomplete*="cc-" i],[autocomplete~="webauthn" i],'
+    + 'input[name*="otp" i],input[name*="password" i],input[name*="passcode" i],input[name*="secret" i],'
+    + '[data-private],[data-sensitive]';
   const hide = "input,textarea,select,[contenteditable],[role=textbox],iframe,frame,embed,object";
   // パスワード欄と中身を確かめられない要素があれば、画像を取る前に止める。
   function sensitive(node) {
@@ -100,7 +102,7 @@
       }
     });
     observer.observe(document.documentElement, { attributes: true, childList: true, subtree: true,
-      attributeFilter: ["type", "autocomplete"] });
+      attributeFilter: ["type", "autocomplete", "name", "data-private", "data-sensitive"] });
     // 最初の録画には、入力欄を隠した後の描画だけを使う。未描画のままなら中止。
     globalThis[key] = { check: () => painted && check(), stop };
     requestAnimationFrame(() => requestAnimationFrame(() => { painted = true; }));

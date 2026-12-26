@@ -393,7 +393,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const afterRequest = useAfterRequest(office, run, settings, active && !queuedMove);
-  const previewTabs = usePreviewTabs(office?.id,active,settings);
+  const previewTabs = usePreviewTabs(office?.id,active,settings,run);
   usePullWatches(settings,hydrated,locale,showToast);
   // RUNner への記録をオフにしたら、その場で取り消す（見張りの次の回や、置き場が見えるまで待たない）。
   // 起動した直後の sharedSettings はまだ読み込む前の値なので、オフかどうかは withdrawTasks が保存されている設定で決める
@@ -2833,6 +2833,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             data-overlay={sideOpen} data-web={showingWeb} className="unicrew-side"
             aria-label={showingWeb ? commonText("web.title") : t("crew.sideOpen")}>
             {here && <BrowserPane project={projectRoot(office)} folder={office.workspace} settings={settings} visit={here.visit} onClose={finishWeb}
+              onReview={previewTabs.openPersonal}
               quote={recipient && !unsaved && !transferring ? { key:modelKey(office,recipient), add:addExcerpt } : undefined}
               active={active && showingWeb && !shortcutsBlocked && !leftOpen && !transferring &&
                 panel === "none" && !editId && !unsaved && !creating} />}
