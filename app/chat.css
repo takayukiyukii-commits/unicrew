@@ -347,11 +347,18 @@
 .crew-shell .crew-side-content :is(.bg-indigo-500,.bg-indigo-600) { background: var(--crew-ink); color: var(--crew-canvas); }
 .crew-shell .crew-side-content button:not(:disabled):hover { text-decoration: underline; }
 .crew-side-label { font-weight: 600; font-size: .8125rem; overflow-wrap: anywhere; margin-block: 5px; }
-.crew-shell .unicrew-side:has(.unicrew-review) { height: 100%; max-height: 100%; inset-block: 0; border-radius: 0; }
-.crew-shell .unicrew-side[data-overlay=true]:has(.unicrew-review) { width: min(100%, 44rem); inset-inline-end: 0; }
-.crew-shell .unicrew-side[data-overlay=true]:has(.unicrew-review[data-full=true]) { width: 100%; }
-.crew-shell .unicrew-side[data-overlay=false]:has(.unicrew-review) { position: static; flex: none; width: min(48%, 48rem); }
-.crew-shell .unicrew-side[data-overlay=false]:has(.unicrew-review[data-full=true]) { flex: 1; min-width: 0; width: auto; }
+.crew-shell .unicrew-side[data-web=false]:has(.unicrew-review) { height: 100%; max-height: 100%; inset-block: 0; border-radius: 0; }
+.crew-shell .unicrew-side[data-overlay=true][data-web=false]:has(.unicrew-review) { width: min(100%, 44rem); inset-inline-end: 0; }
+.crew-shell .unicrew-side[data-overlay=true][data-web=false]:has(.unicrew-review[data-full=true]) { width: 100%; }
+.crew-shell .unicrew-side[data-overlay=false][data-web=false]:has(.unicrew-review) { position: relative; inset: auto; flex: none; width: min(48%, 48rem); }
+.crew-shell .unicrew-side[data-overlay=false][data-web=false]:has(.unicrew-review[data-full=true]) { flex: 1; min-width: 0; width: auto; }
+.crew-shell .unicrew-side[data-overlay=false][data-expanded-side] {
+  position: relative;
+  inset: auto;
+  margin: 50px 16px auto;
+  flex: none;
+  align-self: flex-start;
+}
 .crew-shell:has(> .unicrew-side[data-closed=false][data-overlay=false]:not([data-web=true]) .unicrew-review[data-full=true]) > .crew-main { display: none; }
 .crew-shell .unicrew-side:has(.unicrew-review) > .crew-side-body { height: 100%; }
 .crew-shell .unicrew-side:has(.unicrew-review) .crew-side-body > section { background: var(--color-surface); color: var(--color-text); }
@@ -390,7 +397,7 @@
 }
 
 /* 会話を二つ並べるときは、閲覧側の本文・切替操作と開いている作業欄が重ならないようにする。 */
-.crew-shell:has(> .unicrew-side[data-closed=false][data-overlay=false]):not(:has(.unicrew-review)) .crew-pair:has(.unicrew-companion) {
+.crew-shell:has(> .unicrew-side[data-closed=false][data-overlay=false][data-web=false]:not([data-expanded-side])):not(:has(.unicrew-review)) .crew-pair:has(.unicrew-companion) {
   margin-inline-end: 312px;
 }
 
@@ -475,7 +482,8 @@
 .crew-shell .unicrew-side[data-web=false] > [data-web-pane],
 .crew-shell .unicrew-side[data-web=true] > .crew-side-body { display: none; }
 .crew-shell .unicrew-side[data-web=true][data-overlay=false] {
-  position: static;
+  position: relative;
+  inset: auto;
   flex: none;
   width: min(46%, 54rem);
   height: 100%;
@@ -487,6 +495,44 @@
   height: calc(100% - 20px);
   max-height: calc(100% - 20px);
   inset: 10px 10px auto auto;
+}
+/* 境界の当たり幅は左に取り、操作していないときにページの上へ出さない。 */
+.right-pane-divider {
+  position: absolute;
+  inset: 0 auto 0 -10px;
+  width: 12px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+  user-select: none;
+}
+.right-pane-divider::before, .right-pane-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 2px;
+  width: 1px;
+  background: var(--crew-border, var(--color-border, #d7dee7));
+}
+.right-pane-divider::after {
+  top: calc(50% - 18px);
+  height: 36px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--crew-muted, #718096);
+}
+.right-pane-divider:is(:hover, :focus-visible, [data-dragging])::before {
+  width: 3px;
+  background: var(--crew-focus, #2467c8);
+}
+.right-pane-divider:focus-visible { outline: 2px solid var(--crew-focus, #2467c8); outline-offset: -2px; }
+body.resizing-right-pane, body.resizing-right-pane * { cursor: col-resize !important; user-select: none !important; }
+body.resizing-right-pane iframe { pointer-events: none !important; }
+.unicrew-side:has(.unicrew-review[data-full=true]) [data-resize-pane=review] { display: none; }
+@media (max-width: 819px) {
+  .right-pane-divider { display: none; }
 }
 .surface-example {
   display: grid;

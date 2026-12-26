@@ -426,6 +426,7 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   /** 入力欄に表示する推論の強さ。省略時は文字。 */
   effortDisplay?: import("./office/effort-display").EffortDisplay;
   chatWidth?: import("./office/chat-layout").ChatWidth;
+  rightPaneWidths?: import("./right-pane").PaneWidths;
   /** 数式は明示してオンにしたときだけ。図は閉じた Mermaid の記述を端末内で画像にする。 */
   mathRendering?: boolean;
   renderDiagrams?: boolean;

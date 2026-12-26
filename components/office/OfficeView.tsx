@@ -34,6 +34,7 @@ import { ChatHeader, HeaderSlot, type ChatNavigation } from "./ChatHeader";
 import { WorktreeSetupDialog } from "../ProjectActions";
 import { chatWidth } from "@/lib/office/chat-layout";
 import { useChatLayout } from "./useChatLayout";
+import { RightPaneDivider } from "@/components/RightPaneDivider";
 import { historyDraft, providerQuote } from "@/lib/office/provider-quote";
 import { draftKey, loadWindowDrafts, modelKey, saveWindowDrafts, withoutOffice } from "@/lib/office/composer-drafts";
 import { DeviceDrafts, draftOffices } from "@/lib/office/device-drafts";
@@ -2833,6 +2834,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
           <aside ref={sideRef} data-terminal-beside={!!terminalBeside} data-closed={!layout.right}
             data-overlay={sideOpen} data-web={showingWeb} className="unicrew-side"
             aria-label={showingWeb ? commonText("web.title") : t("crew.sideOpen")}>
+            {showingWeb && <RightPaneDivider kind="web" saved={settings.rightPaneWidths?.web} />}
             {here && <BrowserPane project={projectRoot(office)} folder={office.workspace} settings={settings} visit={here.visit} onClose={finishWeb}
               onReview={previewTabs.openPersonal}
               quote={recipient && !unsaved && !transferring ? { key:modelKey(office,recipient), add:addExcerpt } : undefined}
@@ -2847,6 +2849,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             <OfficeSide
               key={office.id}
               changesTab={changesTab}
+              resizable={layout.right && !showingWeb}
               direct={selectedStaff}
               onDockTerminal={onDockTerminal}
               reviewKey={reviewKey}

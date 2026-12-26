@@ -16,6 +16,10 @@
   container-type: inline-size;
 }
 .root[data-size="wide"] { width: min(1080px, 76vw, 100vw - 24px); }
+@media (min-width: 820px) {
+  .root:not([data-size="mini"]) { padding-left: 10px; }
+  .root > [data-resize-pane] { left: 0; }
+}
 .root[data-size="mini"] { top: auto; width: auto; border-radius: 12px; max-width: calc(100vw - 24px); container-type: normal; }
 .header {
   flex: none;

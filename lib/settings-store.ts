@@ -75,7 +75,7 @@ const liveKeys = [
   "reviewLayout", "reviewIgnore", "reviewExpand", "reviewColors", "reviewAuto", "worktreeParent",
   "worktreePrefix", "worktreeCleanup", "worktreeOrigin", "worktreeSubmodules", "providerCheckMinutes", "prWriting", "reviewGuide", "autoUpdateDefault", "workflows",
   "emptyWorkflowLimit", "usageSpent", "limitFallbackModel", "jobTokenBudget", "handoffHint", "idleCompaction",
-  "chatWidth",
+  "chatWidth", "rightPaneWidths",
   "shortWriter", "titleWriter", "threadTitleInstructions", "changeWriter",
   "branchNamingMode", "branchNameInstructions",
   "gitWritingStyle", "gitWritingInstructions",

@@ -54,6 +54,7 @@ import { showDevices } from "@/lib/office/owner-link";
 import { ARCHIVE_JUMP, pendingArchive, requestArchive } from "@/lib/office/archive-jump";
 import type { CreateRoutineWorkspace } from "@/lib/routine-target";
 import OfficeView from "@/components/office/OfficeView";
+import { RightPaneDivider } from "@/components/RightPaneDivider";
 import { openPromptAction } from "@/components/office/PromptLinks";
 import { sendBossInstruction, sendTerminalRequest, type BossDelivery, type TerminalRequest } from "@/lib/office/boss-bus";
 import { loadOffices } from "@/lib/office/store";
@@ -1096,8 +1097,9 @@ function Application() {
         </div>
         <div ref={terminalRegion} data-key-region="terminal" data-docked={docked}
           className={below ? "flex h-[40%] min-h-0 shrink-0 flex-col border-t bg-[#faf9f6]" :
-            docked ? "flex w-[46%] min-w-0 shrink-0 flex-col border-l bg-[#faf9f6]" :
+            docked ? "relative flex w-[46%] min-w-0 shrink-0 flex-col border-l bg-[#faf9f6]" :
             mainView === "terminal" ? "flex min-h-0 min-w-0 flex-1 flex-col bg-[#faf9f6]" : "hidden"}>
+          {docked && !below && <RightPaneDivider kind="terminal" saved={settings.rightPaneWidths?.terminal} />}
           {(hasTerminal || dockTarget) && <div ref={windowRow} className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b bg-white px-2 py-1 text-xs text-slate-800">
             {docked && <span className="mr-auto">{tr("terminalDock.folder")}</span>}
             {canShowBelow && !below && <button type="button" className="rounded border px-2 py-1 hover:bg-slate-100"

@@ -71,6 +71,7 @@ import { goalCommand, type GoalAction } from "@/lib/office/local-goal";
 import { IdleCompact } from "./IdleCompact";
 import { failedRequest } from "@/lib/office/failed-request";
 import { useOfficeT } from "@/lib/office/i18n";
+import { RightPaneDivider } from "@/components/RightPaneDivider";
 import { agentName, stampedName, knownAgent } from "@/lib/office/agents";
 import { staffDisplayName } from "@/lib/office/job-name";
 import type { OfficeTheme } from "@/lib/office/themes";
@@ -1292,12 +1293,14 @@ export function OfficeSide({
   settings,
   onInquiry,
   onOpenStaff,
+  resizable = false,
   fill = false,
 }: {
   office: Office;
   run: OfficeRun;
   theme: OfficeTheme;
   changesTab?: React.Ref<HTMLButtonElement>;
+  resizable?: boolean;
   direct: Staff | null;
   onDockTerminal?: () => void;
   reviewKey: string;
@@ -1403,6 +1406,7 @@ export function OfficeSide({
   const tabs = sideTabOrder(settings.sideTabs).map((key) => tabList.find((x) => x.key === key)!);
   return (
     <section className={fill ? "flex h-full w-full min-h-0 flex-col overflow-hidden bg-white text-slate-900" : `pointer-events-auto flex max-h-full w-[300px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl ${card(theme.dark)}`}>
+      {resizable && <RightPaneDivider kind={review ? "review" : "side"} saved={settings.rightPaneWidths?.[review ? "review" : "side"]} />}
       {review && <ReviewPane key={JSON.stringify([reviewKey,review.file,review.comparison])} memo={memo} onMemo={onMemo}
         sequence={opened?.key===reviewKey?opened.sequence:undefined}
         onMove={(index)=>{

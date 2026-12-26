@@ -19,6 +19,8 @@ import { BrowserLogin } from "../browser-auth";
 import { SiteInspectionPanel, type SiteInspectionPanelProps } from "../site-inspection";
 import { BrowserSurface } from "../BrowserSurface";
 import styles from "./PreviewTabs.module.css";
+import { RightPaneDivider, savePaneWidth } from "@/components/RightPaneDivider";
+import { paneWidth } from "@/lib/right-pane";
 
 const stopAccess = (job: string) => {
   void stopLogin(job).catch(() => console.warn("ログインの停止を確認できませんでした"));
@@ -43,7 +45,7 @@ export function usePreviewTabs(office: string | undefined, active: boolean, sett
   return {
     get: () => ref.current,
     openPersonal: supported ? (url: string) => desk.openPersonal(url) : undefined,
-    view: supported ? <PreviewTabs desk={desk} hostScale={normalizeTextScale(settings.appearance?.textScale)} /> : null,
+    view: supported ? <PreviewTabs desk={desk} hostScale={normalizeTextScale(settings.appearance?.textScale)} saved={paneWidth(settings.rightPaneWidths?.preview)} /> : null,
   };
 }
 
@@ -301,7 +303,7 @@ function Toolbar({desk, tab, wide, toggleWidth}: {
   </div>;
 }
 
-export function PreviewTabs({desk, hostScale}: {desk: PreviewDesk; hostScale: number}) {
+export function PreviewTabs({desk, hostScale, saved}: {desk: PreviewDesk; hostScale: number; saved?: number}) {
   useSyncExternalStore(desk.subscribe, desk.getSnapshot, desk.getSnapshot);
   usePageRecording();
   const {t, locale} = useTranslation();
@@ -311,9 +313,13 @@ export function PreviewTabs({desk, hostScale}: {desk: PreviewDesk; hostScale: nu
   const title = active.job.lead ? t("previewTabs.label") : locale === "ja" ? "本人専用ブラウザー" : "Personal browser";
   return <section aria-label={title} data-testid="preview-tabs"
     className={styles.root} data-size={desk.minimized ? "mini" : wide ? "wide" : "standard"}>
+    {!desk.minimized && <RightPaneDivider kind="preview" saved={saved} />}
     {desk.minimized ? <button type="button" className={styles.restore} onClick={() => desk.focus(active)}>
       <PanelRightOpen size={16} aria-hidden />{title} ({desk.tabs.length}) · {states[locale][active.activity]}
-    </button> : <Toolbar key={active.key} desk={desk} tab={active} wide={wide} toggleWidth={() => setWide(!wide)} />}
+    </button> : <Toolbar key={active.key} desk={desk} tab={active} wide={wide || saved !== undefined} toggleWidth={() => {
+      if (saved === undefined) setWide(!wide);
+      else if (savePaneWidth("preview")) setWide(false);
+    }} />}
     {desk.tabs.map(tab => {
       const shown = tab === active && !desk.minimized;
       return <div ref={tab.element} key={tab.key} hidden={!shown} className={styles.body}>

@@ -315,6 +315,8 @@ export const SETTINGS: readonly SettingDef[] = [
   { id: "showActivity", section: "general", labelKey: "settingsItem.showActivity", keywords: [], scope: "device", store: { kind: "app", key: "showActivity" }, defaultValue: false, bulkResettable: false, retiring: true },
   // 前のチャットだけに効いた設定。画面は撤去したが、本人が保存した値は消さない
   { id: "beginnerMode", section: "conversation", labelKey: "settingsItem.beginnerMode", keywords: [], scope: "device", store: { kind: "app", key: "beginnerMode" }, defaultValue: true, bulkResettable: false, retiring: true },
+  // 境界の操作で保存・初期化する。設定画面には同じ操作を増やさない。
+  { id: "rightPaneWidths", section: "appearance", labelKey: "settingsItem.rightPaneWidths", keywords: [], scope: "device", store: { kind: "app", key: "rightPaneWidths" }, bulkResettable: false, notInSettingsScreen: true },
   // キャラクター・人格は撤去した（設定画面には出さない）。自作のキャラクターの保存は消さずに残す
   { id: "characters", section: "conversation", labelKey: "settingsItem.characters", keywords: [], scope: "device", store: { kind: "local", key: "unicrew.user_characters.v1" }, bulkResettable: false, notInSettingsScreen: true },
   { id: "defaultCharacterId", section: "conversation", labelKey: "settingsItem.defaultCharacterId", keywords: [], scope: "device", store: { kind: "app", key: "defaultCharacterId" }, bulkResettable: false, notInSettingsScreen: true },
@@ -340,7 +342,7 @@ export const APP_SETTINGS_KEYS = [
   "workflows", "emptyWorkflowLimit", "autoUpdateDefault", "prWriting", "reviewGuide", "worktreeParent", "worktreePrefix", "worktreeCleanup", "worktreeOrigin", "worktreeSubmodules",
   "authMode", "cliUpdateNotices", "resourceWarnings", "providerCheckMinutes", "showActivity", "advancedMode", "beginnerMode", "homeView", "defaultCharacterId",
   "userDisplayName", "userAvatarPath", "userEmoji", "userAccentColor",
-  "autoCheckAddonUpdates", "autoApplyAddonUpdates", "appearance", "chatWidth",
+  "autoCheckAddonUpdates", "autoApplyAddonUpdates", "appearance", "chatWidth", "rightPaneWidths",
   "shortWriter", "titleWriter", "threadTitleInstructions", "changeWriter",
   "branchNamingMode", "branchNameInstructions",
   "gitWritingStyle", "gitWritingInstructions",

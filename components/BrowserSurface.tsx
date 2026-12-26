@@ -15,6 +15,8 @@ export type WebControls = { send: (op: Operation) => Promise<WebState | undefine
 export type PageUpdate = "loading" | "ready" | "blocked" | "failed" | "problem" | "findFailed" | "keysFailed";
 
 function covered(area: HTMLElement, rect: DOMRect) {
+  // OS の子ビューはポインターキャプチャより手前に出る。境界を動かす間だけ退避し、終了時に再配置する。
+  if (document.body.classList.contains("resizing-right-pane")) return true;
   if (document.hidden || !area.getClientRects().length || area.closest("[inert],[hidden]")) return true;
   if (rect.top < 0 || rect.bottom > innerHeight + 1 || rect.right > innerWidth + 1) return true;
   for (const dialog of document.querySelectorAll('dialog[open], [role="alertdialog"], [role="dialog"][aria-modal="true"]')) {
