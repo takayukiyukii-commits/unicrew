@@ -88,15 +88,28 @@ fn exercise(fixture: Option<String>) {
                     if fixture.is_some() {
                         check_offline_actions(&review);
                     }
-                    close(&handle);
-                    for _ in 0..100 {
-                        if handle.get_webview_window("runner-approvals").is_none() {
-                            break;
+                    let only_main = || {
+                        for _ in 0..100 {
+                            if handle.get_webview_window("runner-approvals").is_none() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
                         }
-                        std::thread::sleep(Duration::from_millis(50));
+                        assert!(handle.get_webview_window("runner-approvals").is_none());
+                        assert!(handle.get_webview_window("main").is_some());
+                    };
+                    if fixture.is_none() {
+                        // 本人が窓を閉じて開き直すと、前回の窓にだけ置いた印を引き継がない。
+                        review.close().unwrap();
+                        drop(review);
+                        only_main();
+                        open(main.clone()).unwrap();
+                        let reopened = handle.get_webview_window("runner-approvals").unwrap();
+                        wait_for(&reopened, "fresh");
+                        wait_for(&main, "main-only");
                     }
-                    assert!(handle.get_webview_window("runner-approvals").is_none());
-                    assert!(handle.get_webview_window("main").is_some());
+                    close(&handle);
+                    only_main();
                 }));
                 let _ = tx.send(checked.is_ok());
                 handle.exit(0);

@@ -96,10 +96,23 @@ describe("RUNner の画面（ターミナルの代わりに仕事の進み具合
     expect(localStorage.getItem("unicrew.runner.v1")).toBe(before);
   });
 
+  it("外部ログインの回答先はブラウザの承認一覧。専用窓に認証を引き継がない", async () => {
+    act(() => root.render(<RunnerView active />));
+    const description = host.querySelector("p[id]")!;
+    expect(description.textContent).toContain("再ログイン");
+    expect(description.textContent).toContain("メールのリンク");
+    expect(approval().getAttribute("aria-describedby")).toBe(description.id);
+    await act(async () => { approval("ブラウザで承認依頼に回答").click(); });
+    expect(launch.external.mock.calls).toEqual([["https://hub.uni-core.jp/app/run/approvals"]]);
+    expect(launch.invoke).not.toHaveBeenCalled();
+  });
+
   it("ブラウザ表示では既存の RUNner の承認一覧だけを開く", async () => {
     launch.desktop = false;
     setLocale("en");
     act(() => root.render(<RunnerView active />));
+    expect(host.textContent).not.toContain("private window");
+    expect(approval("Review requests").hasAttribute("aria-describedby")).toBe(false);
     await act(async () => { approval("Review requests").click(); });
     expect(launch.invoke).not.toHaveBeenCalled();
     expect(launch.external.mock.calls).toEqual([["https://hub.uni-core.jp/app/run/approvals"]]);

@@ -3712,6 +3712,8 @@
   "runner.openSite": "Open RUNner (browser)",
   "runner.approvals": "Review requests",
   "runner.approvalsHint": "Respond to requests",
+  "runner.approvalsSignIn": "Sign in again after closing the private window. If you use Google, Apple, GitHub or an email link, respond in your browser. Your sign-in won’t carry over.",
+  "runner.approvalsOutside": "Respond in your browser",
   "runner.approvalsFailed": "Could not open approval requests. Please try again.",
   "runner.listTitle": "Started jobs",
   "runner.remove": "Remove from the list (the job keeps running)",

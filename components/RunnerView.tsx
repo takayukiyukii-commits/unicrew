@@ -7,7 +7,7 @@
  * - 画面を切り替えても見張りを続けられるよう、本体（page.tsx）では常に置いたまま隠す
  * - 一覧は localStorage に残す（アプリを開き直しても、終わった仕事の記録をもう一度見られる）
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Activity, ClipboardList, ExternalLink, X } from "lucide-react";
 import clsx from "clsx";
 import { useTranslation } from "@/lib/i18n";
@@ -58,6 +58,9 @@ function RunnerApprovals({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation();
   const opening = useRef(false);
   const [busy, setBusy] = useState(false);
+  const description = useId();
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => { setDesktop(isTauri()); }, []);
   const open = async () => {
     if (opening.current) return;
     opening.current = true;
@@ -77,22 +80,38 @@ function RunnerApprovals({ compact = false }: { compact?: boolean }) {
     }
   };
   return (
-    <button
-      type="button"
-      onClick={() => void open()}
-      disabled={busy}
-      aria-busy={busy}
-      title={t("runner.approvalsHint")}
-      className={clsx(
-        "inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium disabled:opacity-60",
-        compact
-          ? "mb-2 w-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-picked)]"
-          : "bg-indigo-700 text-white hover:bg-indigo-800",
+    <div className={compact ? "mb-2" : undefined}>
+      <button
+        type="button"
+        onClick={() => void open()}
+        disabled={busy}
+        aria-busy={busy}
+        title={t("runner.approvalsHint")}
+        aria-describedby={desktop ? description : undefined}
+        className={clsx(
+          "inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium disabled:opacity-60",
+          compact
+            ? "w-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-picked)]"
+            : "bg-indigo-700 text-white hover:bg-indigo-800",
+        )}
+      >
+        <ClipboardList size={16} aria-hidden />
+        {t("runner.approvals")}
+      </button>
+      {desktop && (
+        <div className="mt-2 text-xs leading-relaxed text-[var(--color-muted)]">
+          <p id={description}>{t("runner.approvalsSignIn")}</p>
+          <button
+            type="button"
+            className="mt-1 inline-flex min-h-7 items-center gap-1 underline underline-offset-2"
+            onClick={() => void openExternal(RUN_SITE_URL + "/approvals")}
+          >
+            <ExternalLink size={13} aria-hidden />
+            {t("runner.approvalsOutside")}
+          </button>
+        </div>
       )}
-    >
-      <ClipboardList size={16} aria-hidden />
-      {t("runner.approvals")}
-    </button>
+    </div>
   );
 }
 

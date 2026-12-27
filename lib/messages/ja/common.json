@@ -3712,6 +3712,8 @@
   "runner.openSite": "RUNner を開く（ブラウザ）",
   "runner.approvals": "承認依頼を確認",
   "runner.approvalsHint": "依頼に回答",
+  "runner.approvalsSignIn": "専用の窓を閉じると次回は再ログイン。Google・Apple・GitHubやメールのリンクでのログインはこの窓に引き継げないため、ブラウザで回答してください。",
+  "runner.approvalsOutside": "ブラウザで承認依頼に回答",
   "runner.approvalsFailed": "承認の画面を開けませんでした。もう一度お試しください。",
   "runner.listTitle": "始まった仕事",
   "runner.remove": "一覧から外す（仕事は止まりません）",
