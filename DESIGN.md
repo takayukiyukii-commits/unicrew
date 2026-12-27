@@ -162,7 +162,9 @@ CLI引数の具体は各provider実装を正本にする。Codexの新規・再�
 
 `run-link.ts` の `RunWatcher` はローカルの実行記録を読み、作業中・返事待ち・完了を知らせる。
 `OfficeView.tsx` が約5秒ごとに確認し、チャットの一覧の「ターミナルと RUNner の作業」欄に出す（見るだけ）。
-RUNnerの承認はしない（承認は UNIHUB）。RUNner の画面の［止める］［追加の指示］と、UNICREW だけで終えた仕事の終了は、ランナーの受け箱へ書き込む（RUNner につながった PC だけ。チャットで終えた仕事は、設定の `recordDoneWork` をオンにしたときだけ。横の相談は書かない）。動いている仕事の入口は `https://hub.uni-core.jp/app/run` を開く。
+［承認依頼を確認］は、メイン窓から `runner_approvals` で `https://hub.uni-core.jp/app/run/approvals?view=unicrew` を専用のプライベート窓に開く。ログイン・権限・承認ID・段階・再取得・回答は UNIHUB の同じ承認画面で扱う。仕事の記録を現在の承認状態として使わない。アプリの仕事用ブラウザーやAIには、この窓の操作や読み取りを登録しない。
+
+RUNner の画面の［止める］［追加の指示］と、UNICREW だけで終えた仕事の終了は、ランナーの受け箱へ書き込む（RUNner につながった PC だけ。チャットで終えた仕事は、設定の `recordDoneWork` をオンにしたときだけ。横の相談は書かない）。動いている仕事の入口は `https://hub.uni-core.jp/app/run` を開く。
 
 ### 定期実行
 

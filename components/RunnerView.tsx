@@ -8,13 +8,14 @@
  * - 一覧は localStorage に残す（アプリを開き直しても、終わった仕事の記録をもう一度見られる）
  */
 import { useEffect, useRef, useState } from "react";
-import { Activity, ExternalLink, X } from "lucide-react";
+import { Activity, ClipboardList, ExternalLink, X } from "lucide-react";
 import clsx from "clsx";
 import { useTranslation } from "@/lib/i18n";
 import RunPane from "@/components/RunPane";
 import { onRunPane, type RunPaneRequest } from "@/lib/office/run-view";
 import { RUN_SITE_URL } from "@/lib/office/run-link";
 import { openExternal } from "@/lib/preview-window";
+import { isTauri } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
 
 export interface RunnerItem extends RunPaneRequest {
@@ -50,6 +51,49 @@ export function addRunnerItem(list: RunnerItem[], req: RunPaneRequest, at: numbe
 export function keepSelection(list: RunnerItem[], selected: string | null): string | null {
   if (selected && list.some((r) => r.key === selected)) return selected;
   return list[0]?.key ?? null;
+}
+
+// 個々の依頼とボタンは本人用の窓で RUNner が表示・更新する。ここでは件数も判断結果も保持しない。
+function RunnerApprovals({ compact = false }: { compact?: boolean }) {
+  const { t } = useTranslation();
+  const opening = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const open = async () => {
+    if (opening.current) return;
+    opening.current = true;
+    setBusy(true);
+    try {
+      if (isTauri()) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("runner_approvals");
+      } else {
+        await openExternal(RUN_SITE_URL + "/approvals");
+      }
+    } catch {
+      showToast(t("runner.approvalsFailed"), "error");
+    } finally {
+      opening.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={() => void open()}
+      disabled={busy}
+      aria-busy={busy}
+      title={t("runner.approvalsHint")}
+      className={clsx(
+        "inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium disabled:opacity-60",
+        compact
+          ? "mb-2 w-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-picked)]"
+          : "bg-indigo-700 text-white hover:bg-indigo-800",
+      )}
+    >
+      <ClipboardList size={16} aria-hidden />
+      {t("runner.approvals")}
+    </button>
+  );
 }
 
 interface Props {
@@ -127,6 +171,7 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
         <div className="max-w-md text-center text-sm text-[var(--color-muted)] space-y-3">
           <Activity size={28} className="mx-auto opacity-60" />
           <p>{t("runner.empty")}</p>
+          <div><RunnerApprovals /></div>
           <button type="button" className="inline-flex items-center gap-1 underline" onClick={() => void openExternal(RUN_SITE_URL)}>
             <ExternalLink size={13} />
             {t("runner.openSite")}
@@ -139,6 +184,7 @@ export default function RunnerView({ active, onUnseenChange }: Props) {
   return (
     <div className="flex-1 flex min-w-0 min-h-0">
       <div className="w-60 shrink-0 border-r border-[var(--color-border)] overflow-y-auto p-2 space-y-1">
+        <RunnerApprovals compact />
         <div className="px-2 pb-1 text-[11px] text-[var(--color-muted)]">{t("runner.listTitle")}</div>
         {items.map((r) => (
           <div

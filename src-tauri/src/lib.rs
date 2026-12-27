@@ -6213,6 +6213,8 @@ mod checkpoint_review;
 mod composer_reference;
 #[cfg(desktop)]
 mod conversation_window;
+#[cfg(desktop)]
+mod runner_approvals;
 mod project_search;
 mod github_activity;
 mod project_folder;
@@ -7040,6 +7042,8 @@ pub fn run() {
                     browser_auth::release();
                     #[cfg(desktop)]
                     conversation_window::close_views(window.app_handle());
+                    #[cfg(desktop)]
+                    runner_approvals::close(window.app_handle());
                     keep_awake::release_on_exit();
                 }
             }
@@ -7052,6 +7056,8 @@ pub fn run() {
             mcp_apps::mcp_app_cancel,
             #[cfg(desktop)]
             conversation_window::conversation_view,
+            #[cfg(desktop)]
+            runner_approvals::runner_approvals,
             thread_store::threads_load_all,
             thread_store::thread_write,
             thread_store::thread_delete,
