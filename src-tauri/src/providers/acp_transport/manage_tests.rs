@@ -322,36 +322,6 @@ async fn nothing_is_left_running() {
     }
 }
 
-/// 入っている CLI で、一覧と読み込みだけを確かめる（依頼は送らない。題や本文は出さず、数だけ出す）。
-/// `UNICREW_ACP_FOLDER=<作業フォルダ> cargo test installed_clis -- --ignored --nocapture`
-#[tokio::test]
-#[ignore = "入っている CLI とログインの状態に依存する診断用"]
-async fn installed_clis() {
-    let folder = std::env::var("UNICREW_ACP_FOLDER").expect("UNICREW_ACP_FOLDER");
-    for provider in ["opencode", "grok", "kimi", "codex-acp", "kiro", "goose", "qwen"] {
-        let started = std::time::Instant::now();
-        let page = acp_sessions_list(provider.into(), folder.clone(), None).await;
-        let took = started.elapsed().as_secs_f32();
-        let page = match page {
-            Ok(page) => page,
-            Err(mark) => {
-                println!("{provider}: {mark} {took:.1}s");
-                continue;
-            }
-        };
-        let dated = page.rows.iter().filter(|r| r.updated_at.is_some()).count();
-        let titled = page.rows.iter().filter(|r| r.title.is_some()).count();
-        println!("{provider}: rows={} dated={dated} titled={titled} more={} {took:.1}s", page.rows.len(), page.next_cursor.is_some());
-        if let Some(first) = page.rows.into_iter().next() {
-            let started = std::time::Instant::now();
-            match acp_session_read(provider.into(), folder.clone(), first.id).await {
-                Ok(text) => println!("  read: lines={} truncated={} {:.1}s", text.lines.len(), text.truncated, started.elapsed().as_secs_f32()),
-                Err(mark) => println!("  read: {mark} {:.1}s", started.elapsed().as_secs_f32()),
-            }
-        }
-    }
-}
-
 #[tokio::test]
 async fn qwen_models_from_the_active_account_only() {
     let mut app=Peer::greet(|input,output|Box::pin(model_ids(input,output,here(),None,"qwen")),able()).await;

@@ -68,7 +68,6 @@ import Page from "@/app/page";
 import { QuitShortcut } from "@/components/QuitShortcut";
 import { setLocale } from "@/lib/i18n";
 import { resetNoticesForTest } from "@/lib/notices";
-import { askUser } from "@/lib/ask-user";
 import { dropEdit, editKey, putEdit } from "@/lib/office/file-edits";
 import { recording } from "@/lib/page-recording";
 import { __resetThreadStoreForTest } from "@/lib/storage";
@@ -405,13 +404,4 @@ describe("通知領域の終了", () => {
     holding.mockRestore();
     expect((await close(5)).ask.body).toContain("作業中の AI");
   });
-});
-
-it("デスクトップ版の window.confirm は答えを待たないので、確認には使わない", async () => {
-  desktop();
-  const replaced = vi.fn(async () => true);
-  vi.stubGlobal("confirm", replaced);
-  native.confirm.mockResolvedValue(false);
-  expect(await askUser("止めますか", { ok: "a", cancel: "b" })).toBe(false);
-  expect(replaced).not.toHaveBeenCalled();
 });

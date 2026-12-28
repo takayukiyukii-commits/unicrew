@@ -143,7 +143,7 @@ pub fn owner_message(cmd: &AcceptedCommand) -> Option<Value> {
 pub struct WindowSink {
     bindings: Arc<Bindings>,
     port: Arc<dyn WindowPort>,
-    /// 窓へ渡す前の確かめ（本番は owned_link と同じ確かめ。試験で外して毒味する）
+    /// 窓へ渡す前の確かめ（owned_link と同じ確かめ）
     check: fn(Value) -> Option<Value>,
 }
 
@@ -191,12 +191,6 @@ impl CommandSink for WindowSink {
         // 返事は待たない（PC 役が札で覚え、窓の返事か期限で終える）
         Dispatch::Pending
     }
-}
-
-#[cfg(test)]
-pub(super) fn with_check(mut s: WindowSink, check: fn(Value) -> Option<Value>) -> WindowSink {
-    s.check = check;
-    s
 }
 
 #[cfg(test)]

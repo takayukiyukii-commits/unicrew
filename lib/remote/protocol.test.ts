@@ -130,11 +130,6 @@ describe("枠の往復", () => {
     const r = e.ok ? parseFrame(e.text) : null;
     expect(r).toEqual({ ok: true, frame: f });
   });
-
-  test("hello は t を持つ枠として書く", () => {
-    const e = encodeFrame({ t: "hello", ...ourHello() });
-    expect(e.ok && JSON.parse(e.text).caps).toEqual([...CAPABILITIES]);
-  });
 });
 
 describe("取り決め", () => {

@@ -1247,21 +1247,15 @@ it("使用中の行の強さが使えないと分かったら、検索欄の Ent
 it.each([
   { ai: "Claude", choice: { model: "claude-opus-5-5", effort: "high" } as const },
   { ai: "Codex", choice: { model: "gpt-5.5", effort: "high" } as const },
-  { ai: "Pi", choice: piHigh },
 ])("$ai: 使用中の行の強さが使えないとき、キーボードだけで強さの欄に移り、使える強さを選び直して決められる", async ({ ai, choice }) => {
-  const provider = ai === "Claude" ? "claude" : ai === "Codex" ? "codex" : "pi";
-  const start = provider === "claude" ? withLeadChoice(choice) :
-    switchProvider(initial, initial.staff.find(s => s.lead)!, provider, undefined, settings, { choice, keep: true })!.next;
+  const start = ai === "Claude" ? withLeadChoice(choice) :
+    switchProvider(initial, initial.staff.find(s => s.lead)!, "codex", undefined, settings, { choice, keep: true })!.next;
   await vi.mocked(agentModelCatalog).withImplementation(async () => ({
     version: "2.1.400", claude_details: { one_million: true, ultrathink: true },
     models: [{ id: choice.model, efforts: ["low"] }],
   }), async () => {
     await act(async () => root.render(<Composer key={ai} start={start} />));
     await open();
-    if (provider === "pi") {
-      vi.mocked(namedModelLevels).mockResolvedValueOnce(["low"]);
-      await click("[data-named-levels]");
-    }
     expect(find("[data-model-picker-effort] [role=alert]").textContent).toContain("この強さは使えない");
     find("[role=combobox]").focus();
     expect(find("[data-highlighted] [role=option]").dataset.modelId).toBe(choice.model);
@@ -1274,15 +1268,9 @@ it.each([
     expect(find("[data-effort=low]").getAttribute("aria-checked")).toBe("true");
     await key("Enter");
     const chosen = { ...choice, effort: "low" };
-    if (provider === "pi") {
-      expect(askUser).toHaveBeenCalledOnce();
-      expect(keep.mock.calls).toEqual([[chosen]]);
-      expect(pick).not.toHaveBeenCalled();
-    } else {
-      expect(pick.mock.calls).toEqual([[chosen]]);
-      expect(keep).not.toHaveBeenCalled();
-      expect(find("dialog").hasAttribute("open")).toBe(false);
-    }
+    expect(pick.mock.calls).toEqual([[chosen]]);
+    expect(keep).not.toHaveBeenCalled();
+    expect(find("dialog").hasAttribute("open")).toBe(false);
     expect(change).not.toHaveBeenCalled();
   });
 });

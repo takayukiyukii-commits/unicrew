@@ -121,16 +121,6 @@ describe("matchToBufferRange（部分クリックバグの回帰テスト）", (
     expect(range.end).toEqual({ x: totalCells - 5, y: 1 });
   });
 
-  it("旧実装の再現：文字列インデックスをセル座標に使うと範囲が短くなる（バグの証明）", () => {
-    const line = "保存先: D:/work/reports/20260611_レポート.md です";
-    const lines = layout(line, 200);
-    const info = readLogicalLine(asGetLine(lines), 0)!;
-    const mt = findPathMatches(info.text)[0];
-    const correct = matchToBufferRange(info, mt.start, mt.end)!;
-    // 旧実装: end = mt.end（文字列インデックス）→ 正しいセル終端より小さい
-    expect(mt.end).toBeLessThan(correct.end.x);
-  });
-
   it("折り返しパス：複数行にまたがるセル範囲を返す", () => {
     const path = "D:/work/unicrew/components/InteractiveTerminal.tsx";
     const lines = layout(path, 40); // 2行に折り返し

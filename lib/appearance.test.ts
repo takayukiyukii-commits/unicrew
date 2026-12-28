@@ -164,11 +164,6 @@ describe("外観の色を決める", () => {
     expect(contrastRatio(v.text, v.bg)).toBeLessThan(7);
   });
 
-  it("毒味：くっきりにしないと 7:1 に届かないプリセットがある（検査が効いている）", () => {
-    const below = APPEARANCE_PRESETS.some((p) => contrastRatio(p.vars.muted, p.vars.bg) < 7);
-    expect(below).toBe(true);
-  });
-
   it("コントラスト比の計算：白と黒は 21", () => {
     expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 0);
   });

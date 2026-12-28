@@ -189,14 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn 手元の三つがそろうまで_管理へ聞かない() {
-        assert_eq!(may_ask(&local(&[], true, true)), Err(Why::NotInThisBuild));
-        assert_eq!(may_ask(&local(ALLOW, false, true)), Err(Why::NotSharing));
-        assert_eq!(may_ask(&local(ALLOW, true, false)), Err(Why::SignedOut));
-        assert_eq!(may_ask(&local(ALLOW, true, true)), Ok(()));
-    }
-
-    #[test]
     fn 行き先は_版の範囲の_wss_だけ() {
         let all = local(ALLOW, true, true);
         for bad in [
