@@ -123,9 +123,12 @@ it("窓が開いている・画面に出ていない・欄が使えない・指�
 
 it("すぐ次の会話へ移ったら、前の会話には入れない", async () => {
   const focus = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
-  await draw(<Desk />);
+  // 続けて同期で描く。間で待つと、PC が混んだ時に次の1コマが先に来て、前の会話へ入ってしまう
+  act(() => root.render(<Desk />));
   const old = box();
-  expect(await open(<Desk office={second} />)).toBe(true);
+  act(() => root.render(<Desk office={second} />));
+  await frame();
+  expect(document.activeElement).toBe(box());
   expect(focus).toHaveBeenCalledTimes(1);
   expect(focus.mock.contexts[0]).not.toBe(old);
 });
