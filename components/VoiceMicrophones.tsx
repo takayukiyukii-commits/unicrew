@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { useKeyboardOrder } from "./AccessibleOrder";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
@@ -43,7 +44,7 @@ export function VoiceMicrophones({ settings, update }: {
     });
   };
   return <details onToggle={(e) => setOpen(e.currentTarget.open)} className="space-y-2">
-    <summary className="cursor-pointer font-medium" data-testid="setting-voiceMicrophones">{t("settingsItem.voiceMicrophones")}</summary>
+    <summary className="cursor-pointer font-medium" data-testid="setting-voiceMicrophones"><SettingTile item="voiceMicrophones" />{t("settingsItem.voiceMicrophones")}</summary>
     <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{t("voice.micOrderHelp")}</p>
     {order.length > 1 && keyboard.hint}
     <ol ref={listRef} className="space-y-1" data-mic-order="">

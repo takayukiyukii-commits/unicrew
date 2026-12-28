@@ -49,6 +49,7 @@ def verify(browser, lang, width):
         expect(page.locator("[data-pair-code]")).to_be_visible()
         page.evaluate("window.phase='matched'")
         page.locator("[data-device-confirm]").click()
+        page.locator("[data-device-advanced] > summary").click()
         block=page.locator("[data-device-peers]")
         block.locator("summary").click()
         block.locator("button").first.click()

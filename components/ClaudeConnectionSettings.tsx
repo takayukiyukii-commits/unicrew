@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { isClaudeConnection, readStatus, type ConnectionStatus } from "@/lib/office/claude-connection";
@@ -21,7 +22,7 @@ export function ClaudeConnectionSettings({ settings, onChange }: { settings: App
   const value = isClaudeConnection(settings.claudeConnection) ? settings.claudeConnection : "sdk";
   const missing = status && value === "sdk" ? !status.node ? "node" : !status.bridge ? "bridge" : !status.claude ? "claude" : null : null;
   return <section className="space-y-2 text-[13px]">
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="claudeConnection">
       <span><AgentIcon provider="claude" />{t("settingsItem.claudeConnection")}</span>
       <select data-testid="setting-claudeConnection" aria-describedby="claude-connection-help"
         className="min-w-0 max-w-full rounded-md border bg-[var(--color-surface)] px-2 py-1.5" value={value}
@@ -29,7 +30,7 @@ export function ClaudeConnectionSettings({ settings, onChange }: { settings: App
         <option value="sdk">{t("claudeConnection.sdk")}</option>
         <option value="cli">{t("claudeConnection.cli")}</option>
       </select>
-    </label>
+    </SettingRow>
     <p id="claude-connection-help" className="text-xs leading-relaxed text-[var(--color-secondary-text)]">
       {t(value === "sdk" ? "claudeConnection.sdkHelp" : "claudeConnection.cliHelp")}{" "}
       <span role="status">{status === undefined ? t("claudeConnection.check")
@@ -50,11 +51,11 @@ function McpAppsSetting({ settings, onChange }: { settings: AppSettings; onChang
   const [windows, setWindows] = useState(true);
   useEffect(() => setWindows(appsAvailable()), []);
   return <div>
-    <label className="flex items-center gap-2">
+    <SettingRow item="mcpApps">
       <input data-testid="setting-mcpApps" type="checkbox" role="switch" aria-describedby="mcp-apps-help" disabled={!windows}
         checked={windows && settings.mcpApps !== false} onChange={(e) => onChange({ ...settings, mcpApps: e.target.checked ? undefined : false })} />
       {t("settingsItem.mcpApps")}
-    </label>
+    </SettingRow>
     <p id="mcp-apps-help" className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{t("mcpApps.help")}
       {!windows ? " " + t("mcpApps.windowsOnly") : settings.claudeConnection === "cli" ? " " + t("mcpApps.sdkOnly") : ""}</p>
   </div>;

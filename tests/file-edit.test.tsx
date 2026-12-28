@@ -187,6 +187,7 @@ describe("右の欄で直して保存", () => {
     const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "制作", workspace: "D:/Other", now: 1 });
     const noop = () => {};
     const side = (workspace: string) => act(async () => root.render(<OfficeSide key={workspace} office={{ ...office, workspace }}
+      threadNavigation={{ offices: [office], active: false, remember: noop }}
       run={{ ...emptyRun(office), busy: true }} theme={officeTheme(office.theme)} settings={loadSettings()} direct={null}
       reviewKey={workspace} earlierMemos={[]} onForget={noop} onMemo={noop} autoAllowed={false} creating={false}
       onOpenFile={noop} onReveal={noop} onSeparate={noop} onHandoff={async () => {}} onBranch={async () => {}}

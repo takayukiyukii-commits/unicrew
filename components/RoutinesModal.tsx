@@ -1,5 +1,6 @@
 "use client";
 
+import { useScheduleText } from "./useScheduleText";
 import { useClock } from "@/components/TimeFormat";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { RoutineHistory } from "./RoutineHistory";
@@ -100,23 +101,8 @@ export function RoutinesModal({ workflows, stopWorkflow, createWorkspace, conver
   const minutes = [...new Set([...Array.from({ length: 12 }, (_, i) => i * 5), Number(draft.minute),
     ...(editing && editing.schedule.type !== "interval" ? [editing.schedule.minute] : [])])].sort((a, b) => a - b);
   /** 曜日の短い名前（0＝日） */
+  const scheduleText = useScheduleText();
   const dayNames = tr("routines.dayNames").split(",");
-  const scheduleText = (r: Routine): string => {
-    const sc = r.schedule;
-    const hm = clock.scheduled(sc.hour, sc.minute);
-    switch (sc.type) {
-      case "once":
-        return tr("routines.sched.once", { date: sc.date ?? "", time: hm });
-      case "weekdays":
-        return tr("routines.sched.weekdays", { time: hm });
-      case "weekly":
-        return tr("routines.sched.weekly", { days: (sc.days ?? []).map((d) => dayNames[d] ?? d).join("・"), time: hm });
-      case "interval":
-        return tr("routines.sched.interval", { n: sc.everyHours ?? 0 });
-      default:
-        return tr("routines.sched.daily", { time: hm });
-    }
-  };
 
   useEffect(() => {
     if (!open) return;

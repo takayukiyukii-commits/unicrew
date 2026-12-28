@@ -57,8 +57,8 @@ impl InFlight {
             tokio::pin!(line);
             let packet = loop {
                 tokio::select! {
+                    // 出力が連続しても追送（待ち1件）を先に扱う。受領前の次の追送は断る。
                     biased;
-                    value = &mut line => break value?,
                     Some(update) = queue.recv() => {
                         if update.turn != turn || update.confirm.is_closed() || self.pending.is_some() {
                             let _ = update.confirm.send(false);
@@ -72,6 +72,7 @@ impl InFlight {
                         }})).await?;
                         self.pending = Some((id, update.confirm));
                     }
+                    value = &mut line => break value?,
                 }
             };
             if packet.get("method").is_some() {
@@ -85,5 +86,75 @@ impl InFlight {
             }
             let _ = ack.send(packet.get("error").is_none() && packet["result"]["turnId"] == turn);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_cancelled_and_rejected_steers_do_not_leak_or_block_next() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut flight = InFlight::default();
+        let mut out = Vec::new();
+        let queue = |turn: &str, text: &str| {
+            let (confirm, ack) = oneshot::channel();
+            tx.try_send(Update { turn: turn.into(), text: text.into(), confirm }).unwrap();
+            ack
+        };
+        let mut input = &b"{\"method\":\"a\"}\n{\"method\":\"b\"}\n{\"method\":\"c\"}\n"[..];
+        drop(queue("one", "取消"));
+        flight.receive(&mut input, &mut out, "job", "one", &mut rx).await.unwrap();
+        let stale = queue("old", "対象違い");
+        flight.receive(&mut input, &mut out, "job", "one", &mut rx).await.unwrap();
+        assert!(!stale.await.unwrap());
+        assert!(out.is_empty());
+        let first = queue("one", "第一");
+        flight.receive(&mut input, &mut out, "job", "one", &mut rx).await.unwrap();
+        let duplicate = queue("one", "重複");
+        let mut denied = &b"{\"id\":\"uc-steer-1\",\"error\":{}}\n{\"method\":\"d\"}\n"[..];
+        flight.receive(&mut denied, &mut out, "job", "one", &mut rx).await.unwrap();
+        assert!(!duplicate.await.unwrap());
+        assert!(!first.await.unwrap());
+        let second = queue("one", "第二");
+        let mut ok = &b"{\"id\":\"uc-steer-2\",\"result\":{\"turnId\":\"one\"}}\n{\"method\":\"e\"}\n"[..];
+        flight.receive(&mut ok, &mut out, "job", "one", &mut rx).await.unwrap();
+        assert!(second.await.unwrap());
+        let sent: Vec<Value> = serde_json::Deserializer::from_slice(&out).into_iter()
+            .collect::<std::result::Result<_, _>>().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["params"]["input"][0]["text"], "第一");
+        assert_eq!(sent[1]["params"]["input"][0]["text"], "第二");
+    }
+
+    // CLI が先に大量の通知を出しても、追送が出力の末尾まで待たされない。
+    #[tokio::test]
+    async fn steer_during_output_burst() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (confirm, mut ack) = oneshot::channel();
+        tx.try_send(Update { turn: "live".into(), text: "追記".into(), confirm }).unwrap();
+        let bytes = b"{\"method\":\"item/agentMessage/delta\"}\n".repeat(8192);
+        let mut input = &bytes[..];
+        let mut out = Vec::new();
+        let mut flight = InFlight::default();
+        let started = std::time::Instant::now();
+        let mut consumed = 0;
+        while !input.is_empty() && out.is_empty() {
+            let packet = flight.receive(&mut input, &mut out, "job", "live", &mut rx).await.unwrap();
+            assert_eq!(packet["method"], "item/agentMessage/delta");
+            consumed += 1;
+        }
+        println!("STEER_METRIC queued_lines=8192 read_lines={consumed} sent={} elapsed_us={}",
+                 !out.is_empty(), started.elapsed().as_micros());
+        assert_eq!(consumed, 1);
+        let sent: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(sent["params"]["threadId"], "job");
+        assert_eq!(sent["params"]["expectedTurnId"], "live");
+        assert_eq!(sent["method"], "turn/steer");
+        assert!(ack.try_recv().is_err());
+        let mut answer = &b"{\"id\":\"uc-steer-1\",\"result\":{\"turnId\":\"live\"}}\n{\"method\":\"ok\"}\n"[..];
+        flight.receive(&mut answer, &mut out, "job", "live", &mut rx).await.unwrap();
+        assert!(ack.await.unwrap());
     }
 }

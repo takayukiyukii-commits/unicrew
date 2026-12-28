@@ -37,12 +37,19 @@ const CLOSE_RESULTS = new Set([...FINAL, "replaced", "too_fast", "failed", "ok",
  *   log: { write: (kind: string, f?: object) => void },
  *   trust: () => Map<string, unknown>,
  *   owner: { ack: (pc: string, applied: number) => void, pending: (pc: string, applied: number) => any[], revokesAfter: (pc: string, applied: number) => { device: string | null }[] },
- *   gate?: (pc: string) => string | null,
+ *   gate?: (pc: string) => string | null, registration?: (() => string | null) | null,
  *   rooms?: Map<string, any>, counts?: { forwarded: number, refused: number }, observed?: Map<string, any>,
  * }} d
  */
 export function makeRoomCore(d) {
   const { relayId, perSec, maxPerPc, overSeconds, clock, log, owner } = d;
+  // 運用の札は登録ごとの印にも結び付ける。退会・再登録の前に出した札は更新にも使えない。
+  function checkTicket(ticket, options) {
+    const v = verifyTicket(d.trust(), ticket, options);
+    if (v.ok && d.registration && (!d.registration() || v.claims.registration !== d.registration()))
+      return { ok: false, why: "bad_ticket" };
+    return v;
+  }
   /** PC ごとの部屋：PC の線・いまの世代・許した端末・つながっている端末 */
   const rooms = d.rooms ?? new Map();
   const counts = d.counts ?? { forwarded: 0, refused: 0 };
@@ -117,7 +124,7 @@ export function makeRoomCore(d) {
       log.write("reject", { result: "unknown_pc" });
       return { why: "unknown_pc" };
     }
-    const v = verifyTicket(d.trust(), hello.ticket, { now: clock.now(), relay: relayId, gen: room.gen });
+    const v = checkTicket(hello.ticket, { now: clock.now(), relay: relayId, gen: room.gen });
     if (!v.ok) {
       log.write("reject", { result: v.why });
       return { why: v.why };
@@ -206,7 +213,7 @@ export function makeRoomCore(d) {
    * 受けたら PC へも渡し（PC も確かめる）、端末へ結果を返す。断ったときは前の札のまま（期限で閉じる）。
    */
   function swapDeviceTicket(room, conn, ticket) {
-    const v = verifyTicket(d.trust(), ticket, { now: clock.now(), relay: relayId, gen: room.gen });
+    const v = checkTicket(ticket, { now: clock.now(), relay: relayId, gen: room.gen });
     const ok = v.ok && v.claims.role !== "pc" && v.claims.pc === room.id && v.claims.device === conn.claims.device;
     log.write("ticket", { id: conn.id, result: ok ? "ok" : v.ok ? "bad_ticket" : v.why });
     if (!ok) {
@@ -251,7 +258,7 @@ export function makeRoomCore(d) {
       const pc = peekPc(m?.ticket);
       const v =
         m?.t === "register" && pc && (!line.path || line.path === pc)
-          ? verifyTicket(d.trust(), m.ticket, { now: clock.now(), relay: relayId, gen: 0 })
+          ? checkTicket(m.ticket, { now: clock.now(), relay: relayId, gen: 0 })
           : { ok: false, why: "bad_ticket" };
       if (!v.ok || v.claims.role !== "pc" || !Number.isInteger(m.gen) || !Array.isArray(m.devices)) {
         const why = v.ok ? "bad_ticket" : v.why;
@@ -291,7 +298,7 @@ export function makeRoomCore(d) {
       return ws.close(4001, "expired");
     }
     if (m?.t === "ticket") {
-      const v = verifyTicket(d.trust(), m.ticket, { now: clock.now(), relay: relayId, gen: 0 });
+      const v = checkTicket(m.ticket, { now: clock.now(), relay: relayId, gen: 0 });
       const ok = v.ok && v.claims.role === "pc" && v.claims.pc === room.id;
       log.write("ticket", { result: ok ? "ok" : v.ok ? "bad_ticket" : v.why });
       if (ok) room.exp = v.claims.exp;
@@ -340,7 +347,9 @@ export function makeRoomCore(d) {
       room.devices = withOwnerRevokes(room.id, m.devices.filter((x) => typeof x === "string"), listed);
       log.write("revoke", { count: room.devices.size });
       for (const c of [...room.conns.values()]) {
-        if (!room.devices.has(c.claims.device) || (raised && c.claims.gen < room.gen)) closeConn(room, c, "revoked");
+        if (!room.devices.has(c.claims.device)) closeConn(room, c, "revoked");
+        // 許可が残っている端末は、新しい札でつなぎ直せる。取り消しと同じ理由で閉じると、端末がそこで終わってしまう
+        else if (raised && c.claims.gen < room.gen) closeConn(room, c, "old_gen");
       }
     }
   }
@@ -386,8 +395,8 @@ export function makeRoomCore(d) {
     }
   }
 
-  function deviceClosed(line) {
-    if (line.at?.conn.open) closeConn(line.at.room, line.at.conn, "ok");
+  function deviceClosed(line, why = "ok") {
+    if (line.at?.conn.open) closeConn(line.at.room, line.at.conn, why);
   }
 
   return {

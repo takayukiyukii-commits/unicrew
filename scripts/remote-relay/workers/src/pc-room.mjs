@@ -18,6 +18,7 @@ import { makeLog } from "../../log.mjs";
 import { HELLO_WAIT_MS, MAX_RAW, MAX_WAITING, makeRoomCore, seqOf } from "../../room-core.mjs";
 import { peekPc, trustFrom, verifyTicket } from "../../ticket.mjs";
 import { clockOf, devMode, num, stubs } from "./env.mjs";
+import { production } from "../production/intake.mjs";
 
 const freshRate = () => ({ window: -1, count: 0, over: 0 });
 /** 札の取り替えの1通の大きさの目安（札は 2048 文字まで）。これより大きい1通では、鍵の一覧を取り直さない */
@@ -39,7 +40,8 @@ export class PcRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.clock = clockOf(env);
-    this.log = makeLog(this.clock);
+    // 運用では部屋の件数だけを使う。試験用の接続記録はメモリにも蓄積しない。
+    this.log = makeLog(this.clock, production(env) ? { keep: 0 } : undefined);
     this.relayId = env.RELAY_ID ?? "relay-0";
     /** 札を確かめる鍵の表（鍵の部屋から取ったもの） */
     this.trust = new Map();
@@ -50,6 +52,9 @@ export class PcRoom extends DurableObject {
     this.queue = Promise.resolve();
     this.pcId = null;
     this.owner = null;
+    this.registration = null;
+    this.nextExpiry = null;
+    this.observed = new Map();
     this.savedRoom = "null";
     this.roomWrites = 0;
     this.woke = Date.now();
@@ -68,6 +73,8 @@ export class PcRoom extends DurableObject {
       clock: this.clock,
       log: this.log,
       trust: () => this.trust,
+      registration: production(env) ? () => this.registration : null,
+      observed: this.observed,
       owner: {
         // PC が当てはめた番号は、先に取りに行ったとき（sync）に本人の部屋が覚えている
         ack: () => {},
@@ -89,6 +96,10 @@ export class PcRoom extends DurableObject {
   /** 起きたとき：保存場所と、線に付けた控えから、部屋を組み立て直す */
   async restore() {
     this.owner = (await this.ctx.storage.get("owner")) ?? null;
+    if (production(this.env)) {
+      this.registration = (await this.ctx.storage.get("registration")) ?? null;
+      this.nextExpiry = await this.ctx.storage.getAlarm();
+    }
     const meta = (await this.ctx.storage.get("room")) ?? null;
     const socks = this.ctx.getWebSockets().map((ws) => ({ ws, a: ws.deserializeAttachment() ?? {} }));
     let room = null;
@@ -121,6 +132,39 @@ export class PcRoom extends DurableObject {
     if (!room && meta) await this.ctx.storage.delete("room");
     // 名乗る前の線が残っていたら、時間切れを見る時計を仕掛け直す（控えに残した「受けた時刻」から数える）
     this.arm();
+    await this.scheduleExpiry(room);
+  }
+
+  // 休眠中も期限で閉じる。更新で期限が延びた場合は前の目覚ましで見直し、通信ごとの書き込みを避ける。
+  async scheduleExpiry(room) {
+    if (!production(this.env)) return;
+    if (!room) {
+      if (this.nextExpiry !== null) await this.ctx.storage.deleteAlarm();
+      this.nextExpiry = null;
+      return;
+    }
+    let next = room.exp;
+    for (const conn of room.conns.values()) if (conn.open) next = Math.min(next, conn.claims.exp);
+    if (this.nextExpiry !== null && this.nextExpiry <= next) return;
+    await this.ctx.storage.setAlarm(next);
+    this.nextExpiry = next;
+  }
+
+  alarm() {
+    return this.run(async () => {
+      this.nextExpiry = null;
+      const now = this.clock.now();
+      const room = this.core.rooms.get(this.pcId);
+      if (!room) return;
+      for (const conn of [...room.conns.values()]) {
+        if (conn.claims.exp <= now) this.core.deviceClosed({ at: { room, conn } }, "expired");
+      }
+      if (room.exp <= now) {
+        this.core.pcClosed({ room });
+        this.shut(room.pc, 4001, "expired");
+      }
+      await this.after();
+    });
   }
 
   shut(ws, code, why) {
@@ -148,14 +192,15 @@ export class PcRoom extends DurableObject {
     if (this.waiting() >= this.maxWaiting) {
       this.core.counts.refused += 1;
       this.log.write("reject", { result: "too_many" });
-      return new Response(null, { status: 429 });
+      return new Response(null, { status: 429, headers: { "retry-after": "10" } });
     }
+    const t = production(this.env) ? Number(req.headers.get("x-uc-admitted")) : Date.now();
+    if (!Number.isSafeInteger(t) || t + this.helloWaitMs <= Date.now()) return new Response(null, { status: 429, headers: { "retry-after": "10" } });
     const pair = new WebSocketPair();
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
     this.pcId ??= pc;
     // t＝線を受けた時刻（実時間）。名乗るまでのあいだ、線に付けた控えに残す（部屋がメモリから降りても、待った時間を忘れない）
-    const t = Date.now();
     const a = { k: kind === "pc" ? "pc" : "dev", p: pc, t };
     server.serializeAttachment(a);
     this.lines.set(server, { kind: a.k, state: a.k === "pc" ? { room: null, path: pc } : { at: null, path: pc }, saved: JSON.stringify(a), t });
@@ -227,7 +272,7 @@ export class PcRoom extends DurableObject {
     if (!pc || pc !== st.path) return null;
     const v = verifyTicket(this.trust, m.ticket, { now: this.clock.now(), relay: this.relayId, gen: 0 });
     if (!v.ok || v.claims.role !== "pc") return null;
-    if (!this.owner) return NO_OWNER;
+    if (!this.owner || (production(this.env) && (!this.registration || v.claims.registration !== this.registration))) return NO_OWNER;
     const applied = seqOf(m.owner_seq);
     this.view = await stubs(this.env).owner(this.owner).sync({ pc, applied });
     return applied;
@@ -245,7 +290,8 @@ export class PcRoom extends DurableObject {
     const m = parse(raw);
     if (m?.t !== "hello") return;
     const v = verifyTicket(this.trust, m.ticket, { now: this.clock.now(), relay: this.relayId, gen: room.gen });
-    if (!v.ok || v.claims.role === "pc" || v.claims.pc !== room.id || !room.devices.has(v.claims.device)) return;
+    if (!v.ok || (production(this.env) && v.claims.registration !== this.registration) ||
+        v.claims.role === "pc" || v.claims.pc !== room.id || !room.devices.has(v.claims.device)) return;
     try {
       const g = await stubs(this.env).owner(this.owner).gate({ pc: room.id });
       this.gateWhy = g.ok ? null : g.why === "choose_pcs" ? "choose_pcs" : "unknown_pc";
@@ -272,9 +318,9 @@ export class PcRoom extends DurableObject {
     if (l.kind === "pc") {
       const had = st.room;
       let applied = null;
+      // 先に取りに行くものは、1通の種類（JSON の t）で決める。文字の一部が似ているだけの1通で取り違えない
+      const m = !binary && raw.length <= MAX_RAW ? parse(raw) : null;
       try {
-        // 先に取りに行くものは、1通の種類（JSON の t）で決める。文字の一部が似ているだけの1通で取り違えない
-        const m = !binary && raw.length <= MAX_RAW ? parse(raw) : null;
         if (m && !st.room) {
           await this.loadTrust();
           applied = await this.viewForRegister(st, m);
@@ -296,6 +342,11 @@ export class PcRoom extends DurableObject {
         return this.after();
       }
       this.core.pcMessage(st, ws, raw, binary);
+      // PC の前で断った・外した端末。本人の部屋を、この1通の順番待ちの中では待たない（互いに待ち合って止まるため）
+      if (had && st.room && m?.t === "devices" && typeof m.drop === "string" && Array.isArray(m.devices) && !m.devices.includes(m.drop)) {
+        this.ctx.waitUntil(stubs(this.env).owner(this.owner).dropDevice({ pc: st.room.id, device: m.drop })
+          .catch(() => this.log.write("reject", { result: "failed" })));
+      }
       if (!had && st.room) {
         // 名乗りが通った：この名乗りの印と、本人の部屋の知らせをどの番号まで渡したか
         st.room.reg = crypto.randomUUID();
@@ -306,7 +357,8 @@ export class PcRoom extends DurableObject {
         try {
           await this.loadTrust();
         } catch {
-          // 取り直せなかった：前の一覧のまま確かめる（空なら、どの札も通らない）
+          // 運用時に再取得できなければ、外された可能性のある旧一覧で付け直さない。
+          if (production(this.env)) this.trust = new Map();
         }
       }
       if (!binary && !st.at) await this.gateForHello(raw);
@@ -342,6 +394,7 @@ export class PcRoom extends DurableObject {
     const room = this.pcId ? this.core.rooms.get(this.pcId) : null;
     // 期限は線の寿命にだけ関係する。札が替わるたびに部屋の保存行を書き直さない。
     const meta = room && room.pc?.readyState === 1 ? { id: room.id, gen: room.gen, devices: [...room.devices], reg: room.reg, sent: room.sent ?? 0 } : null;
+    await this.scheduleExpiry(meta ? room : null);
     const s = JSON.stringify(meta);
     if (s !== this.savedRoom) {
       if (meta) {
@@ -372,12 +425,35 @@ export class PcRoom extends DurableObject {
     return this.owner;
   }
 
-  async setOwner({ pc, owner }) {
-    if (this.owner && this.owner !== owner) return { ok: false };
-    this.owner = owner;
-    this.pcId ??= pc;
-    await this.ctx.storage.put("owner", owner);
-    return { ok: true };
+  setOwner({ pc, owner }) {
+    return this.run(async () => {
+      if (this.owner && this.owner !== owner) return { ok: false };
+      this.pcId ??= pc;
+      if (production(this.env)) this.registration ??= crypto.randomUUID();
+      const stamp = this.registration ? { registration: this.registration } : {};
+      await this.ctx.storage.put({ owner, ...stamp });
+      this.owner = owner;
+      return { ok: true, ...stamp };
+    });
+  }
+
+  // 退会した人の登録だけを空にする。名乗る前の線と、目覚まし・再開用の控えも残さない。
+  forget({ owner }) {
+    return this.run(async () => {
+      if (this.owner !== owner) return { ok: true };
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      for (const ws of this.ctx.getWebSockets()) this.shut(ws, 4001, "revoked");
+      this.lines.clear();
+      this.core.rooms.clear();
+      this.observed.clear();
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.nextExpiry = null;
+      this.savedRoom = "null";
+      this.owner = this.registration = this.pcId = null;
+      return { ok: true };
+    });
   }
 
   /** PC を外した：本人との結び付きを消し、PC の線を閉じる（その PC の端末の線も閉じる） */
@@ -385,7 +461,8 @@ export class PcRoom extends DurableObject {
     return this.run(async () => {
       if (this.owner !== owner) return { ok: false };
       this.owner = null;
-      await this.ctx.storage.delete("owner");
+      this.registration = null;
+      await this.ctx.storage.delete(["owner", "registration"]);
       const room = this.core.rooms.get(pc);
       if (room) {
         const ws = room.pc;
@@ -404,16 +481,22 @@ export class PcRoom extends DurableObject {
     return this.core.rooms.get(pc)?.gen ?? 0;
   }
 
+  /** 予算で新規受付を止めた間、同じ本人の生きている PC の更新だけを続ける。 */
+  async connected({ pc, owner }) {
+    const room = this.core.rooms.get(pc);
+    return this.owner === owner && room?.pc?.readyState === 1 && room.exp > this.clock.now();
+  }
+
   /** PC で許可した一覧に載っている端末にだけ、端末の札を発行する。 */
   async permitted({ pc, device, owner, renewing }) {
     const room = this.core.rooms.get(pc);
     if (this.owner !== owner) return null;
     // PC より先に端末が復帰した場合は、未許可の端末とは分けて待たせる。
-    if (!room) return "offline";
+    if (!room || !(await this.connected({ pc, owner }))) return "offline";
     if (!room.devices.has(device)) return null;
     if (renewing && ![...room.conns.values()].some((c) =>
       c.open && c.claims.device === device && c.claims.exp > this.clock.now())) return null;
-    return room.gen;
+    return { gen: room.gen, registration: this.registration ?? undefined };
   }
 
   /**

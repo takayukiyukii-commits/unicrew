@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { targetOf } from "../routine-target";
@@ -7,15 +7,16 @@ import { skillKey } from "../agent-skills";
 import { mcpKey } from "../agent-mcp";
 import { sharedPaths } from "../project-repositories";
 import { projectRoot } from "../project-preferences";
-import { arrangement } from "./conversation-list";
+import { arrangement, currentJobTitle, listTitle } from "./conversation-list";
 import { toolGroups } from "./tool-access";
 import { conversationTerminal } from "../staff-terminal";
 import { displayedTerminal } from "../terminal-history";
 import { workspaceChanges, workspaceFileDiff } from "../tauri";
 import { agentName, stampedName } from "./agents";
 import { autoLevelOf, canTakeInstruction, leadOf } from "./engine";
+import { officeT } from "./i18n";
 import { compareLines } from "./line-review";
-import { staffChoice } from "./model-options";
+import { modelLabel, staffChoice } from "./model-options";
 import { containsManual, shareable } from "./shareable";
 import { remember, viewReply, type Sent } from "./view-delta";
 import type { Office, OfficeInput, OfficeRun } from "./types";
@@ -23,7 +24,10 @@ import type { Office, OfficeInput, OfficeRun } from "./types";
 export interface OwnerContext {
   office: Office;
   run: OfficeRun;
+  /** 手元の画面で確かめてから入れる操作を受けられるか（上に窓を開いているあいだは受けない） */
   available: boolean;
+  /** PC で許可したスマホの指示を受けられるか。QR や設定の窓を開いているだけなら受ける。省略したときは available と同じ */
+  reachable?: boolean;
   dispatch: (input: OfficeInput) => boolean;
   move?: import("./device-move").MoveControl;
   launch?: import("./launch-tools").LaunchHost["create"];
@@ -31,6 +35,7 @@ export interface OwnerContext {
 export interface Sharing {
   id: string;
   tail?: string;
+  relay?: boolean;
   target: string;
   access?: string;
   terminal: boolean;
@@ -47,10 +52,17 @@ type Line = { name:string; text:string };
 export function publicText(raw:unknown,limit=32000):raw is string {
   return shareable(raw,limit) && !/(?:\b(?:pass(?:word|phrase)|token|api[ _-]?key|cookie|credential|private[ _-]?key|client[ _-]?secret|authorization|secret)\b|パスワード|確認コード|暗証番号|秘密鍵|認証情報|認証コード|個人用トークン|パスフレーズ|-----BEGIN |(?:^|\s)[A-Za-z0-9+_=-]{40,}|https?:\/\/\S+[?#]\S+)/iu.test(raw);
 }
-const filtered = (raw:string,max:number) => publicText(raw,200000) ? raw.slice(0,max) : t("devices.hidden");
+/** 相手に見せてよい文かの判定。UNICREW の外を通る渡し方は publicText（鍵の話をしている文も伏せる）を使う。
+ *  PC で許可した本人のスマホへ暗号化して送る中継だけは、鍵やパスワードの値に見えるものを伏せる shareable を使う。 */
+export type Visible=(raw:unknown,limit?:number)=>raw is string;
+const filtered = (visible:Visible,raw:string,max:number,instead=t("devices.hidden")) => visible(raw,200000) ? raw.slice(0,max) : instead;
 /** 別のPCへ移すときに送る題（本人が付けた題を先に。無ければ前からの題）。確認の画面と送る中身で同じものを使う */
 export function moveTitle(office:Office) {
   return (office.userTitle?.trim()||office.name).trim();
+}
+/** この PC の一覧と会話の見出しに出ている題。スマホにも同じものを出す */
+export function shownTitle(office:Office,run:OfficeRun) {
+  return listTitle(office,{job:currentJobTitle(run)})??officeT("project.new",getLocale());
 }
 export function ownerTarget(office:Office) {
   const key=targetOf(office);
@@ -83,7 +95,7 @@ export async function fileCandidates(office:Office) {
   const changes=await workspaceChanges(office.workspace);
   return changes.files.filter(x=>!x.binary && safePath(x.path)&&(!x.old_path||safePath(x.old_path))).map(x=>x.path);
 }
-async function changes(office:Office,path:string) {
+async function changes(office:Office,path:string,visible:Visible) {
   if(!office.workspace || !safePath(path) || containsManual(office,path))return "";
   try {
     if (!(await fileCandidates(office)).includes(path)) return "";
@@ -92,56 +104,60 @@ async function changes(office:Office,path:string) {
         containsManual(office,diff.modified)||containsManual(office,diff.original)) return t("devices.hidden");
     const entries=compareLines(diff.original,diff.modified).rows.filter(r=>!r.same).slice(0,250)
       .flatMap(r=>[...(r.before?["- "+r.before.text]:[]),...(r.after?["+ "+r.after.text]:[])]);
-    return [path,...entries.map(line=>line.trim().length>1?filtered(line,800):line)].join("\n").slice(0,16000);
+    return [path,...entries.map(line=>line.trim().length>1?filtered(visible,line,800):line)].join("\n").slice(0,16000);
   } catch(error) {
     console.warn("共有中の変更を読み取れませんでした",error instanceof Error?error.name:"file");
     return t("devices.noDiff");
   }
 }
-function toolName(value:string){
+function toolName(value:string,visible:Visible){
   // 一部のAIは表示名の後ろに実行するコマンドや検索語を付けて返す。
   const name=value.split(/[\s:({]/,1)[0];
-  return /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(name)&&publicText(name)?name:t("devices.hidden");
+  return /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(name)&&visible(name)?name:t("devices.hidden");
 }
-function question(office:Office,run:OfficeRun):Request|undefined {
+const reachable=(context:OwnerContext)=>context.reachable??context.available;
+function question(office:Office,run:OfficeRun,visible:Visible):Request|undefined {
   const permission=run.permissions[0];
   const approval=permission?null:run.approval;
   const first=permission??approval;
   if(!first)return;
   const text=permission?permission.text:[approval?.title,approval?.body].filter(Boolean).join("\n");
   const staff=office.staff.find(s=>s.id===first.staffId);
-  const who=[agentName(office,staff),permission?toolName(permission.toolName):""].filter(Boolean).join(" · ");
-  const canAnswer=!!staff&&publicText(text,5500)&&!containsManual(office,text)&&
+  const who=[agentName(office,staff),permission?toolName(permission.toolName,visible):""].filter(Boolean).join(" · ");
+  const canAnswer=!!staff&&visible(text,5500)&&!containsManual(office,text)&&
     (permission?!permission.toolName.startsWith("mcp__")&&!permission.questions&&permission.complete===true:!!approval&&!approval.file);
   return {id:first.id,approval:!!approval,canAnswer,text:who+"\n"+(canAnswer?text:t("devices.onPc")),
     mark:JSON.stringify([first.id,first.staffId,first.at,permission?.requestId,permission?.toolName,canAnswer,text])};
 }
-export function conversationExcerpt(office:Office,run:OfficeRun) {
+export function conversationExcerpt(office:Office,run:OfficeRun,visible:Visible=publicText) {
   const lead=leadOf(office);
+  // 1つの発言を丸ごと伏せるときは、何があって伏せたかを書く。
+  const secret=t("devices.hiddenLine"), manual=t("devices.hiddenManual");
   const lines:Line[]=[];
   let space=40000;
   for(let i=run.log.length-1;i>=0&&lines.length<60&&space>0;i--){
     const row=run.log[i];
     if (row.kind==="system" || row.workOnly || !row.text.trim())continue;
-    const name=row.kind==="boss"?t("devices.you"):filtered(stampedName(row.agent,agentName(office,lead)),90);
-    const text=row.privateQuote||containsManual(office,row.text)?t("devices.hidden"):filtered(row.text,Math.min(9000,space));
+    const name=row.kind==="boss"?t("devices.you"):filtered(visible,stampedName(row.agent,agentName(office,lead)),90);
+    const text=row.privateQuote||containsManual(office,row.text)?manual:filtered(visible,row.text,Math.min(9000,space),secret);
     lines.push({name,text});
     space-=text.length;
   }
   lines.reverse();
   const runtime=lead&&run.staff[lead.id];
-  const tools=runtime?Object.values(runtime.tools??{}).slice(-16).map(item=>toolName(item.name)):[];
+  const tools=runtime?Object.values(runtime.tools??{}).slice(-16).map(item=>toolName(item.name,visible)):[];
   const recent=run.log.slice(-15).reduce((n,row)=>n+(row.work?.total??0),0);
   // 途中で切れた鍵などの断片を見せないよう、書いている最終行を保留する。
   const draft=runtime?.draft??"";
   const complete=draft.slice(0,Math.max(0,draft.lastIndexOf("\n")));
   if (complete.trim() && run.busy) lines.push({name:agentName(office,lead),
-    text:containsManual(office,draft)?t("devices.hidden"):filtered(complete,8000)});
+    text:containsManual(office,draft)?manual:filtered(visible,complete,8000,secret)});
   if(recent)tools.unshift(t("devices.recentTools",{n:recent}));
   const last=run.log.at(-1);
   const problem=last?.kind==="system"&&!run.busy&&(last.agentStopped||last.failure)?
     (["login","limit","model","network","missing"].includes(last.failure??"")?last.failure:"stopped"):undefined;
-  return {title:containsManual(office,office.name)?t("devices.hidden"):filtered(office.name,90),lines,tools,problem};
+  const title=shownTitle(office,run);
+  return {title:containsManual(office,title)?t("devices.hidden"):filtered(visible,title,90),lines,tools,problem};
 }
 
 export class RemoteView {
@@ -150,10 +166,12 @@ export class RemoteView {
   private prompt="";
   private pending?:Request;
   private sent?:Sent;
+  constructor(private readonly visible:Visible=publicText){}
   invalidate(){this.stamp="";this.fingerprint="";this.prompt="";this.pending=undefined}
-  private mark({run,office,available}:OwnerContext){
+  private mark(context:OwnerContext){
+    const {run,office}=context;
     const tail=run.log[run.log.length-1];
-    return JSON.stringify([ownerTarget(office),available,run.busy,run.log.length,tail?.id,tail?.at,tail?.text,
+    return JSON.stringify([ownerTarget(office),reachable(context),run.busy,run.log.length,tail?.id,tail?.at,tail?.text,
       run.pending?.length,run.permissions.map(x=>x.id),run.approval?.id,run.interruption]);
   }
   // 相手の端末が前回の表示を持っていれば、変わった所だけを返す。
@@ -165,12 +183,12 @@ export class RemoteView {
     return viewReply(next,before,seen);
   }
   async snapshot(context:OwnerContext,scope:Sharing) {
-    const {office,run,available}=context;
+    const {office,run}=context, open=reachable(context);
     if (!scope.target || ownerTarget(office)!==scope.target || run.officeId!==office.id) return {ok:false as const};
     const lead=leadOf(office)!;
     const owner=scope.terminal?conversationTerminal(office,lead):null;
     const shown=owner?displayedTerminal(owner):undefined, output=shown?.text;
-    const request=question(office,run);
+    const request=question(office,run,this.visible);
     const mark=this.mark(context);
     if(this.fingerprint!==mark || !this.stamp) {
       this.invalidate();
@@ -179,17 +197,20 @@ export class RemoteView {
     }
     if(request?.mark!==this.pending?.mark)this.prompt=crypto.randomUUID();
     this.pending=request;
-    const agent=[agentName(office,lead),staffChoice(lead)?.model,autoLevelOf(office)].filter(Boolean).join(" · ");
-    return {ok:true as const,stamp:this.stamp,...conversationExcerpt(office,run),agent,
-      canSend:available&&!request&&canTakeInstruction(run,office),running:available&&run.busy&&!request,
-      question:request?{id:this.prompt,text:request.text,canAnswer:request.canAnswer&&available}:undefined,
-      terminal:output&&(shown?.hidden||containsManual(office,output))?t("devices.hidden"):output?output.split("\n").map(line=>line.trim()?filtered(line,2000):"").join("\n"):undefined,
-      diff:scope.file?await changes(office,scope.file):undefined};
+    const choice=staffChoice(lead);
+    const agent=[(choice&&modelLabel(choice))||agentName(office,lead),officeT(`auto.level.${autoLevelOf(office)}`,getLocale())].join(" · ");
+    return {ok:true as const,stamp:this.stamp,...conversationExcerpt(office,run,this.visible),agent,
+      canSend:open&&!request&&canTakeInstruction(run,office),running:open&&run.busy&&!request,
+      // 送れない理由。確認を待っているあいだは question が理由になる。
+      hold:!open?"pc" as const:!request&&!canTakeInstruction(run,office)?"later" as const:undefined,
+      question:request?{id:this.prompt,text:request.text,canAnswer:request.canAnswer&&open}:undefined,
+      terminal:output&&(shown?.hidden||containsManual(office,output))?t("devices.hidden"):output?output.split("\n").map(line=>line.trim()?filtered(this.visible,line,2000):"").join("\n"):undefined,
+      diff:scope.file?await changes(office,scope.file,this.visible):undefined};
   }
   act(context:OwnerContext,msg:Exclude<DirectCommand,{action:"view"}>) {
     const {run,office}=context;
-    if(!context.available || run.officeId!==office.id || !this.stamp || this.fingerprint!==this.mark(context)) return false;
-    const request=question(office,run);
+    if(!reachable(context) || run.officeId!==office.id || !this.stamp || this.fingerprint!==this.mark(context)) return false;
+    const request=question(office,run,this.visible);
     let input:OfficeInput;
     const at=Date.now();
     if(msg.action==="answer"){
@@ -197,7 +218,7 @@ export class RemoteView {
       input=request.approval?{t:"approve",ok:msg.allow,comment:"",at}:{t:"permission",askId:request.id,allow:msg.allow,at};
     }else{
       if(request || msg.stamp!==this.stamp)return false;
-      if(msg.action==="send"&&canTakeInstruction(run,office)&&publicText(msg.text,4000)&&!/^\s*\//.test(msg.text)){
+      if(msg.action==="send"&&canTakeInstruction(run,office)&&this.visible(msg.text,4000)&&!/^\s*\//.test(msg.text)){
         input={t:"boss",text:msg.text.trim(),at};
       }else if(msg.action==="stop"&&run.busy)input={t:"stop",at};
       else return false;

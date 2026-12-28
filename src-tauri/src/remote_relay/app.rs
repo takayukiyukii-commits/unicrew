@@ -10,7 +10,7 @@ use super::feed::{self, FeedBase, FeedConfig};
 use super::keystore::{self, KeySource, OsStore};
 use super::noise::device_id_for;
 use super::pc::DeviceAccess;
-use super::protocol::{ConvId, JobId, PcId};
+use super::protocol::{ConvId, DeviceId, JobId, PcId};
 use super::window::{Bindings, SharedConv, WindowPort, WindowSink};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -65,7 +65,7 @@ impl RelayState {
 
     #[cfg(test)]
     pub(crate) fn share_for_test(&self, list: Vec<SharedConv>) {
-        self.share(self.live.get().expect("線が無い"), list);
+        self.share(&self.current().expect("線が無い"), list);
     }
 
     #[cfg(test)]
@@ -77,9 +77,8 @@ impl RelayState {
     fn update_owner(&self, scope: Option<ConvId>, revoke: bool, signout: bool) {
         let mut changed = None;
         self.slot.send_modify(|slot| {
-            if slot.scope != scope {
-                slot.next = None;
-            }
+            slot.quiet_ticks=0;
+            slot.control=true;
             slot.scope = scope;
             if let Some(l) = self.live.get().or(slot.active.as_ref()) {
                 l.bindings.set(&[]);
@@ -97,6 +96,7 @@ impl RelayState {
     }
 
     pub(crate) fn owner_revoked(&self) {
+        if self.live.get().is_none(){self.owner_stopped();}
         let mut changed=None;
         self.slot.send_modify(|slot| {
             if let Some(l) = self.live.get().or(slot.active.as_ref()) {
@@ -110,6 +110,7 @@ impl RelayState {
     }
 
     pub(crate) fn owner_signed_out(&self) {
+        self.owner_stopped();
         self.update_owner(None, true, true);
     }
 
@@ -118,7 +119,7 @@ impl RelayState {
     }
 
     pub(crate) fn owner_stopped(&self) {
-        self.update_owner(None, false, false);
+        if let Some(notice)=self.end_share() {tauri::async_runtime::spawn(notice.send());}
     }
 }
 
@@ -235,23 +236,18 @@ fn live(window: &WebviewWindow, state: &RelayState) -> Result<Arc<Live>, &'stati
 }
 
 #[tauri::command]
-pub(crate) fn remote_relay_status(window: WebviewWindow, state: tauri::State<'_, RelayState>) -> Value {
+pub(crate) fn remote_relay_status(window: WebviewWindow, state: tauri::State<'_, RelayState>, scope:Option<String>) -> Value {
     if window.label() != "main" {
         return json!({ "active": false });
+    }
+    if let Some(id)=scope.as_deref() {
+        state.slot.send_modify(|s|if s.scope.as_ref().is_some_and(|v|v.as_str()==id){ s.quiet_ticks=0; });
     }
     let slot = state.slot.borrow();
     let on = state.live.get().or(slot.active.as_ref());
     json!({ "active": on.is_some(), "connected": on.as_ref().is_some_and(|l| l.line.connected()),
-        "pcKey": on.map(|l| l.key.label()), "available": state.available(), "enabled": slot.enabled,
+        "pcKey": on.map(|l| l.key.label()), "available": state.available(), "scope":slot.scope.as_ref().map(|v|v.as_str()), "control":slot.control,
         "issue": slot.problem(), "revision": slot.revision, "plan": plan_json(slot.plan) })
-}
-
-#[tauri::command]
-pub(crate) fn remote_relay_configure(window: WebviewWindow, state: tauri::State<'_, RelayState>, enabled: bool) -> Result<(), &'static str> {
-    if window.label() != "main" || (enabled && !state.available()) {
-        return Err(DENIED);
-    }
-    state.save_enabled(window.path().app_data_dir().ok(), enabled)
 }
 
 #[derive(Deserialize)]
@@ -290,6 +286,7 @@ impl RelayState {
                 return;
             }
             list.retain(|s| slot.scope.as_ref() == Some(&s.conv));
+            if !slot.control { for item in &mut list {item.control=false;} }
             let before = l.bindings.convs();
             l.bindings.set(&list);
             changed = before.len() != list.len() || list.iter().any(|s| !before.contains(&s.conv));
@@ -344,7 +341,7 @@ pub(crate) async fn remote_relay_check(window: WebviewWindow, state: tauri::Stat
         return Err(DENIED);
     }
     Ok(matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)))
-        && state.current().is_some_and(|now| Arc::ptr_eq(&now, &l)))
+        && state.slot.borrow().control && state.current().is_some_and(|now| Arc::ptr_eq(&now, &l)))
 }
 
 /// 本人の部屋で登録して、PC の前で許すのを待っている端末と、組織の制限（端末の画面に出す。公開鍵と範囲だけで秘密ではない）。
@@ -365,7 +362,12 @@ pub(crate) async fn remote_relay_owner_view(window: WebviewWindow, state: tauri:
             Some(json!({ "key": URL_SAFE_NO_PAD.encode(key), "device": device.as_str(), "access": if *access == DeviceAccess::Control { "control" } else { "view" } }))
         })
         .collect();
-    Ok(json!({ "limits": { "remote": v.limits.remote, "control": v.limits.control }, "enrollments": enrollments, "plan": plan_json(l.plan.or(state.slot.borrow().plan)) }))
+    let control=state.slot.borrow().control;
+    let devices:Vec<Value>=v.devices.iter().filter_map(|(key,access)|{
+        let device=device_id_for(key)?;
+        Some(json!({"id":device.as_str(),"online":v.online.contains(&device),"access":if *access==DeviceAccess::Control {"control"}else{"view"}}))
+    }).collect();
+    Ok(json!({ "devices":devices,"limits": { "remote": v.limits.remote, "control": v.limits.control && control }, "enrollments": enrollments, "plan": plan_json(l.plan.or(state.slot.borrow().plan)) }))
 }
 
 /// PC の前で「この端末を許可」か「断る」を押した。許可＝待っている端末だけを、本人の部屋が決めた範囲で登録する。
@@ -381,6 +383,14 @@ pub(crate) async fn remote_relay_approve(window: WebviewWindow, state: tauri::St
     }
     Ok(matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)))
         && state.current().is_some_and(|now| Arc::ptr_eq(&now, &l)))
+}
+
+/// PC の前で、許可したスマホを1台だけ外した。
+#[tauri::command]
+pub(crate) fn remote_relay_revoke(window: WebviewWindow, state: tauri::State<'_, RelayState>, device: String) -> Result<(), &'static str> {
+    let l = live(&window, &state)?;
+    let device = DeviceId::parse(&device).ok_or(DENIED)?;
+    l.line.send(Ctl::Revoke { device: Some(device) }).then_some(()).ok_or(DENIED)
 }
 
 /// 窓の返事（owner-link.ts が確かめて会話へ入れたか）。

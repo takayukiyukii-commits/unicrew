@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { UsageOptionsPanel, UsageByModel } from "./UsageOptions";
 import { usageView, defaultUsage } from "@/lib/office/usage-options";
 import { useUsageOptions } from "@/lib/office/use-usage-options";
@@ -21,7 +22,7 @@ export function DeviceUsage() {
   return (
     <details className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]"
       onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary data-testid="setting-deviceUsage" className="cursor-pointer font-semibold">{t("settingsItem.deviceUsage")}</summary>
+      <summary data-testid="setting-deviceUsage" className="cursor-pointer font-semibold"><SettingTile item="deviceUsage" />{t("settingsItem.deviceUsage")}</summary>
       {open && <UsageReport />}
     </details>
   );

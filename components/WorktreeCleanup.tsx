@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup, SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -77,46 +78,47 @@ export function WorktreeCleanup({ settings, onChange }: {
     setMessage(t(checked ? "cleanup.done" : "cleanup.forgot"));
   });
 
-  return <fieldset className="space-y-2 border-t pt-3" disabled={busy}>
-    <legend className="font-semibold pe-2">{t("settingsItem.worktreeCleanup")}</legend>
-    <p>{t("cleanup.about")}</p>
-    {(["removed", "merged"] as const).map((key) => <label key={key} className="flex items-center gap-2">
-      <input type="checkbox" role="switch" checked={rules[key] === true} data-testid={key === "removed" ? "setting-worktreeCleanup" : "cleanup-merged"}
-        onChange={(e) => change({ ...rules, [key]: e.target.checked || undefined })} />
-      {t("cleanup." + key)}
-    </label>)}
-    <label className="flex flex-wrap items-center gap-2">{t("cleanup.idle")}
-      <select className="rounded border bg-transparent px-2 py-1" value={rules.idleDays ?? 0}
-        onChange={(e) => change({ ...rules, idleDays: Number(e.target.value) || undefined })}>
-        <option value={0}>{t("cleanup.off")}</option>
-        {periods.map((days) => <option key={days} value={days}>{t("cleanup.days", { days })}</option>)}
-      </select>
-    </label>
-    <p>{t("cleanup.keep")}</p>
-    <button type="button" disabled={!isTauri()} onClick={review} className="rounded-md border px-3 py-1.5 disabled:opacity-50">
-      {t(enabled ? "cleanup.review" : "cleanup.saved")}
-    </button>
-    {enabled && <button type="button" className="ms-3 underline" onClick={() => change()}>{t("appearance.reset")}</button>}
-    <dialog ref={waiting} onCancel={(event) => event.preventDefault()} className="m-auto rounded-lg p-4 backdrop:bg-black/30">
-      {t("cleanup.wait")}
-    </dialog>
-    <p role="status">{busy ? t("cleanup.wait") : message}</p>
-    {rows && <>
-      {!rows.length && <p>{t("cleanup.empty")}</p>}
-      {rows.map(({ entry, review, plan, error }) => {
-        const reason = review && plan && matchCleanup(entry, review, plan.rules);
-        const pair = entry.target.pair;
-        return <div key={entry.target.folderId ?? entry.target.id} className="space-y-1 break-all rounded-md border p-3">
-          <p className="font-medium">{pair.branch}</p>
-          <p>{pair.root}</p>
-          <p className="text-xs">{t("worktree.origin")} · <bdi>{pair.source}</bdi></p>
-          <p>{error || (review && t("cleanup." + (review.reason || reason || "later")))}</p>
-          <div className="flex flex-wrap items-center gap-3">
-            {reason && <button type="button" className="rounded-md border px-2 py-1" onClick={() => finish(entry, review, plan)}>{t("cleanup.remove")}</button>}
-            <button type="button" className="underline" onClick={() => finish(entry)}>{t("cleanup.forget")}</button>
-          </div>
-        </div>;
-      })}
-    </>}
-  </fieldset>;
+  return <SettingGroup item="worktreeCleanup" heading={<h4 id="worktree-cleanup">{t("settingsItem.worktreeCleanup")}</h4>} className="set-fields">
+    <fieldset aria-labelledby="worktree-cleanup" disabled={busy} className="space-y-2 text-[12.5px]">
+      <p>{t("cleanup.about")}</p>
+      {(["removed", "merged"] as const).map((key) => <SettingRow item="worktreeCleanup" key={key}>
+        <input type="checkbox" role="switch" checked={rules[key] === true} data-testid={key === "removed" ? "setting-worktreeCleanup" : "cleanup-merged"}
+          onChange={(e) => change({ ...rules, [key]: e.target.checked || undefined })} />
+        {t("cleanup." + key)}
+      </SettingRow>)}
+      <label className="flex flex-wrap items-center gap-2">{t("cleanup.idle")}
+        <select className="rounded border bg-transparent px-2 py-1" value={rules.idleDays ?? 0}
+          onChange={(e) => change({ ...rules, idleDays: Number(e.target.value) || undefined })}>
+          <option value={0}>{t("cleanup.off")}</option>
+          {periods.map((days) => <option key={days} value={days}>{t("cleanup.days", { days })}</option>)}
+        </select>
+      </label>
+      <p>{t("cleanup.keep")}</p>
+      <button type="button" disabled={!isTauri()} onClick={review} className="rounded-md border px-3 py-1.5 disabled:opacity-50">
+        {t(enabled ? "cleanup.review" : "cleanup.saved")}
+      </button>
+      {enabled && <button type="button" className="ms-3 underline" onClick={() => change()}>{t("appearance.reset")}</button>}
+      <dialog ref={waiting} onCancel={(event) => event.preventDefault()} className="m-auto rounded-lg p-4 backdrop:bg-black/30">
+        {t("cleanup.wait")}
+      </dialog>
+      <p role="status">{busy ? t("cleanup.wait") : message}</p>
+      {rows && <>
+        {!rows.length && <p>{t("cleanup.empty")}</p>}
+        {rows.map(({ entry, review, plan, error }) => {
+          const reason = review && plan && matchCleanup(entry, review, plan.rules);
+          const pair = entry.target.pair;
+          return <div key={entry.target.folderId ?? entry.target.id} className="space-y-1 break-all rounded-md border p-3">
+            <p className="font-medium">{pair.branch}</p>
+            <p>{pair.root}</p>
+            <p className="text-xs">{t("worktree.origin")} · <bdi>{pair.source}</bdi></p>
+            <p>{error || (review && t("cleanup." + (review.reason || reason || "later")))}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              {reason && <button type="button" className="rounded-md border px-2 py-1" onClick={() => finish(entry, review, plan)}>{t("cleanup.remove")}</button>}
+              <button type="button" className="underline" onClick={() => finish(entry)}>{t("cleanup.forget")}</button>
+            </div>
+          </div>;
+        })}
+      </>}
+    </fieldset>
+  </SettingGroup>;
 }

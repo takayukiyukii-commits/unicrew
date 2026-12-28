@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState, useSyncExternalStore } from "react";
 import { McpAccess } from "./McpAccess";
 import { addedService } from "@/lib/mcp-access";
@@ -134,7 +135,7 @@ export function McpAdditions({ provider, scope, target, data, disabled }: {
       <button type="button" className={link} onClick={() => remove(name)} aria-label={t("mcpAdd.delete", { name })}>{t("common.delete")}</button>
     </div>)}
     {(!data || ready) && <details className="min-w-0" data-mcp-add="">
-      <summary className="cursor-pointer py-1 font-medium">{t("mcpAdd.title")}</summary>
+      <summary className="cursor-pointer py-1 font-medium"><SettingTile item="mcpServers" />{t("mcpAdd.title")}</summary>
       {!data ? <p>{t("mcpAdd.load")}</p> : <div className="grid min-w-0 gap-2 py-1">
         <p>{t("mcpAdd.info")}</p>
         <label className="flex min-w-0 flex-wrap items-center gap-1">{t("mcpAdd.name")}

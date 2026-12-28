@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/toast";
@@ -16,7 +17,7 @@ const shortcut = (system: ShortcutSystem) => system === "mac" ? "⌘Q" : "Ctrl+Q
 export function QuitSetting({ value, change }: { value?: QuitMode; change: (value?: QuitMode) => void }) {
   const { t } = useTranslation();
   const key = useMemo(() => shortcut(shortcutSystem()), []);
-  return <label className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+  return <SettingRow item="confirmQuit">
     <span className="font-medium">{t("settingsItem.confirmQuit")} · <kbd>{key}</kbd></span>
     <select data-testid="setting-confirmQuit" value={quitMode(value)} className="max-w-full rounded-lg bg-[var(--color-bg)] px-2 py-2"
       onChange={(e) => {
@@ -25,7 +26,7 @@ export function QuitSetting({ value, change }: { value?: QuitMode; change: (valu
       }}>
       {(["hold", "double-click", "direct"] as const).map((id) => <option key={id} value={id}>{t("quit." + id)}</option>)}
     </select>
-  </label>;
+  </SettingRow>;
 }
 
 function unavailable() {

@@ -1,5 +1,7 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
+
 import { useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -61,7 +63,7 @@ export function ExtraModelSettings({ extra, loading, available, add, remove }: P
   const action = "rounded-lg px-2.5 py-2 font-medium disabled:opacity-60";
   return <details ref={panel} data-extra-model="" className="text-xs"
     onToggle={(e) => { if (!e.currentTarget.open) cancel(); }}>
-    <summary className="cursor-pointer py-1.5 font-medium" ref={summary}>
+    <summary className="cursor-pointer py-1.5 font-medium" ref={summary}><SettingTile item="modelList" />
       {extra ? t("extra.added") + " · " + modelTitle(extra) : t("extra.add")}
       {extra && !loading && !available && <span className="block font-normal" role="status">{t("extra.unavailable")}</span>}
     </summary>

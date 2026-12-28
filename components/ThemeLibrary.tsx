@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { presetVars } from "@/lib/appearance";
 import { askUser } from "@/lib/ask-user";
@@ -61,7 +62,7 @@ export function ThemeLibrary({disabled,choose}:{disabled:boolean;choose:(colors:
   const reset=()=>{setResult(undefined);setPack(undefined);setError("")};
   return <details data-vsx="" className="space-y-2 rounded-xl border border-[var(--color-border)] p-3 text-xs leading-relaxed [overflow-wrap:anywhere]"
     onToggle={event=>{if(!event.currentTarget.open){current.current?.abort();reset();setWord("")}}}>
-    <summary className="font-medium">{t("vsx.title")}</summary>
+    <summary className="font-medium"><SettingTile item="colorThemes" />{t("vsx.title")}</summary>
     <p>{t(permitted?"vsx.hint":"vsx.blocked")}</p>
     <div className="flex min-w-0 flex-wrap items-center gap-1">
       <input data-vsx-word="" className={surface+" flex-[1_1_10rem]"} type="search" autoComplete="off" maxLength={64}

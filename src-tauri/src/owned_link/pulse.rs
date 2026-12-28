@@ -134,8 +134,7 @@ impl OwnerState {
     ) -> LinkResult<Value> {
         let sharing = self.live.lock().await.is_some();
         let result = self.ask(window, local, account, epoch).await;
-        // 照会の中で本体が共有を手元で終えたら（通信断・期限・方針・UNIHUB からの終了）、段2の紐付けもその場で外す。
-        // 窓が終わりを受け取るのを待たない。段2の門が閉じているときは何もしない。
+        // 直接接続が終了したら、窓が知らせを受ける前に残っている紐付けを外す。
         let relay = window.state::<crate::remote_relay::app::RelayState>();
         if sharing && self.live.lock().await.is_none() {
             relay.owner_stopped();
@@ -144,12 +143,21 @@ impl OwnerState {
         match &result {
             Ok(v) if matches!(v["phase"].as_str(), Some("paired" | "preparing" | "live"))
                 && v["closing"] != true && self.epoch.load(Ordering::Acquire) == epoch => {
-                relay.on_paired(window.app_handle(), account);
+                self.desktop.paired(local.accepted, v);
+                if self.desktop.open() {
+                    self.desktop.restore_relay(window.app_handle());
+                    local.direct=v["direct"]==true;
+                }
             }
             // 期限切れは ask 内で接続を破棄し、既存の経路だけ後始末している。
-            _ if local.account.is_none() => {}
+            _ if local.account.is_none() => self.desktop.lock(),
             Err(code) if matches!(*code, OFFLINE | RETRYING | broker::BUSY) => {}
-            _ => relay.pause_managed(),
+            _ => {
+                if matches!(result, Ok(_) | Err(DENIED | "CONNECTION_DISABLED")) {
+                    self.desktop.lock();
+                }
+                relay.pause_managed();
+            }
         }
         result
     }
@@ -168,7 +176,7 @@ impl OwnerState {
         }
         // 返事の時刻ではなく、聞いた時刻から数える。
         let asked = Pulse::now();
-        let reply = timeout(budget, account.post(json!({"action":"poll"})))
+        let reply = timeout(budget, self.until_cut(epoch,local.keep.poll(account)))
             .await
             .unwrap_or(Err(OFFLINE));
         if self.epoch.load(Ordering::Acquire) != epoch {
@@ -188,12 +196,18 @@ impl OwnerState {
                     }
                     self.cut_if_current(epoch).await?;
                 }
+                if local.keep.kept() || error == broker::SIGNED_OUT {
+                    return Err(error);
+                }
                 if let Some(request) = cleanup_after_denial(
                     error,
                     &window.state::<crate::remote_relay::app::RelayState>(),
                 ) {
                     local.peers.remove(None);
                     local.account = None;
+                    local.accepted = false;
+                    local.keep.discard().await;
+                    self.desktop.lock();
                     self.policy.clear();
                     let old = account.clone();
                     tauri::async_runtime::spawn(async move {
@@ -206,6 +220,12 @@ impl OwnerState {
             }
         };
         let phase = response["phase"].as_str().unwrap_or_default();
+        if local.keep.kept() && !matches!(phase, "paired" | "live" | "preparing") {
+            if self.age().await.is_some() {
+                self.stop_unexpected(window, account, epoch).await?;
+            }
+            return Err(OFFLINE);
+        }
         if !matches!(phase, "new" | "matched" | "paired" | "live" | "preparing") {
             self.stop_unexpected(window, account, epoch).await?;
             return Err(ENDED);
@@ -218,6 +238,15 @@ impl OwnerState {
         {
             self.stop_unexpected(window, account, epoch).await?;
             return Err("CONNECTION_POLICY");
+        }
+        if local.accepted && matches!(phase, "paired" | "live" | "preparing") {
+            local.keep.sync(account, &response).await?;
+            if self.epoch.load(Ordering::Acquire) != epoch {
+                return Err(broker::BUSY);
+            }
+            if local.keep.kept() {
+                self.desktop.keep()
+            }
         }
         let mut live = self.live.lock().await;
         if self.epoch.load(Ordering::Acquire) != epoch {
@@ -281,7 +310,8 @@ impl OwnerState {
             }
         }
         Ok(
-            json!({"phase":phase,"host":account.id(),"grants":visible,"limits":response["limits"],
+            json!({"phase":phase,"direct":response["direct"]==true,"host":account.id(),"grants":visible,"limits":response["limits"],
+            "kept":local.keep.kept(),"noVault":local.keep.warning(),
             "hooks":response["hooks"],"code":response["code"],"expires":response["expires"],
             "ended":ended,"closing":response["closing"]==true}),
         )

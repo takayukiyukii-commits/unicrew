@@ -2,7 +2,7 @@
 
 - 配布: GitHub Releases（タグpush→release.ymlで3OS CI・Ed25519署名付き自動更新）
 - 構成: Tauri v2 / Next.js / Rust（src-tauri）
-- 位置づけ: 本体は無料・Apache-2.0 のデスクトップアプリ。手元の機能には自社アカウント不要。外部 AI・API の契約は利用者ごと。端末の接続に UNIHUB を使う
+- 位置づけ: 本体は無料・Apache-2.0 のデスクトップアプリ。新規利用は UNIHUB でサインインする。以前の利用を保存先で確認できた PC は手元の機能を引き続きサインインなしで使える。外部 AI・API の契約は利用者ごと。端末の接続に UNIHUB を使う
 
 ## この製品特有の地雷・決定事項（事故実績ベース）
 - Cargo.lockは必ずコミット（gitignore禁止。CIがフレッシュ解決して上流非互換を掴む）

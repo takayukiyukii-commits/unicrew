@@ -52,7 +52,7 @@ def verify(browser,lang,width):
         def click(key):
             item(key).click()
         heading=page.get_by_test_id("setting-measurements")
-        status=heading.locator("..").get_by_role("status")
+        status=page.locator(".set-group").filter(has=heading).get_by_role("status")
         expect(item("start")).to_be_visible()
         assert page.evaluate("collect.changes.length===0&&!collect.active")
         click("start")

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { HIDDEN_PROVIDERS } from "@/lib/types";
@@ -65,7 +66,7 @@ export function CliProfiles() {
   }
   return <details className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-xs" data-cli-profiles=""
     onToggle={e => { if (e.currentTarget.open) void change({action:"list"}); }}>
-    <summary className="cursor-pointer text-[13px] font-semibold" data-testid="setting-cliProfiles">{t("settingsItem.cliProfiles")}</summary>
+    <summary className="cursor-pointer text-[13px] font-semibold" data-testid="setting-cliProfiles"><SettingTile item="cliProfiles" />{t("settingsItem.cliProfiles")}</summary>
     <div className="mt-2 space-y-2 leading-relaxed">
       <p>{t("cliProfiles.help")}</p>
       <p className="text-[var(--color-muted)]">{t("cliProfiles.privacy")}</p>
@@ -115,7 +116,7 @@ export function CliProfiles() {
             <p>{t("cliProfiles.platform")}</p>
           </>}
         </div> : <details key={provider} data-cli-advanced="">
-          <summary className="cursor-pointer py-1 font-medium">{t("cliProfiles.advanced")}</summary>
+          <summary className="cursor-pointer py-1 font-medium"><SettingTile item="cliProfiles" />{t("cliProfiles.advanced")}</summary>
           <div className="mt-1 space-y-2 [overflow-wrap:anywhere]">
             <label className="flex items-start gap-2">
               <input type="checkbox" role="switch" checked={custom} className="mt-1" data-cli-custom=""

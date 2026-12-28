@@ -41,7 +41,9 @@ def check(lang):
         with browser.new_context(locale=lang, viewport={"width": 1440, "height": 900}, service_workers="block") as ctx:
             ctx.set_default_timeout(9000)
             ctx.route("**/*", route)
-            ctx.add_init_script(BRIDGE.replace("DATA", json.dumps(data)))
+            # 配布版では配列を返す。未定義コマンドの既定の null では一覧を描けない。
+            ctx.add_init_script(BRIDGE.replace("DATA", json.dumps(data)).replace(
+                "switch (cmd) {", 'switch (cmd) {case "browser_auth_accounts":case "cli_profiles":return [];'))
             page = ctx.new_page()
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))

@@ -36,7 +36,7 @@ export function TailSharing({busy,name,change}:Props){
         {t(checking?"devices.working":"devices.tailFind")}
       </button>
       {error&&<p data-tail-error="" role="alert">{error}</p>}
-      {name&&<div data-tail-disclosure="" className="space-y-1 rounded-lg bg-amber-50 p-3 text-amber-950">
+      {name&&<div data-tail-disclosure="" className="space-y-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[var(--color-text)]">
         <p>{t("devices.tailPrivacy")}</p>
         <strong dir="ltr" className="block break-all">{name}</strong>
       </div>}

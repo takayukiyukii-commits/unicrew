@@ -2,8 +2,9 @@
 
 import { createPortal } from "react-dom";
 import { WebLinks } from "./WebLinks";
-import { useContext, useEffect, useRef, useState, type MouseEvent } from "react";
-import { ChatButton } from "./ChatHint";
+import { useContext, useEffect, useImperativeHandle, useRef, useState, type MouseEvent, type Ref } from "react";
+import { GitHubItemDetails } from "./GitHubItemDetails";
+import { isTauri } from "@/lib/tauri";
 import { CircleDot, GitPullRequest, X } from "lucide-react";
 import type { Office } from "@/lib/office/types";
 import { effectiveWriters } from "@/lib/project-writer";
@@ -151,9 +152,11 @@ function ReviewedFiles({ item, allowGuide }: { item: GitHubItem; allowGuide: boo
 type Entry = { source: GitHubSource; shortcuts?: never }
   | { source?: never; shortcuts: Record<GitHubSection, boolean> };
 
-export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writing, guide, styleSettings }: Entry & {
+export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVisit, entryRef, writing, guide, styleSettings }: Entry & {
   styleSettings: GitWriting;
+  entryRef?: Ref<(section: GitHubSection) => void>;
   office: Office;
+  onVisit?: (id: string) => boolean;
   onDraft: (text: string) => boolean; writing: boolean; guide: boolean;
 }) {
   const { t, locale } = useOfficeT();
@@ -235,14 +238,15 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
         if (!target) {
           const workspace = office.workspace;
           setChecked(null);
-          if (!workspace) { setError("changes.noRepo"); return; }
+          if (!isTauri()) { setError("github.desktopOnly"); return; }
+          if (!workspace) { setError("github.chooseFolder"); return; }
           const status = await workspaceStatus(workspace).catch((e) => {
-            if (current === generation.current) setError(String(e).includes("NOT_A_REPO") ? "changes.noRepo" : "changes.error");
+            if (current === generation.current) setError(String(e).includes("NOT_A_REPO") ? "github.chooseFolder" : "changes.error");
             return null;
           });
           if (!status || current !== generation.current) return;
           const { history } = status;
-          if (!history) { setError("changes.noRepo"); return; }
+          if (!history) { setError("github.chooseFolder"); return; }
           if (!history.commits[0]?.id) { setError("changes.noHistory"); return; }
           if (!history.branch) { setError("changes.detached"); return; }
           const expected = office.worktree?.branch ?? office.localBranch?.current;
@@ -363,11 +367,23 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
     }
   };
 
+  useImperativeHandle(entryRef, () => (next: GitHubSection) => {
+    if (!busy && !dialog.current?.open && shortcuts?.[next]) void start(null, next);
+  });
   const issues = section === "issues";
+  const itemDetails = (item: { number: number; head?: string | null }) => source && project && (
+    <GitHubItemDetails office={office} source={{ ...source, project }} linked={linked} disabled={busy}
+      item={{ number: item.number, kind: issues ? "issue" : "pull" }} head={item.head}
+      visit={onVisit && (id => {
+        if (!dialog.current?.open || busy || !onVisit(id)) return false;
+        dialog.current?.close();
+        return true;
+      })} />
+  );
   const rows = result ? (issues ? filterIssues(result.items, filter) : result.items) : [];
   const { labels, assignees } = issueChoices(result?.items ?? [], filter);
   const panel = (
-    <dialog ref={dialog} aria-label={t("github.entry")}
+    <dialog ref={dialog} data-github-dialog="" aria-label={t("github.entry")}
       onCancel={(e) => { if (sending) e.preventDefault(); }}
       onClickCapture={(e) => { if (sending) { e.preventDefault(); e.stopPropagation(); } }}
       onClose={() => {
@@ -406,12 +422,12 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
             </div>
           </>}
           {loading && <p role="status">{t("github.connection")}</p>}
-          {error && <p role="alert" className="text-red-800">{t(error)}</p>}
+          {error && <p role="alert" className="text-red-800">{t(error)} {error === "github.origin" && t("github.checkOrigin")}</p>}
           {notice && <p role="status">{t(notice)}</p>}
           {!busy && <SourceGuides/>}
         </header>
         {directory && source && project && section === "repository" && <RepositoryPulls repo={repo} list={directory} busy={busy}
-          detail={(item) => <GitHubReview sending={sending} onSending={onSending} key={item.head} item={item} source={source} project={project} onDraft={onDraft} />}
+          detail={(item) => <>{itemDetails(item)}<GitHubReview sending={sending} onSending={onSending} key={item.head} item={item} source={source} project={project} onDraft={onDraft} /></>}
           onPage={(more) => void readDirectory(more)} onAct={act} />}
         {source && result && <div className="min-h-0 space-y-3 overflow-auto p-4">
           {issues && <div className="grid gap-2 rounded-lg bg-slate-50 p-3">
@@ -458,6 +474,7 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
               {item.assignees ? (item.assignees.length ? <>{t("github.assignee")} · {item.assignees.map((login) =>
                 <bdi key={login} className="mr-1">@{login}</bdi>)}</> : t("github.unassigned")) : t("github.noAssignees")}
             </p>}
+            {itemDetails(item)}
             {project && <GitHubReview sending={sending} onSending={onSending} key={item.head} item={item} source={source} project={project} onDraft={onDraft} />}
             {item.head && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
               <span className={item.conflict ? "font-semibold text-red-800" : "text-slate-700"}>
@@ -508,12 +525,16 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, writi
     </dialog>
   );
   return <>
-    {shortcuts ? <>
-      {shortcuts.pulls && <ChatButton data-github-entry="pulls" label={t("github.pullsEntry")} aria-haspopup="dialog"
-        onClick={() => void start(null, "pulls")}><GitPullRequest size={16} aria-hidden /></ChatButton>}
-      {shortcuts.issues && <ChatButton data-github-entry="issues" label={t("github.issuesEntry")} aria-haspopup="dialog"
-        onClick={() => void start(null, "issues")}><CircleDot size={16} aria-hidden /></ChatButton>}
-    </> : <button type="button" aria-haspopup="dialog" className="flex w-full items-center justify-center gap-1 rounded-md border px-2 py-2 font-semibold hover:bg-slate-50"
+    {shortcuts ? <nav aria-label="GitHub" className="grid gap-0.5">
+      {(["pulls","issues"] as const).map(s => shortcuts[s] &&
+        <button key={s} type="button" data-github-entry={s} aria-haspopup="dialog"
+          title={t(s === "pulls" ? "github.pullsEntry" : "github.issuesEntry")}
+          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium [overflow-wrap:anywhere] hover:bg-[var(--color-picked)]"
+          onClick={() => void start(null, s)}>
+          {s === "pulls" ? <GitPullRequest size={15} className="shrink-0" aria-hidden /> : <CircleDot size={15} className="shrink-0" aria-hidden />}
+          {t(s === "pulls" ? "github.pullsShortcut" : "github.issuesShortcut")}
+        </button>)}
+    </nav> : <button type="button" aria-haspopup="dialog" className="flex w-full items-center justify-center gap-1 rounded-md border px-2 py-2 font-semibold hover:bg-slate-50"
       onClick={() => void start(null)}><GitPullRequest size={14} aria-hidden="true" />{t("github.entry")}</button>}
     {/* 左の一覧が小さい画面で閉じても、開いた確認画面を隠さない。 */}
     {shortcuts ? createPortal(panel, document.body) : panel}

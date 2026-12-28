@@ -27,16 +27,16 @@ ACTIONS = """
           const r=args.request;
           window.ownerActions.push(r.action);
           switch(r.action) {
-            case 'info': return {available:true,supported:true,signed:false,installed:true};
+            case 'programInfo': case 'info': return {available:true,supported:true,signed:false,installed:true};
             case 'begin':window.phase="new";return {host:"test-host",code:"04860552"};
             case 'accept':if(r.code!=="680045")throw Error("code");window.phase="paired";return true;
             case 'share':
-              if(r.ask!==true)throw Error("ask");
+              if(r.ask!==true||(!r.tail&&r.direct!==true))throw Error("ask or route");
               await new Promise(ok=>window.online=ok);
               window.phase="live";window.session=r.scope;window.offer();return true;
             case 'poll':
               if(window.outage)throw Error("CONNECTION_RETRYING");
-              return {phase:window.phase,host:"test-host",code:"680045",expires:"2026-12-19T06:15:00Z",
+              return {phase:window.phase,direct:true,host:"test-host",code:"680045",expires:"2026-12-19T06:15:00Z",
               ended:window.endReason,closing:window.closing,
               limits:window.limits??{askOnly:false,remote:'control',outside:true},grants:structuredClone(window.grants)};
             case 'allow':window.grants.find(g=>g.id===r.id).state="active";return true;
@@ -93,6 +93,7 @@ def verify(browser, lang, width):
         page.evaluate("window.phase='matched'")
         expect(page.locator("[data-pair-code]")).to_have_text("680045", timeout=8500)
         page.locator("[data-device-confirm]").click()
+        page.locator("[data-device-advanced] > summary").click()
         expect(page.locator("[data-owner-expiry]")).to_contain_text("2026")
         expect(page.locator("[data-share-terminal]")).not_to_be_checked()
         expect(page.locator("[data-share-alert]")).not_to_be_checked()
@@ -101,11 +102,11 @@ def verify(browser, lang, width):
         expect(view).to_contain_text("Old question")
         assert "QA_MUST_HIDE" not in view.inner_text()
         page.evaluate("window.rejectChange=true")
-        page.locator("[data-device-start]").click()
+        page.locator("[data-device-direct]").click()
         page.wait_for_function("window.dialogs===1")
         assert "share" not in page.evaluate("window.ownerActions")
         page.evaluate("window.rejectChange=false")
-        page.locator("[data-device-start]").click()
+        page.locator("[data-device-direct]").click()
         expect(page.locator("[data-owner-preparing]")).to_be_visible()
         expect(page.locator("[data-device-stop]")).to_have_count(0)
         expect(page.locator("[data-device-allow]")).to_have_count(0)
@@ -135,14 +136,16 @@ def verify(browser, lang, width):
         page.wait_for_function("window.sent.includes('agent_send')")
         assert page.evaluate("window.sent.filter(c=>c==='agent_send').length") == 1
         page.locator("[data-owner-active]").click()
+        page.locator("[data-device-advanced] > summary").click()
         page.locator("[data-device-revoke-all]").click()
         expect(page.locator("[data-device-access]")).to_have_count(0)
         assert not receive(page, {"action":"view"})["ok"]
         page.locator("[data-device-stop]").click()
         expect(panel.locator("[data-device-start]")).to_have_count(1)
         expect(panel.locator("[data-share-terminal]")).not_to_be_checked()
+        page.locator("[data-device-advanced] > summary").click()
         page.evaluate("window.online=undefined")
-        page.locator("[data-device-start]").click()
+        page.locator("[data-device-direct]").click()
         page.wait_for_function("typeof window.online==='function'")
         page.evaluate("window.online()")
         expect(page.locator("[data-device-stop]")).to_be_visible()

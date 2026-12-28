@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useTranslation } from "@/lib/i18n";
 import { COMPACT_WINDOWS, isCompactWindow } from "@/lib/office/compact-window";
 import type { AppSettings } from "@/lib/types";
@@ -17,7 +18,7 @@ export function CompactSettings({ settings, onChange }: { settings: AppSettings;
   const help = "text-xs leading-relaxed text-[var(--color-secondary-text)]";
 
   return <section className="space-y-2 text-[13px]">
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="autoCompactWindow">
       <span><AgentIcon provider="claude" />{t("settingsItem.autoCompactWindow")}</span>
       <select data-testid="setting-autoCompactWindow" className={select} aria-describedby="compact-window-help"
         value={invalid ? "invalid" : saved ?? ""} aria-invalid={invalid || (!loading && !ready && saved !== undefined)}
@@ -32,13 +33,13 @@ export function CompactSettings({ settings, onChange }: { settings: AppSettings;
           {value === "auto" ? t("compact.auto") : t("compact.count", { n: Number(value).toLocaleString(locale) })}
         </option>)}
       </select>
-    </label>
+    </SettingRow>
     <div id="compact-window-help" className={help}>
       <span role="status">{loading ? t("compact.check") : invalid || (!ready && saved !== undefined)
         ? t("compact.reset") : ready ? t("compact.help") : t("compact.noSupport")}</span>
       {!loading && !ready && <> <button type="button" className="underline" onClick={refresh}>{t("compact.checkAgain")}</button></>}
     </div>
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="handoffHint">
       <span><AgentIcon provider="claude" />{t("settingsItem.handoffHint")}</span>
       <select data-testid="setting-handoffHint" className={select} aria-describedby="handoff-hint-help"
         value={hint === "off" || hint === "immediate" || hint === "beforeExpiry" ? hint : ""}
@@ -51,10 +52,10 @@ export function CompactSettings({ settings, onChange }: { settings: AppSettings;
         <option value="immediate">{t("usageSettings.afterReply")}</option>
         <option value="off">{t("usageSettings.noHint")}</option>
       </select>
-    </label>
+    </SettingRow>
     <p id="handoff-hint-help" className={help}>{t("usageSettings.handoffHelp")}
       {hint === "beforeExpiry" && <> {t("usageSettings.expiryHelp")}</>}</p>
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="idleCompaction">
       <span><AgentIcon provider="claude" />{t("settingsItem.idleCompaction")}</span>
       <select data-testid="setting-idleCompaction" className={select} aria-describedby="idle-compact-help"
         value={settings.idleCompaction === "onReturn" || settings.idleCompaction === "beforeCacheExpires" ? settings.idleCompaction : ""}
@@ -66,7 +67,7 @@ export function CompactSettings({ settings, onChange }: { settings: AppSettings;
         <option value="onReturn">{t("compact.whenBack")}</option>
         <option value="beforeCacheExpires">{t("compact.beforeExpiry")}</option>
       </select>
-    </label>
+    </SettingRow>
     <p id="idle-compact-help" className={help}>{t("compact.idleHelp")}</p>
   </section>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup } from "@/components/SettingsLayout";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chooseScreen, removeScreen, screenError, screenStatus, type ScreenStatus } from "@/lib/custom-screen";
 import { useTranslation } from "@/lib/i18n";
@@ -58,8 +59,7 @@ export function CustomScreenSettings() {
   const once = (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); };
   const kept = !!status && status.saved !== "none";
   return (
-    <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2 text-[12.5px]">
-      <h4 data-testid="setting-customScreen" tabIndex={-1} className="font-semibold text-[13px]">{tr("settingsItem.customScreen")}</h4>
+    <SettingGroup item="customScreen" heading={<h4 data-testid="setting-customScreen" tabIndex={-1} className="font-semibold text-[13px]">{tr("settingsItem.customScreen")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-2 text-[12.5px]">
       <p className="text-[var(--color-muted)]">{tr("customScreen.intro")}</p>
       {!status ? <p>{tr(unread ? "cliCommand.unread" : "cliCommand.checking")}</p> : !status.supported ? <p>{tr("customScreen.unsupported")}</p> : <>
         <p id="customScreen-warn">{tr("customScreen.warn")}</p>
@@ -88,6 +88,6 @@ export function CustomScreenSettings() {
         </button>}
       </>}
       {error && <p role="alert">{tr(error.key, { theirs: error.theirs ?? "", ours: UNICREW_VERSION })}</p>}
-    </section>
+    </SettingGroup>
   );
 }

@@ -2,7 +2,7 @@
  * 端末の側の接続の進め方：中継への名乗り → Noise の握手 → 能力の取り決め → 続きから → 出来事と命令。
  *
  * - 通信（WebSocket）・暗号（Noise）・札の取り寄せ・時計・乱数は、呼ぶ側が渡す（DeviceHost）。ここは順番と状態だけ。
- * - 切れたら、ゆらぎ付きで 1・2・4…秒（上限 30 秒）あけてつなぎ直し、最後に受けた番号から続きを頼む。
+ * - 切れたら、ゆらぎ付きで 1・2・4…秒（上限 10 秒）あけてつなぎ直し、最後に受けた番号から続きを頼む。
  * - 札は、同じ接続のまま、期限の 60 秒前に取り替える。
  * - 命令は、つながっているときだけ送る（切れているあいだの命令をためて、あとから実行させない）。
  *   送ったあとに切れた命令は、つなぎ直したときに結果だけを問い合わせる（もう一度は実行させない）。
@@ -41,6 +41,7 @@ export type Notice =
   | "busy"
   | "share_off"
   | "share_changed"
+  | "paused"
   | "account_check"
   | "history_lost"
   | "revoked"
@@ -48,11 +49,11 @@ export type Notice =
   | "ticket"
   | "version";
 /** 自動ではつなぎ直さない知らせ */
-const FINAL: readonly Notice[] = ["revoked", "choose_devices", "ticket", "version", "share_changed", "account_check"];
+const FINAL: readonly Notice[] = ["revoked", "choose_devices", "ticket", "version", "share_changed", "paused", "account_check"];
 
 /** 通信の失敗と区別して、一覧や共有の選び直しが必要な場合だけ再試行を止める。 */
 export class TicketStopped extends Error {
-  constructor(readonly notice: "revoked" | "choose_devices" | "share_changed" | "ticket" | "account_check") {
+  constructor(readonly notice: "revoked" | "choose_devices" | "share_changed" | "paused" | "ticket" | "account_check") {
     super(notice);
   }
 }
@@ -65,7 +66,9 @@ export function ticketError(error: unknown): Error {
   if (reason === "offline") return new PcOffline("offline");
   if (reason === "choose_pcs") return new TicketStopped("choose_devices");
   if (reason === "revoked") return new TicketStopped("revoked");
-  if (reason === "unavailable" || reason === "disabled") return new TicketStopped("share_changed");
+  if (reason === "not_sharing" || reason === "unavailable") return new TicketStopped("share_changed");
+  // 受付を止めている（使用量の上限・点検）。PC の共有は続いているので、共有の終わりとは言わない
+  if (reason === "disabled") return new TicketStopped("paused");
   if (reason === "pending") return new TicketStopped("ticket");
   if (typeof reason === "string" && ["mfa_required", "mfa_setup_required", "access_blocked", "terms", "passkey", "login", "signin", "changed"].includes(reason))
     return new TicketStopped("account_check");
@@ -119,10 +122,12 @@ export const RESUME_GAP_MS = 2_000;
 export const SHARE_RETRY_MS = 5_000;
 /** 返事の来ない命令の結果を問い合わせるまで */
 export const QUERY_AFTER_MS = 20_000;
-/** つなぎ直しの上限 */
-export const MAX_BACKOFF_MS = 30_000;
-/** これだけ続いた接続のあとは、つなぎ直しの間を最初に戻す */
-export const STABLE_MS = 30_000;
+/** PC が命令の番号を覚えているのは 24 時間。その手前からは、「無い」という答えを「届いていない」と読まない（二重に頼ませない） */
+export const KNOWN_MS = 23 * 60 * 60 * 1000;
+/** つなぎ直しの上限。画面を見て待っている人がいるので、PC 側（30 秒）より短くする */
+export const MAX_BACKOFF_MS = 10_000;
+/** これだけ続いた接続のあとは、つなぎ直しの間を最初に戻す。移動中は短い切断が続くので、長くしない */
+export const STABLE_MS = 10_000;
 /** 札が続けて断られたら、自動のつなぎ直しをやめる回数 */
 export const MAX_TICKET_FAILS = 3;
 /** 中継から届く 1 通（base64url の文字数）の上限 */
@@ -130,7 +135,7 @@ const MAX_SEALED_TEXT = Math.ceil(((MAX_FRAME_BYTES + TAG_LEN) * 4) / 3);
 
 const utf8 = new TextEncoder();
 
-/** つなぎ直しまでの間：1・2・4…秒（上限 30 秒）の半分から全部までに揺らす */
+/** つなぎ直しまでの間：1・2・4…秒（上限 10 秒）の半分から全部までに揺らす */
 export function backoffMs(attempt: number, random: number): number {
   const base = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(Math.max(attempt, 0), 10));
   return Math.floor(base / 2 + (base / 2) * Math.min(Math.max(random, 0), 1));
@@ -416,10 +421,13 @@ export class DeviceSession {
       case "snapshot":
         if (frame.conv === this.convId) this.step(onSnapshot(this.conv, frame.seq, frame.snapshot));
         return;
-      case "result":
+      case "result": {
         if (frame.commandId === this.probe) return this.probed("yes");
-        this.settle(frame.commandId, { ok: true, state: frame.state, duplicate: frame.duplicate === true });
+        const p = this.pending.get(frame.commandId);
+        const forgotten = frame.state === "none" && !!p && this.host.now() - p.sentAt >= KNOWN_MS;
+        this.settle(frame.commandId, { ok: true, state: forgotten ? "unknown" : frame.state, duplicate: frame.duplicate === true });
         return;
+      }
       case "error":
         return this.onError(frame.code, frame.commandId);
       default:
@@ -431,8 +439,10 @@ export class DeviceSession {
   private onError(code: ErrorCode, commandId?: CommandId): void {
     if (commandId && commandId === this.probe) return this.probed(code === "read_only" ? "no" : "unknown");
     if (commandId) {
+      // この命令の答えを先に決める（下の probed が「見るだけになった」で上書きすると、断られたことが分からなくなる）
+      this.settle(commandId, { ok: false, why: code });
       if (code === "read_only") this.probed("no");
-      return this.settle(commandId, { ok: false, why: code });
+      return;
     }
     if (code === "choose_devices") return this.end("choose_devices");
     if (code === "not_bound") {

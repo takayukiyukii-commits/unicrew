@@ -40,6 +40,7 @@ vi.mock("@/lib/toast", () => ({ showToast: vi.fn() }));
 vi.mock("@/lib/ask-user", () => ({ askUser: vi.fn() }));
 import OfficeView from "@/components/office/OfficeView";
 import { askUser } from "@/lib/ask-user";
+import { ownerContext, ownerStatus } from "@/lib/office/owner-link";
 import { showToast } from "@/lib/toast";
 
 const now = Date.now();
@@ -281,4 +282,19 @@ describe("文章の入力欄にいるまま、キーで移る", () => {
     expect(titles).toHaveLength(3);
     titles.forEach((title, i) => expect(title.endsWith(" · Ctrl+" + (i + 1))).toBe(true));
   });
+});
+
+it("QR や設定の窓を開いていても許可したスマホの指示は受け、題を付け替えている途中は受けない", async () => {
+  const now = () => { const c = ownerContext()!; return [c.available, c.reachable]; };
+  expect(now()).toEqual([true, true]);
+  await draw({ shortcutsBlocked: true });
+  // 手元のキー操作とほかのアプリからの操作は止めたまま
+  expect(now()).toEqual([false, true]);
+  await act(async () => { expect(ownerContext()!.dispatch({ t: "boss", text: "スマホから", at: Date.now() })).toBe(true); });
+  expect(run().log.some((line) => line.kind === "boss" && line.text === "スマホから")).toBe(true);
+  // 一覧に出ている題を、共有の画面にも出す（依頼の題が付いたら替わる）
+  await change((r) => ({ usage: { ...r.usage, title: "依頼の題" } }) as Partial<OfficeRun>);
+  expect(ownerStatus().source).toMatchObject({ title: a.name, label: "依頼の題" });
+  await draw({ active: false });
+  expect(ownerContext()).toBeUndefined();
 });

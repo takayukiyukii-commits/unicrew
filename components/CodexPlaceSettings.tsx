@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { isPlaceName } from "@/lib/office/codex-place";
@@ -49,7 +50,7 @@ export function CodexPlaceSettings({ settings, onChange }: { settings: AppSettin
   const result = shown?.result;
   const command = result && (!result.found ? INSTALL : result.login === "no" ? "codex login" : "");
   return <section className="space-y-2 text-[13px]">
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="codexWsl">
       <span><AgentIcon provider="codex" />{t("settingsItem.codexWsl")}</span>
       <select data-testid="setting-codexWsl" aria-describedby="codex-place-help" aria-invalid={invalid || gone}
         className="min-w-0 max-w-full rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
@@ -64,7 +65,7 @@ export function CodexPlaceSettings({ settings, onChange }: { settings: AppSettin
         {unlisted && <option value={name} disabled={gone}>{t("codexPlace.wsl", { name: name! })}</option>}
         {names?.map((place) => <option key={place} value={place}>{t("codexPlace.wsl", { name: place })}</option>)}
       </select>
-    </label>
+    </SettingRow>
     <div id="codex-place-help" className="space-y-1 text-xs leading-relaxed text-[var(--color-secondary-text)]">
       <p>{invalid ? t("codexSpeed.reset") : t("codexPlace.help")}</p>
       {name && <>

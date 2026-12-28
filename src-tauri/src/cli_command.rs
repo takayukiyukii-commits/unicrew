@@ -944,8 +944,15 @@ pub fn second_launch(app: &tauri::AppHandle, argv: Vec<String>) {
     if let Some(request) = accept(app, &argv) {
         keep(app, request);
     }
-    // どちらの画面で開くかを聞いている間は、依頼を預けるだけにする。ここで窓を作ると、答える前に元の画面が開いてしまう。
-    if crate::custom_screen::asking() {
+    // 起動時の案内を出している間は依頼を預けるだけにして、本体の窓を作らない。
+    if !app
+        .try_state::<crate::owned_link::OwnerState>()
+        .is_some_and(|owner| {
+            owner
+                .desktop
+                .may_show_on_second_launch(crate::custom_screen::asking())
+        })
+    {
         return;
     }
     // 別の場所の UNICREW が消えたあと、動いているこの UNICREW を開き直したときも、端末の unicrew をこちらに合わせる。
@@ -959,17 +966,13 @@ pub fn second_launch(app: &tauri::AppHandle, argv: Vec<String>) {
             let _ = app.emit_to("main", "cli:open-folder", ());
         }
         None => {
-            // 作っている途中に次の依頼が来ても、二重には作らない（依頼は預けてあるので、できた窓が取り出す）。
-            static CREATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !CREATING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                if let Err(e) = crate::conversation_window::create_main(app) {
-                    if let Ok(dir) = app.path().app_local_data_dir() {
-                        note(&dir, &format!("could not reopen the main window: {e}"));
-                    }
+            // 作っている途中に次の依頼が来ても、二重には作らない（create_main が見る。依頼は預けてあるので、できた窓が取り出す）。
+            if let Err(e) = crate::conversation_window::create_main(app) {
+                if let Ok(dir) = app.path().app_local_data_dir() {
+                    note(&dir, &format!("could not reopen the main window: {e}"));
                 }
-                crate::attention::mark_own_screen(app);
-                CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
             }
+            crate::attention::mark_own_screen(app);
         }
     }
 }

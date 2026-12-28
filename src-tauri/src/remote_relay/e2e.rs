@@ -424,6 +424,7 @@ impl WinState {
 }
 
 struct FakeWindow {
+    scope: &'static str,
     state: Arc<Mutex<WinState>>,
     /// 線へ頼む口（線を始めたあとに入れる）
     line: Arc<OnceLock<mpsc::UnboundedSender<Ctl>>>,
@@ -431,7 +432,7 @@ struct FakeWindow {
 
 impl WindowPort for FakeWindow {
     fn request(&self, msg: Value) -> Result<(), ()> {
-        let (state, line) = (self.state.clone(), self.line.clone());
+        let (state, line, scope) = (self.state.clone(), self.line.clone(),self.scope);
         state.lock().unwrap().requests += 1;
         // 窓は別の糸で答える（本物は画面の処理から Tauri の命令で返す）。relay-link.ts の receive と同じ順：確かめ→入れる→返事
         std::thread::spawn(move || {
@@ -456,7 +457,7 @@ impl WindowPort for FakeWindow {
             if silent {
                 return;
             }
-            let ok = live && msg["scope"] == json!(SHARE) && state.lock().unwrap().act(&msg["request"]);
+            let ok = live && msg["scope"] == json!(scope) && state.lock().unwrap().act(&msg["request"]);
             let _ = tx.send(Ctl::Reply { ticket, ok });
         });
         Ok(())
@@ -506,7 +507,7 @@ impl Pc {
         let bindings = Arc::new(Bindings::default());
         let win = Arc::new(Mutex::new(WinState { running: true, stamp: STAMP.into(), ..WinState::default() }));
         let slot = Arc::new(OnceLock::new());
-        let port: Arc<dyn WindowPort> = Arc::new(FakeWindow { state: win.clone(), line: slot.clone() });
+        let port: Arc<dyn WindowPort> = Arc::new(FakeWindow { scope:SHARE, state: win.clone(), line: slot.clone() });
         let sink = WindowSink::new(bindings.clone(), port);
         let line = line::start(cfg, PcId::parse("pc-1").unwrap(), keys, devices, sink).unwrap();
         let _ = slot.set(line.sender());
@@ -1225,7 +1226,7 @@ async fn e2e_a_share_the_owner_ended_is_not_bound_again_by_a_late_window_update(
     app.share_for_test(both);
     assert!(bound("share-2") && !bound(SHARE));
     // 共有を始める要求は断られうる（共有中・方針）。要求の時点では、続いている共有を外さない
-    relay_follows(app, &Operation::Share { tail: None, ask: false, scope: "share-9".into(), notify: false });
+    relay_follows(app, &Operation::Share { direct:false, tail: None, ask: false, scope: "share-9".into(), notify: false });
     assert!(bound("share-2"), "断られうる共有の開始の要求で、続いている共有を外した");
     app.share_for_test(shared("share-2"));
     assert!(bound("share-2"));
@@ -1604,7 +1605,7 @@ async fn e2e_the_device_page_works_in_a_real_browser() {
     let s = b.wait("notice", "pc_asleep");
     assert_eq!(s["errors"], json!([]), "ページの中でエラーが出ていない（部品の読み込み・CSP）：{s}");
     let t = b.ask("text status");
-    assert_eq!((t["visible"].as_bool(), t["text"].as_str()), (Some(true), Some("PC の接続を待っています。接続が戻ると自動で再開します。")), "{t}");
+    assert_eq!((t["visible"].as_bool(), t["text"].as_str()), (Some(true), Some("PC がつながっていません。接続が戻ると自動で再開します。")), "{t}");
     snap(&mut b, "1-asleep");
 
     // PC がこの端末を操作つきで登録して線に来る：ページが自分でつながり、会話が出る
@@ -2922,7 +2923,8 @@ impl Run {
             let line = self.pc.line();
             wait_until("失効の世代が上がらない", || line.status.gen.load(Ordering::Acquire) >= want);
         }
-        self.drop_followers("取り消しで世代が上がったあとの、古い札の接続", "revoked").await;
+        // 1台だけの取り消しなら、残る端末の許可は消えていない（取り消しとは別の理由で閉じる）
+        self.drop_followers("取り消しで世代が上がったあとの、古い札の接続", if kind.all() { "revoked" } else { "old_gen" }).await;
         self.soak.lat("revoke_to_all_closed", ms_since(t0));
         // 取り消した端末は、前の札でも、取り直した札でも入れない
         let fresh = self.relay.device_ticket("pc-1", &v.id);
@@ -3507,4 +3509,75 @@ async fn e2e_soak_renewals_reconnects_and_revocations_lose_nothing_and_repeat_no
     run.finish().await;
     let (total, problems) = (run.soak.total, run.soak.problems.clone());
     assert!(total == 0, "長い通しで、予定と違うことが {total} 件あった：\n{}", problems.join("\n"));
+}
+
+/// 配布版と同じ登録、署名検査と窓への配線。通信先だけ手元の workerd に差し替える。
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+#[ignore]
+async fn relay_only_pc_to_local_workerd() {
+    assert!(workers_backend());
+    let mut relay=Relay::start();
+    let fixture:Value=serde_json::from_str(include_str!("../owned_link/relay.fixture.json")).unwrap();
+    let share=&fixture["pcToHub"]["sharing"]["request"];
+    const SCOPE:&str="5d1d6d2e-6b54-4f0a-8a51-0c1a5d1e9b77";
+    let account=crate::owned_link::Account::simulated(share["host"].as_str().unwrap());
+    let keys=PcKeys::generate().unwrap();
+    let public=*keys.public();
+    let fingerprint=device_id_for(&public).unwrap();
+    let id=fingerprint.as_str();
+    relay.register_pc(id);
+    account.simulated_reply(json!({"ok":true,"realm":"a".repeat(43),"serverTime":unix_ms(),"open":true}));
+    let ticket=relay.pc_ticket_ttl(id,6500);
+    account.simulated_reply(json!({"ok":true,"open":true,"serverTime":unix_ms(),"relay":"wss://relay.zuboland.jp/pc","relayId":"relay-0","ticket":ticket,"jwks":relay.jwks()}));
+    let win=Arc::new(Mutex::new(WinState{stamp:STAMP.into(),..Default::default()}));
+    let slot=Arc::new(OnceLock::new());
+    let port=Arc::new(FakeWindow{scope:SCOPE,state:win.clone(),line:slot.clone()});
+    let app=RelayState::default();
+    let dir=tempfile::tempdir().unwrap();
+    crate::owned_link::mobile_request(dir.path(),SCOPE).await;
+    app.owner_shared(SCOPE);
+    let (status,tx)=app.local_test_line(dir.path().to_owned(),&account,keys,relay.port,port).await;
+    slot.set(tx.clone()).unwrap();
+    wait_until("PC 未接続",||status.connected.load(Ordering::Acquire));
+    app.share_for_test(vec![SharedConv{conv:ConvId::parse(SCOPE).unwrap(),jobs:vec![JobId::parse(STAMP).unwrap(),JobId::parse(PROMPT).unwrap()],control:true}]);
+    let phone=Keys::new();
+    assert_eq!(relay.enroll(id,&phone.public,"control")["ok"],true);
+    wait_until("許可待ち",||app.consent_pending());
+    let (reply,done)=tokio::sync::oneshot::channel();
+    tx.send(Ctl::Approve{public:phone.public,reply}).unwrap();
+    assert!(done.await.unwrap());
+    sleep(Duration::from_millis(150)).await;
+    let mut device=Device::connect_to(relay.port,&relay.device_ticket(id,&phone.id),"mobile",&phone,&public,id).await.unwrap();
+    device.resume(SCOPE,None).await;
+    tx.send(Ctl::Emit{conv:ConvId::parse(SCOPE).unwrap(),data:json!({"n":1}),full:json!({"n":1})}).unwrap();
+    device.until(SCOPE,1).await;
+    assert_eq!(device.seqs(SCOPE),vec![1]);
+    let sent=device.command(&cid(1),CommandKind::Send,SCOPE,Some(STAMP),Some(json!({"text":"続き"}))).await;
+    assert_eq!(state(&sent).0,CommandState::Done);
+    win.lock().unwrap().question=Some(PROMPT.into());
+    let answered=device.command(&cid(2),CommandKind::Approve,SCOPE,Some(PROMPT),None).await;
+    assert_eq!(state(&answered).0,CommandState::Done);
+    assert_eq!(win.lock().unwrap().answers,vec![true]);
+    // 期限切れで線が閉じても、手元の共有を保ち、新しい札だけで再開する。
+    wait_until("札の期限後も接続済み",||!status.connected.load(Ordering::Acquire));
+    assert!(app.sharing());
+    tx.send(Ctl::PcTicket(Zeroizing::new(relay.pc_ticket(id)))).unwrap();
+    wait_until("復帰しない",||status.connected.load(Ordering::Acquire)&&status.lines.load(Ordering::Acquire)>=2);
+    assert!(app.sharing());
+    let mut again=Device::connect_to(relay.port,&relay.device_ticket(id,&phone.id),"mobile2",&phone,&public,id).await.unwrap();
+    again.resume(SCOPE,Some(1)).await;
+    tx.send(Ctl::Emit{conv:ConvId::parse(SCOPE).unwrap(),data:json!({"n":2}),full:json!({"n":2})}).unwrap();
+    again.until(SCOPE,2).await;
+    let end=app.end_share().unwrap();
+    assert!(!app.sharing());
+    assert!(again.closed().await);
+    account.simulated_reply(json!({"ok":true}));
+    end.send().await;
+    let requests=account.sent_actions();
+    assert_eq!(requests.iter().map(|r|r["action"].as_str().unwrap()).collect::<Vec<_>>(),["relayProfile","relayPc","relayPc"]);
+    let mut expected=share.clone();
+    expected["publicKey"]=json!(URL_SAFE_NO_PAD.encode(public));
+    assert_eq!(requests[1],expected);
+    expected["scope"]=Value::Null;
+    assert_eq!(requests[2],expected);
 }

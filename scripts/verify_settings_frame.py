@@ -1,14 +1,14 @@
 """設定の窓の形を、T3 Code v0.1.16 の設定（AppRouteModal・SettingsSidebarNav・設定の見出し）と同じ寸法かを配布用の画面で確かめる。
 
 - 40rem 未満：全画面・角なし。40rem 以上：周りに24px（64rem 以上は40px）、最大 80rem × 60rem、角16px、枠線
-- 本文の列の上に48pxの見出し。いまの節の名前と閉じるボタン。節を移ると見出しの名前も替わる
+- 本文の列の上に説明付きの見出し。いまの節の名前と閉じるボタン。節を移ると見出しの名前も替わる
 - 48rem 未満は節の列が56pxの絵だけの列。虫眼鏡で検索を開くと列が本文の上に広がり、Esc で検索だけ閉じて虫眼鏡へ戻る
-- 48rem 以上は節の列 240px で、名前が見える
+- 48rem 以上は節の列 264px で、名前が見える
 - 検索中の Esc は、検索の欄・結果・閉じるボタンのどこにいても検索だけ閉じ、見えている方（虫眼鏡か検索の欄）へ戻る
 - 細い列で検索を開いたまま節を選ぶと、重ねた検索をしまって本文を見せる
 - 検索していないときの Esc は設定の窓を閉じ、開く前にいた所（入力欄）へフォーカスを戻す
 - キー：検索の結果は欄のまま ↑↓（端で回る）・Enter で開く。節の一覧は ↑↓・Home・End でフォーカスだけ移す。Tab は窓の中だけを回る
-- 本文：上24px・下48px・左右20px（40rem 以上は24px）、中身は最大56remで中央。節の見出し16px。節の幅が32rem 未満なら切り替えを名前の下へ
+- 本文：上24px・下48px・左右20px（40rem 以上は24px）、中身は最大860pxで中央。節の見出し14px。狭い画面でも切り替えは右端
 通信と実アプリへの操作は行わない。
 """
 import json
@@ -54,7 +54,10 @@ def verify(browser, lang, width, height):
             assert panel.evaluate("e => getComputedStyle(e).borderTopWidth") == "1px"
 
         head = page.locator(".settings-head")
-        assert near(head.bounding_box()["height"], 48), head.bounding_box()
+        assert head.bounding_box()["height"] >= 60, head.bounding_box()
+        assert near(head.locator(".set-tile").bounding_box()["width"],36 if width<768 else 46)
+        assert head.locator("p").inner_text().strip()
+        assert head.locator("h2").evaluate("e=>getComputedStyle(e).fontSize")==("17px" if width<768 else "19px")
         current = page.locator("[data-settings-current]")
         first = current.inner_text().strip()
         assert first and first != ("設定" if lang == "ja" else "Settings"), first
@@ -65,7 +68,7 @@ def verify(browser, lang, width, height):
         # 開いた直後のフォーカスは窓の中：広い窓は検索の欄、細い列は虫眼鏡（隠れた欄に置くと Esc が届かない）
         first_focus = "[data-settings-search-open]" if rail else ".settings-search input"
         page.wait_for_function("s => document.activeElement?.matches(s)", arg=first_focus)
-        assert near(nav.bounding_box()["width"], 56 if rail else 240), nav.bounding_box()
+        assert near(nav.bounding_box()["width"], 56 if rail else 264), nav.bounding_box()
         label = "見た目と読みやすさ" if lang == "ja" else "Appearance & readability"
         link = page.locator(".settings-page-links").get_by_role("button", name=label, exact=True)
         assert link.is_visible()
@@ -208,7 +211,7 @@ def verify(browser, lang, width, height):
         # 節の列と本文は別々に送る
         assert page.locator(".settings-body").evaluate("e => getComputedStyle(e).overflowY") == "auto"
         assert page.locator("[data-settings-nav] > div:last-child").evaluate("e => getComputedStyle(e).overflowY") == "auto"
-        # 本文の入れ物：上24px・下48px・左右20px（40rem 以上は24px）、中身は最大56remで中央。節の見出しは16px
+        # 本文の入れ物：上24px・下48px・左右20px（40rem 以上は24px）、中身は最大860pxで中央。節の見出しは14px
         body = page.locator(".settings-body")
         pad = body.evaluate("e => { const s = getComputedStyle(e); return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft]; }")
         side = "24px" if width >= 640 else "20px"
@@ -217,31 +220,21 @@ def verify(browser, lang, width, height):
         sec = page.locator('[data-settings-sec="general"]')
         inner = body.evaluate("e => e.clientWidth") - 2 * int(side[:-2])
         sbox, bbox = sec.bounding_box(), body.bounding_box()
-        assert near(sbox["width"], min(inner, 896)), (sbox, inner)
+        assert near(sbox["width"], min(inner, 860)), (sbox, inner)
         left = sbox["x"] - bbox["x"]
         right = bbox["x"] + body.evaluate("e => e.clientWidth") - (sbox["x"] + sbox["width"])
         assert near(left, right), (left, right)
         heading = page.get_by_test_id("setting-language")
-        assert heading.evaluate("e => [getComputedStyle(e).fontSize, getComputedStyle(e).fontWeight]") == ["16px", "600"]
-        assert sec.evaluate("e => getComputedStyle(e).rowGap") == "20px"
-        between = sec.locator(":scope > section + section").first
-        assert between.evaluate("e => getComputedStyle(e).marginTop") == "12px"
-        # 切り替えの行は、節の幅が32rem 未満なら名前の下に切り替えを置く
+        assert heading.evaluate("e => [getComputedStyle(e).fontSize, getComputedStyle(e).fontWeight]") == ["14px", "600"]
+        assert sec.evaluate("e => getComputedStyle(e).rowGap") == "24px"
         nav.locator('[data-settings-page="appearance"]').click()
-        row = page.locator('[data-settings-sec="appearance"] label:has(> input[type="checkbox"])').first
-        wide = page.locator('[data-settings-sec="appearance"]').bounding_box()["width"] >= 512
-        assert row.evaluate("e => getComputedStyle(e).flexDirection") == ("row" if wide else "column"), (width, wide)
-        rbox, cbox = row.bounding_box(), row.locator("> input").bounding_box()
-        if wide:
-            assert cbox["x"] + cbox["width"] > rbox["x"] + rbox["width"] - 4, (rbox, cbox)
-        else:
-            assert near(cbox["x"], rbox["x"], 2) and cbox["y"] > rbox["y"] + 8, (rbox, cbox)
-            # 名前と説明も行の始まりにそろえる（真ん中に寄らない）
-            for r in page.locator('[data-settings-sec="appearance"] label:has(> input[type="checkbox"])').all()[:4]:
-                text = r.locator("> :not(input)").first.bounding_box()
-                assert near(text["x"], r.bounding_box()["x"], 2), (r.bounding_box(), text)
-                toggle = r.locator("> input").bounding_box()
-                assert toggle["y"] >= text["y"] + text["height"] - 1, ("切り替えが名前の上にある", text, toggle)
+        rows=page.locator('[data-settings-sec="appearance"] label:has(> input[data-palette-option])')
+        assert rows.count()==4
+        for row in rows.all():
+            box, toggle = row.bounding_box(), row.locator("> input").bounding_box()
+            assert box["height"]>=62 and near(toggle["width"],38) and near(toggle["height"],22), (box,toggle)
+            assert near(toggle["x"]+toggle["width"],box["x"]+box["width"]), (box,toggle)
+            assert near(row.locator("> .set-tile").bounding_box()["width"],34)
         # 節を選んでも窓そのものは動かない（見出しが上に隠れない）。節の列は自分の中で送る
         assert panel.evaluate("e => e.scrollTop") == 0, panel.evaluate("e => e.scrollTop")
         assert near(head.bounding_box()["y"], panel.bounding_box()["y"] + (1 if width >= 640 else 0), 1.5), (head.bounding_box(), panel.bounding_box())

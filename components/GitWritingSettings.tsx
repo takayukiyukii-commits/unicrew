@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow, SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { instructions } from "@/lib/short-text";
@@ -19,7 +20,7 @@ export function GitWritingSettings({ settings, overrides, change }: {
   const rule = (overrides ?? settings).gitWritingInstructions;
   const sharedRule = instructions(settings.gitWritingInstructions) ?? "";
   return <div className="space-y-2 text-[13px]">
-    <label className="flex flex-wrap items-center justify-between gap-2">
+    <SettingRow item="gitWritingStyle">
       {t("settingsItem.gitWritingStyle")}
       <select className={field} value={picked} data-git-style={overrides ? "project" : "common"}
         data-testid={overrides ? undefined : "setting-gitWritingStyle"} onChange={(e) => {
@@ -29,9 +30,9 @@ export function GitWritingSettings({ settings, overrides, change }: {
         {overrides && <option value="">{t("projectPrefs.use", { value: t("gitStyle." + writingStyle(settings)) })}</option>}
         {writingStyles.map((kind) => <option key={kind} value={kind}>{t("gitStyle." + kind)}</option>)}
       </select>
-    </label>
+    </SettingRow>
     <details className="space-y-2" key={String(custom)} open={custom}>
-      <summary>{t("settingsItem.gitWritingInstructions")}</summary>
+      <summary><SettingTile item="gitWritingInstructions" />{t("settingsItem.gitWritingInstructions")}</summary>
       <p className="text-xs">{t("gitStyle.when")}</p>
       {overrides && <label className="flex items-center gap-2">
         <input type="checkbox" role="switch" data-custom-git-rule checked={rule !== undefined}

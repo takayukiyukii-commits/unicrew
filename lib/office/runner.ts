@@ -28,6 +28,7 @@ import {
   agentSendReview,
   agentSendReviewed,
   steerAgent,
+  steerClaude,
   compactAgent,
   agentStart,
   agentStop,
@@ -92,6 +93,7 @@ import { applyChange, changeText, planChange, planTheme, readForAgent, settingsS
 import { saveChanges } from "../settings-store";
 import { mcpKey, mcpSession } from "../agent-mcp";
 import { onSignOut } from "../sign-out";
+import { abandonReplies, desktopRequired, desktopWait } from "./desktop-replies";
 import { skillKey, skillList } from "../agent-skills";
 import { workflowTeam } from "../workflow-schedule";
 import { sameTarget, targetOf } from "../routine-target";
@@ -285,6 +287,7 @@ export class OfficeRunner {
 
   dispose(): void {
     this.disposed = true;
+    abandonReplies(this);
     this.taskWaits.changed();
     this.waitingDelivery = undefined;
     this.unlisten?.();
@@ -433,6 +436,27 @@ export class OfficeRunner {
     return () => { if (open) { open = false; turn(-1); } };
   }
 
+  // 未着手の依頼は対象外。本人確認を待ったら、同じ仕事・同じ接続でだけ一度再開する。
+  // 入口の拒否以外（送信中の切断等）は届いたか不明なので、自動では繰り返さない。
+  private async replyAfterLogin(sid: string, current: () => boolean, deliver: (resumed: boolean) => Promise<void>) {
+    const wait = desktopWait(this, sid);
+    if (!wait) {
+      try {
+        await deliver(false);
+        return true;
+      } catch (error) {
+        if (!desktopRequired(error)) throw error;
+        if (!current()) return false;
+        const retry = desktopWait(this, sid, true);
+        if (!retry) throw error;
+        if (!await retry) return false;
+      }
+    } else if (!await wait) return false;
+    if (!current()) return false;
+    await deliver(true);
+    return true;
+  }
+
   private async receiveTool(call: ConversationCall, stable: string, office: Office, staffId: string) {
     const staff = office.staff.find((s) => s.id === staffId);
     const connection = this.running.get(stable);
@@ -578,8 +602,11 @@ export class OfficeRunner {
       scope.lastFailure = { name: call.action, at: Date.now() };
     }
     try {
-      await answerConversationTool(call, ok, message);
-      if (ok) acknowledge?.();
+      const answered = await this.replyAfterLogin(stable, () => !this.disposed &&
+        this.host.getOffice()?.id === office.id && this.wires.get(stable) === call.session_id &&
+        !!connection && this.running.get(stable) === connection,
+      () => answerConversationTool(call, ok, message));
+      if (answered && ok) acknowledge?.();
     }
     catch { console.warn("会話の道具への応答を届けられませんでした"); }
   }
@@ -776,28 +803,33 @@ export class OfficeRunner {
     if (!o || !lead || !text.trim() || !this.canSteer()) return false;
     const sid = officeSid(o.id, lead.id);
     const wire = this.wires.get(sid)!;
-    const turn = this.host.getRun()?.staff[lead.id]?.steerTurn;
+    const active = this.host.getRun()?.staff[lead.id];
+    if (!active) return false;
+    const { steerTurn: turn, tools, turnAt } = active;
     // 新しいターンを始めず、作業記録・許可・順番待ちには手をつけない。
     this.dispatch({ t: "steer", text: text.trim(), at: Date.now() });
     const id = this.host.getRun()!.log.at(-1)!.id;
-    const finish = (sent: boolean) => {
+    const finish = (sent: boolean | "now" | "next") => {
       if (!this.disposed && this.host.getOffice()?.id === o.id) {
-        this.dispatch({ t: "steer_result", id, sent: sent && this.wires.get(sid) === wire });
+        this.dispatch({ t: "steer_result", id, sent: !!sent && this.wires.get(sid) === wire,
+          timing: typeof sent === "string" ? sent : undefined });
       }
     };
     const send = async () => {
-      if (o.worktree || o.localBranch) {
-        const tools = this.host.getRun()?.staff[lead.id]?.tools;
-        await this.checkLocation(o);
-        if (this.wires.get(sid) !== wire || this.host.getOffice() !== o || !this.canSteer(id)
-          || this.host.getRun()?.staff[lead.id]?.tools !== tools) return false;
-      }
+      if (o.worktree || o.localBranch) await this.checkLocation(o);
+      const live = this.host.getRun()?.staff[lead.id];
+      if (!live || this.wires.get(sid) !== wire || this.host.getOffice() !== o || !this.canSteer(id)
+        || live.turnAt !== turnAt || live.tools !== tools) return false;
       const body = withStopNote(o.id, BOSS_PREFIX + text.trim(), true);
       if (lead.provider === "codex") {
-        if (!turn || this.host.getRun()?.staff[lead.id]?.steerTurn !== turn || !this.canSteer(id)) return false;
+        if (!turn || live.steerTurn !== turn) return false;
         await steerAgent(wire, turn, body);
-      } else await agentSend(wire, body);
-      return true;
+        return true;
+      }
+      const ids = Object.keys(tools).filter(key => !tools[key].done);
+      // Webの取得結果が後から届くため、他の道具と同時でも終了を待つ。
+      const wait = ids.some(key => ["WebFetch", "WebSearch"].includes(tools[key].name));
+      return steerClaude(wire, ids, body, wait);
     };
     void send().then(finish, (err) => {
       console.warn("作業途中の追加指示を送信できませんでした", err);
@@ -1266,7 +1298,7 @@ export class OfficeRunner {
         this.enqueueStop(officeSid(office.id, e.staffId), office);
       } else this.perform(office, e, fixedSubscription || !!r.run.usage.forGoal, initialWait, delivery, prefix, askShared,
         !reviewed && ((input.t === "boss" && !input.routine && !run.pending?.length) || (r.run.usage.forGoal===true && r.run.localGoal?.status==="active")),
-        input.t === "boss" ? input.continueWork : undefined, routine);
+        input.t === "boss" ? input.continueWork : undefined, routine, input.t === "agent");
     }
     if (input.t === "suspend") {
       // 失敗した AI は started が先に消える。残った宛先に後から届く返事もここで切る。
@@ -1409,6 +1441,7 @@ export class OfficeRunner {
     const parsed = parseOfficeSid(sid);
     if (!parsed) return;
     this.gens.set(sid, (this.gens.get(sid) ?? 0) + 1);
+    abandonReplies(this, sid);
     // 止めた・接続を切った：順番待ちで書いていない添付は「送らなかった」、書き始めていれば「届いたか分からない」として本人に見せる
     interruptAttachment(parsed.officeId, parsed.staffId);
     const wire = this.wires.get(sid);
@@ -1453,7 +1486,7 @@ export class OfficeRunner {
     this.dispatch(ok ? { t: "stop_confirmed", staffId, at: Date.now() } : { t: "stop_failed", staffId, at: Date.now() });
   }
 
-  private perform(office: Office, e: OfficeEffect, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, askShared = false, manual = false, continued?: Continuation, routine = false): void {
+  private perform(office: Office, e: OfficeEffect, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, askShared = false, manual = false, continued?: Continuation, routine = false, fromRunning = false): void {
     switch (e.t) {
       case "compact": {
         const sid=officeSid(office.id,e.staffId);
@@ -1483,7 +1516,24 @@ export class OfficeRunner {
         // アプリが添える事実は、照合を済ませた後のここで本文とつなぐ。終了未確認の注意は送る直前に決める（send）
         const lead = office.staff.find((s) => s.lead)?.id === e.staffId;
         const text = [e.before, e.text, e.after].filter((x): x is string => !!x).join("\n\n");
-        this.enqueue(officeSid(office.id, e.staffId), () => this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued, lead && fromUser(e, routine), e.answers));
+        const sid = officeSid(office.id, e.staffId);
+        const userTurn = lead && fromUser(e, routine);
+        const aggregate = fromRunning && !manual && !initialWait && !delivery && !userTurn && !routine;
+        const target = aggregate && requestTarget(office);
+        this.enqueue(sid, async () => {
+          // 担当の処理結果を取りまとめる際、権限や作業場所の確認よりも先に待つ。
+          if (aggregate) {
+            const resume = desktopWait(this, sid);
+            if (resume) {
+              const wire = this.wires.get(sid);
+              if (!await resume) return;
+              const current = this.host.getOffice();
+              if (this.disposed || (this.gens.get(sid) ?? 0) !== gen || !current ||
+                current.id !== office.id || requestTarget(current) !== target || this.wires.get(sid) !== wire) return;
+            }
+          }
+          await this.send(office, e.staffId, text, gen, auth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, e.auto, continued, userTurn, e.answers, aggregate);
+        });
         return;
       }
       case "stop":
@@ -1507,6 +1557,7 @@ export class OfficeRunner {
               try {
                 await this.checkLocation(office);
               } catch (err) {
+                if (desktopRequired(err)) throw err;
                 console.warn("許可を返す前に作業場所を確認できませんでした", err);
                 throw new Error(officeT("split.changed", this.host.getLocale()));
               }
@@ -1543,11 +1594,21 @@ export class OfficeRunner {
               }
             }
           };
-          void respond().then(() => finish(delivered), (err) => {
+          const generation = this.gens.get(sid);
+          const connection = this.running.get(sid);
+          const target = requestTarget(office);
+          void this.replyAfterLogin(sid, () => {
+            const now = this.host.getOffice();
+            return !this.disposed && !!now && now.id === office.id && requestTarget(now) === target &&
+              this.gens.get(sid) === generation && this.wires.get(sid) === wire &&
+              !!connection && this.running.get(sid) === connection;
+          }, respond).then(() => finish(delivered), (err) => {
             finish(false);
             if (this.wires.get(sid) !== wire || this.host.getOffice()?.id !== office.id) return;
             this.enqueueStop(sid);
-            this.dispatch({ t: "agent", staffId: e.staffId, ev: { kind: "error", message: err instanceof Error ? err.message : String(err) }, at: Date.now() });
+            const message = desktopRequired(err) ? officeT("agent.desktopRequired", this.host.getLocale()) :
+              err instanceof Error ? err.message : String(err);
+            this.dispatch({ t: "agent", staffId: e.staffId, ev: { kind: "error", message }, at: Date.now() });
           });
         }
         return;
@@ -1594,15 +1655,15 @@ export class OfficeRunner {
    * （その番の結果が成功で返ったら消す。onAgentEvent）／書き始めたあとに失敗した＝届いたか分からない／
    * 書く前に終わった＝送らなかった（どちらも本人が確かめて送り直せるよう残す）
    */
-  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false, answers?: string[]): Promise<void> {
+  private async send(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false, answers?: string[], aggregate = false): Promise<void> {
     try {
-      await this.sendNow(office, staffId, text, gen, expectedAuth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, auto, continued, userTurn, answers);
+      await this.sendNow(office, staffId, text, gen, expectedAuth, fixedSubscription, initialWait, delivery, ultrathink, questionId, manual, auto, continued, userTurn, answers, aggregate);
     } finally {
       if (delivery?.keep) finishAttachment(delivery.keep);
     }
   }
 
-  private async sendNow(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false, answers?: string[]): Promise<void> {
+  private async sendNow(office: Office, staffId: string, text: string, gen: number, expectedAuth: AppSettings["authMode"] | undefined, fixedSubscription: boolean, initialWait?: string, delivery?: AttachmentDelivery, ultrathink = false, questionId?: string, manual = false, auto?: AutoReply, continued?: Continuation, userTurn = false, answers?: string[], aggregate = false): Promise<void> {
     const staff = office.staff.find((s) => s.id === staffId);
     if (!staff) return;
     const sid0 = officeSid(office.id, staffId);
@@ -1669,13 +1730,34 @@ export class OfficeRunner {
         try {
           await this.checkLocation(office);
         } catch (error) {
+          if (desktopRequired(error)) throw error;
           console.warn("作業場所の確認に失敗しました", error);
           throw new Error(officeT("split.changed", this.host.getLocale()));
         }
       };
+      // PCの期限切れはブランチ移動と区別する。保留の対象は担当の報告だけで、場所の確認は省かない。
+      const verifyReport = async () => {
+        if (!aggregate) { await verify(); return true; }
+        const wire = this.wires.get(sid);
+        const target = requestTarget(office);
+        const root = office.worktree?.root;
+        const current = () => !cancelled() && this.wires.get(sid) === wire;
+        const checkTarget = () => {
+          const live = this.host.getOffice();
+          if (!live || requestTarget(live) !== target || live.worktree?.root !== root) {
+            throw new Error(officeT("split.changed", this.host.getLocale()));
+          }
+        };
+        const checked = await this.replyAfterLogin(sid, current, async (resumed) => {
+          if (resumed) checkTarget();
+          await verify();
+        });
+        if (!checked || !current()) return false;
+        checkTarget();
+        return true;
+      };
       if (office.worktree || office.localBranch) {
-        await verify();
-        if (cancelled()) return;
+        if (!await verifyReport() || cancelled()) return;
       }
       let rt = this.host.getRun()?.staff[staffId];
       const lead = office.staff.find((s) => s.lead) ?? null;
@@ -1926,8 +2008,7 @@ export class OfficeRunner {
         }
         // 起動待ちの間にも外部から作業先が変わる。一通目を渡す直前に確認し直す。
         if (office.worktree || office.localBranch) {
-          await verify();
-          if (cancelled() || this.wires.get(sid) !== wire) return;
+          if (!await verifyReport() || cancelled() || this.wires.get(sid) !== wire) return;
         }
         // 実行時の照会先と確認状態を、送信前の設定の照合に混ぜない。
         this.running.set(sid, { ...session });
@@ -1995,7 +2076,21 @@ export class OfficeRunner {
         // 本文を書き込む。従量制は 確かめ→照合→確かめた本文として書き込む。Rust 側で許しが揃わなかった（期限切れ・使い済み等）ら
         // 書き込まれていないので、確かめと照合からもう1回だけやり直す。それでも揃わなければ止める（窓を待ったあと照合せずに書き込まない）
         const write = async (text: string): Promise<boolean> => {
-          if (!paid) { await agentSend(wire, text); return true; }
+          if (!paid) {
+            if (!aggregate) { await agentSend(wire, text); return true; }
+            const answered = await this.replyAfterLogin(sid, current, async (resumed) => {
+              if (resumed) {
+                if (office.worktree || office.localBranch) await verify();
+                if (!current() || revoked()) { withdrawn = true; return; }
+                verifyAgents();
+                checkTools();
+                checkAuth();
+                checkContinue();
+              }
+              await agentSend(wire, text);
+            });
+            return answered && !withdrawn;
+          }
           for (let tries = 0; ; tries++) {
             if (!(await nativeReviewed(text))) return false;
             try {
@@ -2065,7 +2160,8 @@ export class OfficeRunner {
       const unread = inWsl && reason !== "MODEL_UNSUPPORTED";
       // 使い回していた WSL の一覧が、いまの Codex と合っていない。次に選ぶときは読み直す
       if (modelProblem && inWsl) forgetWslCatalogs();
-      const message = reason.endsWith("ORGANIZATION_ASK") ? officeT("agent.organizationAsk", this.host.getLocale())
+      const message = desktopRequired(err) ? officeT("agent.desktopRequired", this.host.getLocale())
+        : reason.endsWith("ORGANIZATION_ASK") ? officeT("agent.organizationAsk", this.host.getLocale())
         : reason === "BILLING_CHANGED" ? officeT("agent.billingChanged", this.host.getLocale())
         : reason.endsWith("CLI_PROFILE_KEY") ? officeT("profile.googleKey", this.host.getLocale())
         : reason.endsWith("CLI_PROFILE_CANCEL") ? officeT("profile.cancel", this.host.getLocale())

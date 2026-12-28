@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useTranslation } from "@/lib/i18n";
 import { isCodexSpeed } from "@/lib/office/codex-speed";
 import type { AppSettings } from "@/lib/types";
@@ -16,7 +17,7 @@ export function CodexSpeedSettings({ settings, onChange }: { settings: AppSettin
   const invalid = saved !== undefined && !isCodexSpeed(saved);
   const help = "text-xs leading-relaxed text-[var(--color-secondary-text)]";
   return <section className="space-y-2 text-[13px]">
-    <label className="flex flex-wrap items-center gap-2">
+    <SettingRow item="codexSpeed">
       <span><AgentIcon provider="codex" />{t("settingsItem.codexSpeed")}</span>
       <select data-testid="setting-codexSpeed" aria-describedby="codex-speed-help" aria-invalid={invalid}
         className="min-w-0 max-w-full rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
@@ -31,7 +32,7 @@ export function CodexSpeedSettings({ settings, onChange }: { settings: AppSettin
         <option value="standard">{t("codexSpeed.standard")}</option>
         <option value="fast">{t("codexSpeed.fast")}</option>
       </select>
-    </label>
+    </SettingRow>
     <p id="codex-speed-help" className={help}>
       {invalid ? t("codexSpeed.reset") : saved === "fast" ? t("codexSpeed.fastHelp") : t("codexSpeed.help")}{" "}
       <span role="status">{place !== undefined && !catalog ? <WslCatalogNote failed={catalog === null} loading={loading} refresh={refresh} /> : loading ? t("codexSpeed.check") : catalog

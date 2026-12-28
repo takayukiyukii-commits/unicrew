@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { agentTitle } from "@/lib/office/agents";
@@ -86,7 +87,7 @@ export function RecentWorkspaces({ select, onChoosing }: { select?: (path: strin
       setPending(undefined);
     }}>
     <summary className="cursor-pointer py-2 font-semibold" data-testid={select ? undefined : "setting-recentWorkspaces"}
-      tabIndex={0}>{t("settingsItem.recentWorkspaces")}{saved?.length ? " (" + saved.length + ")" : ""}</summary>
+      tabIndex={0}><SettingTile item="recentWorkspaces" />{t("settingsItem.recentWorkspaces")}{saved?.length ? " (" + saved.length + ")" : ""}</summary>
     {!isTauri() ? <p>{t("recent.desktop")}</p> : <>
       <p className="text-xs">{t("recent.hint")} {!select && t("recent.help")}</p>
       <div className={line}>

@@ -37,8 +37,15 @@ vi.mock("@/lib/telemetry", () => ({ sendLaunchPing: vi.fn() }));
 vi.mock("@/lib/app-version", () => ({ useAppVersion: () => "0.10.0" }));
 vi.mock("@/lib/walkthrough", () => ({ isWalkthroughDone: () => true, resetWalkthrough: vi.fn() }));
 
-const native = vi.hoisted(() => ({ ready: "", release: () => {}, hold: undefined as Promise<void> | undefined }));
+const native = vi.hoisted(() => ({
+  ready: "", release: () => {}, hold: undefined as Promise<void> | undefined,
+  access: undefined as Promise<void> | undefined,
+}));
 const invoke = async (name: string) => {
+  if (name === "desktop_access") {
+    await native.access;
+    return { mode: "active", remainingMs: 600_000 };
+  }
   if (name === "threads_load_all") return { threads: [], broken: [] };
   if (name.endsWith("_status")) {
     await native.hold;
@@ -69,6 +76,7 @@ beforeEach(() => {
   resetNoticesForTest();
   native.ready = "";
   native.hold = undefined;
+  native.access = undefined;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -83,6 +91,18 @@ const rest = () => act(async () => { await new Promise((resolve) => setTimeout(r
 const mount = async () => { await act(async () => root.render(<Page />)); await rest(); };
 const settings = () => document.querySelector<HTMLElement>("[data-testid=settings]");
 const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!;
+
+it("新しいPCでは本人の確認が終わるまで初期設定を開かない", async () => {
+  let allow!: () => void;
+  native.access = new Promise<void>(resolve => { allow = resolve; });
+  await mount();
+  expect(document.querySelector("[data-office-setup]")).toBeNull();
+  expect(settings()).toBeNull();
+  await act(async () => allow());
+  await rest();
+  expect(document.querySelector("[data-office-setup]")).not.toBeNull();
+  expect(settings()).not.toBeNull();
+});
 
 it("AI が1つも無い人には、「プロジェクトを始める」の窓が出ていても AI の準備を開く", async () => {
   await mount();

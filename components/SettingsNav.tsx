@@ -8,25 +8,14 @@
  */
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
-import {
-  Bot, CalendarClock, Camera, Cpu, Eye, FileDiff, FlaskConical, Folder, Gauge, GitBranch, GitPullRequest, Info, Keyboard, ListTree, Lock,
-  MessageSquare, MessagesSquare, Mic, Palette, Search, Settings2, ShieldCheck, Wrench, X, type LucideIcon,
-  Archive, MonitorSmartphone,
-} from "lucide-react";
+import { Search, X } from "lucide-react";
+import { SettingTile } from "./SettingsLayout";
 import clsx from "clsx";
 import { t as tAny, useTranslation } from "@/lib/i18n";
 import { SETTINGS, SETTINGS_GROUPS, SETTINGS_SECTIONS, type SettingsSectionId } from "@/lib/settings-registry";
 import { nameCatalog } from "@/lib/display-names/catalog";
 import { matchesName } from "@/lib/display-names/search";
 import { searchSettings } from "@/lib/settings-search";
-
-/** 狭い窓（48rem 未満）では、節を絵だけの細い列（56px）で出す。T3 Code v0.1.16 の設定と同じ形 */
-const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
-  general: Settings2, appearance: Palette, chat: MessageSquare, diffs: FileDiff, audio: Mic, shortcuts: Keyboard,
-  capture: Camera, ai: Bot, permissions: ShieldCheck, usage: Gauge, tools: Wrench, conversation: MessagesSquare,
-  organization: ListTree, preview: Eye, devices: MonitorSmartphone, routines: CalendarClock, project: Folder, changes: GitPullRequest,
-  worktrees: GitBranch, privacy: Lock, system: Cpu, experiments: FlaskConical, about: Info, archive: Archive,
-};
 
 /** 設定の窓の Esc から使う：検索中か・検索だけを閉じる（見出しの閉じるボタンなど一覧の外からの Esc でも、まず検索を閉じる） */
 export type SettingsSearchControl = { active: () => boolean; close: () => void };
@@ -125,7 +114,7 @@ export function SettingsNav({
         if (!q.trim() && searching && !e.currentTarget.contains(e.relatedTarget as Node | null) &&
           window.matchMedia("(max-width: 47.99rem)").matches) setSearching(false);
       }}
-      className="settings-nav w-60 shrink-0 [overflow-wrap:anywhere] border-r border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col min-h-0" aria-label={t("settings.title")}>
+      className="settings-nav w-[264px] shrink-0 [overflow-wrap:anywhere] border-r border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col min-h-0" aria-label={t("settings.title")}>
       <div className="p-2">
         <button ref={opener} type="button" data-settings-search-open="" className="settings-search-open"
           aria-label={t("settingsNav.searchPlaceholder")} title={t("settingsNav.searchPlaceholder")}
@@ -182,6 +171,7 @@ export function SettingsNav({
                     className={clsx("w-full text-left rounded-md px-2 py-1.5 text-[12.5px] hover:bg-[var(--color-panel,var(--color-bg))]",
                       index === Math.min(activeHit, hits.length - 1) && "bg-[var(--color-picked)]")}
                   >
+                    <SettingTile item={h.def} size="nav" />
                     <div className="text-[var(--color-text)]">{t(h.def.labelKey)}</div>
                     <div className="text-[11px] text-[var(--color-secondary-text)]">
                       {t(SETTINGS_SECTIONS.find((s) => s.id === h.def.section)?.labelKey ?? "")}
@@ -215,7 +205,6 @@ export function SettingsNav({
                 </h3>
                 <ul role="group" aria-labelledby={"settings-nav-group-" + group.id} className="space-y-0.5">
                   {SETTINGS_SECTIONS.filter((s) => s.group === group.id).map((s) => {
-                    const Icon = SECTION_ICONS[s.id];
                     return (
                       <li key={s.id}>
                         <button
@@ -229,7 +218,7 @@ export function SettingsNav({
                             active === s.id ? "bg-[var(--color-picked)] font-semibold" : "hover:bg-[var(--color-panel,var(--color-bg))]",
                           )}
                         >
-                          <Icon size={16} className="shrink-0 text-[var(--color-secondary-text)]" aria-hidden />
+                          <SettingTile item={s} size="nav" />
                           <span className="settings-nav-label min-w-0">{t(s.labelKey)}</span>
                         </button>
                       </li>

@@ -61,7 +61,8 @@ def verify(browser, lang, width):
         expect(page.locator("[data-pair-code]")).to_be_visible()
         page.evaluate("window.phase='matched'")
         page.locator("[data-device-confirm]").click()
-        page.locator("[data-device-start]").click()
+        page.locator("[data-device-advanced] > summary").click()
+        page.locator("[data-device-direct]").click()
         page.wait_for_function("typeof window.online==='function'")
         page.evaluate("window.online()")
         send=page.locator("[data-port-source]").first
@@ -105,6 +106,7 @@ def verify(browser, lang, width):
             }""")
             assert result==status
         expect(send.locator("[data-page-note=collected]")).to_be_visible()
+        page.locator("[data-device-advanced] > summary").click()
         block=page.locator("[data-device-peers]")
         block.locator("summary").click()
         block.locator("button").first.click()

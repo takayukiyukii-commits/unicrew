@@ -5,7 +5,7 @@
 import type { AppSettings } from "../types";
 
 /** 保存に使うので名前を変えない。並びは既定の順番。 */
-export const SIDE_TABS = ["deliveries", "changes", "notices", "inbox", "assignments"] as const;
+export const SIDE_TABS = ["deliveries", "changes", "notices", "inbox", "assignments", "threads"] as const;
 export type SideTab = (typeof SIDE_TABS)[number];
 export type SideTabSettings = NonNullable<AppSettings["sideTabs"]>;
 
@@ -30,10 +30,11 @@ export function hiddenSideTabs(value: AppSettings["sideTabs"]): Set<SideTab> {
 }
 
 /** 既定と同じなら何も保存しない（undefined）。既定が変わったときに、触っていない人へ届くように。 */
-function compact(order: readonly SideTab[], hidden: ReadonlySet<SideTab>): AppSettings["sideTabs"] {
+function compact(order: readonly SideTab[], hidden: ReadonlySet<SideTab>, details?: SideTabSettings["details"]): AppSettings["sideTabs"] {
   const sameOrder = order.join() === SIDE_TABS.join();
-  if (sameOrder && !hidden.size) return undefined;
+  if (sameOrder && !hidden.size && !details) return undefined;
   return {
+    ...(details ? { details } : {}),
     ...(sameOrder ? {} : { order: [...order] }),
     ...(hidden.size ? { hidden: SIDE_TABS.filter((id) => hidden.has(id)) } : {}),
   };
@@ -42,7 +43,7 @@ function compact(order: readonly SideTab[], hidden: ReadonlySet<SideTab>): AppSe
 /** 全項目が1つずつ含まれている場合だけ、表示の選択を保ったまま並べ替える。 */
 export function reorderSideTabs(value: AppSettings["sideTabs"], order: readonly SideTab[]) {
   if (order.length !== SIDE_TABS.length || !SIDE_TABS.every(id => order.includes(id))) return value;
-  return compact(order, hiddenSideTabs(value));
+  return compact(order, hiddenSideTabs(value), value?.details);
 }
 
 /** 欄を1つ上（-1）か下（+1）へ。端では動かさない。 */
@@ -52,7 +53,7 @@ export function moveSideTab(value: AppSettings["sideTabs"], id: SideTab, step: -
   const to = from + step;
   if (from < 0 || to < 0 || to >= order.length) return value;
   [order[from], order[to]] = [order[to], order[from]];
-  return compact(order, hiddenSideTabs(value));
+  return compact(order, hiddenSideTabs(value), value?.details);
 }
 
 /** 表示を切り替える。最後に見えている1つは隠さない。 */
@@ -60,7 +61,7 @@ export function showSideTab(value: AppSettings["sideTabs"], id: SideTab, visible
   const hidden = hiddenSideTabs(value);
   if (visible) hidden.delete(id);
   else if (hidden.size + 1 < SIDE_TABS.length) hidden.add(id);
-  return compact(sideTabOrder(value), hidden);
+  return compact(sideTabOrder(value), hidden, value?.details);
 }
 
 /** 右欄を開いたとき最初に出す欄＝見えている欄の先頭。 */

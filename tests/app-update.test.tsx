@@ -91,8 +91,9 @@ beforeEach(() => {
   native.risks = [];
   native.editor = null;
   native.listeners.clear();
-  native.check.mockResolvedValue(native.update);
+  native.check.mockReset().mockResolvedValue(native.update);
   native.invoke.mockImplementation(async (name: string) => {
+    if (name === "desktop_access") return { mode: "existing" };
     if (name === "threads_load_all") return { threads: [], broken: [] };
     if (name !== "quit_risks") return null;
     if (native.risks instanceof Error) throw native.risks;
@@ -109,7 +110,8 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.clearAllMocks();
 });
-const desktop = () => { (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}; };
+const desktop = () => { (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+  { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } }; };
 const wait = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 /** 読み込み（import）を待つ分は、時計を止めたままでは進まない。 */
 const settle = async (done: () => boolean) => {
@@ -129,6 +131,46 @@ const key = (name: string) => act(async () => { document.dispatchEvent(new Keybo
 
 describe("新しい版の知らせ", () => {
   const mount = () => act(async () => root.render(<Page />));
+  const locked = async () => {
+    desktop();
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    native.invoke.mockImplementation(async (name: string) => {
+      if (name === "desktop_access") return {mode:"required"};
+      if (name === "owner_link") return {available:true,signed:false};
+      if (name === "quit_risks") return native.risks;
+      if (name === "threads_flush") return;
+      throw new Error("DESKTOP_SIGN_IN_REQUIRED");
+    });
+    await mount();
+    await settle(() => !!visible("[data-desktop-login]"));
+    expect(visible("[data-login-update]")).toBeDefined();
+  };
+  it("初回のサインイン前に自動で新版を知らせ、本人の操作だけで既存の保存確認と更新を行う", async () => {
+    await locked();
+    await wait(3100);
+    await settle(() => !!visible("[data-login-install]"));
+    expect(visible("[data-login-update]")!.textContent).toContain("9.9.9");
+    expect(native.update.download).not.toHaveBeenCalled();
+    await act(async () => visible("[data-login-install]")!.click());
+    await settle(() => native.relaunch.mock.calls.length === 1);
+    expect(native.check).toHaveBeenCalledTimes(1);
+    expect(native.invoke.mock.calls.some(([name])=>name==="threads_flush")).toBe(true);
+    expect(native.invoke.mock.calls.some(([name])=>name==="threads_load_all")).toBe(false);
+    expect(native.update.install).toHaveBeenCalledTimes(1);
+  });
+  it("サインイン前の取得失敗を最新版と扱わない。やり直して最新版なら入れ替えを出さない", async () => {
+    native.check.mockRejectedValueOnce(new Error("OFFLINE")).mockResolvedValueOnce(null);
+    await locked();
+    await act(async () => visible("[data-login-check]")!.click());
+    await settle(() => !!visible("[data-login-update] [role=alert]"));
+    expect(visible("[data-login-install]")).toBeUndefined();
+    await act(async () => visible("[data-login-check]")!.click());
+    await settle(() => !!visible("[data-login-update] [role=status]")?.textContent);
+    expect(visible("[data-login-update] [role=alert]")).toBeUndefined();
+    expect(visible("[data-login-install]")).toBeUndefined();
+    expect(native.update.install).not.toHaveBeenCalled();
+  });
   const openBand = async () => {
     desktop();
     await mount();

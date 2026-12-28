@@ -4683,6 +4683,10 @@ struct AgentSendRequest {
     #[serde(default)]
     steer_turn: Option<String>,
     #[serde(default)]
+    steer_tools: Option<Vec<String>>,
+    #[serde(default)]
+    steer_wait: bool,
+    #[serde(default)]
     compact_context: bool,
     #[serde(default)]
     images: Vec<crate::providers::images::InputImage>,
@@ -4885,11 +4889,13 @@ async fn agent_send(
     window: tauri::WebviewWindow,
     state: State<'_, AgentState>,
     req: AgentSendRequest,
-) -> Result<(), String> {
+) -> Result<Option<&'static str>, String> {
     if req.compact_context && (!req.text.is_empty() || !req.snapshots.is_empty() || !req.images.is_empty()) {
         return Err("COMPACT_UNAVAILABLE".into());
     }
-    if req.steer_turn.is_some() && (req.compact_context || !req.snapshots.is_empty() ||
+    let follow_up = req.steer_turn.is_some() || req.steer_tools.is_some();
+    if follow_up && (req.compact_context || req.reviewed || !req.snapshots.is_empty() ||
+        (req.steer_turn.is_some() && req.steer_tools.is_some()) ||
         !req.images.is_empty() || req.text.trim().is_empty() || req.text.len() > 128_000) {
         return Err("STEER_UNAVAILABLE".into());
     }
@@ -4911,7 +4917,7 @@ async fn agent_send(
     let profile = cli_profile::resolve(&window, &session.provider, session.profile_id.as_deref())?;
     let owner: cli_profile::google::Owner = session.clone();
     cli_profile::google::send_checked(&window, profile.as_ref(), &req.session_id, &owner, &req.text,
-        req.steer_turn.is_none() && !req.compact_context && images.is_empty(), req.reviewed).await?;
+        !follow_up && !req.compact_context && images.is_empty(), req.reviewed).await?;
     if profile.is_some() && session.provider == "codex" && req.steer_turn.is_none() {
         // Codex は次の依頼で CLI を開き直すことがある。設定を外した後は元の接続へ戻さない。
         cli_profile::scope(profile.clone(), cli_profile::signed_in(&session.provider)).await?;
@@ -4924,7 +4930,7 @@ async fn agent_send(
         }
         let ack = operation.steer(turn, &req.text)?;
         return match tokio::time::timeout(std::time::Duration::from_secs(12), ack).await {
-            Ok(Ok(true)) if !session.control.closing() => Ok(()),
+            Ok(Ok(true)) if !session.control.closing() => Ok(None),
             _ => Err("STEER_UNCONFIRMED".into()),
         };
     }
@@ -4941,8 +4947,20 @@ async fn agent_send(
         if req.compact_context && (!session.may_compact || session.busy()) {
             return Err("COMPACT_UNAVAILABLE".into());
         }
-        session.working.swap(true, Ordering::AcqRel)
+        if req.steer_tools.is_some() {
+            if session.provider != "claude" || !session.working.load(Ordering::Acquire) {
+                return Err("STEER_UNAVAILABLE".into());
+            }
+            true
+        } else {
+            session.working.swap(true, Ordering::AcqRel)
+        }
     };
+    if let Some(tools) = &req.steer_tools {
+        let now = cli_profile::scope(profile, operation.follow_up(&req.text, tools, req.steer_wait)).await?;
+        if session.control.closing() { return Err("STEER_UNCONFIRMED".into()); }
+        return Ok(Some(if now { "now" } else { "next" }));
+    }
     let sent = cli_profile::scope(profile, async {
         if req.compact_context { operation.compact().await } else { operation.message(&req.text, &images).await }
     }).await;
@@ -4952,7 +4970,7 @@ async fn agent_send(
         }
         return Err(error.to_string());
     }
-    Ok(())
+    Ok(None)
 }
 
 #[tauri::command]
@@ -6204,6 +6222,7 @@ mod preview_services;
 mod browser_record;
 mod browser_assist;
 mod browser_quote;
+mod desktop_access;
 mod owned_link;
 mod device_changes;
 mod android_preview;
@@ -6956,6 +6975,18 @@ mod checkpoint_tests {
 
 // ---------- App setup ----------
 
+/// 画面がまだ無いときの失敗を知らせて、閉じたら終わる。
+/// setup の主スレッドは塞がない。本体の窓や常駐処理は、呼んだ側が始めずに戻る。
+fn stop_with(app: &tauri::AppHandle, message: &str) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title("UNICREW")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 🚨 何よりも先に PATH を補強する。これ以降に spawn される子プロセス
@@ -7013,11 +7044,35 @@ pub fn run() {
             cli_command::on_start(app.handle());
             providers::end_with_app(app.handle());
             // 窓を作る直前に聞く。これより前だと2回目の起動でも聞いてしまい、後だと元の画面がもう読まれている。
+            let owner = app.state::<owned_link::OwnerState>();
+            if owner.desktop.initialize(app.handle()).is_err() {
+                // 画面がまだなく言語も未確定。保存先やOSのエラー詳細は出さない。
+                let message = concat!(
+                    "サインイン設定を読み書きできないため、起動できません。アプリの保存先の権限と空き容量を確認し、開き直してください。\n\n",
+                    "UNICREW could not read or save its sign-in settings. Check app data permissions and free disk space, then reopen the app."
+                );
+                stop_with(app.handle(), message);
+                return Ok(());
+            }
             custom_screen::ask_on_start(app.handle());
+            // 配布版だけ。開発版は、動いている配布版と保存先が同じなので、待つと必ず時間いっぱい待つ。
+            #[cfg(windows)]
+            if cli_command::installed_build() {
+                if let Ok(data) = app.path().app_local_data_dir() {
+                    conversation_window::wait_for_last_view(&data, std::time::Duration::from_secs(60));
+                }
+            }
             #[cfg(desktop)]
-            conversation_window::create_main(app.handle())?;
+            if let Err(error) = conversation_window::create_main(app.handle()) {
+                eprintln!("[unicrew] 窓を作れませんでした: {error}");
+                stop_with(app.handle(), concat!(
+                    "UNICREW の画面を開けませんでした。PC が混み合っているときに起きることがあります。少し待ってから、もう一度 UNICREW を開いてください。何度も続くときは、PC を再起動してください。\n\n",
+                    "UNICREW could not open its window. This can happen when the PC is very busy. Wait a moment, then open UNICREW again. If it keeps happening, restart the PC."
+                ));
+                return Ok(());
+            }
             attention::mark_own_screen(app.handle());
-            remote_relay::app::start_if_enabled(app.handle(), &app.state::<remote_relay::app::RelayState>());
+            owned_link::OwnerState::restore(app.handle().clone());
             if let Err(e) = attention::setup_tray(app.handle()) {
                 eprintln!("[unicrew/tray] 通知領域のアイコンを作れませんでした: {e}");
             }
@@ -7048,7 +7103,8 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(desktop_access::guard(tauri::generate_handler![
+            desktop_access::desktop_access,
             providers::claude_sdk::claude_connection_status,
             mcp_apps::mcp_app_open,
             mcp_apps::mcp_app_forget,
@@ -7158,7 +7214,6 @@ pub fn run() {
             owned_link::owner_link,
             owned_link::owner_link_reply,
             remote_relay::app::remote_relay_status,
-            remote_relay::app::remote_relay_configure,
             remote_relay::app::remote_relay_share,
             remote_relay::app::remote_relay_emit,
             remote_relay::app::remote_relay_reply,
@@ -7166,6 +7221,7 @@ pub fn run() {
             remote_relay::app::remote_relay_unshare,
             remote_relay::app::remote_relay_owner_view,
             remote_relay::app::remote_relay_approve,
+            remote_relay::app::remote_relay_revoke,
             local_tools::outside::outside_mcp_start,
             local_tools::outside::outside_mcp_review,
             device_changes::device_job_key,
@@ -7336,7 +7392,7 @@ pub fn run() {
             vm::room_install_wsl,
             vm::room_remove,
             vm::room_prepare,
-        ])
+        ]))
         .build(context)
         .expect("error while running tauri application")
         .run(|app, event| {

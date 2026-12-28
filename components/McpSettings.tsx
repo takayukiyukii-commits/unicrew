@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState, useSyncExternalStore } from "react";
 import { askUser } from "@/lib/ask-user";
 import { agentMcpNames } from "@/lib/tauri";
@@ -21,7 +22,7 @@ export function McpSettings({ target }: { target?: ProjectTarget }) {
   const { t } = useTranslation();
   const [provider, setProvider] = useState<McpProvider>("claude");
   return <details className="min-w-0 text-xs [overflow-wrap:anywhere]">
-    <summary data-testid="setting-mcpServers" className="cursor-pointer py-2 text-sm font-medium">{t("settingsItem.mcpServers")}</summary>
+    <summary data-testid="setting-mcpServers" className="cursor-pointer py-2 text-sm font-medium"><SettingTile item="mcpServers" />{t("settingsItem.mcpServers")}</summary>
     <div role="group" aria-label={t("mcpSettings.agent")} className="flex flex-wrap gap-2 py-1">
       {(["claude", "codex"] as const).map((p) => <button key={p} type="button" data-mcp-ai={p}
         className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 aria-pressed:bg-[var(--color-panel)] aria-pressed:font-bold aria-pressed:underline"

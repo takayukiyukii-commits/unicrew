@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useTranslation } from "@/lib/i18n";
 import { surfaceControls, surfaceValue, type SurfaceKey, type SurfaceSettings } from "@/lib/surfaces";
 
@@ -8,7 +9,7 @@ export function SurfaceSettingsPanel({ settings, change }: {
 }) {
   const { t } = useTranslation();
   return <details className="min-w-0 space-y-3 text-[13px]">
-    <summary className="text-sm font-semibold">{t("surface.title")}</summary>
+    <summary className="text-sm font-semibold"><SettingTile item="appearanceContrast" />{t("surface.title")}</summary>
     <div className="surface-example" aria-hidden>
       <div><b>{t("surface.sample")}</b><span>{t("surface.sampleItem")}</span></div>
     </div>

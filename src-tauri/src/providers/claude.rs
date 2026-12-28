@@ -25,7 +25,15 @@ use tokio::task::JoinHandle;
 
 /// 返信を同じ要求に限るために、元の操作名と入力・提案を保持する。
 /// stdout 読み取りタスクが書き、承認ボタンが押されたときにセッション側が読む。
-type PendingPermissions = Arc<Mutex<HashMap<String, stream_parser::PermissionAsk>>>;
+#[derive(Default)]
+struct Pending {
+    permissions: HashMap<String, stream_parser::PermissionAsk>,
+    tools: follow_up::Tools,
+}
+type PendingPermissions = Arc<Mutex<Pending>>;
+
+mod background;
+mod follow_up;
 
 /// `--permission-prompt-tool stdio` を安全に渡せる claude CLI の下限。
 ///
@@ -353,6 +361,7 @@ impl CliProvider for ClaudeProvider {
             None
         };
         let via_sdk = sdk.is_some();
+        let background_enabled = via_sdk && background::enabled(opts.workspace.as_deref()).await;
         let (mut running, stdin, stdout) = match sdk {
             Some(launched) => {
                 super::claude_sdk::note(Connection::Sdk, None);
@@ -382,7 +391,7 @@ impl CliProvider for ClaudeProvider {
         })?;
 
         let session_id = opts.session_id.clone();
-        let pending_permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
+        let pending_permissions: PendingPermissions = Default::default();
         let pending_for_stdout = pending_permissions.clone();
         let session_id_for_stdout = session_id.clone();
         let event_sender_stdout = event_sender.clone();
@@ -417,6 +426,7 @@ impl CliProvider for ClaudeProvider {
             stdin: Some(stdin),
             running,
             via_sdk,
+            background_enabled,
             _stdout_handle: stdout_handle,
             sysprompt_temp_path,
             pending_permissions,
@@ -472,7 +482,7 @@ async fn read_claude_output(
                 if line.contains("control_request") {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                         if let Some(ask) = stream_parser::extract_permission_request(&v) {
-                            pending.lock().await.insert(ask.request_id.clone(), ask);
+                            pending.lock().await.permissions.insert(ask.request_id.clone(), ask);
                         }
                     }
                 }
@@ -491,6 +501,9 @@ async fn read_claude_output(
                     }
                 }
                 let events = stream_parser::parse_claude_line(&session_id, &line, &mut reply);
+                if follow_up::Tools::observes(&line, &events) {
+                    pending.lock().await.tools.observe(&line, &events, cli_version);
+                }
                 if events.into_iter().any(|ev| sender.send(ev).is_err()) {
                     break;
                 }
@@ -503,6 +516,7 @@ async fn read_claude_output(
     if let Some(apps) = apps {
         apps.close();
     }
+    pending.lock().await.tools = Default::default();
     let _ = sender.send(NormalizedEvent::TurnEnded);
 }
 
@@ -513,11 +527,45 @@ pub struct ClaudeSessionHandle {
     running: Running,
     /// SDK のつなぎ役（node）で起動した。止めるときは中の claude ごと終わらせる。
     via_sdk: bool,
+    background_enabled: bool,
     _stdout_handle: JoinHandle<()>,
     /// `--append-system-prompt-file` 用に書き出した一時ファイル。Drop で削除する。
     sysprompt_temp_path: Option<std::path::PathBuf>,
     /// 返事待ちの承認要求。stdout タスクが入れ、承認ボタンで取り出す。
     pending_permissions: PendingPermissions,
+}
+
+impl ClaudeSessionHandle {
+    async fn write_user(&mut self, payload: &serde_json::Value) -> Result<(), ProviderError> {
+        let mut line = serde_json::to_string(payload)?;
+        line.push('\n');
+        // 書き込み失敗の多くは claude が起動直後に終了しているケース
+        // （未ログイン/未認証/CLI未インストール等）。生のパイプエラー
+        // （Windows: os error 232「パイプを閉じています」）は分かりにくいので、
+        // 子プロセスの終了状態を見て実用的な案内へ置き換える。
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(ProviderError::Session("Claude の入力はもう閉じています".into()));
+        };
+        let w = stdin.write_all(line.as_bytes()).await;
+        let f = if w.is_ok() {
+            stdin.flush().await
+        } else {
+            Ok(())
+        };
+        if let Err(e) = w.and(f) {
+            if let Ok(Some(status)) = self.running.child.try_wait() {
+                let code = status
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "不明".into());
+                return Err(ProviderError::Session(format!(
+                    "Claude が起動直後に終了しました（終了コード {code}）。停止直後の再送と競合したか、未ログインの可能性があります。少し待ってから再送し、改善しなければ設定 → アカウントで Claude のログインを確認してください。"
+                )));
+            }
+            return Err(ProviderError::Io(e));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for ClaudeSessionHandle {
@@ -564,34 +612,22 @@ impl SessionHandle for ClaudeSessionHandle {
             );
         }
 
-        let mut line = serde_json::to_string(&payload)?;
-        line.push('\n');
-        // 書き込み失敗の多くは claude が起動直後に終了しているケース
-        // （未ログイン/未認証/CLI未インストール等）。生のパイプエラー
-        // （Windows: os error 232「パイプを閉じています」）は分かりにくいので、
-        // 子プロセスの終了状態を見て実用的な案内へ置き換える。
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(ProviderError::Session("Claude の入力はもう閉じています".into()));
-        };
-        let w = stdin.write_all(line.as_bytes()).await;
-        let f = if w.is_ok() {
-            stdin.flush().await
-        } else {
-            Ok(())
-        };
-        if let Err(e) = w.and(f) {
-            if let Ok(Some(status)) = self.running.child.try_wait() {
-                let code = status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "不明".into());
-                return Err(ProviderError::Session(format!(
-                    "Claude が起動直後に終了しました（終了コード {code}）。停止直後の再送と競合したか、未ログインの可能性があります。少し待ってから再送し、改善しなければ設定 → アカウントで Claude のログインを確認してください。"
-                )));
+        self.pending_permissions.lock().await.tools.new_request();
+        self.write_user(&payload).await
+    }
+
+    async fn follow_up(&mut self, text: &str, tools: &[String], wait: bool) -> Result<bool, ProviderError> {
+        // 待ち合わせで古くなった実行には渡さない。パイプの書き出し中は出力を塞がない。
+        let (payload, now) = {
+            let mut pending = self.pending_permissions.lock().await;
+            if !pending.permissions.is_empty() {
+                return Err(ProviderError::Session("STEER_UNAVAILABLE".into()));
             }
-            return Err(ProviderError::Io(e));
-        }
-        Ok(())
+            let priority = self.via_sdk && self.background_enabled && !wait;
+            pending.tools.payload(text, tools, priority)?
+        };
+        self.write_user(&payload).await?;
+        Ok(now)
     }
 
     async fn send_permission_response(
@@ -606,7 +642,7 @@ impl SessionHandle for ClaudeSessionHandle {
         // 返す形（2026-09-01 実測）:
         //   {"type":"control_response","response":{"subtype":"success","request_id":"...",
         //     "response":{"behavior":"allow","updatedInput":{...}}}}
-        let saved = self.pending_permissions.lock().await.remove(request_id)
+        let saved = self.pending_permissions.lock().await.permissions.remove(request_id)
             .ok_or_else(|| ProviderError::Session(crate::ui_lang::tr(
                 "この確認はすでに終了しました", "This request has ended.").into()))?;
         let body = reply_to(saved, decision);

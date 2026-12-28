@@ -64,6 +64,12 @@ fn lease(sharing: bool) -> u64 {
     }
 }
 impl Policy {
+    pub(super) fn restore(&self, limits: &Limits) {
+        // 期限欄は0でも、制限なしの人を含め値全体は必ず非0にする。
+        let flags = NO_DEVICE | OUTSIDE_BLOCKED | if limits.ask_only { ASK } else { 0 };
+        self.value.store(u64::from(flags), Ordering::Release);
+        self.mark(Some((Pulse::now(), Duration::ZERO)));
+    }
     fn flags(&self) -> u8 {
         let value = self.value.load(Ordering::Acquire);
         effective(value, if self.stale() { u64::MAX } else { now() })

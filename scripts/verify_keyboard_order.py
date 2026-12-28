@@ -34,11 +34,11 @@ def verify(browser, lang, width):
         choose(page, lang, "organization", "仕事の整理", "Organize work")
         side = page.locator("[data-side-tabs]")
         handles = side.locator("[data-order-handle]")
-        expect(handles).to_have_count(5)
+        expect(handles).to_have_count(6)
         tabs = lambda: side.locator('[data-move$=":up"]').evaluate_all(
             "els=>els.map(e=>e.dataset.move.split(':')[0])")
         saved = lambda: page.evaluate("JSON.parse(localStorage['unicrew.settings.v2'])")
-        initial = ["deliveries", "changes", "notices", "inbox", "assignments"]
+        initial = ["deliveries", "changes", "notices", "inbox", "assignments", "threads"]
         assert tabs() == initial
         key = page.keyboard.press
         handles.first.focus()

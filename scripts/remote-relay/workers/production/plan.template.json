@@ -1,0 +1,26 @@
+{
+  "intake": "closed",
+  "host": "relay.zuboland.jp",
+  "relayId": null,
+  "currentKid": null,
+  "publicKeys": [],
+  "monthlyLimitMicroUsd": null,
+  "maxNewPer10s": null,
+  "sourceRateLimit": { "namespaceId": "1", "limit": null, "period": null },
+  "deviceBundleSha256": null,
+  "evidence": {
+    "ownerScreen": null,
+    "operatorAndMoney": null,
+    "monthlyLimitAndCycle": null,
+    "usageFeedAndNoticeDelivery": null,
+    "firstMeasurement": null,
+    "capacityAndRateLimits": null,
+    "managementSecretProvisioned": null,
+    "isolatedSignerAndRestore": null,
+    "backupAndSql0764": null,
+    "hubEntitlementsAndRevocation": null,
+    "realDeviceAcceptance": null,
+    "retentionAndDisclosure": null,
+    "closedRolloutAndRollback": null
+  }
+}

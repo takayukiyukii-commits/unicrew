@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { resourceReport, type Resources } from "@/lib/diagnostics";
 import { useTranslation } from "@/lib/i18n";
@@ -31,7 +32,7 @@ export function Diagnostics({ version }: { version: string }) {
     else showToast(t("diag.copyError"), "error");
   };
   return <details className="rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-    <summary data-testid="setting-diagnostics" className="cursor-pointer font-semibold">{t("settingsItem.diagnostics")}</summary>
+    <summary data-testid="setting-diagnostics" className="cursor-pointer font-semibold"><SettingTile item="diagnostics" />{t("settingsItem.diagnostics")}</summary>
     <p className="mt-2 text-xs text-[var(--color-muted)]">{t("diag.hint")}</p>
     {isTauri() && navigator.userAgent.includes("Windows")
       ? <button type="button" className="my-2 rounded-md border px-3 py-2" onClick={measure} disabled={loading} aria-busy={loading}>

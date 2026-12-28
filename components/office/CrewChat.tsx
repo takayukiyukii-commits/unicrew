@@ -14,6 +14,7 @@ import { ReadReplyButton } from "./ReadReplyButton";
 import { WorkNotes } from "./WorkDetails";
 import { UserMessage } from "../UserAvatar";
 import { AgentIcon } from "./AgentIcon";
+import { UsagePopup } from "./UsagePopup";
 import { findChatReference, isChatReference } from "@/lib/office/chat-reference";
 import { ariaBinding } from "@/lib/shortcuts";
 import { destination, type ConversationTrail, type Direction } from "@/lib/office/navigation";
@@ -405,6 +406,11 @@ export function CrewList({
         <ChatButton label={tr("palette.thread.new")} onClick={() => onNew?.()} disabled={!onNew || readOnly}
           hint={!onNew ? tr("keys.busy") : undefined}><SquarePen size={15} aria-hidden /></ChatButton>
       </div>
+      {(gitHub || listSettings.chatHideUsage !== true) && <div className="max-h-[30%] shrink-0 overflow-y-auto border-b border-[var(--color-border)] px-2 py-1">
+        {gitHub}
+        {listSettings.chatHideUsage !== true && <UsagePopup office={office} run={run}
+          codexInWsl={office.staff.some(s => !!codexPlaceFor(s.provider, listSettings.codexWsl))} />}
+      </div>}
       <div className="unipilot-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-2">
         <div>
           <div className="crew-project-actions">
@@ -497,7 +503,6 @@ export function CrewList({
           <button type="button" disabled={readOnly} onClick={onAddStaff} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-bold text-indigo-600 hover:bg-indigo-50">
             <UserPlus size={15} className="shrink-0" aria-hidden /> <span className="[overflow-wrap:anywhere]">{t("crew.addStaff")}</span>
           </button>
-          {gitHub}
         </div>
         <UsageLine office={office} run={run} spent={spent} hide={listSettings.chatHideUsage === true}
           codexInWsl={office.staff.some((s) => !!codexPlaceFor(s.provider, listSettings.codexWsl))} />

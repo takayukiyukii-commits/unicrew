@@ -1,5 +1,7 @@
 "use client";
 
+import { SettingGroup, SettingRow, SettingTile } from "@/components/SettingsLayout";
+import { CircleCheck } from "lucide-react";
 import { Measurements } from "./Measurements";
 import { DocumentLicenses } from "./DocumentLicenses";
 
@@ -22,6 +24,7 @@ import { PROVIDERS } from "@/lib/provider-registry";
 import { isUsagePingEnabled, setUsagePingEnabled } from "@/lib/telemetry";
 import {
   applyAppearance,
+  isStandardChat,
   DEFAULT_APPEARANCE,
   normalizeTextScale,
   TEXT_SCALES,
@@ -69,7 +72,7 @@ import { InstallFailedFallback } from "@/components/InstallFailedFallback";
 import clsx from "clsx";
 import { sendMode, sendModifier } from "@/lib/office/composer-enter";
 import { agentTitle } from "@/lib/office/agents";
-import { AgentIcon } from "./office/AgentIcon";
+import { AgentIcon, AgentMark } from "./office/AgentIcon";
 import { announcementLevel } from "@/lib/office/chat-announcements";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { VoiceSettings } from "./VoiceSettings";
@@ -1006,14 +1009,17 @@ export function SettingsModal({
         void close();
       }}
       className="settings-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-      <div className="settings-panel [--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-xl overflow-hidden flex flex-col">
+      <div data-standard={isStandardChat(appearance)}
+        className="settings-panel [--color-accent:var(--color-panel-accent)] [--color-muted:var(--color-secondary-text)] bg-[var(--color-panel,var(--color-bg))] text-[var(--color-text)] shadow-xl overflow-hidden flex flex-col">
         <div className="settings-columns relative flex flex-1 min-h-0">
         <SettingsNav active={activeSec} onJump={jumpTo} hasProject={!!shortcutProject} control={searchControl} />
         <div className="settings-main flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="settings-head flex h-12 shrink-0 items-center gap-3 border-b border-[var(--color-border)] ps-5 pe-2">
-          <h2 data-settings-current="" className="min-w-0 flex-1 truncate font-semibold text-[15px]">
-            {tr(SETTINGS_SECTIONS.find((s) => s.id === activeSec)?.labelKey ?? "settings.title")}
-          </h2>
+        <header className="settings-head">
+          <SettingTile item={SETTINGS_SECTIONS.find(s=>s.id===activeSec)!} size="page"/>
+          <div className="min-w-0 flex-1">
+            <h2 data-settings-current="">{tr("settingsNav."+activeSec)}</h2>
+            <p>{tr("settingsIntro."+activeSec)}</p>
+          </div>
           <button
             onClick={() => void close()}
             className="shrink-0 rounded-md p-1.5 hover:bg-[var(--color-surface)] transition"
@@ -1025,17 +1031,16 @@ export function SettingsModal({
         <div ref={bodyRef} className="settings-body overflow-y-auto flex-1 min-h-0 min-w-0 [overflow-wrap:anywhere]">
           <p ref={noteRef} id="settings-note" role="status" data-settings-note="" className="settings-note" />
           <div id="settings-sec-general" data-settings-sec="general" hidden={activeSec !== "general"} className="settings-page">
-          <section>
-            <h3 data-testid="setting-language" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>
+          <SettingGroup item="language" heading={<h3 data-testid="setting-language" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("settings.language")}</h3>}>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
               {tr("settings.languageHint")}
             </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="set-languages">
               {(["ja", "en"] as const).map((l) => (
                 <button
                   key={l}
                   type="button"
-                  onClick={() => applyLocale(l as Locale)}
+                  onClick={() => applyLocale(l as Locale)} aria-pressed={locale===l}
                   className={clsx(
                     "border rounded-xl p-3 text-left transition",
                     locale === l
@@ -1044,7 +1049,7 @@ export function SettingsModal({
                   )}
                 >
                   <div className="font-semibold text-[13px]">
-                    {l === "ja" ? tr("settings.languageJa") : tr("settings.languageEn")}
+                    <SettingTile item="language" />{l === "ja" ? tr("settings.languageJa") : tr("settings.languageEn")}
                   </div>
                   <div className="text-[11px] text-[var(--color-muted)] mt-0.5">
                     {l === "ja" ? tr("settings.languageSubJa") : tr("settings.languageSubEn")}
@@ -1052,10 +1057,8 @@ export function SettingsModal({
                 </button>
               ))}
             </div>
-          </section>
+          </SettingGroup>
 
-          <TimeFormatSetting value={settings.timeFormat} change={(timeFormat) => saveNow({ ...settings, timeFormat })} />
-          <DisplayNameSettings initialQuery={nameQuery} />
           <UserProfileSection
             displayName={settings.userDisplayName ?? ""}
             avatarPath={settings.userAvatarPath ?? null}
@@ -1063,11 +1066,15 @@ export function SettingsModal({
             accentColor={settings.userAccentColor ?? "#111827"}
             onChange={(patch) => saveNow({ ...settings, ...patch })}
           />
+          <section className="set-box">
+          <TimeFormatSetting value={settings.timeFormat} change={(timeFormat) => saveNow({ ...settings, timeFormat })} />
+          <DisplayNameSettings initialQuery={nameQuery} />
+          </section>
 
-          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settings.display.heading")}</h4>
 
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+          <SettingGroup item="addonAutoCheck" heading={<h4 className="font-semibold text-[13px]">{tr("settings.display.heading")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+
+            <SettingRow item="addonAutoCheck">
               <input
                 type="checkbox" role="switch"
                 data-testid="setting-addonAutoCheck" checked={settings.autoCheckAddonUpdates ?? true}
@@ -1087,9 +1094,9 @@ export function SettingsModal({
                   {tr("settings.display.autoCheckBody1")}<strong>{tr("settings.display.autoCheckBody1Strong")}</strong>{tr("settings.display.autoCheckBody2")}
                 </span>
               </span>
-            </label>
+            </SettingRow>
 
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            <SettingRow item="addonAutoApply">
               <input
                 type="checkbox" role="switch"
                 data-testid="setting-addonAutoApply" checked={settings.autoApplyAddonUpdates ?? false}
@@ -1110,16 +1117,15 @@ export function SettingsModal({
                   {tr("settings.display.autoApplyBody1")}<strong>{tr("settings.display.autoApplyBody1Strong")}</strong>{tr("settings.display.autoApplyBody2")}
                 </span>
               </span>
-            </label>
+            </SettingRow>
             <details className="text-xs text-[var(--color-muted)]">
-              <summary className="cursor-pointer">{tr("settings.display.details")}</summary>
+              <summary className="cursor-pointer"><SettingTile item="addonAutoCheck" />{tr("settings.display.details")}</summary>
               <p className="mt-1 leading-relaxed">{tr("settings.display.scope")}</p>
             </details>
-          </section>
+          </SettingGroup>
 
-          <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settings.work.heading")}</h4>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+          <SettingGroup item="autoPreview" heading={<h4 className="font-semibold text-[13px]">{tr("settings.work.heading")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
+            <SettingRow item="autoPreview">
               <input
                 type="checkbox" role="switch"
                 checked={settings.autoPreview ?? true}
@@ -1133,8 +1139,8 @@ export function SettingsModal({
                   {tr("settings.work.autoPreviewBody")}
                 </span>
               </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            </SettingRow>
+            <SettingRow item="notifyOnDone">
               <input
                 type="checkbox" role="switch"
                 checked={settings.notifyOnDone ?? true}
@@ -1148,8 +1154,8 @@ export function SettingsModal({
                   {tr("settings.work.notifyBody")}
                 </span>
               </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            </SettingRow>
+            <SettingRow item="trayResident">
               <input
                 type="checkbox" role="switch"
                 checked={settings.trayResident ?? true}
@@ -1163,24 +1169,26 @@ export function SettingsModal({
                   {tr("settings.work.trayBody")}
                 </span>
               </span>
-            </label>
+            </SettingRow>
+          </SettingGroup>
+          <SettingGroup item={{icon:"ShieldCheck",tone:"teal"}} heading={<h4 id="close-confirm-heading">{tr("check.before")}</h4>}>
             <CloseConfirm settings={settings} change={(key,value) => saveNow({ ...latestSettings.current, [key]:value })} />
             <QuitSetting value={settings.confirmQuit} change={(confirmQuit) => saveNow({ ...settings, confirmQuit })} />
-          </section>
+          </SettingGroup>
 
           </div>
           <div id="settings-sec-appearance" data-settings-sec="appearance" hidden={activeSec !== "appearance"} className="settings-page">
-          <section>
-            <h3 data-testid="setting-appearance" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("appearance.heading")}</h3>
+          <SettingGroup item="appearance" heading={<h3 data-testid="setting-appearance" tabIndex={-1} className="font-semibold text-sm mb-2">{tr("appearance.heading")}</h3>}>
             <PaletteSettings settings={settings} onSave={onSave} />
-            <div className="mt-3 space-y-2">
+          </SettingGroup>
+          <section className="set-box">
               {([
                 ["mode", "system", undefined, "appearance.followSystem", "appearance.followSystemHint"],
                 ["contrast", "high", "normal", "appearance.highContrast", "appearance.highContrastHint"],
                 ["motion", "reduce", "normal", "appearance.reduceMotion", "appearance.reduceMotionHint"],
                 ["grayscale", true, undefined, "appearance.grayscale", "appearance.grayscaleHint"],
               ] as const).map(([field, onValue, offValue, label, hint]) => (
-                <label key={field} className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+                <SettingRow item={field} key={field}>
                   <input
                     type="checkbox" role="switch"
                     className="mt-0.5"
@@ -1196,13 +1204,12 @@ export function SettingsModal({
                     <span className="font-medium">{tr(label)}</span>
                     <span className="block text-[11.5px] text-[var(--color-muted)]">{tr(hint)}</span>
                   </span>
-                </label>
+                </SettingRow>
               ))}
-            </div>
-            <div className="mt-3">
-              <div className="text-[12.5px] font-medium">{tr("appearance.textScale")}</div>
-              <div className="text-[11.5px] text-[var(--color-muted)]">{tr("appearance.textScaleHint")}</div>
-              <div className="mt-1.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label={tr("appearance.textScale")}>
+            <div className="set-row"><SettingTile item="textScale"/><div>
+              <div className="set-name">{tr("appearance.textScale")}</div>
+              <div className="text-[11.5px] text-[var(--color-muted)]">{tr("appearance.textScaleHint")}</div></div>
+              <div className="set-choices" role="radiogroup" aria-label={tr("appearance.textScale")}>
                 {TEXT_SCALES.map((sc) => {
                   const on = normalizeTextScale(appearance.textScale) === sc;
                   return (
@@ -1238,46 +1245,48 @@ export function SettingsModal({
             </button>
           </section>
 
-          <label className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium">
-            {tr("settingsItem.chatWidth")}
-            <select data-testid="setting-chatWidth" className="max-w-full rounded-lg bg-[var(--color-bg)] px-2 py-2"
-              value={chatWidth(settings.chatWidth)} onChange={(e) => {
-                const width = chatWidth(e.target.value);
-                saveNow({ ...settings, chatWidth: width === "comfortable" ? undefined : width });
-              }}>
-              <option value="comfortable">{tr("width.comfortable")}</option>
-              <option value="wide">{tr("width.wide")}</option>
-              <option value="full">{tr("width.full")}</option>
-            </select>
-          </label>
+          <section className="set-box">
+            <SettingRow item="chatWidth">
+              {tr("settingsItem.chatWidth")}
+              <select data-testid="setting-chatWidth" className="max-w-full rounded-lg bg-[var(--color-bg)] px-2 py-2"
+                value={chatWidth(settings.chatWidth)} onChange={(e) => {
+                  const width = chatWidth(e.target.value);
+                  saveNow({ ...settings, chatWidth: width === "comfortable" ? undefined : width });
+                }}>
+                <option value="comfortable">{tr("width.comfortable")}</option>
+                <option value="wide">{tr("width.wide")}</option>
+                <option value="full">{tr("width.full")}</option>
+              </select>
+            </SettingRow>
 
-          <label className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium">
-            {tr("settingsItem.effortDisplay")}
-            <select data-testid="setting-effortDisplay" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
-              value={settings.effortDisplay === "bars" ? "bars" : "label"}
-              onChange={(e) => saveNow({ ...settings, effortDisplay: e.target.value === "bars" ? "bars" : undefined })}>
-              <option value="label">{tr("effort.label")}</option>
-              <option value="bars">{tr("effort.bars")}</option>
-            </select>
-          </label>
+            <SettingRow item="effortDisplay">
+              {tr("settingsItem.effortDisplay")}
+              <select data-testid="setting-effortDisplay" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
+                value={settings.effortDisplay === "bars" ? "bars" : "label"}
+                onChange={(e) => saveNow({ ...settings, effortDisplay: e.target.value === "bars" ? "bars" : undefined })}>
+                <option value="label">{tr("effort.label")}</option>
+                <option value="bars">{tr("effort.bars")}</option>
+              </select>
+            </SettingRow>
 
-          <SurfaceSettingsPanel settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
-          <ReadingSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+            <SurfaceSettingsPanel settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+            <ReadingSettings settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
+          </section>
 
           <section className="space-y-2 break-words text-[13px]">
-            <label className="flex items-center gap-2">
+            <SettingRow item="mathRendering">
               <input data-testid="setting-mathRendering" type="checkbox" role="switch" aria-describedby="math-help"
                 checked={settings.mathRendering === true} onChange={(event) => saveNow({ ...settings, mathRendering: event.target.checked || undefined })} />
               {tr("settingsItem.mathRendering")}
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed" id="math-help">{tr("format.mathHelp")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="renderDiagrams">
               <input data-testid="setting-renderDiagrams" type="checkbox" role="switch" aria-describedby="diagram-help"
                 checked={settings.renderDiagrams !== false} onChange={(event) => saveNow({ ...settings, renderDiagrams: event.target.checked ? undefined : false })} />
               {tr("settingsItem.renderDiagrams")}
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed" id="diagram-help">{tr("format.diagramHelp")}</p>
-            <label className="flex flex-wrap items-center justify-between gap-2">
+            <SettingRow item="readerLevel">
               <span className="font-medium">{tr("settingsItem.readerLevel")}</span>
               <select data-testid="setting-readerLevel" aria-describedby="reader-detail" value={announcementLevel(settings.readerLevel)}
                 className="max-w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5"
@@ -1287,24 +1296,23 @@ export function SettingsModal({
                 }}>
                 {(["status", "messages", "everything"] as const).map((level) => <option key={level} value={level}>{tr("reader." + level)}</option>)}
               </select>
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed" id="reader-detail">{tr("reader.help")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="readerTitle">
               <input data-testid="setting-readerTitle" type="checkbox" role="switch" aria-describedby="reader-title-help"
                 checked={settings.readerTitle === true} onChange={(event) => saveNow({ ...settings, readerTitle: event.target.checked || undefined })} />
               {tr("settingsItem.readerTitle")}
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed" id="reader-title-help">{tr("reader.private")}</p>
           </section>
 
           </div>
           <div id="settings-sec-conversation" data-settings-sec="conversation" hidden={activeSec !== "conversation"} className="settings-page">
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
-            <h4 className="font-semibold">{tr("settingsNav.conversation")}</h4>
-            <button type="button" className="block underline" onClick={() => jumpTo("permissions", "automation")}>
+            <button type="button" className="set-link" onClick={() => jumpTo("permissions", "automation")}><SettingTile item="automation" />
               {tr("settingsItem.automation")}
             </button>
-            <label className="flex items-center justify-between gap-3">
+            <SettingRow item="parallelJobs">
               <span className="min-w-0">
                 {tr("settingsItem.parallelJobs")}
                 <span id="parallel-jobs-help" className="mt-0.5 block text-xs opacity-75">{tr("parallelJobs.help")}</span>
@@ -1312,8 +1320,8 @@ export function SettingsModal({
               <input type="checkbox" role="switch" data-testid="setting-parallelJobs" className="shrink-0" aria-describedby="parallel-jobs-help"
                 checked={settings.parallelJobs !== false}
                 onChange={(e)=>saveNow({...settings,parallelJobs:e.target.checked?undefined:false})} />
-            </label>
-            <label className="flex items-center justify-between gap-3">
+            </SettingRow>
+            <SettingRow item="promptSuggestions">
               <span className="min-w-0">
                 {tr("settingsItem.promptSuggestions")}
                 <span className="mt-0.5 block text-xs opacity-75">{tr("nextSuggestion.help")}</span>
@@ -1321,16 +1329,16 @@ export function SettingsModal({
               <input type="checkbox" role="switch" data-testid="setting-promptSuggestions" className="shrink-0"
                 checked={settings.promptSuggestions === true}
                 onChange={(e)=>saveNow({...settings,promptSuggestions:e.target.checked||undefined})} />
-            </label>
-            <label className="flex items-center justify-between gap-2">
+            </SettingRow>
+            <SettingRow item="keepWorkspaceVisible">
               {tr("settingsItem.keepWorkspaceVisible")}
               <input data-testid="setting-keepWorkspaceVisible" type="checkbox" role="switch"
                 className="h-4 w-4 shrink-0 accent-indigo-600"
                 checked={settings.keepWorkspaceVisible === true}
                 onChange={(e) => saveNow({ ...settings, keepWorkspaceVisible: e.target.checked || undefined })} />
-            </label>
+            </SettingRow>
             <ShortWriterSettings kind="titleWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
-            <label className="flex flex-wrap items-center justify-between gap-2">
+            <SettingRow item="responseStreamingMode">
               {tr("settingsItem.responseStreamingMode")}
               <select data-testid="setting-responseStreamingMode" className="max-w-full rounded-lg bg-[var(--color-panel)] px-2 py-2"
                 value={settings.responseStreamingMode === "turn" ? "turn" : "paragraph"}
@@ -1338,15 +1346,14 @@ export function SettingsModal({
                 <option value="paragraph">{tr("stream.paragraph")}</option>
                 <option value="turn">{tr("stream.turn")}</option>
               </select>
-            </label>
+            </SettingRow>
           </section>
 
 
           </div>
           <div id="settings-sec-chat" data-settings-sec="chat" hidden={activeSec !== "chat"} className="settings-page">
-          <section className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
-            <h4 className="font-semibold">{tr("settingsNav.chat")}</h4>
-            <label className="flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+          <SettingGroup item="sendKey" heading={<h4 className="font-semibold">{tr("settingsGroup.send")}</h4>} className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] p-4 text-[13px] text-[var(--color-text)]">
+            <SettingRow item="sendKey">
               {tr("settingsItem.sendKey")}
               <select data-testid="setting-sendKey" className="min-w-0 max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
                 value={sendMode(settings.ctrlEnterToSend)}
@@ -1356,8 +1363,8 @@ export function SettingsModal({
                 <option value="multiline">{tr("send.multiline", { key: sendModifier() })}</option>
                 <option value="ctrl">{sendModifier()}</option>
               </select>
-            </label>
-            <label className="flex items-center justify-between gap-3">
+            </SettingRow>
+            <SettingRow item="followUpBehavior">
               <span className="min-w-0">
                 {tr("settingsItem.followUpBehavior")}
                 <span className="mt-0.5 block text-xs opacity-75">{tr("followUp.help")}</span>
@@ -1368,14 +1375,16 @@ export function SettingsModal({
                 <option value="queue">{tr("followUp.later")}</option>
                 <option value="steer">{tr("followUp.now")}</option>
               </select>
-            </label>
-            <label className="flex items-center justify-between gap-3">
+            </SettingRow>
+            <SettingRow item="showSkillsInSlashMenu">
               {tr("settingsItem.showSkillsInSlashMenu")}
               <input data-testid="setting-showSkillsInSlashMenu" type="checkbox" role="switch" className="shrink-0"
                 checked={settings.showSkillsInSlashMenu !== false}
                 onChange={(e) => saveNow({ ...settings, showSkillsInSlashMenu: e.target.checked ? undefined : false })} />
-            </label>
-            <label className="flex flex-wrap items-center justify-between gap-2">
+            </SettingRow>
+          </SettingGroup>
+          <SettingGroup item="assignmentView" heading={<h4>{tr("settingsGroup.chatLayout")}</h4>} className="space-y-3 text-[13px] text-[var(--color-text)]">
+            <SettingRow item="assignmentView">
               {tr("settingsItem.assignmentView")}
               <select data-testid="setting-assignmentView" className="max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
                 value={settings.assignmentView === "center" ? "center" : "panel"}
@@ -1383,8 +1392,8 @@ export function SettingsModal({
                 <option value="panel">{tr("conversationView.panel")}</option>
                 <option value="center">{tr("conversationView.center")}</option>
               </select>
-            </label>
-            <label className="flex flex-wrap items-center justify-between gap-2">
+            </SettingRow>
+            <SettingRow item="sideView">
               {tr("settingsItem.sideView")}
               <select data-testid="setting-sideView" aria-describedby="side-view-hint"
                 className="max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-2 py-1 text-[var(--color-text)]"
@@ -1393,22 +1402,19 @@ export function SettingsModal({
                 <option value="pair">{tr("conversationView.pair")}</option>
                 <option value="alone">{tr("conversationView.alone")}</option>
               </select>
-            </label>
+            </SettingRow>
             <p id="side-view-hint" className="text-xs text-[var(--color-muted)]">{tr("conversationView.hint")}</p>
-          </section>
+          </SettingGroup>
           </div>
           <div id="settings-sec-shortcuts" data-settings-sec="shortcuts" hidden={activeSec !== "shortcuts"} className="settings-page">
           <ShortcutSettings project={shortcutProject} />
           </div>
           <div id="settings-sec-ai" data-settings-sec="ai" hidden={activeSec !== "ai"} className="settings-page">
-          <NewChatSettings part="agent" target={automation?.project} projectRef={projectAgent} />
-          <ModelListSettings />
-          <ShortWriterSettings kind="shortWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
           <section className="space-y-2" data-testid="setting-providers" tabIndex={-1}>
             <ProviderSummary list={checkedAt ? summarizeStatuses(status, cxStatus, gmStatus, acpStates, agStatus) : null}
               checkedAt={checkedAt} busy={refreshing} refresh={refreshStatus}
               onChoose={(name) => jumpTo("ai", "providers", name)} />
-            <label className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            <SettingRow item="providerCheckMinutes">
               {tr("settingsItem.providerCheckMinutes")}
               <select data-testid="setting-providerCheckMinutes" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
                 value={settings.providerCheckMinutes === undefined ? "profile" : minutes} onChange={(event) => {
@@ -1420,28 +1426,33 @@ export function SettingsModal({
                   {n === 1 ? tr("providerOverview.minute") : n ? tr("providerOverview.interval", { n }) : tr("providerOverview.off")}
                 </option>)}
               </select>
-            </label>
+            </SettingRow>
             <p className="text-[12px] text-[var(--color-muted)]">{tr("providerOverview.intervalHint")}</p>
-            <label className="flex items-center gap-2 text-[13px] font-medium">
+            <SettingRow item="cliUpdateNotices">
               <input type="checkbox" role="switch" data-testid="setting-cliUpdateNotices" aria-describedby="cli-notices-info"
                 checked={settings.cliUpdateNotices === true} onChange={(e) => saveNow({...settings,cliUpdateNotices:e.target.checked})} />
               {tr("settingsItem.cliUpdateNotices")}
-            </label>
+            </SettingRow>
             <p id="cli-notices-info" className="text-xs text-[var(--color-muted)]">{tr("resources.cliInfo")}</p>
+          </section>
+          <section className="set-box">
+          <NewChatSettings part="agent" target={automation?.project} projectRef={projectAgent} />
+          <ModelListSettings />
+          <ShortWriterSettings kind="shortWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
           </section>
           <ClaudeConnectionSettings settings={settings} onChange={saveNow} />
           <CompactSettings settings={settings} onChange={saveNow} />
           <CodexSpeedSettings settings={settings} onChange={saveNow} />
           <CodexPlaceSettings settings={settings} onChange={saveNow} />
           <CliProfiles />
-          <section>
-            <h3 className="font-semibold text-sm mb-2" data-testid="setting-authMode" tabIndex={-1}>{tr("settings.auth.heading")}</h3>
+          <SettingGroup item="authMode" heading={<h3 className="font-semibold text-sm mb-2" data-testid="setting-authMode" tabIndex={-1}>{tr("settings.auth.heading")}</h3>}>
             <p className="text-[12px] text-[var(--color-muted)] mb-3 leading-relaxed">
               {tr("settings.auth.intro")}
             </p>
 
-            <div className="grid grid-cols-1 gap-2 min-[30rem]:grid-cols-2">
+            <div className="set-auth grid grid-cols-1 gap-2 min-[30rem]:grid-cols-2">
               <button
+                aria-pressed={authMode === "subscription"}
                 onClick={() => changeAuthMode("subscription")}
                 className={clsx(
                   "border rounded-xl p-3 text-left transition",
@@ -1465,6 +1476,7 @@ export function SettingsModal({
               </button>
 
               <button
+                aria-pressed={authMode === "apikey"}
                 onClick={() => changeAuthMode("apikey")}
                 className={clsx(
                   "border rounded-xl p-3 text-left transition",
@@ -1484,13 +1496,10 @@ export function SettingsModal({
                 </p>
               </button>
             </div>
-          </section>
+          </SettingGroup>
 
           {/* ── 接続済みエージェント（カテゴリ accordion） ── */}
-          <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wide pt-2">
-            {tr("settings.connectedAgents")}
-          </div>
-
+          <SettingGroup item="providers" heading={<h3>{tr("settings.connectedAgents")}</h3>}>
           {authMode === "subscription" && (
             <CategoryAccordion
               category="claude_family"
@@ -1499,7 +1508,7 @@ export function SettingsModal({
               forceOpenSignal={forceOpenCategory === "claude_family" ? forceOpenAccordionKey ?? 0 : undefined}
             >
               <div className="flex items-center justify-between mb-2">
-                <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="claude" />{tr("settings.claude.title")}</h4>
+                <strong className="font-semibold text-[12.5px]"><AgentIcon provider="claude" />{tr("settings.claude.title")}</strong>
                 <button
                   onClick={refreshStatus}
                   disabled={refreshing}
@@ -1673,7 +1682,7 @@ export function SettingsModal({
             forceOpenSignal={forceOpenCategory === "openai_family" ? forceOpenAccordionKey ?? 0 : undefined}
           >
             <div className="flex items-center justify-between mb-2">
-              <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="codex" />{tr("settings.codex.title")}</h4>
+              <strong className="font-semibold text-[12.5px]"><AgentIcon provider="codex" />{tr("settings.codex.title")}</strong>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -1837,7 +1846,7 @@ export function SettingsModal({
           >
             {showAntigravity && <AntigravityCard status={agStatus} refreshing={refreshing} login={antigravityLogin} refresh={checks.afterLogin} />}
             <div className="flex items-center justify-between mb-2">
-              <h4 className="font-semibold text-[12.5px]"><AgentIcon provider="gemini" />{tr("settings.gemini.title")}</h4>
+              <strong className="font-semibold text-[12.5px]"><AgentIcon provider="gemini" />{tr("settings.gemini.title")}</strong>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -2157,7 +2166,7 @@ export function SettingsModal({
                 <div className="space-y-2">
                   {acpRows.filter(r => !manual.includes(r)).map(renderAgent)}
                   {!!manual.length && <details data-manual-agents="" className="space-y-2">
-                    <summary className="cursor-pointer py-2 text-xs">{tr("settings.acp.moreManual", { names: manual.map(r => r.label).join(", ") })}</summary>
+                    <summary className="cursor-pointer py-2 text-xs"><SettingTile item="providers" />{tr("settings.acp.moreManual", { names: manual.map(r => r.label).join(", ") })}</summary>
                     {manual.map(renderAgent)}
                   </details>}
                 </div>
@@ -2167,115 +2176,118 @@ export function SettingsModal({
               </CategoryAccordion>
             );
           })()}
-
+          </SettingGroup>
           </div>
           <div id="settings-sec-permissions" data-settings-sec="permissions" hidden={activeSec !== "permissions"} className="settings-page">
-          <section className="space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]">
-            <h4 className="font-semibold">{tr("settingsNav.permissions")}</h4>
-            {onOpenAiGuard && <div className="flex flex-wrap items-center justify-between gap-2">
+          {onOpenAiGuard && <section className="text-[13px]"><div className="flex flex-wrap items-center justify-between gap-2">
               <span>{tr("settings.aiGuard.body")}</span>
               <button type="button" data-testid="setting-aiGuard" onClick={() => void leave(onOpenAiGuard)}
-                className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] hover:bg-[var(--color-surface)]">
+                className="rounded-md border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] hover:bg-[var(--color-surface)]"><SettingTile item="aiGuard" />
                 {tr("settingsItem.aiGuard")}
               </button>
-            </div>}
-            <ConversationAutomation key={automation?.id} target={automation} />
-            <NewChatSettings part="permission" target={automation?.project} projectRef={projectPermission} />
-            <label className="flex items-center gap-2">
+            </div></section>}
+          <ConversationAutomation key={automation?.id} target={automation} />
+          <NewChatSettings part="permission" target={automation?.project} projectRef={projectPermission} />
+          <SettingGroup item="androidProposals" heading={<h4>{tr("settingsGroup.project")}</h4>} className="space-y-3 text-[13px] text-[var(--color-text)]">
+            <SettingRow item="androidProposals">
               <input type="checkbox" role="switch" data-testid="setting-androidProposals" aria-describedby="android-allow-help"
                 checked={settings.androidProposals === true} disabled={!androidAvailable() && !settings.androidProposals}
                 onChange={(event) => saveNow({ ...settings, androidProposals: event.target.checked || undefined })} />
               {tr("settingsItem.androidProposals")}
-            </label>
+            </SettingRow>
             <p id="android-allow-help" className="text-xs leading-relaxed">{tr(androidAvailable() ? "android.scope" : "android.windows")}</p>
-            <button type="button" className="block text-xs underline" onClick={() => jumpTo("preview", "androidPreview")}>
+            <button type="button" className="set-link" onClick={() => jumpTo("preview", "androidPreview")}><SettingTile item="androidPreview" />
               {tr("settingsItem.androidPreview")}
             </button>
-            {settings.conversationTools !== true && <button type="button" className="block text-xs underline"
-              onClick={() => jumpTo("tools", "conversationTools")}>{tr("settingsItem.conversationTools")}</button>}
-            <label className="flex items-center gap-2">
+            {settings.conversationTools !== true && <button type="button" className="set-link"
+              onClick={() => jumpTo("tools", "conversationTools")}><SettingTile item="conversationTools" />{tr("settingsItem.conversationTools")}</button>}
+            <SettingRow item="projectTools">
               <input type="checkbox" role="switch" data-testid="setting-projectTools" aria-describedby="project-tools-help"
                 checked={settings.projectTools === true} disabled={settings.conversationTools !== true && !settings.projectTools}
                 onChange={(event) => saveNow({ ...settings, projectTools: event.target.checked || undefined })} />
               {tr("settingsItem.projectTools")}
-            </label>
+            </SettingRow>
             <p id="project-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "projectTools.help" : "settingsTools.needsTools")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="workspaceTools">
               <input type="checkbox" role="switch" data-testid="setting-workspaceTools" aria-describedby="workspace-tools-help"
                 checked={settings.workspaceTools === true} disabled={settings.conversationTools !== true && !settings.workspaceTools}
                 onChange={(event) => saveNow({ ...settings, workspaceTools: event.target.checked || undefined,
                   ...(!event.target.checked && {browserTools:undefined,githubTools:undefined,privateTools:undefined,linkTools:undefined,feedbackTools:undefined}) })} />
               {tr("settingsItem.workspaceTools")}
-            </label>
+            </SettingRow>
             <p id="workspace-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "workspaceTools.help" : "settingsTools.needsTools")}</p>
-            <label className="flex items-center gap-2">
+          </SettingGroup>
+          <SettingGroup item="browserTools" heading={<h4>{tr("settingsGroup.external")}</h4>} className="space-y-3 text-[13px] text-[var(--color-text)]">
+            <SettingRow item="browserTools">
               <input type="checkbox" role="switch" data-testid="setting-browserTools" aria-describedby="browser-tools-help"
                 checked={settings.browserTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.browserTools}
                 onChange={(event) => saveNow({ ...settings, browserTools:event.target.checked || undefined })}/>
               {tr("settingsItem.browserTools")}
-            </label>
+            </SettingRow>
             <p id="browser-tools-help" className="text-xs">{tr("browserTools.help")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="githubTools">
               <input type="checkbox" role="switch" data-testid="setting-githubTools" aria-describedby="github-tools-help"
                 checked={settings.githubTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.githubTools}
                 onChange={(event) => saveNow({ ...settings, githubTools:event.target.checked || undefined })}/>
               {tr("settingsItem.githubTools")}
-            </label>
+            </SettingRow>
             <p id="github-tools-help" className="text-xs">{tr("githubTools.help")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="feedbackTools">
               <input type="checkbox" role="switch" data-testid="setting-feedbackTools" aria-describedby="feedback-tools-help"
                 checked={settings.feedbackTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.feedbackTools}
                 onChange={(event) => saveNow({ ...settings, feedbackTools:event.target.checked || undefined })}/>
               {tr("settingsItem.feedbackTools")}
-            </label>
+            </SettingRow>
             <p id="feedback-tools-help" className="text-xs">{tr("feedbackTools.help")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="linkTools">
               <input type="checkbox" role="switch" data-testid="setting-linkTools" aria-describedby="link-tools-help"
                 checked={settings.linkTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.linkTools}
                 onChange={(event) => saveNow({ ...settings, linkTools:event.target.checked || undefined })}/>
               {tr("settingsItem.linkTools")}
-            </label>
+            </SettingRow>
             <p id="link-tools-help" className="text-xs">{tr("linkTools.help")}</p>
-            <label className="flex items-center gap-2">
+          </SettingGroup>
+          <SettingGroup item="privateTools" heading={<h4>{tr("settingsGroup.private")}</h4>} className="space-y-3 text-[13px] text-[var(--color-text)]">
+            <SettingRow item="privateTools">
               <input type="checkbox" role="switch" data-testid="setting-privateTools" aria-describedby="private-tools-help"
                 checked={settings.privateTools === true} disabled={(!settings.workspaceTools || !settings.conversationTools) && !settings.privateTools}
                 onChange={(event) => saveNow({ ...settings, privateTools:event.target.checked || undefined })}/>
               {tr("settingsItem.privateTools")}
-            </label>
+            </SettingRow>
             <p id="private-tools-help" className="text-xs">{tr("privateTools.help")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="mcpTools">
               <input type="checkbox" role="switch" data-testid="setting-mcpTools" aria-describedby="mcp-tools-help"
                 checked={settings.mcpTools === true} disabled={settings.conversationTools !== true && !settings.mcpTools}
                 onChange={(event) => saveNow({ ...settings, mcpTools: event.target.checked || undefined })} />
               {tr("settingsItem.mcpTools")}
-            </label>
+            </SettingRow>
             <p id="mcp-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "mcpTools.help" : "settingsTools.needsTools")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="questionTools">
               <input type="checkbox" role="switch" data-testid="setting-questionTools" aria-describedby="question-tools-help"
                 checked={settings.questionTools === true} disabled={settings.conversationTools !== true && !settings.questionTools}
                 onChange={(event) => saveNow({ ...settings, questionTools: event.target.checked || undefined })} />
               {tr("settingsItem.questionTools")}
-            </label>
+            </SettingRow>
             <p id="question-tools-help" className="text-xs">{tr(settings.conversationTools === true ? "questionTools.help" : "settingsTools.needsTools")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="settingsTools">
               <input type="checkbox" role="switch" data-testid="setting-settingsTools" aria-describedby="settings-tools-help"
                 checked={settings.settingsTools === true} disabled={settings.conversationTools !== true && !settings.settingsTools}
                 onChange={(event) => saveNow({ ...settings, settingsTools: event.target.checked || undefined })} />
               {tr("settingsItem.settingsTools")}
-            </label>
+            </SettingRow>
             <p id="settings-tools-help" className="text-xs leading-relaxed">
               {tr(settings.conversationTools === true ? "settingsTools.help" : "settingsTools.needsTools")}
             </p>
-          </section>
+          </SettingGroup>
           </div>
           <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="settings-page">
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <label className="flex items-center gap-2">
+            <SettingRow item="usageSpent">
               <input type="checkbox" role="switch" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
                 onChange={(e) => saveNow({ ...settings, usageSpent: e.target.checked || undefined })} />
               {tr("settingsItem.usageSpent")}
-            </label>
-            <label className="flex flex-wrap items-center gap-2">
+            </SettingRow>
+            <SettingRow item="limitFallbackModel">
               {tr("settingsItem.limitFallbackModel")}
               <select data-testid="setting-limitFallbackModel" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
                 value={validTurnModel(settings.limitFallbackModel) ? settings.limitFallbackModel : ""}
@@ -2283,10 +2295,10 @@ export function SettingsModal({
                 <option value="">{tr("usageSettings.none")}</option>
                 {turnModels.map((m) => <option key={m} value={m}>{modelTitle(m)}</option>)}
               </select>
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.switchHelp")}</p>
             <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.waitHelp")}</p>
-            <label className="flex flex-wrap items-center gap-2">
+            <SettingRow item="jobTokenBudget">
               {tr("settingsItem.jobTokenBudget")}
               <select data-testid="setting-jobTokenBudget" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5"
                 value={validBudget(settings.jobTokenBudget) ? settings.jobTokenBudget : ""}
@@ -2297,7 +2309,7 @@ export function SettingsModal({
                 <option value="">{tr("usageSettings.unlimited")}</option>
                 {tokenBudgets.map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
               </select>
-            </label>
+            </SettingRow>
             <p className="text-xs leading-relaxed text-[var(--color-secondary-text)]">{tr("usageSettings.budgetHelp")}</p>
           </section>
           <DeviceUsage />
@@ -2318,41 +2330,40 @@ export function SettingsModal({
               jumpTo("permissions", "startPermission");
             }
           }} />
-          <label className="flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 text-[13px] [overflow-wrap:anywhere]">
+          <SettingRow item="ghqCloneLayout">
             <span>{tr("settingsItem.ghqCloneLayout")}<small className="block">{tr("repo.layout")}</small></span>
             <input type="checkbox" role="switch" data-testid="setting-ghqCloneLayout" className="h-4 w-4 accent-indigo-600"
               checked={settings.ghqCloneLayout === true}
               onChange={(e) => saveNow({ ...settings, ghqCloneLayout: e.target.checked || undefined })} />
-          </label>
+          </SettingRow>
           <RecentWorkspaces />
           </div>
           <div id="settings-sec-diffs" data-settings-sec="diffs" hidden={activeSec !== "diffs"} className="settings-page">
           <ReviewSettings settings={settings} onChange={saveNow} />
-          <button type="button" className="text-start text-[13px] underline underline-offset-2"
-            data-web-pr-settings="" onClick={() => jumpTo("preview", "browserPulls")}>
+          <button type="button" className="set-link"
+            data-web-pr-settings="" onClick={() => jumpTo("preview", "browserPulls")}><SettingTile item="browserPulls" />
             {tr("web.pullSettings")}
           </button>
           </div>
           <div id="settings-sec-changes" data-settings-sec="changes" hidden={activeSec !== "changes"} className="settings-page">
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <h4 className="font-semibold">{tr("settingsNav.changes")}</h4>
             <p>{tr("worktree.shared")}</p>
-            <p id="default-branch-help">{tr("settingsHint.autoUpdateDefault")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="autoUpdateDefault">
               <input type="checkbox" role="switch" data-testid="setting-autoUpdateDefault" aria-describedby="default-branch-help"
                 checked={settings.autoUpdateDefault === true}
                 onChange={(event) => saveNow({ ...settings, autoUpdateDefault: event.target.checked || undefined })} />
               {tr("settingsItem.autoUpdateDefault")}
-            </label>
+            </SettingRow>
+            <p id="default-branch-help">{tr("settingsHint.autoUpdateDefault")}</p>
             <ShortWriterSettings kind="changeWriter" settings={settings} change={(patch) => saveNow({ ...settings, ...patch })} />
             <GitWritingSettings settings={settings} change={(patch) => { saveNow({ ...settings, ...patch }); }} />
-            <p id="prWriting-help">{tr("settingsHint.prWriting")}</p>
-            <label className="flex items-center gap-2">
+            <SettingRow item="prWriting">
               <input type="checkbox" role="switch" data-testid="setting-prWriting" aria-describedby="prWriting-help"
                 checked={settings.prWriting === true}
                 onChange={(event) => saveNow({ ...settings, prWriting: event.target.checked || undefined })} />
               {tr("settingsItem.prWriting")}
-            </label>
+            </SettingRow>
+            <p id="prWriting-help">{tr("settingsHint.prWriting")}</p>
           </section>
           </div>
           <div id="settings-sec-worktrees" data-settings-sec="worktrees" hidden={activeSec !== "worktrees"} className="settings-page">
@@ -2363,11 +2374,10 @@ export function SettingsModal({
           </div>
           <div id="settings-sec-devices" data-settings-sec="devices" hidden={activeSec !== "devices"} className="settings-page">
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
-            <h4 className="font-semibold text-[13px]">{tr("settingsNav.devices")}</h4>
             <p id="devices-help" className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("devices.description")}</p>
             {onOpenDevices && (
               <button type="button" data-testid="setting-devicesOpen" aria-describedby="devices-help" onClick={() => void leave(onOpenDevices)}
-                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]">
+                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]"><SettingTile item="devicesOpen" />
                 {tr("settingsItem.devicesOpen")}
               </button>
             )}
@@ -2375,24 +2385,23 @@ export function SettingsModal({
           </div>
           <div id="settings-sec-routines" data-settings-sec="routines" hidden={activeSec !== "routines"} className="settings-page">
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
-            <h4 className="font-semibold text-[13px]">{tr("settingsNav.routines")}</h4>
             <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settings.routinesIntro")}</p>
-            <label className="flex items-center gap-2 text-[13px]">
+            <SettingRow item="workflows">
               <input type="checkbox" role="switch" data-testid="setting-workflows" aria-describedby="workflow-help"
                 checked={settings.workflows === true}
                 onChange={(event) => saveNow({ ...settings, workflows: event.target.checked || undefined })} />
               {tr("settingsItem.workflows")}
-            </label>
+            </SettingRow>
             <p id="workflow-help" className="text-xs leading-relaxed">{tr("settingsHint.workflows")}</p>
-            <label className="flex flex-wrap items-center gap-2 text-xs">
+            <SettingRow item="emptyWorkflowLimit">
               {tr("settingsItem.emptyWorkflowLimit")}
               <select className="rounded border p-1" data-testid="setting-emptyWorkflowLimit" value={settings.emptyWorkflowLimit ?? 10}
                 onChange={(event) => saveNow({ ...settings, emptyWorkflowLimit: event.target.value === "10" ? undefined : Number(event.target.value) })}>
                 {[0, 5, 10, 30].map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
-            </label>
+            </SettingRow>
             {onOpenRoutines && (
-              <button type="button" data-testid="setting-routines" onClick={() => void leave(onOpenRoutines)} className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]">
+              <button type="button" data-testid="setting-routines" onClick={() => void leave(onOpenRoutines)} className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)]"><SettingTile item="routines" />
                 {tr("settings.routinesOpen")}
               </button>
             )}
@@ -2400,7 +2409,6 @@ export function SettingsModal({
           </div>
           <div id="settings-sec-tools" data-settings-sec="tools" hidden={activeSec !== "tools"} className="settings-page">
           <section className="space-y-2 rounded-xl p-4">
-            <h4 className="text-[13px] font-semibold">{tr("settingsNav.tools")}</h4>
             <ConversationToolSettings settings={settings} onSave={onSave} />
             <McpSettings target={automation?.project} />
             <SkillSettings key={JSON.stringify(automation?.project)} target={automation?.project} />
@@ -2414,24 +2422,25 @@ export function SettingsModal({
             return ok;
           }} />
           <MicrophoneTest choices={settings.voiceMicrophones} />
-          <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <h4 data-testid="setting-pushToTalk" tabIndex={-1} className="font-semibold">{tr("settings.openaiKey.heading")}</h4>
+          <SettingGroup item="pushToTalk" heading={<h4 data-testid="setting-pushToTalk" tabIndex={-1} className="font-semibold">{tr("settings.openaiKey.heading")}</h4>} className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{tr("settings.pushToTalk.body")}</p>
             <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">
               {tr(settings.voiceInput === "local" ? "settings.pushToTalk.local" : "settings.openaiKey.intro")}
             </p>
             {tapAvailable() && settings.voiceInput === undefined && (
               <div>
-                <label className="flex items-center gap-2">
+                <SettingRow item="pttTap">
                   <input type="checkbox" role="switch" data-testid="setting-pttTap" checked={settings.pttTap !== false}
                     onChange={(e) => saveNow({ ...settings, pttTap: e.target.checked ? undefined : false })} />
                   <span>{tr("settingsItem.pttTap")}</span>
-                </label>
+                </SettingRow>
                 <p className="mt-1 text-[12px] leading-relaxed text-[var(--color-muted)]">{tr("settings.pttTap.help")}</p>
               </div>
             )}
+          </SettingGroup>
+          <SettingGroup item="voiceKey" heading={<h4><label htmlFor="openai-registration">{tr("settingsGroup.openAIKey")}</label></h4>} className="space-y-3">
             <div className="relative">
-              <input
+              <input id="openai-registration"
                 data-testid="setting-voiceKey"
                 aria-label={tr("settings.openaiKey.label")}
                 type="password" autoComplete="off" spellCheck={false} data-registration={keyStates.openai ?? "empty"}
@@ -2459,7 +2468,7 @@ export function SettingsModal({
                 {tr("settings.openaiKey.remove")}
               </button>
             </div>
-          </section>
+          </SettingGroup>
           </div>
           <div id="settings-sec-capture" data-settings-sec="capture" hidden={activeSec !== "capture"} className="settings-page">
           <VoiceSettings part="capture" settings={settings} project={shortcutProject} update={(patch) => {
@@ -2485,7 +2494,7 @@ export function SettingsModal({
             if (!onSave({ ...current, ...patch }, current)) showToast(tr("settings.saveFailed"), "error");
           }} />
           <div className="space-y-1.5 text-xs">
-            <label className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+            <SettingRow item="fileOpenMode">
               {tr("settingsItem.fileOpenMode")}
               <select data-testid="setting-fileOpenMode" className="min-w-0 max-w-full rounded-lg bg-[var(--color-surface)] p-1.5 text-[var(--color-text)]"
                 aria-describedby="file-open-help" value={fileOpenMode(settings.fileOpenMode) ?? ""}
@@ -2495,7 +2504,7 @@ export function SettingsModal({
                 <option value="editor">{tr("openMode.editor")}</option>
                 <option value="system">{tr("openMode.system")}</option>
               </select>
-            </label>
+            </SettingRow>
             <p id="file-open-help" className="leading-relaxed text-[var(--color-muted)]">
               {settings.fileOpenMode === "system" ? tr("openMode.systemHelp") : tr("openMode.help")}
             </p>
@@ -2503,7 +2512,7 @@ export function SettingsModal({
           <PreferredEditorSetting value={settings.preferredEditor} project={shortcutProject}
             onChange={(preferredEditor) => saveNow({ ...settings, preferredEditor })} />
           <details className="space-y-2 text-xs leading-relaxed">
-            <summary data-testid="setting-fileLimits" className="cursor-pointer font-medium">{tr("settingsItem.fileLimits")}</summary>
+            <summary data-testid="setting-fileLimits" className="cursor-pointer font-medium"><SettingTile item="fileLimits" />{tr("settingsItem.fileLimits")}</summary>
             <p>{tr("fileLimits.image")}</p>
             <p>{tr("fileLimits.pdf")}</p>
             <p>{tr("fileLimits.font")}</p>
@@ -2522,13 +2531,13 @@ export function SettingsModal({
           </details>
           </div>
           <div id="settings-sec-privacy" data-settings-sec="privacy" hidden={activeSec !== "privacy"} className="settings-page">
-          <h3 data-testid="setting-apiKey" tabIndex={-1} className="font-semibold text-sm">{tr("settingsItem.apiKey")}</h3>
-          <button type="button" className="block text-[12.5px] underline" onClick={() => jumpTo("audio", "voiceKey")}>
-            {tr("settingsItem.voiceKey")}
-          </button>
+          <SettingGroup item="apiKey" heading={<h3 data-testid="setting-apiKey" tabIndex={-1}>{tr("settingsItem.apiKey")}</h3>}>
+            <button type="button" className="set-link" onClick={() => jumpTo("audio", "voiceKey")}><SettingTile item="voiceKey" />
+              {tr("settingsItem.voiceKey")}
+            </button>
+          </SettingGroup>
           {authMode === "apikey" && (
-            <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-              <h4 data-testid="setting-claudeKey" tabIndex={-1} className="font-semibold text-[13px]">{tr("settings.apikey.heading")}</h4>
+            <SettingGroup item="apiKey" heading={<h4 data-testid="setting-claudeKey" tabIndex={-1} className="font-semibold text-[13px]">{tr("settings.apikey.heading")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
               <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">
                 {tr("settings.apikey.intro")}
               </p>
@@ -2559,13 +2568,12 @@ export function SettingsModal({
                 {tr("settings.apikey.cta")}
                 <ExternalLink size={11} />
               </a>
-            </section>
+            </SettingGroup>
           )}
 
           {activeSec === "privacy" && <Measurements />}
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-            <h4 className="font-semibold text-[13px]">{tr("settingsNav.privacy")}</h4>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            <SettingRow item="telemetry">
               <input
                 type="checkbox" role="switch"
                 data-testid="setting-telemetry" checked={usagePing}
@@ -2581,8 +2589,8 @@ export function SettingsModal({
                   {tr("settings.telemetry.body1")}<strong>{tr("settings.telemetry.bodyStrong")}</strong>{tr("settings.telemetry.body2")}
                 </span>
               </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            </SettingRow>
+            <SettingRow item="rememberDrafts">
               <input
                 type="checkbox" role="switch"
                 checked={settings.rememberDrafts === true}
@@ -2596,8 +2604,8 @@ export function SettingsModal({
                   {tr("settings.rememberDrafts.body")}
                 </span>
               </span>
-            </label>
-            <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+            </SettingRow>
+            <SettingRow item="recordDoneWork">
               <input
                 type="checkbox" role="switch"
                 checked={settings.recordDoneWork === true}
@@ -2611,25 +2619,24 @@ export function SettingsModal({
                   {tr("settings.recordDoneWork.body")}
                 </span>
               </span>
-            </label>
+            </SettingRow>
           </section>
 
           </div>
           <div id="settings-sec-system" data-settings-sec="system" hidden={activeSec !== "system"} className="settings-page">
-          <h3 className="px-3 text-sm font-semibold">{tr("settingsNav.system")}</h3>
           <div className="space-y-1 rounded-lg border border-[var(--color-border)] p-3 text-[13px]">
-            <label className="flex items-center gap-2 font-medium">
+            <SettingRow item="resourceWarnings">
               <input type="checkbox" role="switch" data-testid="setting-resourceWarnings" aria-describedby="resource-warnings-info"
                 checked={settings.resourceWarnings !== false} onChange={(e) => saveNow({...settings,resourceWarnings:e.target.checked})} />
               {tr("settingsItem.resourceWarnings")}
-            </label>
+            </SettingRow>
             <p id="resource-warnings-info" className="text-xs text-[var(--color-muted)]">{tr("resources.localOnly")}</p>
           </div>
           <Diagnostics version={UNICREW_VERSION} />
           <BackgroundSettings key={JSON.stringify([activity?.id, activity?.workspace])} settings={settings} view={activity} save={onSave} />
           <SystemGuardsSection key={guardVersion} onChanged={() => setGuardVersion((v) => v + 1)} />
           <details className="rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <summary data-testid="setting-restoreDefaults" className="cursor-pointer font-semibold">{tr("settingsItem.restoreDefaults")}</summary>
+            <summary data-testid="setting-restoreDefaults" className="cursor-pointer font-semibold"><SettingTile item="restoreDefaults" />{tr("settingsItem.restoreDefaults")}</summary>
             <p className="my-2 text-[12px] text-[var(--color-muted)]">{tr("settings.resetHint")}</p>
             {SETTINGS_SECTIONS.map((sec) => {
               const items = resets.filter((d) => d.section === sec.id);
@@ -2649,30 +2656,28 @@ export function SettingsModal({
           </div>
           <div id="settings-sec-experiments" data-settings-sec="experiments" hidden={activeSec !== "experiments"} className="settings-page">
           <section className="space-y-2 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-            <h4 className="font-semibold">{tr("settingsNav.experiments")}</h4>
-            <button type="button" className="block text-[var(--color-text)] underline"
-              onClick={() => jumpTo("worktrees", "fastWorktreeCheckout")}>{tr("settingsItem.fastWorktreeCheckout")}</button>
-            <button type="button" className="block text-[var(--color-text)] underline"
-              onClick={() => jumpTo("routines", "workflows")}>{tr("settingsItem.workflows")}</button>
-            <button type="button" className="block text-[var(--color-text)] underline"
-              onClick={() => jumpTo("preview", "androidPreview")}>{tr("settingsItem.androidPreview")}</button>
-            <p id="reviewGuide-help">{tr("settingsHint.reviewGuide")}</p>
-            <label className="flex items-center gap-2">
+            <button type="button" className="set-link"
+              onClick={() => jumpTo("worktrees", "fastWorktreeCheckout")}><SettingTile item="fastWorktreeCheckout" />{tr("settingsItem.fastWorktreeCheckout")}</button>
+            <button type="button" className="set-link"
+              onClick={() => jumpTo("routines", "workflows")}><SettingTile item="workflows" />{tr("settingsItem.workflows")}</button>
+            <button type="button" className="set-link"
+              onClick={() => jumpTo("preview", "androidPreview")}><SettingTile item="androidPreview" />{tr("settingsItem.androidPreview")}</button>
+            <SettingRow item="reviewGuide">
               <input type="checkbox" role="switch" data-testid="setting-reviewGuide" aria-describedby="reviewGuide-help"
                 checked={settings.reviewGuide === true}
                 onChange={(event) => saveNow({ ...settings, reviewGuide: event.target.checked || undefined })} />
               {tr("settingsItem.reviewGuide")}
-            </label>
+            </SettingRow>
+            <p id="reviewGuide-help">{tr("settingsHint.reviewGuide")}</p>
           </section>
           </div>
           <div id="settings-sec-about" data-settings-sec="about" hidden={activeSec !== "about"} className="settings-page">
           <UnicrewSelfUpdateSection currentVersion={UNICREW_VERSION} update={appUpdate} />
           <CliCommandSection />
 
-          <section className="border-t border-[var(--color-border)] pt-4 text-[12px] text-[var(--color-muted)] leading-relaxed">
-            <h4 className="font-semibold text-[var(--color-text)] mb-1">
+          <SettingGroup item="customScreen" heading={<h4 className="font-semibold text-[var(--color-text)] mb-1">
               {tr("settings.about.heading")}
-            </h4>
+            </h4>} className="border-t border-[var(--color-border)] pt-4 text-[12px] text-[var(--color-muted)] leading-relaxed">
             <p className="leading-relaxed mb-2">
               {tr("settings.about.body1Pre")}<strong>{tr("settings.about.body1Strong")}</strong>{tr("settings.about.body1Post")}
             </p>
@@ -2692,30 +2697,29 @@ export function SettingsModal({
             <div className="font-semibold text-[var(--color-text)] mb-1 mt-4">
               {tr("settings.about.ossHeading")}
             </div>
-            <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+            <ul className="list-none space-y-0.5 text-[11px]">
               <li>
                 <strong>agent-client-protocol (Apache-2.0)</strong>{tr("settings.about.ossBody1")}<span className="font-mono">THIRD_PARTY_LICENSES/agent-client-protocol/NOTICE.md</span>{tr("settings.about.ossBody2")}
               </li>
               <li>
                 <details>
-                  <summary className="cursor-pointer font-semibold">T3 Code (MIT) · Copyright (c) 2026 T3 Tools Inc.</summary>
+                  <summary className="cursor-pointer font-semibold"><SettingTile item={{icon:"Info",tone:"slate"}} />T3 Code (MIT) · Copyright (c) 2026 T3 Tools Inc.</summary>
                   <pre className="mt-2 select-text whitespace-pre-wrap font-sans leading-relaxed">{process.env.NEXT_PUBLIC_T3_LICENSE}</pre>
                 </details>
               </li>
               <li><DocumentLicenses /></li>
             </ul>
-          </section>
+          </SettingGroup>
           <CustomScreenSettings />
           </div>
           <div id="settings-sec-archive" data-settings-sec="archive" hidden={activeSec !== "archive"} className="settings-page">
           <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2">
-            <h4 className="font-semibold text-[13px]">{tr("settingsNav.archive")}</h4>
             <p id="archive-help" className="text-[12px] text-[var(--color-muted)] leading-relaxed">{tr("settingsHint.archive")}</p>
             {handled !== null && <p id="archive-count" className="text-[12px]">{handled ? tr("settingsHint.archiveCount", { n: handled }) : tr("settingsHint.archiveNone")}</p>}
             {onOpenArchive && (
               <button type="button" data-testid="setting-archiveOpen" aria-describedby={handled === null ? "archive-help" : "archive-help archive-count"}
                 disabled={handled === 0} onClick={() => void leave(onOpenArchive)}
-                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50">
+                className="px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50"><SettingTile item="archiveOpen" />
                 {tr("settingsItem.archiveOpen")}
               </button>
             )}
@@ -2729,7 +2733,7 @@ export function SettingsModal({
               {tr("settings.saveFailed")}
             </p>
           )}
-          <span className="mr-auto text-[11.5px] text-[var(--color-secondary-text)]">{tr("settings.footer.autoSaved")}</span>
+          {!footerFailed && <><CircleCheck size={16} aria-hidden/><span className="mr-auto">{tr("settings.footer.autoSaved")}</span></>}
           <button
             onClick={() => void close()}
             className="px-4 py-2 text-sm rounded-md bg-[var(--color-text)] text-[var(--color-surface)] hover:underline transition"
@@ -2782,11 +2786,10 @@ function CategoryAccordion({
   }, [forceOpenSignal]);
 
   return (
-    <details ref={group} data-ai-group={category}
-      className="group border border-[var(--color-border)] rounded-xl bg-[var(--color-surface)] overflow-hidden"
-    >
-      <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 hover:bg-[var(--color-picked)] transition">
-        <CategoryDot category={category} size={10} />
+    <details ref={group} data-ai-group={category}>
+      <summary>
+        {category === "open_local" ? <SettingTile item={{icon:"Server",tone:"slate"}} /> :
+          <AgentMark provider={category === "claude_family" ? "claude" : category === "openai_family" ? "codex" : "gemini"} />}
         <span className="font-semibold text-[13px] text-[var(--color-text)]">
           {categoryLabel(category, locale)}
         </span>
@@ -2808,11 +2811,8 @@ function CategoryAccordion({
               ? tr("settings.categoryAllConnected")
               : tr("settings.categoryPartial", { connected: connectedCount, total: totalCount })}
         </span>
-        <span className="text-[var(--color-muted)] group-open:rotate-180 transition-transform">
-          ▾
-        </span>
       </summary>
-      <div className="px-4 pb-4 pt-1 space-y-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
+      <div className="space-y-2 text-[13px]">
         <p className="text-[10.5px] text-[var(--color-muted)] mb-1 italic leading-relaxed">
           {categoryDescription(category, locale)}
         </p>
@@ -2980,8 +2980,7 @@ function UserProfileSection({
     }
   };
   return (
-    <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-      <h4 className="font-semibold text-[13px]">{tr("settings.profile.heading")}</h4>
+    <SettingGroup item="userName" heading={<h4 className="font-semibold text-[13px]">{tr("settings.profile.heading")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
       <p className="text-[11.5px] text-[var(--color-muted)] leading-relaxed">
         {tr("settings.profile.intro")}
       </p>
@@ -3025,7 +3024,7 @@ function UserProfileSection({
           )}
         </div>
         <div className="flex-1 min-w-0 space-y-2">
-          <label className="block">
+          <label className="set-field"><SettingTile item="userName"/>
             <span className="block text-[11px] text-[var(--color-muted)] mb-0.5">
               {tr("settings.profile.displayName")}
               <span className="block text-xs font-normal text-[var(--color-muted)]">{tr("settings.profile.nameUse")}</span>
@@ -3044,7 +3043,7 @@ function UserProfileSection({
               data-testid="setting-userAvatar" onClick={handlePickAvatar}
               disabled={busy}
               className="px-2.5 py-1 text-[11.5px] rounded-md border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50"
-            >
+            ><SettingTile item="userAvatar" />
               {tr("settings.profile.pickImage")}
             </button>
             {avatarPath && (
@@ -3063,8 +3062,8 @@ function UserProfileSection({
         </div>
       </div>
       {!avatarPath && (
-        <div className="grid grid-cols-2 gap-3 pt-1">
-          <label className="block">
+        <div className="set-profile-fields">
+          <label className="set-field"><SettingTile item="userEmoji"/>
             <span className="block text-[11px] text-[var(--color-muted)] mb-0.5">
               {tr("settings.profile.glyphLabel")}
             </span>
@@ -3079,7 +3078,7 @@ function UserProfileSection({
               className="w-full border border-[var(--color-border)] rounded-md px-2 py-1 text-[13px] bg-[var(--color-surface)] outline-none focus:border-[var(--color-accent)] text-center"
             />
           </label>
-          <div data-testid="setting-userAccent" tabIndex={-1}>
+          <div data-testid="setting-userAccent" tabIndex={-1}><SettingTile item="userAccent" />
             <span className="block text-[11px] text-[var(--color-muted)] mb-0.5">
               {tr("settings.profile.bgColor")}
             </span>
@@ -3103,7 +3102,7 @@ function UserProfileSection({
           </div>
         </div>
       )}
-    </section>
+    </SettingGroup>
   );
 }
 
@@ -3194,8 +3193,7 @@ function CliCommandSection() {
   // Enter を押したままにすると押した扱いが続くので、最初の1回だけ受ける（「入れる」と「外す」が交互に動かないように）。
   const once = (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); };
   return (
-    <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-2 text-[12.5px]">
-      <h4 data-testid="setting-cliCommand" tabIndex={-1} className="font-semibold text-[13px]">{tr("settingsItem.cliCommand")}</h4>
+    <SettingGroup item="cliCommand" heading={<h4 data-testid="setting-cliCommand" tabIndex={-1} className="font-semibold text-[13px]">{tr("settingsItem.cliCommand")}</h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-2 text-[12.5px]">
       <p id="cliCommand-help" className="text-[var(--color-muted)]">{tr("cliCommand.help")}</p>
       {/* 状態と注意（別の unicrew が先に動くなど）は、読み上げでもまとめて届くよう1つの入れ物に入れる。
           設定を開いただけのときは知らせない（見ていない欄の「入っていません」だけが読まれるため）。 */}
@@ -3221,7 +3219,7 @@ function CliCommandSection() {
         </button>}
       </>}
       {error && <p role="alert">{error}</p>}
-    </section>
+    </SettingGroup>
   );
 }
 
@@ -3251,14 +3249,13 @@ function UnicrewSelfUpdateSection({
     };
   }, []);
   return (
-    <section className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
-      <h4 data-testid="setting-selfUpdate" tabIndex={-1} className="font-semibold text-[13px] flex items-center gap-1.5">
+    <SettingGroup item="selfUpdate" heading={<h4 data-testid="setting-selfUpdate" tabIndex={-1} className="font-semibold text-[13px] flex items-center gap-1.5">
         {tr("settings.selfUpdate.heading")}
         <span className="text-[10.5px] font-mono text-[var(--color-secondary-text)]">
           v{realVersion ?? currentVersion}
         </span>
         <BetaBadge />
-      </h4>
+      </h4>} className="border border-[var(--color-border)] rounded-xl p-4 space-y-3">
       <p className="text-[11.5px] text-[var(--color-secondary-text)] leading-relaxed">
         {tr("settings.selfUpdate.intro")}
       </p>
@@ -3298,7 +3295,7 @@ function UnicrewSelfUpdateSection({
       </div>
       {info?.available && info.body && (
         <details className="text-[11.5px] text-[var(--color-secondary-text)] leading-relaxed">
-          <summary className="cursor-pointer text-[var(--color-text)] font-medium">
+          <summary className="cursor-pointer text-[var(--color-text)] font-medium"><SettingTile item="selfUpdate" />
             {tr("settings.selfUpdate.showChangelog", { version: info.version })}
           </summary>
           <pre className="mt-1 whitespace-pre-wrap text-[11px] bg-[var(--color-surface)] rounded-md p-2 max-h-64 overflow-auto">
@@ -3317,7 +3314,7 @@ function UnicrewSelfUpdateSection({
           {tr("settings.selfUpdate.error")}<span role="alert">{errorMsg}</span>
         </div>
       )}
-    </section>
+    </SettingGroup>
   );
 }
 
@@ -3345,20 +3342,20 @@ function SystemGuardsSection({ onChanged }: { onChanged: () => void }) {
   };
   return (
     <section className="space-y-3 p-3">
-      <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+      <SettingRow item="keepAwake">
         <input type="checkbox" role="switch" className="mt-0.5" data-testid="setting-keepAwake" checked={awake} onChange={(e) => toggle(KEEP_AWAKE_KEY, e.target.checked, setAwake)} />
         <span>
           <span className="font-semibold">{tr("settingsItem.keepAwake")}</span>
           <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.keepAwakeHint")}</span>
         </span>
-      </label>
-      <label className="flex items-start gap-2 text-[12.5px] cursor-pointer select-none">
+      </SettingRow>
+      <SettingRow item="crashResume">
         <input type="checkbox" role="switch" className="mt-0.5" data-testid="setting-crashResume" checked={resume} onChange={(e) => toggle(CRASH_RESUME_KEY, e.target.checked, setResume)} />
         <span>
           <span className="font-semibold">{tr("settingsItem.crashResume")}</span>
           <span className="block text-[11.5px] text-[var(--color-muted)] leading-relaxed">{tr("settings.crashResumeHint")}</span>
         </span>
-      </label>
+      </SettingRow>
       {failed && <p role="alert" className="text-[11.5px] text-red-600">{tr("settings.saveFailed")}</p>}
     </section>
   );

@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
 import re
@@ -45,13 +46,31 @@ REPO = Path(__file__).resolve().parent.parent
 RULES = [
     ("社内の絶対パス(D:)", re.compile(r"[Dd]:[\\/]+(?:company|Downloads|Programs|demoshot)"), "社内PCの置き場が露出する"),
     ("社内の絶対パス(C:Users)", re.compile(r"[Cc]:[\\/]+Users[\\/]+(?!foo|bar|baz|user|users|x|y|z|test|alice|bob|name|username|<|%|\$|\.)[A-Za-z0-9_.-]+"), "利用者名が露出する"),
-    ("Windows ユーザー名", re.compile(r"\btakay\b"), "個人の Windows ユーザー名"),
     ("個人メール", re.compile(r"[A-Za-z0-9._%+-]+@(?:gmail|yahoo|outlook|icloud)\.[A-Za-z]{2,}"), "個人の連絡先"),
     ("社内フォルダ名", re.compile(r"company[\\/]+(?:CDO|CMO|CSO|CPO|CFO)|(?:CDO|CMO|CSO|CPO|CFO)（(?:技術|マーケティング|営業|プロダクト|財務)責任者）[\\/]"), "社内の組織フォルダ"),
     ("社内の符丁", re.compile(r"(?:HONJIN\.md|HONJIN:vault-rule|一次情報倉庫|原液|結城さん)"), "社内限定の呼び方・個人名"),
     ("社内サーバの内部パス", re.compile(r"mcp\.uni-core\.jp/mcp|ZBL-[A-Za-z0-9]{6,}"), "会員向けの鍵・内部経路"),
     ("秘密らしき値", re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})"), "APIキー・トークン"),
 ]
+
+# 人の名前ではないもの（CI や仮想環境の利用者名）
+GENERIC_USERS = {"admin", "administrator", "default", "public", "root", "runner", "runneradmin", "test", "ubuntu", "user", "users", "vscode"}
+
+
+def user_rules(names: set[str]) -> list[tuple[str, re.Pattern[str], str]]:
+    """この検査を動かしている人の、OS のユーザー名。名前そのものをここに書くと、この検査が名前を配ってしまう。"""
+    return [("OS のユーザー名", re.compile(rf"\b{re.escape(n)}\b"), "この PC の利用者の名前")
+            for n in sorted(names) if len(n) > 3 and n.lower() not in GENERIC_USERS]
+
+
+def current_users() -> set[str]:
+    try:
+        return {getpass.getuser(), Path.home().name}
+    except (OSError, KeyError, ImportError, RuntimeError):
+        return set()
+
+
+RULES += user_rules(current_users())
 
 # 誤検出を避ける除外（正当な用途）
 ALLOW = [
@@ -247,7 +266,7 @@ def selftest() -> int:
     cases = [
         ("きれい", "const x = 1;\n// 公開して問題ない行\n", 0),
         ("社内の絶対パス", 'const p = "D:\\\\company\\\\CDO";\n', 1),
-        ("Cドライブのユーザー名", 'const p = "C:/Users/takay/AppData";\n', 1),
+        ("Cドライブのユーザー名", 'const p = "C:/Users/taro/AppData";\n', 1),
         ("社内フォルダ名", "// 出典: company/CDO（技術責任者）/成果物/x.js\n", 1),
         ("社内の符丁", "// このフォルダの HONJIN.md を読む\n", 1),
         ("個人メール", "// contact: someone@gmail.com\n", 1),
@@ -272,6 +291,12 @@ def selftest() -> int:
                 failed += 1
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+    # OS のユーザー名は、動かしている PC から取る。CI の利用者名・短い名前は規則にしない
+    named = user_rules({"taro5", "runner", "root", "abc", ""})
+    ok = [bool(rx.search("log: taro5 が開始")) and not rx.search("taro55") for _n, rx, _w in named] == [True]
+    print(f"{'OK ' if ok else 'NG '} OS のユーザー名は落ち、CI の名前と短い名前は規則にしない")
+    failed += 0 if ok else 1
 
     # 置き場と名前で扱いが変わるもの（許諾文の連絡先・他社のロゴ）
     logo = b"\x89PNG fake logo"
@@ -359,7 +384,7 @@ def selftest() -> int:
     ok = n == 2
     print(f"{'OK ' if ok else 'NG '} 索引にだけ残ったロゴも落ちる: ERROR {n}")
     failed += 0 if ok else 1
-    total = len(cases) + len(path_cases) + len(mark_cases) + 1
+    total = len(cases) + len(path_cases) + len(mark_cases) + 2
     print(f"selftest: {total - failed}/{total} OK")
     return 1 if failed else 0
 

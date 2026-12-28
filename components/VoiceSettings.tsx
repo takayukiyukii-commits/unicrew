@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile, SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useShortcuts } from "@/lib/use-shortcuts";
@@ -64,7 +65,7 @@ function Dictionary({ settings, update }: Props) {
     }
   };
   return <details className="space-y-2">
-    <summary className="cursor-pointer font-medium" data-testid="setting-voiceDictionary">
+    <summary className="cursor-pointer font-medium" data-testid="setting-voiceDictionary"><SettingTile item="voiceDictionary" />
       {t("settingsItem.voiceDictionary")} ({list.length})
     </summary>
     <p className={hint}>{t("voice.personal")}</p>
@@ -130,7 +131,7 @@ function Models({ settings, update }: Props) {
   };
   const selected = settings.voiceModel ?? "base";
   return <div className="space-y-2">
-    <label className={row}>
+    <SettingRow item="voiceModel">
       {t("settingsItem.voiceModel")}
       <select className={control} value={selected} data-testid="setting-voiceModel"
         onChange={(e) => {
@@ -140,7 +141,7 @@ function Models({ settings, update }: Props) {
         {!validModel(selected) && <option value={selected} disabled>{t("voice.error.invalid")}</option>}
         {VOICE_MODELS.map((model) => <option key={model} value={model}>Whisper {model}</option>)}
       </select>
-    </label>
+    </SettingRow>
     <p className={hint}>{t("voice.tools")}{" "}
       <a href="https://github.com/openai/whisper#setup" target="_blank" rel="noreferrer" className={action}>{t("voice.guide")}</a></p>
     {inventory && (!inventory.whisper || !inventory.ffmpeg) && <p role="status">{t("voice.error.tools")}</p>}
@@ -183,23 +184,23 @@ export function VoiceSettings({ settings, update, project, part = "voice" }: Pro
     const usual = key === "voiceSilence" || key === "voiceLive";
     const enabled = usual ? settings[key] !== false : settings[key] === true;
     return <div>
-      <label className="flex items-center gap-2">
+      <SettingRow item={key}>
         <input type="checkbox" role="switch" data-testid={`setting-${key}`} checked={enabled}
           onChange={(e) => update({ [key]: e.target.checked === usual ? undefined : e.target.checked })} />
         <span>{t("settingsItem." + key)}</span>
-      </label>
+      </SettingRow>
       {help && <p className={hint + " mt-1"}>{t(help)}</p>}
     </div>;
   };
   if (part === "capture") return <section className="space-y-3 break-words text-[13px]" data-capture-settings="">
     {flag("windowCapture", "capture.hint")}
-    <div className="space-y-1 pl-5">
+    <div>
       {settings.windowCapture === true && <p className={hint}>
         {captureKey ? t("capture.key", { key: captureKey }) : t("capture.unassigned")}
       </p>}
       {flag("windowCaptureSound")}
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex flex-wrap items-center gap-2">
+        <SettingRow item="windowCaptureTone">
           {t("settingsItem.windowCaptureTone")}
           <select data-testid="setting-windowCaptureTone" className="rounded-lg border bg-[var(--color-surface)] px-2 py-1"
             value={settings.windowCaptureTone??"tone"}
@@ -208,7 +209,7 @@ export function VoiceSettings({ settings, update, project, part = "voice" }: Pro
             <option value="pop">{t("capture.pop")}</option>
             <option value="shutter">{t("capture.shutter")}</option>
           </select>
-        </label>
+        </SettingRow>
         <button type="button" className="rounded-lg border px-2 py-1" data-try-capture-sound=""
           onClick={()=>playCaptureCue(settings.windowCaptureTone)}>{t("capture.try")}</button>
       </div>
@@ -216,67 +217,69 @@ export function VoiceSettings({ settings, update, project, part = "voice" }: Pro
       {flag("windowCaptureMotion","capture.motionHint")}
     </div>
   </section>;
-  return <section className="space-y-3 break-words text-[13px]" data-voice-settings="">
-    <label className={row}>
-      <span className="font-semibold">{t("settingsItem.voiceInput")}</span>
-      <select data-testid="setting-voiceInput" className={control} value={settings.voiceInput ?? "os"}
-        onChange={(e) => {
-          const value = e.target.value === "local" ? "local" : undefined;
-          if (update({ voiceInput: value, ...(value&&settings.voiceServices?.input?
-            {voiceServices:settings.voiceServices.reader?{reader:settings.voiceServices.reader,voice:settings.voiceServices.voice}:undefined}:{}) }) && value && details.current) details.current.open = true;
-        }}>
-        <option value="os">{t("voice.os")}</option>
-        <option value="local">{t("voice.local")}</option>
-      </select>
-    </label>
-    <p className={hint}>{t(local ? "voice.private" : "voice.osNote")}</p>
-    <details ref={details} className="space-y-4">
-      <summary className="cursor-pointer font-medium">{t("voice.choose")}</summary>
-      {!local && <p className={hint}>{t("voice.options")}</p>}
-      <Models settings={settings} update={update} />
-      <label className={row}>{t("settingsItem.voiceLanguage")}
-        <select className={control} data-testid="setting-voiceLanguage" value={settings.voiceLanguage ?? "app"}
-          onChange={(e) => update({ voiceLanguage: validLanguage(e.target.value) ? e.target.value : undefined })}>
-          <option value="app">{t("voice.language.app")}</option>
-          <option value="ja">日本語</option>
-          <option value="en">English</option>
-          <option value="auto">{t("voice.language.auto")}</option>
-          <option value="translate">{t("voice.language.translate")}</option>
+  return <>
+    <section className="space-y-3 break-words text-[13px]" data-voice-settings="">
+      <SettingRow item="voiceInput">
+        <span className="font-semibold">{t("settingsItem.voiceInput")}</span>
+        <select data-testid="setting-voiceInput" className={control} value={settings.voiceInput ?? "os"}
+          onChange={(e) => {
+            const value = e.target.value === "local" ? "local" : undefined;
+            if (update({ voiceInput: value, ...(value&&settings.voiceServices?.input?
+              {voiceServices:settings.voiceServices.reader?{reader:settings.voiceServices.reader,voice:settings.voiceServices.voice}:undefined}:{}) }) && value && details.current) details.current.open = true;
+          }}>
+          <option value="os">{t("voice.os")}</option>
+          <option value="local">{t("voice.local")}</option>
         </select>
-      </label>
-      <div>
-        <label className={row}>{t("settingsItem.voiceShortcutMode")}
-          <select data-testid="setting-voiceShortcutMode" className={control} value={settings.voiceShortcutMode ?? "auto"}
-            onChange={(e) => {
-              const mode = e.target.value;
-              update({ voiceShortcutMode: mode === "hold" || mode === "toggle" ? mode : undefined });
-            }}>
-            <option value="auto">{t("voice.shortcut.auto")}</option>
-            <option value="hold">{t("voice.shortcut.hold")}</option>
-            <option value="toggle">{t("voice.shortcut.toggle")}</option>
+      </SettingRow>
+      <p className={hint}>{t(local ? "voice.private" : "voice.osNote")}</p>
+      <details ref={details} className="space-y-4">
+        <summary className="cursor-pointer font-medium"><SettingTile item="voiceModel" />{t("voice.choose")}</summary>
+        {!local && <p className={hint}>{t("voice.options")}</p>}
+        <Models settings={settings} update={update} />
+        <SettingRow item="voiceLanguage">{t("settingsItem.voiceLanguage")}
+          <select className={control} data-testid="setting-voiceLanguage" value={settings.voiceLanguage ?? "app"}
+            onChange={(e) => update({ voiceLanguage: validLanguage(e.target.value) ? e.target.value : undefined })}>
+            <option value="app">{t("voice.language.app")}</option>
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+            <option value="auto">{t("voice.language.auto")}</option>
+            <option value="translate">{t("voice.language.translate")}</option>
           </select>
-        </label>
-        <p className={hint + " mt-1"}>{key ? t("voice.shortcut.help", { key }) : t("voice.shortcut.unassigned")}</p>
-      </div>
-      {local && flag("voiceLive", "voice.liveHelp")}
-      {flag("voiceSilence")}
-      {flag("voiceFillers", "voice.example")}
-      <div>
-        <label className={row}>{t("settingsItem.voiceCue")}
-          <input className={control} data-testid="setting-voiceCue" maxLength={64}
-            value={typeof settings.voiceCue === "string" ? settings.voiceCue : ""}
-            onChange={(e) => {
-              if (e.target.value.trim() && !normalizeSpeechTerm(e.target.value)) showToast(t("voice.invalidWord"), "error");
-              else update({ voiceCue: e.target.value || undefined });
-            }} />
-        </label>
-        <p className={hint + " mt-1"}>{t("voice.cueHelp")}</p>
-      </div>
-      {flag("voicePolish", "voice.polishNote")}
-    </details>
-    <VoiceMicrophones settings={settings} update={update} />
-    <Dictionary settings={settings} update={update} />
-    {flag("readAloud", "voice.readNote")}
+        </SettingRow>
+        <div>
+          <SettingRow item="voiceShortcutMode">{t("settingsItem.voiceShortcutMode")}
+            <select data-testid="setting-voiceShortcutMode" className={control} value={settings.voiceShortcutMode ?? "auto"}
+              onChange={(e) => {
+                const mode = e.target.value;
+                update({ voiceShortcutMode: mode === "hold" || mode === "toggle" ? mode : undefined });
+              }}>
+              <option value="auto">{t("voice.shortcut.auto")}</option>
+              <option value="hold">{t("voice.shortcut.hold")}</option>
+              <option value="toggle">{t("voice.shortcut.toggle")}</option>
+            </select>
+          </SettingRow>
+          <p className={hint + " mt-1"}>{key ? t("voice.shortcut.help", { key }) : t("voice.shortcut.unassigned")}</p>
+        </div>
+        {local && flag("voiceLive", "voice.liveHelp")}
+        {flag("voiceSilence")}
+        {flag("voiceFillers", "voice.example")}
+        <div>
+          <SettingRow item="voiceCue">{t("settingsItem.voiceCue")}
+            <input className={control} data-testid="setting-voiceCue" maxLength={64}
+              value={typeof settings.voiceCue === "string" ? settings.voiceCue : ""}
+              onChange={(e) => {
+                if (e.target.value.trim() && !normalizeSpeechTerm(e.target.value)) showToast(t("voice.invalidWord"), "error");
+                else update({ voiceCue: e.target.value || undefined });
+              }} />
+          </SettingRow>
+          <p className={hint + " mt-1"}>{t("voice.cueHelp")}</p>
+        </div>
+        {flag("voicePolish", "voice.polishNote")}
+      </details>
+      <VoiceMicrophones settings={settings} update={update} />
+      <Dictionary settings={settings} update={update} />
+      {flag("readAloud", "voice.readNote")}
+    </section>
     <VoiceDestinations settings={settings} update={update} />
-  </section>;
+  </>;
 }

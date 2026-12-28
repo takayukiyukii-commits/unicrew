@@ -18,6 +18,7 @@ import { ChatButton } from "./ChatHint";
 import { windowRow } from "@/lib/window-frame";
 
 export interface ChatNavigation {
+  phoneHeader?: Ref<HTMLSpanElement>;
   menu: ReactNode;
   tools: ReactNode;
   hint?: (action: import("@/lib/shortcuts").ShortcutAction) => string | undefined;
@@ -29,6 +30,7 @@ export interface ChatNavigation {
   onExplorer: () => void;
   below: boolean;
   onTerminal?: () => void;
+  onRoutines?: () => void;
   pickFolder: () => void;
 }
 
@@ -54,7 +56,8 @@ export function ProjectCrumb({ office }: { office: Office }) {
   return <bdi className="truncate">{name || folderLabel(office.workspace)}</bdi>;
 }
 
-export function ChatHeader({ office, recipient, run, navigation, left, right, toggleLeft, toggleSide, slot, sideRef, leftRef, browser, onPopOut }: {
+export function ChatHeader({ office, recipient, run, navigation, left, right, toggleLeft, toggleSide, slot, sideRef, leftRef, browser, onPopOut, details }: {
+  details?: ReactNode;
   onPopOut?: () => void;
   office: Office; recipient: Staff | null | undefined; navigation?: ChatNavigation;
   /** 仕事名を出すための「いま」（無ければ AI の名前だけ） */
@@ -105,6 +108,8 @@ export function ChatHeader({ office, recipient, run, navigation, left, right, to
       </>}
       {browser && <ChatButton label={tr("web.title")} aria-pressed={browser.showing} data-toggle-web=""
         onClick={browser.toggle}><Globe size={16} aria-hidden /></ChatButton>}
+      {navigation?.phoneHeader && <span className="contents" ref={navigation.phoneHeader} />}
+      {details}
       <ChatButton ref={sideRef} data-toggle-side="" onClick={toggleSide} aria-expanded={right}
         label={t(right ? "crew.sideClose" : "crew.sideOpen")} hint={right ? t("crew.sideOpen") : undefined}>
         <PanelRight size={17} aria-hidden />

@@ -605,7 +605,8 @@ export interface AppSettings extends ReadingSettings, SurfaceSettings {
   /** AI に MCP の登録名の「オフ／CLI に従う」の変更案を作らせる（追補630）。保存は本人が確認してから。既定オフ。 */
   mcpTools?: boolean;
   /** 仕事の右欄の順番と隠す欄（追補644）。既定と同じなら保存しない。 */
-  sideTabs?: { order?: import("./office/side-tabs").SideTab[]; hidden?: import("./office/side-tabs").SideTab[] };
+  sideTabs?: { order?: import("./office/side-tabs").SideTab[]; hidden?: import("./office/side-tabs").SideTab[];
+    details?: import("./office/thread-details").DetailOrder };
   chatHideUsage?: boolean;
   chatHidePulls?: boolean;
   chatHideIssues?: boolean;

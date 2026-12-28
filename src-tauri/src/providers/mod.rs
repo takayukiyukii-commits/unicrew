@@ -92,6 +92,11 @@ pub trait SessionHandle: Send + Sync {
         Err(ProviderError::Session("STEER_UNAVAILABLE".into()))
     }
 
+    /// 実行中の道具を照合してから本人の追送を渡す。戻り値は優先指定の有無。
+    async fn follow_up(&mut self, _text: &str, _tools: &[String], _wait: bool) -> Result<bool, ProviderError> {
+        Err(ProviderError::Session("STEER_UNAVAILABLE".into()))
+    }
+
     /// 本人が現在の会話で選んだときだけ使う。未対応のAIに文字列として送らない。
     async fn compact_context(&mut self) -> Result<(), ProviderError> {
         Err(ProviderError::Session("COMPACT_UNAVAILABLE".into()))

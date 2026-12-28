@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup, SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { askUser } from "@/lib/ask-user";
 import { validTitle } from "@/lib/office/thread-title";
@@ -76,9 +77,8 @@ export function ProjectSettings({ settings, target, onStart }: { settings: AppSe
     }
     save(next);
   };
-  return <section tabIndex={-1} data-testid="setting-projectOptions"
-    className="space-y-3 rounded-xl bg-[var(--color-surface)] p-4 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]">
-    <h4 className="font-semibold">{t("settingsItem.projectOptions")}</h4>
+  return <SettingGroup tabIndex={-1} data-testid="setting-projectOptions" item="projectOptions"
+    heading={<h4>{t("settingsItem.projectOptions")}</h4>} className="space-y-3 text-[13px] [overflow-wrap:anywhere]">
     {initial && <bdi className="block select-text text-xs">{initial.root}</bdi>}
     {!initial && !target ? <p>{t("projectPrefs.empty")}</p> : missing || !changes || !initial ?
       <p role="alert">{t(missing ? "projectPrefs.missing" : "projectPrefs.invalid")}</p> : <>
@@ -96,7 +96,7 @@ export function ProjectSettings({ settings, target, onStart }: { settings: AppSe
         </div>
         {notice && <p role={notice === "saved" ? "status" : "alert"} className="text-xs">{t("projectPrefs." + notice)}</p>}
         {groups.map(({ id: group, keys }) => <details key={group}>
-          <summary tabIndex={0} data-testid={"setting-" + group} className="cursor-pointer py-1 font-medium">
+          <summary tabIndex={0} data-testid={"setting-" + group} className="cursor-pointer py-1 font-medium"><SettingTile item={group} />
             {t("settingsItem." + group)}
             {keys.some((key) => modified.includes(key)) && <span className="ms-2 text-xs">
               {t("projectPrefs.local")} ({keys.filter((key) => modified.includes(key)).length})</span>}
@@ -118,7 +118,7 @@ export function ProjectSettings({ settings, target, onStart }: { settings: AppSe
           </div>
         </details>)}
       </>}
-  </section>;
+  </SettingGroup>;
 }
 
 function ProjectLabelSetting({ target }: { target: ProjectTarget }) {

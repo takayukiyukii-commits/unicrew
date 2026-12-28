@@ -183,6 +183,7 @@ export interface BossMessage {
   /** 書き終わる前に人が止めた返事。完成した返事として扱わない。古い保存には無い */
   stopped?: true;
   steering?: "sending" | "sent" | "unknown";
+  steerTiming?: "now" | "next";
   /** 枝分かれ直後の案内から、引用した下書きを取り出す。自動では送らない。 */
   handoffDraft?: string;
   /** 受け取った返事の重複防止用。元の会話の接続や権限は保存しない。 */
@@ -568,7 +569,7 @@ export type OfficeInput =
       /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string }
   | { t: "discard_request"; item: import("./paused-requests").PausedRequest; at: number }
   | { t: "steer"; text: string; at: number }
-  | { t: "steer_result"; id: string; sent: boolean }
+  | { t: "steer_result"; id: string; sent: boolean; timing?: "now" | "next" }
   | { t: "revise_queue"; queue: string[]; index: number; change: "up" | "down" | "remove" | "edit"; text?: string; at: number }
   | { t: "inquiry"; text: string; at: number }
   | { t: "approve"; ok: boolean; comment: string; at: number; /** 通知のボタンから届いたとき：どの確認への答えか（いまの確認と違えば何もしない） */ approvalId?: string }

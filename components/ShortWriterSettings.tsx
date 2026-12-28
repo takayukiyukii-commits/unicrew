@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { instructions, isWriter, writerCatalog, writerLabel, type ShortWriter, type WriterField } from "@/lib/short-text";
 import { useTranslation } from "@/lib/i18n";
@@ -71,7 +72,7 @@ export function WriterOptions({ kind, settings, change, project }: Props & {
       groups.every((g) => !g.models.length) && <p role="status">{t("writer.noModels")}</p>}
     {!project && <p className="text-xs">{t("writer.cost")}</p>}
     {allowed && (!project || kind === "shortWriter") && <details className="text-xs text-[var(--color-secondary-text)]">
-      <summary>{t("writer.options")}</summary>
+      <summary><SettingTile item="shortWriter" />{t("writer.options")}</summary>
       <p className="pt-1">{t("writer.versions")} {t("writer.onlyAsked")}</p>
       <button type="button" className="py-1 underline" disabled={pending}
         onClick={() => { claude.refresh(); codex.refresh(); }}>{t("writer.retry")}</button>
@@ -89,9 +90,9 @@ export function ShortWriterSettings(props: Props) {
   const label = isWriter(effective) ? writerLabel(effective) : t("writer.none");
   return <details className="min-w-0 space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]"
     onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary data-testid={"setting-" + kind} className="font-medium">
-      {t("settingsItem." + kind)}
-      <span className="ms-2 text-xs font-normal text-[var(--color-secondary-text)]">
+    <summary data-testid={"setting-" + kind} className="font-medium"><SettingTile item={kind} />
+      <span>{t("settingsItem." + kind)}</span>
+      <span className="set-value">
         {isWriter(effective) && <AgentIcon provider={effective.provider} size={14} />}
         {inherit ? t("writer.shared", { model: label }) : label}
       </span>

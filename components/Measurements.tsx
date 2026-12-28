@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -59,10 +60,9 @@ export function Measurements() {
   if (status && !status.available) return null;
   const btn = "rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-[12.5px] disabled:opacity-50";
   return (
-    <section className="min-w-0 rounded-xl border border-[var(--color-border)] p-4 space-y-2">
-      <h4 tabIndex={-1} data-testid="setting-measurements" className="text-[13px] font-semibold">
+    <SettingGroup item="measurements" heading={<h4 tabIndex={-1} data-testid="setting-measurements" className="text-[13px] font-semibold">
         {t("settingsItem.measurements")}
-      </h4>
+      </h4>} className="min-w-0 rounded-xl border border-[var(--color-border)] p-4 space-y-2">
       <p className="text-[12px] leading-relaxed">{t("measure.about")}</p>
       <p className="text-[12px] text-[var(--color-muted)] break-words">{t("measure.destination")}</p>
       {status && <div className="flex flex-wrap gap-2">
@@ -86,6 +86,6 @@ export function Measurements() {
       <p role="status" aria-live="polite" className="text-[12px]">
         {working ? t("measure.wait") : notice && t(notice)}
       </p>
-    </section>
+    </SettingGroup>
   );
 }

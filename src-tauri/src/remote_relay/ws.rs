@@ -277,6 +277,12 @@ pub(super) fn tls_failed(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|cause| cause.is::<TlsFailure>())
 }
 
+/// アプリの名乗り（版と OS の種類だけ。機器の識別子や利用者名は入れない）。UNIHUB と中継の両方に同じ形で送る。
+/// 名乗りの無い通信は、中継の手前にある Cloudflare の「ブラウザの整合性チェック」で断られることがある。
+pub(crate) fn user_agent() -> String {
+    format!("UNICREW/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+}
+
 async fn handshake(mut r: ReadHalf, mut w: WriteHalf, host: &str, path: &str) -> io::Result<(WsReader, WsWriter)> {
     if !path_ok(path) {
         return Err(bad("行き先の形"));
@@ -285,7 +291,8 @@ async fn handshake(mut r: ReadHalf, mut w: WriteHalf, host: &str, path: &str) ->
     getrandom::fill(&mut raw).map_err(|_| bad("乱数"))?;
     let key = STANDARD.encode(raw);
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        user_agent()
     );
     w.write_all(req.as_bytes()).await?;
     let mut buf = Vec::new();
@@ -354,6 +361,10 @@ pub(crate) mod tests {
                 }
             }
             let head = String::from_utf8(buf).unwrap();
+            // 名乗りの行は1つだけ・アプリの名前と版が入っている
+            let named: Vec<_> = head.lines().filter_map(|l| l.strip_prefix("User-Agent: ")).collect();
+            assert_eq!(named, [user_agent()]);
+            assert!(named[0].starts_with(concat!("UNICREW/", env!("CARGO_PKG_VERSION"), " (")));
             let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().trim().to_string();
             let res = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_for(&key));
             s.write_all(res.as_bytes()).await.unwrap();

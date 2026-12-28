@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 
@@ -17,7 +18,7 @@ export function DocumentLicenses() {
       .catch(() => setFailed(true));
   };
   return <details onToggle={(e) => { if (e.currentTarget.open && !notices) load(); }}>
-    <summary className="cursor-pointer font-semibold">{t("format.licenses")}</summary>
+    <summary className="cursor-pointer font-semibold"><SettingTile item={{icon:"Info",tone:"slate"}} />{t("format.licenses")}</summary>
     {failed && <p role="alert">{t("format.noLicenses")} <button type="button" className="underline"
       onClick={load}>{t("format.retry")}</button></p>}
     {notices?.items.map((item) => <Part key={item.name + " " + item.version} item={item} texts={notices.texts} />)}
@@ -29,7 +30,7 @@ function Part({ item: { name, version, license, texts: used }, texts }: { item: 
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return <details className="ml-2 mt-1 break-words" onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer">{name} {version} {license && `(${license})`}</summary>
+    <summary className="cursor-pointer"><SettingTile item={{icon:"FileText",tone:"slate"}} />{name} {version} {license && `(${license})`}</summary>
     {open && (used.length
       ? used.map((n) => <pre key={n} className="mt-2 select-text whitespace-pre-wrap font-sans leading-relaxed">{texts[n]}</pre>)
       : <p className="mt-2">{t("format.licenseUnknown")}</p>)}

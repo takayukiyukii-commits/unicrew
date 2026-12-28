@@ -1,4 +1,5 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {t} from "../i18n";
 import {buildOffice,OFFICE_TEMPLATES} from "./templates";
 import {emptyRun} from "./engine";
 import {composeMove} from "./device-move";
@@ -118,6 +119,9 @@ it.each(["拒否","期限","権限","切替"])("%sがあれば受信内容を保
   expect(await acceptMove(current)).toBe(false);
   expect(await receive(poll,ctx,grant)).toEqual({status:"refused"});
   expect(ctx.move!.accept).not.toHaveBeenCalled();
+  // 切れたのは会話の受け取り（3分）。サインインの期限（12時間）の文を出すと、要らないサインインのやり直しになる
+  if(reason!=="拒否")expect(transferState().notice).toBe(t("devices.moveExpired"));
+  expect(transferState().notice??"").not.toMatch(/サインイン|sign.?in/i);
 });
 it("完了後の案内は別の依頼になると解除し、自動送信しない",async()=>{
   const {ctx,peer}=await pair();

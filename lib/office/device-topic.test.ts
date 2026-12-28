@@ -39,7 +39,7 @@ function setup(){
   const grant:Grant={id:peer.link!,name:peer.label,state:"active",access:"transfer",code:"946218",key:"test",expires};
   const profile={host:crypto.randomUUID(),phase:"live" as const,grants:[grant],limits:{remote:"control" as const,askOnly:false,outside:true}};
   const target=ownerTarget(office),share={id:crypto.randomUUID(),access:"policy",target,terminal:false};
-  vi.mocked(ownerStatus).mockReturnValue({open:true,profile,share,source:{title:office.name,target,ready:true}});
+  vi.mocked(ownerStatus).mockReturnValue({open:true,profile,share,source:{title:office.name,label:office.name,target,ready:true}});
   vi.mocked(ownerContext).mockReturnValue(ctx);
   vi.mocked(listPeers).mockResolvedValue([peer]);
   vi.mocked(loadOffices).mockReturnValue([office]);

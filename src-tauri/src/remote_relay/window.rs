@@ -103,6 +103,11 @@ impl Bindings {
         self.s.lock().ok()?.convs.get(conv)?.jobs.get(job).copied()
     }
 
+    pub fn view_only(&self) {
+        if let Ok(mut state)=self.s.lock() {
+            for binding in state.convs.values_mut() { binding.control=false; }
+        }
+    }
     pub fn allows_control(&self, conv: &ConvId) -> bool {
         self.s.lock().map(|s| s.convs.get(conv).is_none_or(|c| c.control)).unwrap_or(false)
     }

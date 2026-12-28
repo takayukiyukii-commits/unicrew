@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { askUser } from "@/lib/ask-user";
@@ -24,14 +25,13 @@ export function CloseConfirm({settings,change}:{
     }
     change(key,enabled===prompts[key]?undefined:enabled);
   }
-  return <fieldset ref={root} className="space-y-1" disabled={waiting}>
-    <legend className="font-medium">{t("check.before")}</legend>
+  return <fieldset ref={root} aria-label={t("check.before")} disabled={waiting}>
     {(Object.keys(prompts) as Confirmation[]).map(key=>
-      <label key={key} className="flex items-start gap-2 py-1">
+      <SettingRow item={key} key={key}>
         <input className="mt-1" type="checkbox" role="switch" data-testid={"setting-"+key} checked={askBefore(settings,key)}
           onChange={e=>void apply(key,e.target.checked)} />
         {t(`settingsItem.${key}`)}
-      </label>)}
+      </SettingRow>)}
     <p className="text-xs text-[var(--color-muted)]">{t("check.protected")}</p>
   </fieldset>;
 }

@@ -30,6 +30,7 @@ import { openOverlay } from "@/lib/office/composer-shortcut";
 import { WindowHost, useConversationWindows } from "./ConversationWindows";
 import { resolveConversationWindow } from "@/lib/office/conversation-window";
 import { GitHubPanel } from "./GitHubPanel";
+import { ThreadDetails } from "./ThreadDetails";
 import { ChatHeader, HeaderSlot, type ChatNavigation } from "./ChatHeader";
 import { WorktreeSetupDialog } from "../ProjectActions";
 import { chatWidth } from "@/lib/office/chat-layout";
@@ -299,8 +300,9 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const supported = useBrowserSupport();
   const [web, setWeb] = useState<{ officeId: string; visit: WebVisit; visible?: boolean }>();
   const here = web && web.officeId === activeId ? web : undefined;
-  const { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide } =
-    useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth);
+  const [showThreads, setShowThreads] = useState(false);
+  const { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible } =
+    useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth, showThreads);
   const sideOpen = layout.overlay;
   // 設定の「対応済みの会話」から来たら、しまってある会話の一覧を出す
   // 会話の画面が出ている間だけ動き、一覧が見出しへ移れる（finishArchive）まで出し続ける。
@@ -347,6 +349,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const sideToggleRef = useRef<HTMLButtonElement | null>(null);
   const [branchSource, setBranchSource] = useState<Office | null>(null);
   const changesTab = useRef<HTMLButtonElement | null>(null);
+  const githubEntry = useRef<((section: import("@/lib/office/github").GitHubSection) => void) | null>(null);
   const sideOpener = useRef<HTMLButtonElement | null>(null);
   /** 右欄を閉じて、開いたボタンへ操作の位置を戻す */
   const closeSide = useCallback(() => {
@@ -868,8 +871,9 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     return true;
   }, [switchOffice, leftOpen, closeLeft, queuedMove]);
 
-  const settled = active && !shortcutsBlocked && !titleEdit && panel !== "setup" && !editId && !sideOpen && !unsaved &&
+  const readyToNavigate = active && !shortcutsBlocked && !titleEdit && panel !== "setup" && !editId && !unsaved &&
     !creating && !transferring && !queuedMove && !saveFailed.run && !saveFailed.offices && !!run && !needsRecoverySave(run);
+  const settled = readyToNavigate && !sideOpen;
   const canEditTitle = settled && canSeparate(run) && trail.ids[trail.index] === activeId;
   const canBrowse = !stopping && settled && trail.ids[trail.index] === activeId && panel === "none";
   // 名簿・Git・権限の変更は、表示の切り替えとは別に作業終了を待つ。
@@ -2301,8 +2305,10 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       return true;
     },
   }));
-  const windowBlocked = !active || !!shortcutsBlocked || panel !== "none" || !!editId ||
-    !!unsaved || creating || transferring || recovering || sideOpen || leftOpen || !!titleEdit;
+  // この会話を手元で作り替えている途中。許可したスマホからの指示も受けない。
+  const editing = !active || panel !== "none" || !!editId || !!unsaved || creating || transferring || recovering || !!titleEdit;
+  // 上に窓が開いているあいだは、手元のキー操作と、この画面で確かめてから入れる操作を止める。
+  const windowBlocked = editing || !!shortcutsBlocked || sideOpen || leftOpen;
   useLayoutEffect(() => bindOwner(() => {
     const current = runRef.current;
     if (!active || !hydrated || !office || !current || current.officeId !== office.id ||
@@ -2312,7 +2318,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       !hasPendingStop(office.id) && !needsRecoverySave(current) && !!runnerRef.current && officeRef.current === office &&
       runRef.current === current && isRunCurrent(office.id);
     const usable = () => localCurrent() && loadSettings().authMode === "subscription";
-    const safe=()=>!windowBlocked && !current.deviceMove && usable();
+    const reachable=()=>!editing && !current.deviceMove && usable();
+    const safe=()=>!windowBlocked && reachable();
     const ready=panel==="none"&&!editId&&!unsaved&&!titleEdit&&!creating&&!transferring&&!queuedMove&&
       !saveFailed.run&&!saveFailed.offices&&!recovering&&mayTransfer(office,current);
     const single=(opened?:readonly string[])=>opened?.filter(id=>id===office.id).length===1 &&
@@ -2384,8 +2391,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     };
     return { office, run: current, move,
       launch: (owner, jobs) => safe() ? launchRef.current?.create(owner,jobs) : undefined,
-      get available() { return safe(); }, dispatch(input) {
-      if (!safe()) return false;
+      get available() { return safe(); }, get reachable() { return reachable(); }, dispatch(input) {
+      if (!reachable()) return false;
       dispatch(input);
       return true;
     }};
@@ -2506,7 +2513,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const standard = isStandardChat(a);
   const editStaff: Staff | null = office && editId ? office.staff.find((s) => s.id === editId) ?? null : null;
 
-  const openWorkspace = (button: HTMLButtonElement) => {
+  const openWorkspace = (button: HTMLButtonElement, target: import("@/lib/office/side-tabs").SideTab = "changes", jump?: "scripts" | "repositories") => {
     const from = popouts.manager.snapshot().find((item) => item.chat.ownerDocument === button.ownerDocument);
     if (from) {
       if (from.key !== popouts.current) return;
@@ -2518,8 +2525,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     if (here) setWeb({ ...here, visible: undefined });
     sideOpener.current = layout.room ? null : button;
     setSideOpen(true);
-    const tab = changesTab.current;
-    if (!tab) {
+    const tab = target === "changes" ? changesTab.current : sideRef.current?.querySelector<HTMLButtonElement>('[data-side-tab="'+target+'"]');
+    if (!tab || tab.closest(".hidden, [hidden]")) {
       // 資料やメモは閉じない。狭い画面では開いている資料を手前に出す。
       const review = sideRef.current?.querySelector(".unicrew-review");
       const note = review?.querySelector("textarea");
@@ -2533,7 +2540,13 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       return;
     }
     tab.click();
-    requestAnimationFrame(() => { if (tab === changesTab.current) tab.focus(); });
+    requestAnimationFrame(() => {
+      if (!tab.isConnected || !sideRef.current?.contains(tab) || officeRef.current !== office) return;
+      const selector = jump === "scripts" ? "[data-project-actions] button:enabled" :
+        jump === "repositories" ? "[data-repository-selection] select, [data-detail-repos] button:enabled" : "";
+      const dest = selector && sideRef.current.querySelector<HTMLElement>(selector);
+      (dest || tab).focus();
+    });
   };
   const chat = !office || !run || recovering ? null : selectedStaff ? (
     <StaffThread stopping={stopping} onStop={directStop ? requestStop : undefined} stopKey={stopByKey}
@@ -2724,8 +2737,9 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             projectActions={projectActions}
             spent={settings.usageSpent}
             listSettings={sharedSettings}
-            gitHub={isTauri() && office.workspace && (sharedSettings.chatHidePulls !== true || sharedSettings.chatHideIssues !== true) ?
-              <GitHubPanel key={reviewKey} office={office} styleSettings={settings} onDraft={appendGitHubDraft}
+            gitHub={sharedSettings.chatHidePulls !== true || sharedSettings.chatHideIssues !== true ?
+              <GitHubPanel key={reviewKey} office={office} styleSettings={settings} onDraft={appendGitHubDraft} entryRef={githubEntry}
+                onVisit={id => canBrowse && officeRef.current === office && visitOffice(id)}
                 writing={settings.prWriting === true} guide={settings.reviewGuide === true}
                 shortcuts={{ pulls: sharedSettings.chatHidePulls !== true, issues: sharedSettings.chatHideIssues !== true }} /> : null}
             directIdleDays={settings.chatIdleDays}
@@ -2784,6 +2798,9 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
           </main> : <>
           <main data-key-region="office" className="crew-main flex min-w-0 flex-1 flex-col" inert={leftOpen || sideOpen}>
             <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} run={run} navigation={navigation} left={layout.left}
+              details={<ThreadDetails visit={canBrowse ? visitOffice : undefined} key={reviewKey} office={office} offices={offices} run={run} member={recipient}
+                settings={settings} navigation={navigation} automation={navigation?.onRoutines}
+                openGit={section => githubEntry.current?.(section)} openTab={openWorkspace} />}
               right={!showingWeb && layout.right} toggleLeft={toggleLeft} sideRef={sideToggleRef} leftRef={leftOpener} slot={setHeaderSlot}
               toggleSide={() => {
                 sideOpener.current = null;
@@ -2849,6 +2866,32 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             <OfficeSide
               key={office.id}
               changesTab={changesTab}
+              threadNavigation={{
+                offices, active: showThreads, remember: next => {
+                  if (showThreads !== next) keepSideVisible();
+                  setShowThreads(next);
+                },
+                open: readyToNavigate && !stopping && !run.deviceMove && panel === "none" && trail.ids[trail.index] === activeId
+                  ? (target, member) => {
+                    if (handing.current || preparing.current || officeRef.current !== office || runRef.current !== run ||
+                        !officesRef.current.includes(target) || !isRunCurrent(office.id) ||
+                        !sameConversations(loadOffices(), officesRef.current)) {
+                      showToast(t("navigate.stale"), "error");
+                      return;
+                    }
+                    if (target === office) {
+                      if (member && !office.staff.some(s => s.id === member && !s.lead)) return;
+                      setSelected(member ?? null);
+                      setEditId(null);
+                    } else if (member || !visitOffice(target.id)) return;
+                    if (sideOpen) closeSide();
+                    else requestAnimationFrame(() => {
+                      if (officeRef.current === target && document.activeElement === document.body) {
+                        sideRef.current?.querySelector<HTMLButtonElement>('.crew-related [aria-current="page"]')?.focus({preventScroll:true});
+                      }
+                    });
+                  } : undefined,
+              }}
               resizable={layout.right && !showingWeb}
               direct={selectedStaff}
               onDockTerminal={onDockTerminal}

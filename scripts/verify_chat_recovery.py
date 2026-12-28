@@ -65,6 +65,7 @@ if (location.origin === "https://unicrew.local.test" && self === top) {
     unregisterCallback: id => callbacks.delete(id),
     async invoke(cmd, args) {
       switch (cmd) {
+        case "desktop_access": return {mode:"existing"};
         case 'plugin:event|listen':
           if (args.event === 'agent:event') handlers.add(args.handler);
           return args.handler;

@@ -42,8 +42,16 @@ export class KeepAwakeController {
   }
 
   /** 作業中のペインがあるか・設定がオンか、が変わるたびに呼ぶ。 */
-  update(anyWorking: boolean, enabled: boolean): void {
-    if (!enabled) {
+  private sharing=false;
+  update(anyWorking: boolean, enabled: boolean, sharing=false): void {
+    const stoppedSharing=this.sharing&&!sharing;
+    this.sharing=sharing;
+    if (sharing) {
+      this.cancelPending();
+      this.apply(true);
+      return;
+    }
+    if (!enabled||stoppedSharing&&!anyWorking) {
       this.cancelPending();
       this.apply(false);
       return;

@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import { emptyRun, leadOf } from "./engine";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { ownerTarget, publicText, RemoteView, safePath, type OwnerContext } from "./owner-view";
+import { shareable } from "./shareable";
+import { getLocale, setLocale, t } from "../i18n";
 import { conversationTerminal } from "../staff-terminal";
 import { offerTerminal, rememberManuals } from "../terminal-history";
 import type { OfficeInput } from "./types";
@@ -145,4 +147,75 @@ it("端末情報や秘密の保管場所は候補にしない",()=>{
   expect(publicText("確認コード 123456")).toBe(false)
   expect(publicText("AQ."+"x".repeat(32))).toBe(false)
   expect(publicText("FAQ.md")).toBe(true)
+})
+it("PC で窓を開いているだけなら許可したスマホの指示を受け、会話を作り替えている途中は理由を付けて受けない",async()=>{
+  const {context,view,scope,sent,run,lead}=setup()
+  const read=async()=>{const v=await view.snapshot(context,scope);if(!v.ok)throw new Error("表示できない");return v}
+  // QR や設定の窓を開いている（手元の操作は止まるが、スマホの指示は受ける）
+  context.available=false
+  context.reachable=true
+  const open=await read()
+  expect(open.canSend).toBe(true)
+  expect(open.hold).toBeUndefined()
+  expect(view.act(context,{action:"send",text:"続き",stamp:open.stamp})).toBe(true)
+  expect(sent).toEqual([expect.objectContaining({t:"boss",text:"続き"})])
+  // 会話の設定を直している途中
+  context.reachable=false
+  run.busy=true
+  const editing=await read()
+  expect([editing.canSend,editing.running,editing.hold]).toEqual([false,false,"pc"])
+  expect(view.act(context,{action:"stop",stamp:editing.stamp})).toBe(false)
+  // 受けられるが、いまは新しい依頼を預かれない
+  context.reachable=true
+  run.busy=false
+  run.staff[lead.id].compaction={} as never
+  const full=await read()
+  expect([full.canSend,full.hold]).toEqual([false,"later"])
+  // 確認を待っているときは、確認そのものが理由になる
+  run.permissions=[{staffId:lead.id,toolName:"Read",requestId:"a",id:"Q1",text:"資料",at:70,complete:true}]
+  const asking=await read()
+  expect(asking.question?.canAnswer).toBe(true)
+  expect(asking.hold).toBeUndefined()
+  context.reachable=undefined
+  expect((await read()).question?.canAnswer).toBe(false)
+  expect(sent).toHaveLength(1)
+})
+it("題と担当は PC の画面に出ているものと同じで、内部の名前を出さない",async()=>{
+  const {context,view,scope,office,run}=setup()
+  const read=async()=>{const v=await view.snapshot(context,scope);if(!v.ok)throw new Error("表示できない");return v}
+  expect((await read()).title).toBe("PC")
+  run.usage={...run.usage,title:"見積もりの表を直す"} as typeof run.usage
+  const shown=await read()
+  expect(shown.title).toBe("見積もりの表を直す")
+  // 言葉そのもので比べる（同じ関数で引いた値どうしだと、見つからない名前がそのまま出ても通る）
+  const before=getLocale()
+  setLocale("ja")
+  expect((await read()).agent).toMatch(/^[^:]+ · 毎回聞く$/)
+  // 名前がまだ無い会話は、PC の一覧と同じ言葉
+  const {title:_,...usage}=run.usage as {title?:string}
+  Object.assign(run,{usage});office.name=" ";scope.target=ownerTarget(office)
+  expect((await read()).title).toBe("新しい会話")
+  setLocale("en")
+  expect((await read()).agent).toMatch(/ · Ask every time$/)
+  setLocale(before)
+  office.userTitle="自分で付けた題"
+  expect((await read()).title).toBe("自分で付けた題")
+})
+it("中継では鍵の話をしている文は見せ、値に見えるものだけを理由つきで伏せる",async()=>{
+  const {context,run,scope,sent,lead}=setup()
+  const talk="パスワードの入力欄を直し、token の数を減らしました"
+  const rows=[talk,"password: do-not-relay","担当だけの合言葉は桜"]
+  lead.manual="担当だけの合言葉は桜"
+  scope.target=ownerTarget(context.office)
+  for(const [n,text] of rows.entries())run.log.push({kind:"lead",staffId:lead.id,id:"L"+n,at:n,text})
+  const relay=new RemoteView(shareable), outside=new RemoteView()
+  const a=await relay.snapshot(context,scope), b=await outside.snapshot(context,scope)
+  if(!a.ok||!b.ok)throw new Error("表示できない")
+  expect(a.lines.map(l=>l.text)).toEqual([talk,t("devices.hiddenLine"),t("devices.hiddenManual")])
+  // 外を通る渡し方は、これまでどおり話だけの文も伏せる
+  expect(b.lines.map(l=>l.text)).toEqual([t("devices.hiddenLine"),t("devices.hiddenLine"),t("devices.hiddenManual")])
+  expect(outside.act(context,{action:"send",text:talk,stamp:b.stamp})).toBe(false)
+  expect(relay.act(context,{action:"send",text:"password: abc",stamp:a.stamp})).toBe(false)
+  expect(relay.act(context,{action:"send",text:talk,stamp:a.stamp})).toBe(true)
+  expect(sent).toEqual([expect.objectContaining({t:"boss",text:talk})])
 })

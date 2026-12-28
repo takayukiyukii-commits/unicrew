@@ -353,8 +353,8 @@ test("取り消し：捨てた端末の接続と古い世代の札の接続を�
     // 世代を上げて dev-a を捨てる
     pc.send({ t: "devices", gen: 1, devices: ["dev-b"] });
     assert.equal((await a.whenClosed()).why, "revoked");
-    // 世代が上がったので、古い世代の札の dev-b の接続も閉じる（新しい札でつなぎ直す）
-    assert.equal((await b.whenClosed()).why, "revoked");
+    // 世代が上がったので、古い世代の札の dev-b の接続も閉じる。許可は残っているので、取り消しとは伝えない（新しい札でつなぎ直す）
+    assert.equal((await b.whenClosed()).why, "old_gen");
     assert.equal(await relay.conns("pc-1"), 0);
     const closes = pc.inbox.filter((m) => m.t === "close").map((m) => m.conn).sort();
     assert.deepEqual(closes, ["c-a", "c-b"]);

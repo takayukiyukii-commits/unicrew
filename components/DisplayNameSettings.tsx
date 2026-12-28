@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useId, useRef, useState } from "react";
 import { Check, ChevronRight, Pencil, RotateCcw, Search, X } from "lucide-react";
 import { askUser } from "@/lib/ask-user";
@@ -20,7 +21,7 @@ export function DisplayNameSettings({ initialQuery }: { initialQuery: string }) 
   return <section>
     <button type="button" className="flex w-full items-center gap-3 rounded-md py-2 text-left hover:bg-[var(--color-surface)]"
       data-testid="setting-displayNames" aria-haspopup="dialog"
-      onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
+      onClick={() => { setOpen(true); dialog.current?.showModal(); }}><SettingTile item="displayNames" />
       <span className="flex-1 text-[13px] font-semibold">{t("names.entry")}</span>
       {count > 0 && <span className="text-xs text-[var(--color-secondary-text)]">{t("names.active", { n: count })}</span>}
       <ChevronRight size={15} aria-hidden />

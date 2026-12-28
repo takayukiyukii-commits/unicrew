@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { agentTitle } from "@/lib/office/agents";
@@ -53,7 +54,7 @@ export function UsageOptionsPanel({previous,options,rows}:{previous:string|null;
   };
   const duration=(n:Retention)=>n===0?t("usageView.noExpiry"):t("usage.days",{n});
   return <details data-usage-options="" className="space-y-2 rounded-lg bg-[var(--color-panel)] p-2 [overflow-wrap:anywhere]">
-    <summary>{t("usageView.title")} · {duration(options.days)}</summary>
+    <summary><SettingTile item="deviceUsage" />{t("usageView.title")} · {duration(options.days)}</summary>
     <p>{t("usageView.note")}</p>
     <fieldset disabled={busy||stale} className="min-w-0 space-y-2">
       <label className="flex flex-wrap items-center gap-2">{t("usageView.days")}
@@ -116,7 +117,7 @@ export function UsageByModel({rows,prices,at,days,provider}:{rows:UsageRow[];pri
     list.push(row);groups.set(key,list);
   }
   return <details data-usage-models="" className="space-y-2 [overflow-wrap:anywhere]" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary>{t("usageView.breakdown")}</summary>
+    <summary><SettingTile item="usageSpent" />{t("usageView.breakdown")}</summary>
     {open&&!groups.size&&<p>{t("usage.none")}</p>}
     {[...groups].map(([key,list])=>{
       const total=usageSummary(list,at,days,prices).total;

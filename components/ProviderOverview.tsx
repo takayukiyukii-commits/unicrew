@@ -7,11 +7,12 @@
  * - 「使える」の数は確かめられたものだけ（R6）
  */
 
+import { SettingTile } from "./SettingsLayout";
 import { useClock } from "@/components/TimeFormat";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, AlertTriangle, CircleDashed, RefreshCw } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { AgentIcon } from "./office/AgentIcon";
+import { AgentIcon, AgentMark } from "./office/AgentIcon";
 import { agentTitle } from "@/lib/office/agents";
 import type { statusReader } from "@/lib/provider-refresh";
 import { assessProvider, frontProviders, needsAttention, providerInfo, usableCount, type ProviderAssessment } from "@/lib/provider-registry";
@@ -75,8 +76,9 @@ export function ProviderSummary({ list, checkedAt, busy, refresh, compact = fals
   const incomplete = list.some((item) => item.state === "unknown");
 
   return (
-    <div className="rounded-xl border border-[var(--color-border)] p-3 space-y-2">
+    <div className={onChoose ? "set-agents" : "rounded-xl border border-[var(--color-border)] p-3 space-y-2"}>
       <div className="flex items-center gap-2">
+        {onChoose && <SettingTile item="providers"/>}
         <div className="text-[13px] font-semibold">
           {n > 0 ? t("providerOverview.usable", { n }) : t(incomplete ? "providerOverview.unavailable" : "providerOverview.none")}
         </div>
@@ -98,16 +100,16 @@ export function ProviderSummary({ list, checkedAt, busy, refresh, compact = fals
             const attention = needsAttention(a);
             const Icon = a.state === "ready" && !attention ? CheckCircle2 : attention ? AlertTriangle : CircleDashed;
             return (
-              <li key={a.id} className="text-[12.5px]">
+              <li key={a.id} data-state={attention?"attention":a.state} className="text-[12.5px]">
                 <div className="flex items-center gap-2">
-                  <Icon size={14} className={a.state === "ready" && !attention ? "text-green-600" : attention ? "text-amber-600" : "text-[var(--color-muted)]"} aria-hidden />
+                  {!onChoose && <Icon size={14} className={a.state === "ready" && !attention ? "text-green-600" : attention ? "text-amber-600" : "text-[var(--color-muted)]"} aria-hidden />}
                   {onChoose ? (
                     <button type="button" className="font-medium underline underline-offset-2"
                       aria-label={t("providerOverview.openSettings", { name: label })}
-                      onClick={() => onChoose(info.name)}><AgentIcon provider={a.id} />{label}</button>
+                      onClick={() => onChoose(info.name)}><AgentMark provider={a.id} /> {label}</button>
                   ) : <span className="font-medium"><AgentIcon provider={a.id} />{label}</span>}
                   {a.version && <span className="text-[11px] font-mono text-[var(--color-muted)]">{a.version}</span>}
-                  <span className="text-[11.5px] text-[var(--color-muted)]">{t(`providerOverview.state.${a.state}`)}</span>
+                  <span className="text-[11.5px] text-[var(--color-muted)]">{onChoose && <Icon size={14} aria-hidden/>}{t(`providerOverview.state.${a.state}`)}</span>
                 </div>
                 {a.outdatedFeatures?.map((f) => (
                   <div key={f.reasonKey} className="ml-6 mt-0.5 text-[11.5px] text-amber-800 leading-relaxed">

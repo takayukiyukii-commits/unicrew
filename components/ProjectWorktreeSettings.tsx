@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -82,7 +83,7 @@ export function ProjectWorktreeSettings({ target, settings }: { target: ProjectT
   };
 
   return <details>
-    <summary tabIndex={0} data-testid="setting-projectWorktrees" className="cursor-pointer py-1 font-medium">
+    <summary tabIndex={0} data-testid="setting-projectWorktrees" className="cursor-pointer py-1 font-medium"><SettingTile item="projectWorktrees" />
       {t("settingsItem.projectWorktrees")}
       {!!count && <span className="ms-2 text-xs">{t("projectPrefs.local")} ({count})</span>}
     </summary>

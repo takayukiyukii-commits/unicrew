@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow, SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { branchMode, isNamingMode, namingModes, type BranchNaming } from "@/lib/worktree-naming";
@@ -18,7 +19,7 @@ export function BranchNamingSettings({ settings, overrides, onChange }: {
   const rule = (overrides ?? settings).branchNameInstructions;
   const active = (mode || branchMode(settings)) === "custom";
   return <div className="min-w-0 space-y-2">
-    <label className="flex flex-wrap items-center justify-between gap-2">
+    <SettingRow item="branchNamingMode">
       {t("settingsItem.branchNamingMode")}
       <select className={field} data-naming={overrides ? "project" : "common"}
         data-testid={overrides ? undefined : "setting-branchNamingMode"} value={mode}
@@ -29,10 +30,10 @@ export function BranchNamingSettings({ settings, overrides, onChange }: {
         {overrides && <option value="">{t("projectPrefs.use", { value: t("branch." + branchMode(settings)) })}</option>}
         {namingModes.map((m) => <option key={m} value={m}>{t("branch." + m)}</option>)}
       </select>
-    </label>
+    </SettingRow>
     {(mode || branchMode(settings)) !== "static" && <p className="text-xs">{t("branch.choose")}</p>}
     <details key={String(active)} open={active} className="space-y-2">
-      <summary className="cursor-pointer">{t("settingsItem.branchNameInstructions")}</summary>
+      <summary className="cursor-pointer"><SettingTile item="branchNameInstructions" />{t("settingsItem.branchNameInstructions")}</summary>
       <p className="text-xs">{t("branch.rule")}</p>
       {overrides && <label className="flex items-center gap-2">
         <input type="checkbox" role="switch" data-naming-custom checked={rule !== undefined} onChange={(e) => {

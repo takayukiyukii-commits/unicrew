@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useState, useSyncExternalStore } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -33,7 +34,7 @@ export function ProjectWriterSettings({ target, settings }: Props) {
   const custom = changes?.threadTitleInstructions !== undefined;
   const sharedRule = typeof settings.threadTitleInstructions === "string" ? settings.threadTitleInstructions : "";
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary data-testid="setting-projectWriters" className="cursor-pointer py-1 font-medium">
+    <summary data-testid="setting-projectWriters" className="cursor-pointer py-1 font-medium"><SettingTile item="projectWriters" />
       {t("settingsItem.projectWriters")}
       {!!count && <span className="ms-2 text-xs">{t("projectPrefs.local")} ({count})</span>}
     </summary>

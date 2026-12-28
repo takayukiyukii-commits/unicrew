@@ -25,7 +25,7 @@ import { AppMenuBar, type MenuDef } from "@/components/AppMenuBar";
 import { AddonsSection } from "@/components/AddonsSection";
 import { QuitShortcut } from "@/components/QuitShortcut";
 import { UpdateBand, UpdateMarked, UpdateProvider, checkForUpdate, type AvailableUpdate } from "@/components/UpdateNotice";
-import { useUnicrewUpdate } from "@/lib/use-unicrew-update";
+import { useUnicrewUpdate, type UnicrewUpdate } from "@/lib/use-unicrew-update";
 import { ReadingProvider } from "@/components/ReadingProvider";
 import { TimeProvider } from "@/components/TimeFormat";
 import { ChatProfile } from "@/components/UserAvatar";
@@ -98,14 +98,21 @@ import { defaultWorkspacePath, getApiKeyState, isTauri, pickEditorFile, pickWork
 import { windowRow } from "@/lib/window-frame";
 
 import { registerWindow } from "@/lib/worktree-window";
+import { DesktopGate } from "@/components/DesktopGate";
 
 export default function Page() {
   const [ready, setReady] = useState(false);
   useEffect(() => registerWindow(() => setReady(true)), []);
-  return ready ? <Application /> : null;
+  return ready ? <Desktop /> : null;
 }
 
-function Application() {
+function Desktop() {
+  // ログイン前後を通して更新の確認・進行は1つ。設定を読むために本体を先に起動しない。
+  const appUpdate = useUnicrewUpdate();
+  return <DesktopGate update={appUpdate}><Application appUpdate={appUpdate} /></DesktopGate>;
+}
+
+function Application({appUpdate}: {appUpdate: UnicrewUpdate}) {
   const { t: tr, nameSets } = useTranslation();
   const appVersion = useAppVersion();
   const clientReady = useLocaleInit();
@@ -124,6 +131,7 @@ function Application() {
   const [roomBelow, setRoomBelow] = useState(false);
   const [roomForBoth, setRoomForBoth] = useState(false);
   const workArea = useRef<HTMLDivElement>(null);
+  const [phoneHeader,setPhoneHeader] = useState<HTMLSpanElement|null>(null);
   const terminalRegion = useRef<HTMLDivElement>(null);
   const dockButton = useRef<HTMLButtonElement>(null);
   const [shortcutProject, setShortcutProject] = useState<string | null>(null);
@@ -175,7 +183,6 @@ function Application() {
     setSettingsView(view === "general" ? "general" : "setup");
   };
   // 更新の確認はここで1回だけ。知らせの帯・印・設定の更新の欄は、同じ結果を見る。
-  const appUpdate = useUnicrewUpdate();
   const openUpdate = useCallback(() => setSettingsView("update"), [setSettingsView]);
   const newVersion = appUpdate.info?.available ? appUpdate.info.version : null;
   const availableUpdate = useMemo<AvailableUpdate | null>(() => newVersion ? { version: newVersion, open: openUpdate } : null, [newVersion, openUpdate]);
@@ -1085,11 +1092,13 @@ function Application() {
         <div data-key-region={chatShell ? undefined : "office"} className={mainView === "office" ? "relative flex-1 min-w-0 min-h-0" : "hidden"}>
           <OfficeView firstProvider={hasOffice ? undefined : firstProvider} chatAction={chatAction} chatJump={chatJump} navigation={chatShell ? {
               hint,
+              phoneHeader: setPhoneHeader,
               menu: <UpdateMarked><ChatMenu menus={menuDefs} /></UpdateMarked>, tools: sidebar, sidebar: chatSidebar, findKey: hint("threadFind"),
               projectFindKey: hint("projectFind"), onProjectFind: maySearch ? searchFiles : undefined,
               explorer: explorerOpen, onExplorer: () => setExplorerOpen((v) => !v),
               below, onTerminal: hasTerminal ? () => below ? setDockTarget(null) : openTerminal("bottom") : undefined,
               pickFolder: () => { setExplorerOpen(true); void handlePickExplorerFolder(); },
+              onRoutines: () => setRoutinesOpen(true),
             } : undefined}
             onAutomationChange={setAutomation} onOpenAutomation={() => setSettingsView("automation")} quoteTerminal={quoteTerminal} addFileToChat={addFileToChat} onTerminalMember={setMember} openMemberTerminal={hasTerminal ? () => openTerminal("bottom") : undefined} onTerminalTarget={setTerminalTarget} terminalBeside={docked && !below} onHideSideTerminal={() => setDockTarget(null)} onDockTerminal={canDock ? () => openTerminal("side") : undefined} createChat={createChat} addSession={addSession} regenerateTitle={regenerateTitle} restartAgent={restartAgent} onReloadTarget={setReloadTarget} onShortcutProjectChange={setShortcutProject} stopWorkflow={stopWorkflow} routineWorkspace={routineWorkspace} onConversationChange={setConversationId} active={mainView === "office"} settings={settings} onWorkspaceChange={handleOfficeWorkspaceChange}
             shortcutsBlocked={shortcutOverlay || paletteOpen || filesOverlay}
@@ -1163,7 +1172,7 @@ function Application() {
       <RoutinesModal workflows={settings.workflows === true} stopWorkflow={(id, job) => stopWorkflow.current?.(id, job) ?? false}
         createWorkspace={(source, title) => routineWorkspace.current?.(source, title) ?? Promise.resolve(null)} conversationId={conversationId} open={routinesOpen} onRunNow={(text, target, scheduled) => deliverToOffice(text, { target, scheduled })} onClose={() => setRoutinesOpen(false)} />
       <RemoteControlModal open={rcOpen} onClose={() => setRcOpen(false)} workspace={workspace} />
-      <DevicesPanel />
+      <DevicesPanel header={phoneHeader} />
       <OutsidePanel />
       {activeLookup && (activeLookup.names
         ? <FileNamePicker folder={activeLookup.folder} dismiss={() => setProjectLookup(null)} browse={() => void chooseFile()} />

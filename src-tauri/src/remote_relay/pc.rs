@@ -90,6 +90,8 @@ pub enum CloseWhy {
     Expired,
     /// 札の署名・中身が違う（PC が自分で確かめて断った）
     BadTicket,
+    /// 許可は残っているが、札の世代が古い（取り直せばつながる）
+    OldGen,
 }
 
 /// 中継へ送るもの。
@@ -402,6 +404,10 @@ impl<C: Clock, S: CommandSink> RemotePc<C, S> {
     }
     pub fn is_registered(&self, d: &DeviceId) -> bool {
         self.devices.contains_key(d)
+    }
+    /// いまつながっている端末の番号（握手を終えた接続だけ。PC の画面に出す）
+    pub fn online_devices(&self) -> Vec<DeviceId> {
+        self.conns.values().filter(|c| c.mode.is_some()).map(|c| c.device.clone()).collect()
     }
     /// 登録してある端末の番号（登録の順）。中継へ渡す「許した端末の一覧」に使う。
     pub fn registered_devices(&self) -> Vec<DeviceId> {

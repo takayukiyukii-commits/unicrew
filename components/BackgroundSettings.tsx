@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup, SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useId, useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { activityChoice, activityPolicy, grantFor, grants, profiles, replaceGrant, sameGrant, validSeconds,
@@ -100,44 +101,47 @@ export function BackgroundSettings({ settings, view, save }: Props) {
       if (stamp.current === token) setChecking(false);
     }
   };
-  return <section data-background-settings="" className="space-y-3 p-3 text-[13px]">
-    <label className={row + " font-semibold"}>
-      {t("settingsItem.backgroundActivity")}
-      <select className={field} data-testid="setting-backgroundActivity" value={policy.profile}
-        onChange={(event) => set(activityChoice(policy, event.target.value as Profile))}>
-        {profiles.map((name) => <option key={name} value={name}>{t(`background.${name}`)}</option>)}
-      </select>
-    </label>
-    <p className={detail} data-activity-timing="">{timing} · {policy.minutes ?
-      t("background.aiTime", { n: policy.minutes }) : t("background.aiOff")}</p>
-    {policy.profile === "custom" && custom?.profile === "custom" && <>
-      <Seconds key={policy.seconds} seconds={policy.seconds} set={(seconds) => set({ ...custom, seconds })} />
-      {(["pauseBattery", "pauseSaving"] as const).map((key) => <label key={key} className={row}>
-        {t(key === "pauseBattery" ? "background.whenBattery" : "background.whenSaving")}
-        <input type="checkbox" role="switch" data-pause={key} checked={custom[key]}
-          onChange={(event) => set({ ...custom, [key]: event.target.checked })} />
-      </label>)}
-    </>}
-    <p className={detail}>{t(typeof navigator !== "undefined" && /win/i.test(navigator.platform) ?
-      "background.pause" : "background.otherPC")}</p>
-    <div className={row}>
-      <h4 data-testid="setting-backgroundGit" tabIndex={-1} className="font-semibold">{t("settingsItem.backgroundGit")}</h4>
-      <button type="button" data-grant-fetch="" className={action} disabled={checking || !ready || !policy.seconds}
-        onClick={() => void check()}>{t("background.check")}</button>
-    </div>
-    <p className={detail}>{t(ready ? "background.note" : "background.without")}</p>
-    {allowed.map((item, index) => <div key={index} data-fetch-grant="" className={row}>
-      <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
-        <bdi dir="ltr" className="block">{item.workspace}</bdi>
-        <bdi dir="ltr" className={detail}>{describe(item)}</bdi>
-        {policy.seconds > 0 && status && sameGrant(item, status.target) &&
-          <p className={detail} data-fetch-status="">{status.result === "updated"
-            ? t("background.updated", { time: new Date(status.time).toLocaleTimeString(locale) })
-            : t(`background.${status.result}`)}</p>}
+  return <>
+    <section data-background-settings="" className="space-y-3 p-3 text-[13px]">
+      <SettingRow item="backgroundActivity" className={row + " font-semibold"}>
+        {t("settingsItem.backgroundActivity")}
+        <select className={field} data-testid="setting-backgroundActivity" value={policy.profile}
+          onChange={(event) => set(activityChoice(policy, event.target.value as Profile))}>
+          {profiles.map((name) => <option key={name} value={name}>{t(`background.${name}`)}</option>)}
+        </select>
+      </SettingRow>
+      <p className={detail} data-activity-timing="">{timing} · {policy.minutes ?
+        t("background.aiTime", { n: policy.minutes }) : t("background.aiOff")}</p>
+      {policy.profile === "custom" && custom?.profile === "custom" && <>
+        <Seconds key={policy.seconds} seconds={policy.seconds} set={(seconds) => set({ ...custom, seconds })} />
+        {(["pauseBattery", "pauseSaving"] as const).map((key) => <label key={key} className={row}>
+          {t(key === "pauseBattery" ? "background.whenBattery" : "background.whenSaving")}
+          <input type="checkbox" role="switch" data-pause={key} checked={custom[key]}
+            onChange={(event) => set({ ...custom, [key]: event.target.checked })} />
+        </label>)}
+      </>}
+      <p className={detail}>{t(typeof navigator !== "undefined" && /win/i.test(navigator.platform) ?
+        "background.pause" : "background.otherPC")}</p>
+    </section>
+    <SettingGroup item="backgroundGit" heading={<h4 data-testid="setting-backgroundGit" tabIndex={-1}>{t("settingsItem.backgroundGit")}</h4>} className="space-y-2 text-[13px]">
+      <div className={row}>
+        <button type="button" data-grant-fetch="" className={action} disabled={checking || !ready || !policy.seconds}
+          onClick={() => void check()}>{t("background.check")}</button>
       </div>
-      <button type="button" className={action} onClick={() => allow(loadSettings(), item.workspace)}>
-        {t("background.remove")}
-      </button>
-    </div>)}
-  </section>;
+      <p className={detail}>{t(ready ? "background.note" : "background.without")}</p>
+      {allowed.map((item, index) => <div key={index} data-fetch-grant="" className={row}>
+        <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
+          <bdi dir="ltr" className="block">{item.workspace}</bdi>
+          <bdi dir="ltr" className={detail}>{describe(item)}</bdi>
+          {policy.seconds > 0 && status && sameGrant(item, status.target) &&
+            <p className={detail} data-fetch-status="">{status.result === "updated"
+              ? t("background.updated", { time: new Date(status.time).toLocaleTimeString(locale) })
+              : t(`background.${status.result}`)}</p>}
+        </div>
+        <button type="button" className={action} onClick={() => allow(loadSettings(), item.workspace)}>
+          {t("background.remove")}
+        </button>
+      </div>)}
+    </SettingGroup>
+  </>;
 }

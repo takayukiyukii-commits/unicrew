@@ -792,10 +792,17 @@ fn revocation_drops_the_key_and_closes_the_connection() {
     w.pc.register_device(&a.public).unwrap();
     w.pc.register_device(&b.public).unwrap();
     let (ca, cb) = (conn("c-a"), conn("c-b"));
+    // 線を開いただけ（握手の前）では、つながっている端末に数えない
+    w.pc.on_relay(RelayIn::Open { conn: ca.clone(), device: a.id.clone() });
+    assert_eq!(w.pc.online_devices(), vec![]);
+    w.pc.on_relay(RelayIn::Close { conn: ca.clone() });
     connect(&mut w, &mut a, &ca).unwrap();
+    assert_eq!(w.pc.online_devices(), vec![a.id.clone()]);
     connect(&mut w, &mut b, &cb).unwrap();
+    assert_eq!(w.pc.online_devices().len(), 2);
 
     let out = w.pc.revoke(1, Some(&a.id));
+    assert_eq!(w.pc.online_devices(), vec![b.id.clone()]);
     assert_eq!(out, vec![RelayOut::Close { conn: ca.clone(), why: CloseWhy::Revoked }]);
     assert!(!w.pc.is_registered(&a.id));
     assert!(!w.pc.has_conn(&ca));
@@ -2482,6 +2489,34 @@ async fn a_new_pc_ticket_is_checked_by_the_pc_and_used_only_after_the_relay_acce
     assert!(drv.on_ctl(Some(Ctl::PcTicket(zeroize::Zeroizing::new(good))), &mut reader, &mut writer).await.is_ok());
     drv.on_relay_text(&json!({"t":"ticket","ok":true}).to_string());
     assert_eq!((refused(), swapped()), (6, 1));
+}
+
+/// 1台を外して世代が上がった直後に、前の札が届いたとき：外した端末だけに取り消しと返す。
+/// 残る端末にも取り消しと返すと、つなぎ直さずにそこで終わってしまう。
+#[test]
+fn an_old_ticket_means_revoked_only_for_the_removed_device() {
+    use super::line::{Driver, LineConfig, LineStatus};
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    let mut w = world2();
+    let (kept, gone) = (Dev::new(), Dev::new());
+    w.pc.register_device(&kept.public).unwrap();
+    w.pc.register_device(&gone.public).unwrap();
+    w.pc.revoke(1, Some(&gone.id));
+    let exp = w.pc.unix_ms() as i64 + 60_000;
+    let pc_ticket = sign_ticket(&json!({"pc":"pc-1","relay":"relay-1","device":"-","role":"pc","gen":1,"exp":exp}));
+    let mut cfg = LineConfig::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9), zeroize::Zeroizing::new(pc_ticket));
+    cfg.trust = vector_trust();
+    let mut line = Driver::new(cfg, w.pc, std::sync::Arc::new(LineStatus::default()));
+    let mut open = |d: &Dev, gen: u64| {
+        let ticket = sign_ticket(&json!({"pc":"pc-1","relay":"relay-1","device":d.id.as_str(),"gen":gen,"exp":exp}));
+        line.on_relay_text(&json!({"t":"open","conn":"c-1","device":d.id.as_str(),"ticket":ticket}).to_string()).0
+    };
+    let closed = |why| vec![RelayOut::Close { conn: conn("c-1"), why }];
+    assert_eq!(open(&kept, 0), closed(CloseWhy::OldGen));
+    assert_eq!(open(&gone, 0), closed(CloseWhy::Revoked));
+    // 取り直した札：残る端末は開き、外した端末は開かない
+    assert_eq!(open(&kept, 1), vec![]);
+    assert_eq!(open(&gone, 1), closed(CloseWhy::NotRegistered));
 }
 
 /// 確かめの前に、中継から届いて待っている取り消しを当てはめる（r46 の低4・窓口の指摘）。

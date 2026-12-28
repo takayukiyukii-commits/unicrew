@@ -24,6 +24,7 @@ def scenario(browser,lang,width):
         page.locator("[data-device-name]").fill("QA")
         page.locator("[data-device-panel] button[type=submit]").click()
         page.locator("[data-device-confirm]").click()
+        page.locator("[data-device-advanced] > summary").click()
         expect(page.locator("[data-device-preview]")).to_be_visible()
         page.locator("[data-owner-close]").click()
         page.evaluate("window.peer='active'")

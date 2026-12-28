@@ -1,10 +1,12 @@
-//! 既存のクラウド認証はブラウザに任せ、PCの接続はこの起動中だけ有効にする。
+//! ブラウザで本人確認し、PCの登録だけを保管する。会話の共有は起動ごとに本人が始める。
 mod broker;
+mod keep;
 mod cloud;
 mod crypto;
 mod peer;
 mod port;
 mod pulse;
+pub(crate) mod relay;
 mod policy;
 mod tail;
 
@@ -44,7 +46,7 @@ pub(super) fn valid_id(id: &str) -> bool {
         })
 }
 
-/// 端末接続の段2（remote_relay・開発用の門の内側だけ）の命令も、この接続と同じ形・同じ確かめ（操作の許可で通るもの）だけを窓へ渡す。
+/// スマホの命令も、直接接続と同じ形・同じ確かめ（操作の許可で通るもの）だけを窓へ渡す。
 /// 表示の読み出し（view）は命令ではないので通さない。この接続の動きは変えない（呼ぶのは remote_relay だけ）。
 pub(crate) fn control_request(raw: Value) -> Option<Value> {
     let message: port::Message = serde_json::from_value(raw).ok()?;
@@ -54,11 +56,8 @@ pub(crate) fn control_request(raw: Value) -> Option<Value> {
     serde_json::to_value(&message).ok()
 }
 
-/// 端末接続の段2（remote_relay・開発用の門の内側だけ）にも、この接続の取り消し・共有の終了と切り替えを届ける（足しただけ。
-/// この接続の動きは変えない。門が閉じているときは何もしない）。取り消し（1台・全部）とサインアウト＝段2の端末を全部取り消す
-/// （段2の端末は、この接続の許可の番号と結び付いていないので、1台でも全部の側に倒す）。共有の終了・サインアウト（本体の共有も終える）
-/// ＝段2の紐付けを外し、紐付けてよい共有も空にする。新しい共有は、要求の時点では何もしない（断られうるので、続いている共有を外さない）。
-/// 本体の共有が生きた時点（`activate` の `owner_shared`）で、前の共有の紐付けが外れる。
+/// 共有停止・サインアウト・取り消しは手元に直ちに反映する。
+/// 直接接続の許可番号とスマホの登録は対応付けられないため、取り消しでは両方を外す。
 pub(crate) fn relay_follows(relay: &crate::remote_relay::app::RelayState, request: &Operation) {
     match request {
         Operation::Revoke { .. } | Operation::RevokeAll => relay.owner_revoked(),
@@ -116,19 +115,103 @@ impl Live {
 
 #[derive(Default)]
 struct Local {
+    keep: keep::Keep,
+    accepted: bool,
+    direct: bool,
     pending_end: Option<&'static str>,
     account: Option<Arc<Account>>,
     peers: peer::Peers,
 }
-#[derive(Default)]
+impl Local {
+    async fn expire(&mut self, gate: &crate::desktop_access::Gate, policy: &policy::Policy) {
+        gate.forget(true);
+        self.accepted = false;
+        self.account = None;
+        self.pending_end = None;
+        self.peers.remove(None);
+        policy.clear();
+        self.keep.discard().await;
+    }
+}
 pub(crate) struct OwnerState {
+    departures: keep::Departures,
+    cancel: tokio::sync::watch::Sender<u64>,
+    pub(crate) desktop: crate::desktop_access::Gate,
     policy: policy::Policy,
     local: Mutex<Local>,
     epoch: AtomicU64,
     live: Mutex<Option<Live>>,
 }
+impl Default for OwnerState {
+    fn default() -> Self {
+        let local = Local::default();
+        Self { departures:local.keep.departures(), local:Mutex::new(local), cancel:tokio::sync::watch::channel(0).0,
+            desktop:Default::default(), policy:Default::default(), epoch:AtomicU64::new(0), live:Mutex::new(None) }
+    }
+}
 impl OwnerState {
+    async fn until_cut<T>(&self, epoch:u64, work:impl std::future::Future<Output=LinkResult<T>>) -> LinkResult<T> {
+        let mut cancel=self.cancel.subscribe();
+        if self.epoch.load(Ordering::Acquire)!=epoch{return Err(broker::BUSY)}
+        tokio::select! { result=work => result, _=cancel.changed()=> Err(broker::BUSY) }
+    }
+
+    pub(crate) fn restore(app: tauri::AppHandle) {
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<OwnerState>();
+            let mut local = state.local.lock().await;
+            if let Some(account) = local.keep.restore(&state.policy).await {
+                state.watch(&app, &account);
+                local.accepted = true;
+                local.account = Some(account);
+                state.desktop.keep();
+            }
+            let leaving = local.keep.leaving();
+            drop(local);
+            state.desktop.ready();
+            state.desktop.restore_relay(&app);
+            if let Some(old) = leaving {
+                if keep::left(&old).await {
+                    state.local.lock().await.keep.finish_leave(&old).await;
+                }
+            }
+        });
+    }
+
+    // 通信元は照会・共有・端末の命令・中継など。呼び出し元が local を持っていても
+    // 門と中継はその場で止め、同じ登録の後始末だけを非同期に続ける。
+    fn watch(&self, app: &tauri::AppHandle, account: &Arc<Account>) {
+        let app = app.clone();
+        let old = Arc::downgrade(account);
+        self.desktop.bind(account.id());
+        account.on_end(move || {
+            let Some(account) = old.upgrade() else { return };
+            let kept = app.state::<OwnerState>().desktop.is_kept();
+            if !app.state::<OwnerState>().desktop.revoke(account.id()) {
+                return;
+            }
+            let marker = app.state::<OwnerState>().departures.mark(Some(account.id().to_owned()));
+            let relay = app.state::<crate::remote_relay::app::RelayState>();
+            // 一時登録の期限切れでは、スマホの許可を次のサインインに残す。
+            if kept {relay.owner_signed_out()} else {relay.account_expired()}
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if !matches!(marker.await,Ok(Ok(_))) {eprintln!("取り消した登録の消去を確認できませんでした");}
+                let state = app.state::<OwnerState>();
+                let mut local = state.local.lock().await;
+                if local
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| Arc::ptr_eq(a, &account))
+                {
+                    state.cut().await;
+                    local.expire(&state.desktop, &state.policy).await;
+                }
+            });
+        });
+    }
     pub(crate) fn agent_policy(&self,asks:bool)->Result<(),String>{
+        if !self.desktop.open() { return Err("DESKTOP_SIGN_IN_REQUIRED".into()); }
         self.policy.conversation(asks)
     }
     /// 自動で進む依頼を始める前。スリープなどで確認が古くなっていたら、いまの組織の制限を聞いてから決める。
@@ -137,19 +220,36 @@ impl OwnerState {
             // 通信できない間は、最後に確かめた制限で手元の作業を続ける。
             self.policy.missed();
         }
-        self.policy.conversation(asks)
+        // 問合せ中に期限が切れたりサインアウトした場合は、処理開始前に改めて止める。
+        self.agent_policy(asks)
     }
-    async fn ask_rules(&self,window:&WebviewWindow)->LinkResult<()>{
-        let local=self.local.lock().await;
+    async fn ask_rules(&self, window: &WebviewWindow) -> LinkResult<()> {
+        let mut local = self.local.lock().await;
         // 待っている間に画面側の照会が済んでいれば、その結果を使う。
-        if !self.policy.should_ask(){return Ok(())}
+        if !self.policy.should_ask() {
+            return Ok(());
+        }
         // 共有中の照会は取り消しの処理と一組なので、見張りに任せる。
-        if self.live.lock().await.is_some(){return Err(broker::BUSY)}
-        let account=local.account.clone().ok_or(DENIED)?;
-        let epoch=self.epoch.load(Ordering::Acquire);
-        let reply=account.post(json!({"action":"poll"})).await?;
-        if self.epoch.load(Ordering::Acquire)!=epoch||reply["phase"]!="paired"{return Err(broker::BUSY)}
-        self.receive_rules(window,&reply["limits"],false).await
+        if self.live.lock().await.is_some() || window.state::<crate::remote_relay::app::RelayState>().sharing() {
+            return Err(broker::BUSY);
+        }
+        let account = local.account.clone().ok_or(DENIED)?;
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let reply = self.until_cut(epoch,local.keep.poll(&account)).await.inspect_err(|reason| {
+            if matches!(*reason, DENIED | "CONNECTION_DISABLED") {
+                self.desktop.lock();
+            }
+        })?;
+        if self.epoch.load(Ordering::Acquire) != epoch || reply["phase"] != "paired" {
+            return Err(broker::BUSY);
+        }
+        self.receive_rules(window, &reply["limits"], false).await?;
+        local.keep.sync(&account, &reply).await?;
+        if self.epoch.load(Ordering::Acquire)!=epoch{return Err(broker::BUSY)}
+        if local.keep.kept() {
+            self.desktop.keep()
+        }
+        Ok(())
     }
     pub(crate) fn outside_allowed(&self)->bool{self.policy.outside()}
     async fn receive_rules(&self,window:&WebviewWindow,raw:&Value,sharing:bool)->LinkResult<()>{
@@ -166,6 +266,7 @@ impl OwnerState {
 
     async fn cut(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.cancel.send_modify(|v| *v=v.wrapping_add(1));
         self.end_live().await;
     }
     // 共有停止と、状態の問合せが重なることがある。古い応答で二度目の終了を送らない。
@@ -221,8 +322,6 @@ impl OwnerState {
         if self.epoch.load(Ordering::Acquire) != epoch {
             return Err(DENIED);
         }
-        // 段2へ知らせる共有の番号（本体の共有が生きた直後に渡す）
-        let relay_scope = scope.clone();
         let serving = port::Service::start(
             account.clone(), window.clone(), generation.clone(), scope, listener, private,
         )?;
@@ -264,8 +363,6 @@ impl OwnerState {
             child,
             _program: program,
         });
-        // 段2が紐付けてよいのは、この共有の会話だけ（本体の鍵を持ったまま渡す＝止める側の後始末より前に入る）。門が閉じていれば何もしない
-        window.state::<crate::remote_relay::app::RelayState>().owner_shared(&relay_scope);
         drop(live);
         pulse::watch(window, epoch);
         Ok(())
@@ -276,10 +373,42 @@ impl OwnerState {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum HookStep { Bind, Off, Take }
 
+impl Account {
+    pub(crate) async fn alert(&self, id: &str) -> LinkResult<()> {
+        self.post(json!({"action":"alert","alert":id})).await?;
+        Ok(())
+    }
+}
+
+// 既定は中継のみ。直接の経路が明示されるまでプログラムの確認もしない。
+async fn direct_program(root: &std::path::Path, direct: bool, tail: Option<String>, enabled: bool, outside: bool) -> LinkResult<Option<Route>> {
+    match (direct, tail) {
+        (false, None) => Ok(None),
+        (true, None) if enabled => Ok(Some(Route::Cloud(cloud::prepare(root).await?))),
+        (false, Some(address)) if outside => {
+            let p = tail::Program::inspect().await?;
+            if p.host != address { return Err(DENIED); }
+            Ok(Some(Route::Tail(p)))
+        }
+        _ => Err(DENIED),
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn mobile_request(root: &std::path::Path, scope: &str) {
+    let op: Operation = serde_json::from_value(json!({"action":"share","scope":scope,"notify":false,"ask":true})).unwrap();
+    let Operation::Share { direct, tail, .. } = op else { panic!("共有の要求ではありません") };
+    for enabled in [false, true] {
+        assert!(direct_program(root, direct, tail.clone(), enabled, true).await.unwrap().is_none());
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Operation {
     Info,
+    ProgramInfo,
+    DesktopLogin {},
     TailInfo,
     Install,
     Begin {
@@ -291,11 +420,14 @@ pub(crate) enum Operation {
         code: String,
     },
     Share {
+        #[serde(default)]
+        direct: bool,
         tail: Option<String>,
         ask: bool,
         scope: String,
         notify: bool,
     },
+    Notifications { enabled: bool },
     Alert {
         alert: String,
     },
@@ -327,6 +459,16 @@ pub(crate) enum Operation {
     },
 }
 
+fn available_before_login(request: &Operation) -> bool {
+    matches!(request, Operation::Info | Operation::DesktopLogin {} | Operation::Begin { .. }
+        | Operation::Accept { .. } | Operation::Poll | Operation::Signout | Operation::Stop)
+}
+
+fn desktop_login_url(host: &str) -> LinkResult<String> {
+    if !valid_id(host) { return Err(DENIED); }
+    Ok(format!("https://hub.uni-core.jp/connect/unicrew?host={host}&view=desktop"))
+}
+
 #[tauri::command]
 pub(crate) async fn owner_link(
     window: WebviewWindow,
@@ -336,17 +478,32 @@ pub(crate) async fn owner_link(
     if window.label() != "main" {
         return Err(DENIED);
     }
+    if state.desktop.checking() {
+        return Err(broker::BUSY);
+    }
+    if !state.desktop.open() && !available_before_login(&request) {
+        return Err(DENIED);
+    }
+    let marker = if matches!(request, Operation::Signout) {
+        let marker = state.departures.mark(None);
+        state.desktop.signout();
+        Some(marker)
+    } else {None};
     let root = window
         .app_handle()
         .path()
         .app_local_data_dir()
         .map_err(|_| DENIED)?;
     if matches!(request, Operation::Info) {
-        let installed = cloud::installed(&root);
-        return Ok(
-            json!({"available":AVAILABLE,"installed":installed.as_ref().is_ok_and(|v|*v),"supported":installed.is_ok(),
-            "signed":state.local.lock().await.account.is_some()}),
-        );
+        let local = state.local.lock().await;
+        let mut info = local
+            .account
+            .as_ref()
+            .map(|a| local.keep.info(a))
+            .unwrap_or_else(|| json!({"noVault":local.keep.warning()}));
+        info["available"] = json!(AVAILABLE);
+        info["signed"] = json!(local.account.is_some());
+        return Ok(info);
     }
     if !AVAILABLE {
         return Err(DENIED);
@@ -372,12 +529,27 @@ pub(crate) async fn owner_link(
         state.verify_transfer(id,scope).await?;
         return Ok(json!(true));
     }
+    if matches!(request, Operation::ProgramInfo) {
+        if !state.local.lock().await.direct {return Err(DENIED)}
+        let installed = cloud::installed(&root);
+        return Ok(json!({"installed":installed.as_ref().is_ok_and(|v| *v),"supported":installed.is_ok()}));
+    }
     if matches!(request, Operation::Install) {
+        if !state.local.lock().await.direct {return Err(DENIED)}
         cloud::install(&root).await?;
         return Ok(json!(true));
     }
     // 取り消しはネットワークや操作の返事を待たず、まず手元で止める。
+    let relay = window.state::<crate::remote_relay::app::RelayState>();
+    let relay_stop = relay.sharing() && matches!(request, Operation::Stop);
     let closing = matches!(request, Operation::Stop | Operation::Signout);
+    if closing || matches!(request,Operation::RevokeAll) {
+        relay_follows(&relay,&request);
+        if relay_stop {
+            state.cut().await;
+            return Ok(json!(true));
+        }
+    }
     if closing {
         state.cut().await;
     }
@@ -387,7 +559,7 @@ pub(crate) async fn owner_link(
         }
     }
     // 段2にも、まず手元で届ける（ネットワークの返事を待たない）
-    relay_follows(&window.state::<crate::remote_relay::app::RelayState>(), &request);
+    if matches!(request,Operation::Revoke{..}) { relay_follows(&relay,&request); }
     if let Operation::Revoke { id } = &request {
         if let Ok(service) = state.service().await {
             service.revoke(Some(id)).await;
@@ -409,7 +581,11 @@ pub(crate) async fn owner_link(
         if local.account.is_some() {
             return Err(DENIED);
         }
+        local.keep.begin_login();
         let (new, reply) = Account::begin(label).await?;
+        state.desktop.signout();
+        local.accepted = false;
+        local.direct=false;
         local.pending_end = None;
         local.account = Some(Arc::new(new));
         return Ok(reply);
@@ -421,6 +597,17 @@ pub(crate) async fn owner_link(
     } else if closing || matches!(request, Operation::Share { .. }) {
         local.pending_end = None;
     }
+    if let Some(marker) = marker {
+        state.desktop.signout();
+        local.accepted=false;
+        local.peers.remove(None);
+        let current=local.account.take();
+        window.state::<crate::remote_relay::app::RelayState>().pause_managed();
+        state.policy.clear();
+        let marked=marker.await.unwrap_or(Err(()));
+        local.keep.complete_signout(current.as_ref(), marked).await?;
+        return Ok(json!(true));
+    }
     let Some(account) = local.account.clone() else {
         return if closing {
             Ok(json!(true))
@@ -429,10 +616,30 @@ pub(crate) async fn owner_link(
         };
     };
     match request {
-        Operation::Info | Operation::Begin { .. } | Operation::Install | Operation::CheckTopic { .. } | Operation::CheckPage { .. } | Operation::PreviewPage { .. } | Operation::CheckGuest { .. } => return Err(DENIED),
+        Operation::Info | Operation::ProgramInfo | Operation::Begin { .. } | Operation::Install | Operation::CheckTopic { .. } | Operation::CheckPage { .. } | Operation::PreviewPage { .. } | Operation::CheckGuest { .. } => return Err(DENIED),
+        Operation::DesktopLogin {} => {
+            crate::document_open::open_web_page(desktop_login_url(account.id())?)
+                .await.map_err(|_| "CONNECTION_BROWSER")?;
+        }
         Operation::Accept { code } => {
-            let reply=account.post(json!({"action":"accept","code":code})).await?;
-            state.receive_rules(&window,&reply["limits"],false).await?;
+            if local.accepted {
+                return Err(DENIED);
+            }
+            let reply = account.post(json!({"action":"accept","code":code})).await?;
+            state
+                .receive_rules(&window, &reply["limits"], false)
+                .await?;
+            if state.epoch.load(Ordering::Acquire)!=epoch{return Err(broker::BUSY)}
+            local.accepted = true;
+            state.watch(window.app_handle(), &account);
+            local.keep.confirm(&account, &reply["limits"]).await?;
+            if state.epoch.load(Ordering::Acquire) != epoch {
+                return Err(broker::BUSY);
+            }
+            if local.keep.kept() {
+                state.desktop.keep()
+            }
+            return Ok(local.keep.info(&account));
         }
         Operation::Poll => return state.poll(&window, &mut local, &account, epoch).await,
         Operation::Signal { id, binding, step } => {
@@ -450,9 +657,12 @@ pub(crate) async fn owner_link(
             let reply = account.post(json!({"action":name,"id":id,"binding":binding})).await?;
             return Ok(json!(step != HookStep::Take || reply["ready"] == true));
         }
+        Operation::Notifications { enabled } => {
+            relay.set_notifications(enabled)?;
+        }
         Operation::Alert { alert } => {
             if !valid_id(&alert)
-                || !state
+                || !relay.alerts() && !state
                     .live
                     .lock()
                     .await
@@ -461,9 +671,7 @@ pub(crate) async fn owner_link(
             {
                 return Err(DENIED);
             }
-            account
-                .post(json!({"action":"alert","alert":alert}))
-                .await?;
+            account.alert(&alert).await?;
         }
         Operation::TailInfo => {
             if !state.policy.allowed(Access::View) || !state.policy.outside() || state.live.lock().await.is_some() {
@@ -471,22 +679,19 @@ pub(crate) async fn owner_link(
             }
             return Ok(Value::String(tail::Program::inspect().await?.host));
         }
-        Operation::Share { scope, notify, ask, tail } => {
+        Operation::Share { scope, notify, ask, tail, direct } => {
             if !state.policy.allowed(Access::View)||state.agent_policy(ask).is_err(){return Err(DENIED)}
             if !valid_id(&scope) || state.live.lock().await.is_some() {
                 return Err(DENIED);
             }
-            let program = if let Some(address) = tail {
-                if !state.policy.outside() {return Err(DENIED)}
-                let p = tail::Program::inspect().await?;
-                if p.host != address { return Err(DENIED); }
-                Route::Tail(p)
-            } else {
-                Route::Cloud(cloud::prepare(&root).await?)
+            if relay.sharing() || !local.accepted { return Err(DENIED); }
+            let Some(program) = direct_program(&root, direct, tail, local.direct, state.policy.outside()).await? else {
+                state.begin_relay(&window,&account,&scope,epoch,ask,notify).await?;
+                return Ok(json!({"relay":true}));
             };
             if state.epoch.load(Ordering::Acquire) != epoch {return Err(DENIED)}
-            if let Err(error) = state
-                .activate(account.clone(), window, scope, epoch, program, notify, ask)
+            if let Err(error) = state.until_cut(epoch,state
+                .activate(account.clone(), window, scope, epoch, program, notify, ask))
                 .await
             {
                 // 既に明示的な停止が始まっていたら、その要求に後始末を任せる。
@@ -547,13 +752,7 @@ pub(crate) async fn owner_link(
         Operation::Stop => {
             account.post(json!({"action":"stop"})).await?;
         }
-        Operation::Signout => {
-            local.peers.remove(None);
-            local.account = None;
-            window.state::<crate::remote_relay::app::RelayState>().pause_managed();
-            state.policy.clear();
-            account.post(json!({"action":"signout"})).await?;
-        }
+        Operation::Signout => unreachable!(),
         Operation::Peers | Operation::Invite {..} | Operation::Peer {..}
             if !state.policy.allowed(Access::Transfer)=>return Err(DENIED),
         Operation::Peers => return local.peers.list(&account).await,
@@ -600,22 +799,44 @@ pub(crate) fn cleanup_after_denial(
 pub(crate) fn exit(app: &tauri::AppHandle) {
     let state = app.state::<OwnerState>();
     state.epoch.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut live) = state.live.try_lock() {
-        live.take();
+    let relay = app.state::<crate::remote_relay::app::RelayState>();
+    let notice = relay.end_share();
+    state.departures.wait_on_exit();
+    if let Some(notice) = notice {
+        let _=std::thread::spawn(move|| {
+            if let Ok(rt)=tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                rt.block_on(async { if timeout(Duration::from_millis(1200),notice.send()).await.is_err(){ eprintln!("終了時に中継の停止を確認できませんでした"); } });
+            }
+        }).join();
     }
+    let sharing = state
+        .live
+        .try_lock()
+        .map(|mut live| live.take().is_some())
+        .unwrap_or(true);
     if let Ok(mut local) = state.local.try_lock() {
+        if !local.keep.end_on_exit(sharing) {
+            local.account.take();
+            return;
+        }
         if let Some(account) = local.account.take() {
+            let mut keep = std::mem::take(&mut local.keep);
             let _ = std::thread::spawn(move || {
                 if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                 {
                     let done = runtime.block_on(async {
-                        tokio::time::timeout(
+                        let result = tokio::time::timeout(
                             Duration::from_millis(1200),
                             account.post(session_end()),
                         )
-                        .await
+                        .await;
+                        if matches!(result, Ok(Err(broker::SIGNED_OUT))) {
+                            keep.discard().await;
+                            return Ok(Ok(json!(true)));
+                        }
+                        result
                     });
                     if !matches!(done, Ok(Ok(_))) {
                         eprintln!("終了時に本人接続の解除を確認できませんでした");
@@ -642,6 +863,17 @@ mod tests {
     }
 
     #[test]
+    fn desktop_login_is_only_for_the_matching_host() {
+        let host = "c314c185-716d-4286-bc4f-b6d93b5150f7";
+        assert_eq!(desktop_login_url(host).unwrap(), format!("https://hub.uni-core.jp/connect/unicrew?host={host}&view=desktop"));
+        assert!(desktop_login_url(&host.to_uppercase()).is_err());
+        assert!(desktop_login_url(&format!("{host}&view=test")).is_err());
+        assert!(available_before_login(&Operation::DesktopLogin {}));
+        assert!(!available_before_login(&Operation::Install));
+        assert!(!available_before_login(&Operation::Share { direct:false, tail: None, ask: false, scope: host.into(), notify: false }));
+        assert!(serde_json::from_value::<Operation>(json!({"action":"desktopLogin","host":host})).is_err());
+    }
+    #[test]
     fn only_expected_messages_and_hosts() {
         assert!(valid_id("c314c185-716d-4286-bc4f-b6d93b5150f7"));
         assert!(!valid_id("abcd"));
@@ -653,3 +885,14 @@ mod tests {
         assert!(serde_json::from_value::<Operation>(json!({"action":"shell"})).is_err());
     }
 }
+
+#[cfg(test)]
+impl Account {
+    pub(crate) fn simulated(host:&str)->Arc<Account>{
+        Arc::new(Account::from_parts(host.into(),Zeroizing::new("A".repeat(43))).unwrap())
+    }
+    pub(crate) fn simulated_reply(&self,response:Value){ self.queue(200,response.to_string()); }
+    pub(crate) fn sent_actions(&self)->Vec<Value>{self.requests()}
+}
+#[cfg(test)]
+mod keep_tests;

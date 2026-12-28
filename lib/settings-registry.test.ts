@@ -1,3 +1,4 @@
+import { settingIcons } from "./setting-icons";
 import { describe, expect, it } from "vitest";
 import {
   APP_SETTINGS_KEYS,
@@ -281,4 +282,13 @@ it("利用枠の表示と代わりのモデルを確認し、手入力の単価�
   expect(defs.map((row) => row.id).sort()).toEqual(["limitFallbackModel", "usageSpent"]);
   expect(applyResets(changed, defs)).toEqual(BASE);
   expect(SETTINGS.find((d) => d.id === "prices")?.bulkResettable).toBe(false);
+});
+
+it("全項目と各節に表示できる絵と色がある", () => {
+  expect(SETTINGS).toHaveLength(194);
+  expect(SETTINGS_SECTIONS).toHaveLength(24);
+  for (const row of [...SETTINGS, ...SETTINGS_SECTIONS]) {
+    expect(settingIcons[row.icon], row.id).toBeDefined();
+    expect(row.tone, row.id).toBeTruthy();
+  }
 });

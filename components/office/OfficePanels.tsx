@@ -20,6 +20,7 @@ import {
   GitBranch,
   GitCompare,
   ListFilter,
+  MessagesSquare,
   PanelRightOpen,
   Network,
   Check,
@@ -96,6 +97,7 @@ import { projectRoot } from "@/lib/project-preferences";
 import type { WorktreeOptions } from "@/lib/worktree";
 import type { AppSettings, Provider } from "@/lib/types";
 import { AssignmentsPanel } from "./AssignmentsPanel";
+import { RelatedThreads, type ThreadNavigation } from "./RelatedThreads";
 import { captureFeedback } from "@/lib/office/capture-feedback";
 import { AttachmentButton } from "./AttachmentButton";
 import type { Attachment } from "@/lib/office/attachments";
@@ -513,12 +515,16 @@ export function BossDesk({
     return true;
   };
   const canAdd = willQueue && canSteer && !commands.active && !picked && !stopping;
+  // 「いま追加」を連打しても、送信中だけ「返信後」にすり替えない。
+  const adding = willQueue && !canSteer && settings.followUpBehavior === "steer" && !commands.active && !picked
+    && run.log.some(m => m.steering === "sending" && !m.staffId);
   const addFirst = canAdd && settings.followUpBehavior === "steer";
   const leadRun = lead && run.staff[lead.id];
   const turn = JSON.stringify([office.workspace,office.folderVisit,lead?.id,lead?.provider,leadRun?.turnAt,leadRun?.steerTurn]);
   const send = (now = addFirst, record = false, agreed?: Agreed) => {
     // 確認の答えを待つ間に会話や文が変わっていたら、前の答えでは送らない。
     if (agreed && (agreed.officeId !== office.id || agreed.text !== text)) return;
+    if (adding && !record) return;
     if (now && (!canAdd || (agreed && agreed.turn !== turn))) return showToast(t("steer.changed"), "error");
     const ask = (body: string, yes: Partial<Agreed>) => void askUser(body).then((ok) => {
       if (ok) live.current.send(now, record, { officeId: office.id, text, turn, ...agreed, ...yes });
@@ -651,7 +657,8 @@ export function BossDesk({
                 {m.steering && who && <span className="text-xs">{t("perm.alternativeTo", { name: agentName(office, who) })}</span>}
                 <UserMessage>{m.text}</UserMessage>
                 {m.steering && <div role="status" className={m.steering === "unknown" ? "text-xs text-red-600" : "text-xs"}>
-                  {t(m.steering === "sending" ? "steer.sending" : m.steering === "sent" ? "steer.sent" : "steer.unknown")}
+                  {t(m.steering === "sending" ? "steer.sending" : m.steering === "unknown" ? "steer.unknown"
+                    : m.steerTiming === "now" ? "steer.sentNow" : m.steerTiming === "next" ? "steer.sentNext" : "steer.sent")}
                   {m.steering === "unknown" && (!m.staffId || who?.lead) && !text && <button type="button" className="ml-2 underline" onClick={() => setText(m.text)}>{t("steer.restore")}</button>}
                 </div>}
                 <div className="unicrew-message-tools flex flex-wrap items-center justify-end gap-2 text-xs">
@@ -1068,7 +1075,7 @@ export function BossDesk({
         {commands.menu}
         {references.menu}
         {willQueue && !run.approval && <div className="mb-2 flex items-center gap-2 text-xs" role="status">
-          <span className="flex-1">{t(canSteer ? "steer.available" : lead?.provider === "claude" && isTauri() ? "steer.later"
+          <span className="flex-1">{t(adding ? "steer.sending" : canSteer ? (lead?.provider === "claude" ? "steer.claude" : "steer.available") : lead?.provider === "claude" && isTauri() ? "steer.later"
             : lead?.provider === "codex" && isTauri() ? "steer.codex" : "steer.unsupported")}</span>
           {canAdd && <button type="button" data-other-follow={addFirst?"queue":"steer"}
             className="shrink-0 rounded-full border px-3 py-1 font-bold disabled:opacity-50" disabled={!text.trim()}
@@ -1078,9 +1085,9 @@ export function BossDesk({
           prompt={{ office, staff: lead, value: text, choice: modelControl.enabled && !modelControl.blocked ? modelControl.value : null }}
           voice={{ identity: JSON.stringify([office.id, office.workspace, lead?.id, lead?.provider]),
             name: agentName(office, lead, t("staff.unset")), setDraft: setText }}
-          disabled={!office.workspace || !!run.approval} sendBlocked={stopping || !assigned || !text.trim() || modelControl.blocked}
+          disabled={!office.workspace || !!run.approval} sendBlocked={adding || stopping || !assigned || !text.trim() || modelControl.blocked}
           send={() => send()} stop={run.busy ? onStop : undefined} stopKey={stopKey}
-          sendLabel={t(commands.active ? "command.use" : addFirst ? "steer.now" : willQueue ? "steer.after" : "boss.send")}
+          sendLabel={t(commands.active ? "command.use" : addFirst || adding ? "steer.now" : willQueue ? "steer.after" : "boss.send")}
           showLabel={commands.active || willQueue}
           files={lead && <AttachmentButton office={office} windowCapture={settings.windowCapture === true}
             feedback={captureFeedback(settings)} run={run} staff={lead} text={text} setText={setText}
@@ -1271,6 +1278,7 @@ function ChangeList({ office, workspace, expected, blocked, onBranch, onDraft, s
 
 export function OfficeSide({
   changesTab,
+  threadNavigation,
   direct,
   onDockTerminal,
   reviewKey,
@@ -1300,6 +1308,7 @@ export function OfficeSide({
   run: OfficeRun;
   theme: OfficeTheme;
   changesTab?: React.Ref<HTMLButtonElement>;
+  threadNavigation: ThreadNavigation;
   resizable?: boolean;
   direct: Staff | null;
   onDockTerminal?: () => void;
@@ -1325,7 +1334,8 @@ export function OfficeSide({
 }) {
   const { t } = useOfficeT();
   const clock = useClock();
-  const [tab, setTab] = useState<SideTab>(() => firstSideTab(settings.sideTabs));
+  const [tab, setTab] = useState<SideTab>(() => threadNavigation.active && !hiddenSideTabs(settings.sideTabs).has("threads")
+    ? "threads" : firstSideTab(settings.sideTabs));
   const [inq, setInq] = useState("");
   const pair = handoffPair(office);
   const [choosing, setChoosing] = useState(false);
@@ -1367,7 +1377,7 @@ export function OfficeSide({
   };
   const allowed = autoAllowed && !choosing && settings.reviewAuto === true
     // 右欄の順番を変えた人は、開いたときの欄（先頭）を見ている間も自動で開く（追補644）。
-    && (tab === "deliveries" || tab === firstSideTab(settings.sideTabs)) && !review && !creating;
+    && tab !== "threads" && (tab === "deliveries" || tab === firstSideTab(settings.sideTabs)) && !review && !creating;
   useEffect(() => {
     // 切替前の納品や画面を閉じていた間の結果では開かない。作業中に担当から届いた分は最後にまとめる。
     const active = allowed && !!workspace && isTauri() && !document.hidden && window.matchMedia("(min-width: 64rem)").matches;
@@ -1398,6 +1408,7 @@ export function OfficeSide({
     { key: "changes", label: t("changes.title"), icon: <GitCompare size={14} aria-hidden="true" />, count: 0 },
     { key: "notices", label: t("side.notices"), icon: <Bell size={14} aria-hidden="true" />, count: 0 },
     { key: "inbox", label: t("inbox.title"), icon: <Inbox size={14} aria-hidden="true" />, count: openInbox },
+    { key: "threads", label: t("family.title"), icon: <MessagesSquare size={15} aria-hidden />, count: 0 },
     { key: "assignments", label: t("assign.title"), icon: <Network size={14} aria-hidden="true" />,
       count: office.staff.filter((s) => !s.lead && ["working", "waiting"].includes(run.staff[s.id]?.status)).length },
   ];
@@ -1434,8 +1445,21 @@ export function OfficeSide({
           <ChatButton key={x.key} label={x.label}
             ref={!review && x.key === "changes" ? changesTab : undefined}
             role="tab" aria-selected={tab === x.key} hidden={hiddenTabs.has(x.key) && tab !== x.key}
+            data-side-tab={x.key}
+            onKeyDown={event => {
+              if (event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+              const controls = Array.from(event.currentTarget.closest('[role="tablist"]')!
+                .querySelectorAll<HTMLButtonElement>('[role="tab"]:not([hidden]):enabled'));
+              const i = controls.indexOf(event.currentTarget);
+              const next = event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1 :
+                event.key === "ArrowLeft" ? i - 1 : event.key === "ArrowRight" ? i + 1 : null;
+              if (next === null || i < 0) return;
+              event.preventDefault();
+              controls[(next + controls.length) % controls.length]?.focus();
+            }}
             onClick={() => {
               if (x.key !== tab) setAutomatic(null);
+              threadNavigation.remember(x.key === "threads");
               setTab(x.key);
             }}>
             {x.icon}
@@ -1464,6 +1488,7 @@ export function OfficeSide({
         {tab === "deliveries" && workspace && isTauri() && <button type="button" key={reviewKey}
           disabled={choosing} className="mb-3 w-full rounded-md border border-slate-300 px-2 py-1.5 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50"
           onClick={(event) => void chooseDocument(event.currentTarget)}>{t("review.pick")}</button>}
+        {tab === "threads" && <RelatedThreads office={office} run={run} settings={settings} selected={direct?.id} nav={threadNavigation} />}
         {tab === "assignments" && <AssignmentsPanel settings={settings} office={office} run={run} onOpen={onOpenStaff} center={settings.assignmentView === "center"} />}
         {tab === "changes" && <>
           {actionTarget && isTauri() && <div className="mb-3">
@@ -1485,6 +1510,7 @@ export function OfficeSide({
           {pair && isTauri() && <WorktreeHandoff key={JSON.stringify([office.workspace, pair])} pair={pair}
             inWorktree={!!office.worktree} run={run} creating={creating} onHandoff={onHandoff}
             onApplied={() => { setAutomatic(null); setRefresh((n) => n + 1); }} />}
+          <div data-detail-repos="">
           <RepositorySelection key={JSON.stringify([office.id, office.workspace, office.folderVisit])} project={projectRoot(office)}>
             {(related) => <ChangeList office={office} settings={settings} related={related}
               busy={!!run.busy} reviewing={!!review} onReview={openReview}
@@ -1494,6 +1520,7 @@ export function OfficeSide({
               expected={related ? undefined : office.worktree?.branch ?? office.localBranch?.current} onDraft={onDraft}
               blocked={!!related || creating || !canSeparate(run)} onBranch={related || office.worktree ? undefined : onBranch} />}
           </RepositorySelection>
+          </div>
         </>}
         {tab === "deliveries" ? (
           run.deliveries.length === 0 ? (

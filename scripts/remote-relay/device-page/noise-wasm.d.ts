@@ -11,7 +11,7 @@ declare module "uc-device-noise" {
     free(): void;
   }
   export class Keypair {
-    privateKey(): Uint8Array;
+    privateKey(): Uint8Array<ArrayBuffer>;
     publicKey(): Uint8Array;
     free(): void;
   }

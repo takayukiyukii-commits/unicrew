@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "./chat.css";
+@import "./settings.css";
+@import "./phone.css";
 
 @theme {
   --color-bg: #ffffff;
@@ -712,17 +714,6 @@ div.code-frame > pre { padding-top: calc(var(--code-copy) + 6px); }
   .crew-icon-button, .crew-tooltip { border: 1px solid ButtonText; }
   .crew-icon-button:disabled { opacity: 1; color: GrayText; }
 }
-.settings-body > [data-settings-sec] > section.border { border-color: transparent; }
-/* 本文の入れ物：T3 Code v0.1.16 の WorkspacePageContainer（readable＝最大56rem・中央）と同じ余白。
-   上24px・下48px・左右20px（40rem 以上は24px）。節の中の並びは20px、節と節（section・fieldset どうし）の間は32px。
-   節の見出し（節の直下の h3、節の section・fieldset の先頭の見出し）は16px・semibold。 */
-.settings-body { padding: 1.5rem 1.25rem 3rem; }
-@media (min-width: 40rem) { .settings-body { padding-inline: 1.5rem; } }
-.settings-page { max-width: 56rem; margin-inline: auto; container: settings-page / inline-size; }
-.settings-page:not([hidden]) { display: flex; flex-direction: column; gap: 1.25rem; }
-.settings-page > :is(section, fieldset) + :is(section, fieldset) { margin-top: .75rem; }
-.settings-page > h3,
-.settings-page > :is(section, fieldset) > :is(h3, h4, legend):first-child { font-size: 1rem; line-height: 1.75rem; font-weight: 600; }
 /* 検索で選んだ行を少しのあいだ枠で示す（T3 の一時の強調）。動きを減らす設定・OS の設定では動かさない */
 .settings-body [data-settings-flash] { outline: 2px solid var(--color-accent); outline-offset: 4px; border-radius: .5rem; animation: settings-flash 1.6s ease-out forwards; }
 @keyframes settings-flash { 0%, 60% { outline-color: var(--color-accent); } 100% { outline-color: transparent; } }
@@ -732,12 +723,6 @@ html[data-motion="reduce"] .settings-body [data-settings-flash] { animation: non
 /* 空のときも読み上げの入れ物として残す（display:none にすると、文字を入れても読まれないことがある） */
 .settings-note:empty { height: 0; margin: 0; padding: 0; border: 0; overflow: hidden; }
 .settings-note { position: sticky; top: 0; z-index: 1; max-width: 56rem; margin: 0 auto 1rem; padding: .5rem .75rem; border: 1px solid var(--color-border); border-radius: .5rem; background: var(--color-panel, var(--color-bg)); font-size: .8125rem; }
-/* 行の幅が32rem 未満なら、名前と説明の下に切り替えを置く（T3 の SettingsRow と同じ折り返し） */
-@container settings-page (max-width: 31.99rem) {
-  .settings-body .settings-page label:has(> input[type="checkbox"]) { flex-direction: column; align-items: flex-start; }
-  .settings-body label:has(> input[type="checkbox"]) > input[type="checkbox"] { margin-inline: 0; align-self: flex-start; }
-}
-
 /* 設定の窓の形：T3 Code v0.1.16（AppRouteModal・SettingsSidebarNav）と同じ寸法。
    40rem 未満は全画面（上下は安全域）。40rem 以上は周りに24px・64rem 以上は40px、最大 80rem × 60rem・角16px・枠線。 */
 .settings-panel { width: 100%; height: 100%; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
@@ -871,26 +856,26 @@ html[data-motion="reduce"] :is(.settings-body input[type="checkbox"], input[type
   }
 }
 /* 行の右端にトグルを置き、左に名前と説明を並べる（T3 の設定の行と同じ並び）。 */
-.settings-body label:has(> input[type="checkbox"]) {
+.settings-body label:not(.set-row):has(> input[type="checkbox"]) {
   display: flex;
   align-items: center;
   gap: .75rem 1.5rem;
 }
-.settings-body label > input[type="checkbox"] {
+.settings-body label:not(.set-row) > input[type="checkbox"] {
   order: 2;
   margin-left: auto;
   margin-top: 0;
 }
 /* チェック欄の前後の説明を選び、会話の入力時にスタイルの再計算が広がるのを防ぐ。 */
-.settings-body label > input[type="checkbox"] ~ :not(input),
-.settings-body label > :not(input):has(~ input[type="checkbox"]) {
+.settings-body label:not(.set-row) > input[type="checkbox"] ~ :not(input),
+.settings-body label:not(.set-row) > :not(input):has(~ input[type="checkbox"]) {
   flex: 1 1 auto;
   min-width: 0;
 }
-.settings-body label:has(> input[type="checkbox"]) .font-medium {
+.settings-body label:not(.set-row):has(> input[type="checkbox"]) .font-medium {
   font-size: .8125rem;
 }
-.settings-body label:has(> input[type="checkbox"]) + label:has(> input[type="checkbox"]) {
+.settings-body label:not(.set-row):has(> input[type="checkbox"]) + label:has(> input[type="checkbox"]) {
   border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
   padding-top: .75rem;
 }
@@ -940,3 +925,5 @@ body:has(> .window-buttons) .crew-shell .unicrew-side[data-web=true][data-overla
 body:has(> .window-buttons) .crew-shell .unicrew-side[data-web=true][data-overlay=true] { height: calc(100% - 60px); }
 /* 設定の画面も、いちばん上の行（44px）の下から始める＝窓の幅が狭いとき（周りの余白 24px）も、窓のボタンの絵が画面の角で切れない。 */
 body:has(> .window-buttons) .settings-overlay { padding-top: 3rem; }
+/* 会話と AI の設定の板も同じ。上の端から始めると、板の「閉じる」の上に窓の「閉じる」が重なり、押すとアプリが隠れる。 */
+body:has(> .window-buttons) .crew-shell [data-office-panel] { top: 50px; }

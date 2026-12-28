@@ -3,7 +3,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "@/lib/i18n";
+import { setLocale, t } from "@/lib/i18n";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/lib/tauri", async (load) => ({ ...(await load<typeof import("@/lib/tauri")>()), isTauri: () => true }));
@@ -18,7 +18,7 @@ vi.mock("@/components/DeviceSignals", () => ({ DeviceSignals: () => null, useSig
 vi.mock("@/components/DeviceWork", () => ({ MoveEntry: () => null, MoveNotice: () => null, useTransferListener: () => false }));
 
 import { DevicesPanel } from "@/components/DevicesPanel";
-import { hideDevices, ownerStatus, showDevices } from "@/lib/office/owner-link";
+import { disconnect, hideDevices, ownerStatus, showDevices, signInOwner } from "@/lib/office/owner-link";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -29,6 +29,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false; };
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   tauri.invoke.mockReset();
+  localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -37,6 +38,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   hideDevices();
+  localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 async function open() {
@@ -52,10 +55,49 @@ function typeName(value: string) {
 }
 
 describe("サインイン前の端末の画面", () => {
+  it.each([
+    ["ja", "Win32", "Windows の PC"], ["en", "Win32", "Windows PC"],
+    ["ja", "MacIntel", "Mac"], ["en", "MacIntel", "Mac"],
+    ["ja", "Linux x86_64", "Linux の PC"], ["en", "Linux aarch64", "Linux PC"],
+  ] as const)("%s の %s では個人名なしで端末名を提案する", async (language, os, name) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(os);
+    setLocale(language);
+    tauri.invoke.mockResolvedValue(info);
+    await open();
+    const field = host.querySelector<HTMLInputElement>("[data-device-name]")!;
+    expect(field.value).toBe(name);
+    const hint = host.querySelector("[data-device-name-hint]");
+    expect(hint?.textContent).toContain(language === "ja" ? "見分けられる" : "tell apart");
+    expect(field.getAttribute("aria-describedby")).toBe(hint?.id);
+    expect(host.querySelector<HTMLButtonElement>("[type=submit]")!.disabled).toBe(false);
+  });
+
+  it("受け付けた名前を画面を閉じてからも使い、書きかけや受付失敗では上書きしない", async () => {
+    tauri.invoke.mockImplementation(async (_cmd: string, args: {request?: {action:string; label?:string}}) => {
+      if (args?.request?.action === "info") return info;
+      if (args?.request?.action === "begin") {
+        if (args.request.label !== "自宅のPC") throw new Error("CONNECTION_REFUSED");
+        return {host:"example", code:"12345678"};
+      }
+    });
+    await open();
+    await act(async () => {
+      expect(await signInOwner("自宅のPC",true)).toBe(true);
+      await disconnect(true);
+      expect(await signInOwner("不受理",true)).toBe(false);
+    });
+    typeName("書きかけ");
+    act(() => root.render(null));
+    await open();
+    expect(host.querySelector<HTMLInputElement>("[data-device-name]")!.value).toBe("自宅のPC");
+    expect(Object.values(localStorage).join(" ")).not.toContain("12345678");
+  });
+
   it("名前が空のあいだは、名前を入れるとサインインできることをボタンの近くに出し、入れたら消す", async () => {
     tauri.invoke.mockImplementation(async (cmd: string, args: { request: { action: string } }) =>
       cmd === "owner_link" && args.request.action === "info" ? info : undefined);
     await open();
+    typeName("");
     const signIn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("devices.signIn"))!;
     const hint = host.querySelector("[data-device-name-needed]");
     expect(signIn.disabled).toBe(true);

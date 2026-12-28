@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "numbers": {
+    "pcTicketSeconds": 300,
+    "deviceTicketSeconds": 60,
+    "pcRenewSeconds": 120,
+    "pcRetrySeconds": 60,
+    "sharingFreshSeconds": 360,
+    "warnPercent": 80,
+    "stopPercent": 100,
+    "haltPercent": 300,
+    "lateHours": 3,
+    "blindHours": 72,
+    "minimumApp": "0.13.0",
+    "relayHost": "relay.zuboland.jp"
+  },
+  "pcToHub": {
+    "sharing": {
+      "request": {
+        "action": "relayPc",
+        "host": "0b7f0c55-7e0c-4a1e-9f0a-3f1f7f1c2a10",
+        "publicKey": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        "scope": "5d1d6d2e-6b54-4f0a-8a51-0c1a5d1e9b77"
+      }
+    },
+    "notSharing": {
+      "request": {
+        "action": "relayPc",
+        "host": "0b7f0c55-7e0c-4a1e-9f0a-3f1f7f1c2a10",
+        "publicKey": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        "scope": null
+      }
+    },
+    "alert": {
+      "request": {
+        "action": "alert",
+        "host": "0b7f0c55-7e0c-4a1e-9f0a-3f1f7f1c2a10",
+        "alert": "c5a5e0a4-7f3e-4a55-9c7e-5b8d0c9f1e02"
+      },
+      "response": {
+        "ok": true
+      }
+    },
+    "pollAdds": {
+      "direct": false
+    }
+  },
+  "phoneToHub": {
+    "list": {
+      "request": {
+        "action": "relayList"
+      },
+      "responseItem": {
+        "pc": "Zmh0c3VyYS1wYy1maW5nZXJwcmludC1zYW1wbGUtMDE",
+        "host": "0b7f0c55-7e0c-4a1e-9f0a-3f1f7f1c2a10",
+        "usable": true,
+        "label": "事務所のPC",
+        "sharing": true,
+        "online": true,
+        "seen": "2026-12-28T02:00:00.000Z",
+        "devices": [
+          {
+            "id": "ZGV2aWNlLWZpbmdlcnByaW50LXNhbXBsZS0wMDAwMDE",
+            "access": "control"
+          }
+        ]
+      }
+    },
+    "deviceNotSharing": {
+      "status": 403,
+      "response": {
+        "ok": false,
+        "reason": "not_sharing"
+      }
+    },
+    "deviceOffline": {
+      "status": 403,
+      "response": {
+        "ok": false,
+        "reason": "offline"
+      }
+    }
+  },
+  "hubToRelay": {
+    "list": {
+      "responseItem": {
+        "pc": "Zmh0c3VyYS1wYy1maW5nZXJwcmludC1zYW1wbGUtMDE",
+        "usable": true,
+        "online": true,
+        "devices": [
+          {
+            "id": "ZGV2aWNlLWZpbmdlcnByaW50LXNhbXBsZS0wMDAwMDE",
+            "access": "control"
+          }
+        ]
+      }
+    },
+    "usage": {
+      "request": {
+        "action": "relayUsage",
+        "reading": {
+          "month": "2026-12",
+          "spent": 123456
+        }
+      },
+      "response": {
+        "ok": true,
+        "level": "ok",
+        "notice": null
+      }
+    },
+    "usageWarn": {
+      "request": {
+        "action": "relayUsage",
+        "reading": {
+          "month": "2026-12",
+          "spent": 800000
+        }
+      },
+      "response": {
+        "ok": true,
+        "level": "warn",
+        "notice": {
+          "event": "2026-12/warn/1000000",
+          "level": "warn"
+        }
+      }
+    },
+    "usageStop": {
+      "request": {
+        "action": "relayUsage",
+        "reading": {
+          "month": "2026-12",
+          "spent": 1000000
+        }
+      },
+      "response": {
+        "ok": true,
+        "level": "stop",
+        "notice": {
+          "event": "2026-12/stop/1000000",
+          "level": "stop"
+        }
+      }
+    },
+    "usageHalt": {
+      "request": {
+        "action": "relayUsage",
+        "reading": {
+          "month": "2026-12",
+          "spent": 3000000
+        }
+      },
+      "response": {
+        "ok": true,
+        "level": "halt",
+        "notice": {
+          "event": "2026-12/halt/1000000",
+          "level": "halt"
+        }
+      }
+    },
+    "usageUnread": {
+      "request": {
+        "action": "relayUsage",
+        "reading": null
+      },
+      "response": {
+        "ok": true,
+        "level": "late",
+        "notice": {
+          "event": "late/1798416000000/0",
+          "level": "late"
+        }
+      }
+    },
+    "noticed": {
+      "request": {
+        "action": "relayNoticed",
+        "event": "2026-12/warn/1000000"
+      },
+      "response": {
+        "ok": true
+      }
+    },
+    "forget": {
+      "request": {
+        "action": "relayForget",
+        "owner": "b3duZXItZGlnZXN0LXNhbXBsZS0wMDAwMDAwMDAwMDE"
+      },
+      "response": {
+        "ok": true
+      }
+    },
+    "wrongShape": {
+      "status": 403,
+      "response": {
+        "ok": false,
+        "reason": "refused"
+      }
+    }
+  }
+}

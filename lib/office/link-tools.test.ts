@@ -27,7 +27,7 @@ function setup(paired=true){
     available:true,expires:paired?new Date(Date.now()+100000).toISOString():null};
   const profile={phase:"paired" as const,grants:[],host:crypto.randomUUID(),code:"456789"};
   vi.mocked(loadOffices).mockReturnValue([office]);
-  vi.mocked(ownerStatus).mockReturnValue({open:true,profile,source:{title:office.name,target:ownerTarget(office),ready:true}});
+  vi.mocked(ownerStatus).mockReturnValue({open:true,profile,source:{title:office.name,label:office.name,target:ownerTarget(office),ready:true}});
   vi.mocked(ownerContext).mockReturnValue({office,run,dispatch:vi.fn(),available:true});
   vi.mocked(listPeers).mockResolvedValue([peer]);
   const settings={linkTools:true} as AppSettings;

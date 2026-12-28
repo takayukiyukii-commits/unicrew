@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { emptyRun } from "./engine";
 import { sideConversation } from "./conversation-fork";
-import { adjacentConversations, displayHistory, quoteIntoDraft } from "./side-history";
+import { adjacentConversations, displayHistory, quoteIntoDraft, relatedConversations } from "./side-history";
 import { isRunCurrent, loadRun, savedConversation, saveRun } from "./store";
 
 function pair() {
@@ -11,6 +11,21 @@ function pair() {
   const side = sideConversation(main, run, "", "aside", 2, "ja", [main])!.office;
   return { main, run, side };
 }
+
+it("元・隣・孫は同じ順序にし、別世代・同名・別の枝・循環は混ぜない", () => {
+  const {main,side} = pair();
+  const sibling={...side,id:"sibling"};
+  const child={...side,id:"child",sideOrigin:{id:side.id,createdAt:side.createdAt}};
+  const all = [child,side,sibling,main,{...main,id:"unrelated"},{...side,id:"stale",sideOrigin:{id:main.id,createdAt:77}},
+    {...side,id:"branch",localBranch:{current:"other",original:"master"}}];
+  for(const current of [main,side,sibling,child]){
+    expect(relatedConversations(current,all).map(({office})=>office)).toEqual([main,side,sibling,child]);
+  }
+  expect(relatedConversations(child,[...all,main])).toEqual([]);
+  expect(relatedConversations({...main},all)).toEqual([]);
+  const loop={...main,sideOrigin:{id:side.id,createdAt:side.createdAt}};
+  expect(relatedConversations(side,[loop,side])).toEqual([]);
+});
 
 it("元の会話と別の相談は双方からたどれる。名前の一致だけで開かない", () => {
   const { main, side } = pair();

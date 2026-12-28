@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -32,29 +33,26 @@ export function PreviewWidthSetting({ settings, onChange }: {
   const { t } = useTranslation();
   const { size, theme, zoom } = pageDisplay(settings);
   return <section className="space-y-2 text-xs text-[var(--color-text)]">
-    <h4 className="text-sm font-semibold">{t("settingsNav.preview")}</h4>
-    <div className="flex flex-wrap gap-x-4 gap-y-2">
-      <label className={row}>{t("settingsItem.previewWidth")}
-        <select data-testid="setting-previewWidth" className={control}
-          aria-describedby="preview-width-hint" value={size} onChange={(event) => {
-            const value = pageSize(event.currentTarget.value);
-            onChange({ previewWidth: value === "fit" ? undefined : value });
-          }}><WidthOptions /></select>
-      </label>
-      <label className={row}>{t("settingsItem.previewZoom")}
-        <select data-testid="setting-previewZoom" className={control} value={zoom} onChange={(event) => {
-          const value = pageZoom(Number(event.currentTarget.value));
-          onChange({ previewZoom: value === 1 ? undefined : value });
-        }}><ZoomOptions /></select>
-      </label>
-      <label className={row}>{t("settingsItem.previewTheme")}
-        <select data-testid="setting-previewTheme" className={control} value={theme}
-          aria-describedby="preview-theme-hint" onChange={(event) => {
-            const value = pageTheme(event.currentTarget.value);
-            onChange({ previewTheme: value === "system" ? undefined : value });
-          }}><ThemeOptions /></select>
-      </label>
-    </div>
+    <SettingRow item="previewWidth">{t("settingsItem.previewWidth")}
+      <select data-testid="setting-previewWidth" className={control}
+        aria-describedby="preview-width-hint" value={size} onChange={(event) => {
+          const value = pageSize(event.currentTarget.value);
+          onChange({ previewWidth: value === "fit" ? undefined : value });
+        }}><WidthOptions /></select>
+    </SettingRow>
+    <SettingRow item="previewZoom">{t("settingsItem.previewZoom")}
+      <select data-testid="setting-previewZoom" className={control} value={zoom} onChange={(event) => {
+        const value = pageZoom(Number(event.currentTarget.value));
+        onChange({ previewZoom: value === 1 ? undefined : value });
+      }}><ZoomOptions /></select>
+    </SettingRow>
+    <SettingRow item="previewTheme">{t("settingsItem.previewTheme")}
+      <select data-testid="setting-previewTheme" className={control} value={theme}
+        aria-describedby="preview-theme-hint" onChange={(event) => {
+          const value = pageTheme(event.currentTarget.value);
+          onChange({ previewTheme: value === "system" ? undefined : value });
+        }}><ThemeOptions /></select>
+    </SettingRow>
     <p className="text-[var(--color-muted)]">
       <span id="preview-width-hint">{t("previewWidth.hint")}</span>{" "}
       <span id="preview-theme-hint">{t("previewTheme.hint")}</span>

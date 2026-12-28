@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { onOwnerChange, ownerStatus, reportShareAwake } from "@/lib/office/owner-link";
 import { useTranslation } from "@/lib/i18n";
 import { isTauri } from "@/lib/tauri";
 import { KeepAwakeController, type KeepAwakeStatus } from "@/lib/keep-awake";
@@ -91,7 +92,7 @@ export function useWorkGuards(work: PaneWorkState) {
   useEffect(() => {
     const controller = new KeepAwakeController(
       async (on) => (await invokeSafe<KeepAwakeStatus>("set_keep_awake", { on })) ?? { supported: false, active: false },
-      setAwake,
+      status=>{setAwake(status);reportShareAwake(!status.supported||!status.active&&!!ownerStatus().share?.relay&&!!ownerStatus().awake)},
     );
     // 画面を読み直した直後は、前の画面が付けた「眠らせない」が Rust 側に残っていることがある。
     // 新しい見張りは「外れている」から始まるので、最初に1回外してそろえる
@@ -99,9 +100,15 @@ export function useWorkGuards(work: PaneWorkState) {
     const kv = localStorageKV();
     registerOwnLaunch(launchId.current);
     let lastBeat = 0;
+    const updateAwake=()=>{
+      const owner=ownerStatus();
+      controller.update(work.anyWorking(Date.now()),readOnByDefault(KEEP_AWAKE_KEY),!!owner.share?.relay&&!!owner.awake);
+    };
+    const unsubscribe=onOwnerChange(updateAwake);
+    updateAwake();
     const timer = setInterval(() => {
       const now = Date.now();
-      controller.update(work.anyWorking(now), readOnByDefault(KEEP_AWAKE_KEY));
+      updateAwake();
       if (isTauri() && !ownMarkerStopped() && now - lastBeat >= BEAT_INTERVAL_MS) {
         lastBeat = now;
         writeBeat(kv, launchId.current, now, work.workingKeys(now));
@@ -118,6 +125,7 @@ export function useWorkGuards(work: PaneWorkState) {
     window.addEventListener("pagehide", onHide);
     return () => {
       clearInterval(timer);
+      unsubscribe();
       window.removeEventListener("pagehide", onHide);
       controller.dispose();
     };

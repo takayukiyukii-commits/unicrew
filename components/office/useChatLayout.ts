@@ -5,7 +5,7 @@ import { chatLayout, panelFor, updatePanel, type ChatWidth, type Panels } from "
 
 /** ウィンドウ全幅ではなく、ファイルや端末を除いたチャットの幅を測る。 */
 export function useChatLayout(id: string | null, mounted: boolean, active: boolean, beside: boolean,
-  sidebar: Ref<() => void> | undefined, hideTerminal?: () => void, web?: boolean, column?: ChatWidth) {
+  sidebar: Ref<() => void> | undefined, hideTerminal?: () => void, web?: boolean, column?: ChatWidth, threads = false) {
   const root = useRef<HTMLDivElement>(null);
   const leftOpener = useRef<HTMLButtonElement>(null);
   const [{ width, rem }, measure] = useState({ width: 0, rem: 16 });
@@ -15,7 +15,11 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
   const key = id ?? "";
   const panel = panelFor(panels, key);
   const normal = chatLayout(width, rem, hideLeft, floating, panel, beside, undefined, column);
-  const layout = web === undefined ? normal : chatLayout(width, rem, hideLeft, floating, panel, beside, web);
+  // 関連スレッドを明示的に開いた時はブラウザと同じ本文の最小幅で並べる。
+  const dock = web === undefined && threads && column !== "full" && !normal.room &&
+    chatLayout(width, rem, hideLeft, floating, panel, beside, true).room;
+  const layout = web !== undefined ? chatLayout(width, rem, hideLeft, floating, panel, beside, web)
+    : dock ? { ...normal, room: true, right: panel.inlineOpen, overlay: false } : normal;
   const leftOpen = layout.left && layout.leftFloats;
   useLayoutEffect(() => {
     const el = root.current;
@@ -56,15 +60,23 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
   }, [beside, hideTerminal]);
   const setSideOpen = useCallback((show: boolean) => {
     if (show) prepareSide();
-    setPanels((prev) => updatePanel(prev, key, beside && show ? { inlineOpen: true, popoverOpen: true }
+    setPanels((prev) => updatePanel(prev, key, dock ? { inlineOpen: show, popoverOpen: false }
+      : beside && show ? { inlineOpen: true, popoverOpen: true }
       : normal.room ? { inlineOpen: show } : { popoverOpen: show }));
-  }, [normal.room, key, beside, prepareSide]);
+  }, [normal.room, key, beside, prepareSide, dock]);
+  const keepSideVisible = () => {
+    if (dock || (!normal.room && column !== "full" && chatLayout(width,rem,hideLeft,floating,panel,beside,true).room)) {
+      setPanels(prev => updatePanel(prev, key, { inlineOpen: true, popoverOpen: dock }));
+    }
+  };
   useLayoutEffect(() => {
     if (!leftOpen) return;
     const target = root.current?.querySelector<HTMLElement>("[data-key-region=sidebar]");
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
-          target?.querySelector("dialog[open]")) return;
+          // 取得中にボタンが無効になると、Esc の宛先が body になる。
+          // サイドバー外のポータルも含め、開いているダイアログを優先する。
+          document.querySelector("dialog[open]")) return;
       if (e.target !== document.body && !target?.contains(e.target as Node)) return;
       e.preventDefault();
       closeLeft();
@@ -72,5 +84,5 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [leftOpen, closeLeft]);
-  return { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide };
+  return { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible };
 }

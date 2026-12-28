@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CSS_LIMIT, paletteCss, parsePaletteCss } from "@/lib/palette-css";
 import { ThemeLibrary } from "./ThemeLibrary";
@@ -196,21 +197,24 @@ export function PaletteSettings({ settings, onSave }: Props) {
   };
 
   return <div className="min-w-0 space-y-2 text-[13px] [overflow-wrap:anywhere]">
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(8rem,100%),1fr))] gap-1">
-      {APPEARANCE_PRESETS.map((pr) => <button key={pr.id} type="button" data-color-preset={pr.id}
-        aria-pressed={!item && !a.mode && !a.bg && !a.accent && (a.preset ?? "default") === pr.id}
-        className={control + " flex items-center gap-2 text-start aria-pressed:bg-[var(--color-picked)] aria-pressed:font-bold"}
-        onClick={() => save({ ...a, preset: pr.id, mode: undefined, themeId: undefined, bg: undefined, accent: undefined })}>
-        <span className="size-6 shrink-0 rounded-full border border-[var(--color-border)]"
-          style={swatch(preview({ preset: pr.id, contrast: a.contrast }))} aria-hidden />
-        {t("palette.preset." + pr.id)}
-      </button>)}
+    <div className="set-palettes">
+      {APPEARANCE_PRESETS.map((pr) => {
+        const colors = preview({preset:pr.id,contrast:a.contrast});
+        return <button key={pr.id} type="button" data-color-preset={pr.id}
+          aria-pressed={!item && !a.mode && !a.bg && !a.accent && (a.preset ?? "default") === pr.id}
+          onClick={() => save({ ...a, preset: pr.id, mode: undefined, themeId: undefined, bg: undefined, accent: undefined })}>
+          <span aria-hidden style={{background:`linear-gradient(to bottom, ${colors.accent} 3px, ${colors.bg} 3px)`}}>
+            <i style={{background:colors.accent}}/><i style={{background:pr.vars.text}}/>
+          </span>
+          {t("palette.preset." + pr.id)}
+        </button>;
+      })}
     </div>
     {!item && <Colors colors={custom}
       reset={{ canvas: a.bg ? () => restore("bg") : undefined, accent: a.accent ? () => restore("accent") : undefined }}
       change={(patch) => save({ ...a, ...(patch.canvas ? { bg: patch.canvas } : { accent: patch.accent }) })} />}
     <details className="space-y-2" data-palette-library="">
-      <summary data-testid="setting-colorThemes" className="font-medium">
+      <summary data-testid="setting-colorThemes" className="font-medium"><SettingTile item="colorThemes" />
         {t("settingsItem.colorThemes")}{item && <> · <bdi>{item.name}</bdi></>}
       </summary>
       {!stored ? <p role="alert">{t("palette.badLibrary")}</p> : <>

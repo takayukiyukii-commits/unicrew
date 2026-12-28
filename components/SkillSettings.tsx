@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useId, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { disabledSkills, parseSkillRules, saveSkills, setSkillChoice, skillChoice, validSkillName, type SkillState } from "@/lib/agent-skills";
@@ -65,7 +66,7 @@ export function SkillSettings({ target }: { target?: ProjectTarget }) {
     setNotice(result === "limit" ? "skillSettings.limit" : "projectPrefs." + result);
   };
   return <details className="min-w-0 text-xs [overflow-wrap:anywhere]">
-    <summary data-testid="setting-agentSkills" className="cursor-pointer py-2 text-sm font-medium">
+    <summary data-testid="setting-agentSkills" className="cursor-pointer py-2 text-sm font-medium"><SettingTile item="agentSkills" />
       {t("settingsItem.agentSkills")}
       {!!snap.disabled?.length && <span className="ms-2 text-xs">{t("skillSettings.count", { n: snap.disabled.length })}</span>}
     </summary>

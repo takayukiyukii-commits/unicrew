@@ -134,7 +134,7 @@ impl Names {
     }
 }
 
-fn file_at(root: &Path, parts: &[&str]) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn file_at(root: &Path, parts: &[&str]) -> Result<Option<Vec<u8>>, String> {
     let mut path = root.to_path_buf();
     for (i, part) in parts.iter().enumerate() {
         path.push(part);

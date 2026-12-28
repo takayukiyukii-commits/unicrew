@@ -180,7 +180,7 @@ export function maintainTransfers(){
     if(state.proposal&&state.proposal!==ownerContext()?.office.id)stopReminder();
     for(const [key,item] of decisions)if(item.at<Date.now()-1800000)decisions.delete(key);
     if(state.input&&!state.busy&&!currently(state.input)){
-      decide(state.input,"refused");set({notice:t("devices.expired")})
+      decide(state.input,"refused");set({notice:t("devices.moveExpired")})
     }
     const receipt=ownerContext()?.run.deviceMove?.receipt;
     const job=receipt&&waiting.get(receipt);

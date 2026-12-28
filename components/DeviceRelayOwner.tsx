@@ -1,36 +1,28 @@
 "use client";
 
-// 端末接続の段2：本人の部屋から PC へ届いたものを、PC の前の人に見せる。
-// - 組織の制限（遠隔を止めている・操作を止めている）
-// - 本人の部屋で登録して、PC の前で許可を待っている端末（自動では許可しない。ここで「許可」か「断る」を選ぶ）
-// Rust の門が閉じているとき（配布版・開発用の環境変数が無い）は remote_relay_status が active を返さないので、何も出さない・何も読まない。
-import { syncRelayStatus } from "@/lib/office/owner-link";
-import { openExternal } from "@/lib/preview-window";
+// 共有中の PC で、新しく届いた端末の申し込みを確認する。
+import { ownerStatus, syncRelayStatus } from "@/lib/office/owner-link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { askUser } from "@/lib/ask-user";
-import { useTranslation } from "@/lib/i18n";
+import { Check, Eye, Hand, ShieldQuestion, Smartphone, Unplug, Wifi, WifiOff, X } from "lucide-react";
+import { useTranslation, t as translate } from "@/lib/i18n";
 import { isTauri } from "@/lib/tauri";
 import { planOf, planView } from "@/lib/remote/plan-view";
 
 export type RelayOwnerView = {
   limits: { remote: boolean; control: boolean };
+  devices?: { id: string; access: "view" | "control"; online?: boolean }[];
   enrollments: { key: string; device: string; access: "view" | "control" }[];
   /** つないでいる PC の数と区分（無ければ出さない） */
   plan?: unknown;
 };
-/** 読み直す間 */
-export const RELAY_OWNER_POLL_MS = 5000;
-
-const button="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] disabled:opacity-50";
-const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
-
 async function call<T>(cmd:string,args?:Record<string,unknown>){
   const {invoke}=await import("@tauri-apps/api/core");
   return invoke<T>(cmd,args);
 }
 
-type Status={available?:boolean;active?:boolean;enabled?:boolean;connected?:boolean;revision?:number;issue?:string};
-export function useRelayOwner(){
+type Status={available?:boolean;active?:boolean;scope?:string;connected?:boolean;revision?:number;issue?:string};
+export function useRelayOwner(scope?:string){
+  const notified=useRef(new Set<string>());
   const [view,setView]=useState<RelayOwnerView>();
   const [status,setStatus]=useState<Status>();
   const generation=useRef({value:0}).current;
@@ -42,50 +34,40 @@ export function useRelayOwner(){
       setStatus(next);
       syncRelayStatus(next);
       const v=next.active?await call<RelayOwnerView>("remote_relay_owner_view"):undefined;
-      if(id===generation.value)setView(v);
+      if(id!==generation.value)return;
+      setView(v);
+      if(scope){
+        const keys=new Set(v?.enrollments.map(e=>e.key));
+        const added=[...keys].some(key=>!notified.current.has(key));
+        notified.current=keys;
+        // 入口の印は会話の見出しにしか無い。設定やターミナルを見ている間も気づけるよう、カードを閉じている間は知らせる
+        if(added&&(!ownerStatus().open||!document.hasFocus()||document.hidden)){
+          try {await call("notify_work_done",{title:"UNICREW",body:translate("devices.enrollWaiting")})}
+          catch {console.warn("スマホの許可待ちを通知できませんでした")}
+        }
+      }
     }catch{
       if(id===generation.value){setView(undefined);setStatus(old=>old?{...old,issue:"offline"}:old)}
     }
-  },[generation]);
+  },[generation,scope]);
   useEffect(()=>{
     if(!isTauri())return;
+    let closed=false;
     void reload();
-    return ()=>{generation.value++};
-  },[generation,reload]);
-  const watch=status?.active||status?.available;
-  useEffect(()=>{
-    if(!watch)return;
-    const timer=window.setInterval(()=>void reload(),RELAY_OWNER_POLL_MS);
-    return ()=>window.clearInterval(timer);
-  },[watch,reload]);
-  return {view,status,reload};
-}
-
-const issues:Record<string,string>={signin:"devices.relaySignin",connect:"devices.relayConnect",clock:"devices.relayClock",offline:"devices.relayOffline",limit:"devices.relayLimit",
-  tls:"devices.relayTls",closed:"devices.relayClosed",storage:"devices.relayStorage"};
-export function RelaySettings({status,reload,address}:{status?:Status;reload:()=>Promise<void>;address:string}){
-  const {t}=useTranslation();
-  const [busy,setBusy]=useState(false);
-  const [problem,setProblem]=useState("");
-  if(!status?.available)return null;
-  const change=async(enabled:boolean)=>{
-    setBusy(true);setProblem("");
-    try{await call("remote_relay_configure",{enabled})}
-    catch{setProblem(t("devices.relaySave"))}
-    finally{await reload();setBusy(false)}
-  };
-  const info=status.issue?(issues[status.issue]??"devices.relayClosed"):
-    status.connected?"devices.relayReady":"devices.relayPending";
-  return <section data-relay-settings="" className="space-y-2 rounded-xl bg-[var(--color-surface)] p-3">
-    <label className="flex items-center gap-2 font-semibold">
-      <input type="checkbox" checked={status.enabled===true} disabled={busy} onChange={e=>void change(e.target.checked)}/>
-      {t("devices.relayEnable")}
-    </label>
-    <p>{t("devices.relayAbout")}</p>
-    {status.enabled&&<p role="status">{t(info)}</p>}
-    {problem&&<p role="alert">{problem}</p>}
-    <button type="button" className={button} onClick={()=>void openExternal(address).catch(()=>setProblem(t("devices.relayOpenFailed")))}>{t("devices.relayManage")}</button>
-  </section>
+    if(!scope)return ()=>{generation.value++};
+    let last=performance.now();
+    const check=()=>{
+      if(performance.now()-last<1900)return;
+      last=performance.now();
+      void reload();
+    };
+    const remove=import("@tauri-apps/api/event").then(({listen})=>listen<string>("remote-relay://pulse",event=>{
+      if(!closed&&event.payload===scope)check();
+    })).catch(()=>{console.warn("端末の許可待ちを予備の時計で確認します")});
+    const timer=window.setInterval(check,5000);
+    return ()=>{closed=true;generation.value++;window.clearInterval(timer);void remove.then(fn=>fn?.())};
+  },[generation,reload,scope]);
+  return {view:scope&&status?.scope!==scope?undefined:view,status,reload};
 }
 
 /** つないでいる PC の数と、RUNner 利用中かどうか（設計 10 章の文）。値が無い・形が違えば何も出さない。 */
@@ -101,15 +83,62 @@ export function RelayPlanLine({view}:{view:RelayOwnerView|undefined}){
   </section>
 }
 
-export function RelayOwner({view,reload}:{view:RelayOwnerView|undefined;reload:()=>Promise<void>}){
+// 表示のためだけの番号。許可・取り消しには必ず元の識別子を使う。
+function phoneNumber(id:string){
+  if(!/^[A-Za-z0-9_-]{43}$/.test(id))return "";
+  const bytes=Uint8Array.from(atob(id.replace(/-/g,"+").replace(/_/g,"/")+"="),c=>c.charCodeAt(0));
+  const digits=String(new DataView(bytes.buffer).getUint32(0,false)%1_000_000).padStart(6,"0");
+  return digits.slice(0,3)+" "+digits.slice(3);
+}
+
+/** 許可したスマホ。1台ずつ外せる（中継とつながっている間だけ＝外したことがスマホにも伝わる）。 */
+export function ApprovedDevices({view,ready,reload}:{view?:RelayOwnerView;ready:boolean;reload:()=>Promise<void>}){
+  const {t}=useTranslation();
+  const [busy,setBusy]=useState(false);
+  const [problem,setProblem]=useState("");
+  if(!view?.devices?.length)return null;
+  const remove=async(device:string)=>{
+    setBusy(true);setProblem("");
+    try{await call("remote_relay_revoke",{device})}
+    catch{setProblem(t("devices.problem"))}
+    await reload();
+    setBusy(false);
+  };
+  return <section data-relay-approved="" className="phone-group" aria-labelledby="approved-title">
+    <h3 className="phone-title" id="approved-title"><Smartphone size={17} aria-hidden/>{t("devices.approved")}</h3>
+    <div className="phone-box">
+      {view.devices.map(d=>{
+        const number=phoneNumber(d.id);
+        const online=ready&&d.online===true;
+        const Signal=online?Wifi:WifiOff;
+        const access=t(d.access==="view"?"devices.view":"devices.phoneControl");
+        const status=t(online?"devices.phoneOnline":!ready||d.online===undefined?"devices.phoneUnknown":"devices.phoneOffline");
+        return <div className="phone-line phone-device" key={d.id} role="group"
+          aria-label={[t("devices.enrollNumber"),number,access,status].join(" ")}>
+          <span className="phone-tile" data-online={online}><Signal size={18} aria-hidden/></span>
+          <div className="phone-identity">
+            <bdi>{number||"—"}</bdi>
+            <span>{status} · {access}</span>
+          </div>
+          <button type="button" data-relay-revoke="" className="phone-button" disabled={busy||!ready}
+            aria-label={t("devices.phoneRevoke")+" "+number} onClick={()=>void remove(d.id)}>
+            <Unplug size={15} aria-hidden/>{t("devices.phoneRevoke")}
+          </button>
+        </div>;
+      })}
+    </div>
+    {problem&&<p role="alert">{problem}</p>}
+  </section>;
+}
+
+export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:RelayOwnerView|undefined;reload:()=>Promise<void>}){
   const {t}=useTranslation();
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState("");
   if(!view)return null;
   const limited=!view.limits.remote||!view.limits.control;
-  if(!limited&&!view.enrollments.length)return null;
-  const answer=async(key:string,device:string,access:string,allow:boolean)=>{
-    if(allow&&!await askUser(t("devices.enrollConfirm",{device,access:t("devices."+access)}),{ok:t("devices.approve"),cancel:t("devices.cancel")}))return;
+  if(!view.enrollments.length&&(!limited||compact))return null;
+  const answer=async(key:string,allow:boolean)=>{
     setBusy(true);setProblem("");
     try{
       if(!await call<boolean>("remote_relay_approve",{key,allow}))setProblem(t("devices.enrollGone"));
@@ -117,21 +146,33 @@ export function RelayOwner({view,reload}:{view:RelayOwnerView|undefined;reload:(
     await reload();
     setBusy(false);
   };
-  return <section data-relay-owner="" className="space-y-2 rounded-xl bg-sky-50 p-3 text-sky-950">
-    {limited&&<>
+  return <section data-relay-owner="" className="phone-requests">
+    {!compact&&limited&&<>
       <h3 className="font-semibold">{t("devices.rules")}</h3>
       <p data-relay-limit={view.limits.remote?"view":"off"}>{t(view.limits.remote?"devices.viewMax":"devices.noShare")}</p>
     </>}
     {view.enrollments.length>0&&<>
-      <h3 className="font-semibold">{t("devices.enrollTitle")}</h3>
+      <h3 className="phone-title" role="status"><ShieldQuestion size={19} aria-hidden/>{t("devices.enrollTitle")}</h3>
       <p>{t("devices.enrollHelp")}</p>
-      {view.enrollments.map(e=><div key={e.key} data-relay-enroll="" className="space-y-2 rounded-lg bg-white/70 p-2">
-        <p className="break-all">{t("devices.enrollNumber")} <bdi className="font-mono">{e.device}</bdi><br/>{t("devices."+e.access)}</p>
-        <div className="flex flex-wrap gap-2">
-          <button data-relay-decline="" className={button} disabled={busy} onClick={()=>void answer(e.key,e.device,e.access,false)}>{t("devices.deny")}</button>
-          <button data-relay-approve="" className={primary} disabled={busy} onClick={()=>void answer(e.key,e.device,e.access,true)}>{t("devices.approve")}</button>
-        </div>
-      </div>)}
+      {view.enrollments.map(e=>{
+        const number=phoneNumber(e.device);
+        const denied=!view.limits.remote||(!view.limits.control&&e.access==="control");
+        const ability=t(e.access==="view"?"devices.view":"devices.phoneControl");
+        const Icon=e.access==="view"?Eye:Hand;
+        return <div key={e.key} data-relay-enroll="" role="group" aria-label={[t("devices.enrollNumber"),number,ability].join(" ")}>
+          <div className="phone-line">
+            <bdi className="phone-number">{number||"—"}</bdi>
+            <span className="phone-access"><Icon size={15} aria-hidden/>{ability}</span>
+          </div>
+          {(!number||denied)&&<p>{t(!number?"devices.enrollInvalid":view.limits.remote?"devices.viewMax":"devices.noShare")}</p>}
+          <div className="phone-actions">
+            <button data-relay-approve="" className="phone-button phone-primary" disabled={busy||!number||denied}
+              onClick={()=>void answer(e.key,true)}><Check size={17} aria-hidden/>{t("devices.phoneAllow")}</button>
+            <button data-relay-decline="" className="phone-button" disabled={busy}
+              onClick={()=>void answer(e.key,false)}><X size={16} aria-hidden/>{t("devices.deny")}</button>
+          </div>
+        </div>;
+      })}
     </>}
     {problem&&<p role="alert">{problem}</p>}
   </section>

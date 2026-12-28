@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { ArrowDown, ArrowUp, Eye, EyeOff, RefreshCw, Star } from "lucide-react";
 import { useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
@@ -129,7 +130,7 @@ export function ModelListSettings() {
   const [provider, setProvider] = useState<ModelProvider>("claude");
   return <details className="space-y-2 text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]"
     onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary data-testid="setting-modelList" className="cursor-pointer py-2 font-semibold" tabIndex={0}>
+    <summary data-testid="setting-modelList" className="cursor-pointer py-2 font-semibold" tabIndex={0}><SettingTile item="modelList" />
       {t("settingsItem.modelList")}
     </summary>
     {open && <>

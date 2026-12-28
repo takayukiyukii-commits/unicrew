@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { makeClock, systemClock, timeFormat, timeFormats, type TimeFormat } from "@/lib/time-format";
@@ -37,7 +38,7 @@ export function TimeFormatSetting({ value, change }: { value?: TimeFormat; chang
   const { t, locale } = useTranslation();
   const { system } = useClock();
   const samples = useMemo(() => timeFormats.map((id) => makeClock(locale, id, system).scheduled(16, 30)), [locale, system]);
-  return <label className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+  return <SettingRow item="timeFormat">
     <span className="font-semibold">{t("settingsItem.timeFormat")}</span>
     <select className="max-w-full rounded-lg bg-[var(--color-bg)] px-2 py-2" data-testid="setting-timeFormat"
       value={timeFormat(value)} onChange={(e) => {
@@ -48,5 +49,5 @@ export function TimeFormatSetting({ value, change }: { value?: TimeFormat; chang
         samples[i]
       }</option>)}
     </select>
-  </label>;
+  </SettingRow>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useId, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { fontRoles, fontSize, fontStack, localFontName, textSizes, type FontRole, type ReadingSettings as Reading } from "@/lib/reading";
@@ -79,7 +80,7 @@ function FontRow({ role, settings, change }: Props & { role: FontRole }) {
 export function ReadingSettings({ settings, change }: Props) {
   const { t } = useTranslation();
   return <details className="min-w-0 space-y-3 text-[13px]">
-    <summary className="text-sm font-semibold">{t("reading.title")}</summary>
+    <summary className="text-sm font-semibold"><SettingTile item="interfaceFont" />{t("reading.title")}</summary>
     <p id="reading-help" className="text-xs leading-relaxed text-[var(--color-muted)]">{t("reading.local")}</p>
     {fontRoles.map((role) => <FontRow key={role} role={role} settings={settings} change={change} />)}
     {(["wordWrap", "fontSmoothing"] as const).map((key) =>

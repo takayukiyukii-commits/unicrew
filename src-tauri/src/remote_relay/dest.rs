@@ -6,14 +6,14 @@
 //!   （つなぐときは、その先に自分の PC の番号を付けて `/pc/<PC の番号>` にする。付けるのは `line` で、行き先の文字列には書かせない）
 //! - 名前：小文字の英数字と `-` を `.` でつないだもの。数字だけの最後の区切り（IP の番地の形）は受け付けない
 //! - 範囲：許可の一覧の名前そのもの、またはその下の名前（`a.example.jp` は `example.jp` の下。`evil-example.jp` は違う）
-//! - 本番の名前の範囲は、まだ決まっていない（`RELAY_HOSTS` は空）。決まるまで、配布版からは wss の行き先を作れない
+//! - 配布用の一覧は例外として完全一致かつ標準ポートに限る。
 use std::sync::Arc;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
-/// 本番でつないでよい中継の名前の範囲。決まるまで空（＝どこにもつながない）。
-pub const RELAY_HOSTS: &[&str] = &[];
+/// 配布版が接続する中継。
+pub const RELAY_HOSTS: &[&str] = &["relay.zuboland.jp"];
 
 /// 決まりを通った行き先。中身はここでしか作れない。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub fn parse_wss(url: &str, allow: &[&str]) -> Option<SecureDest> {
             (h, p.parse().ok()?)
         }
     };
+    if allow == RELAY_HOSTS && (port != 443 || !allow.contains(&host)) { return None; }
     (host_ok(host) && in_range(host, allow)).then(|| SecureDest { host: host.to_string(), port })
 }
 
@@ -167,8 +168,11 @@ mod tests {
     }
 
     #[test]
-    fn 本番の名前の範囲が空のあいだは_どこにもつながない() {
-        assert!(RELAY_HOSTS.is_empty());
+    fn production_is_one_exact_origin() {
+        assert!(parse_wss("wss://relay.zuboland.jp/pc",RELAY_HOSTS).is_some());
+        for bad in ["a.relay.zuboland.jp","relay.zuboland.jp.evil.test","evilrelay.zuboland.jp","zuboland.jp","relay.zuboland.jp:8443"] {
+            assert!(parse_wss(&format!("wss://{bad}/pc"),RELAY_HOSTS).is_none());
+        }
         assert!(parse_wss("wss://relay.example.jp/pc", RELAY_HOSTS).is_none());
         assert!(parse_wss("wss://localhost/pc", RELAY_HOSTS).is_none());
     }

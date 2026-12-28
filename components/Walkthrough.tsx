@@ -218,7 +218,7 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
             </div>
           </div>
           <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-panel-accent)] hover:bg-[var(--color-surface)]"
-            onClick={()=>void showDevices()}>{t("devices.entry")}</button>
+            onClick={()=>void showDevices()}>{t("devices.title")}</button>
           <button
             onClick={finish}
             className="p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]"

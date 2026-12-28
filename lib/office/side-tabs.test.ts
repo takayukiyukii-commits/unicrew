@@ -11,22 +11,22 @@ describe("仕事の右欄の項目と順番（追補644）", () => {
 
   it("知らない名前・重なりは捨て、保存に無い欄は既定で隣だった欄の後ろに入る", () => {
     const value = { order: ["inbox", "x", "inbox", "deliveries"] as never };
-    expect(sideTabOrder(value)).toEqual(["inbox", "assignments", "deliveries", "changes", "notices"]);
+    expect(sideTabOrder(value)).toEqual(["inbox", "assignments", "threads", "deliveries", "changes", "notices"]);
   });
 
   it("並べ替えて既定に戻ったら何も保存しない", () => {
     const moved = moveSideTab(undefined, "changes", -1);
-    expect(moved).toEqual({ order: ["changes", "deliveries", "notices", "inbox", "assignments"] });
+    expect(moved).toEqual({ order: ["changes", "deliveries", "notices", "inbox", "assignments", "threads"] });
     expect(moveSideTab(moved, "changes", 1)).toBeUndefined();
     expect(moveSideTab(undefined, "deliveries", -1)).toBeUndefined();
-    expect(moveSideTab(undefined, "assignments", 1)).toBeUndefined();
+    expect(moveSideTab(undefined, "threads", 1)).toBeUndefined();
   });
 
   it("隠せるが、最後の1つは隠さない", () => {
     let value = showSideTab(undefined, "deliveries", false);
     expect(value).toEqual({ hidden: ["deliveries"] });
     expect(firstSideTab(value)).toBe("changes");
-    for (const id of ["changes", "notices", "inbox"] as const) value = showSideTab(value, id, false);
+    for (const id of ["changes", "notices", "inbox", "threads"] as const) value = showSideTab(value, id, false);
     expect(showSideTab(value, "assignments", false)).toEqual(value);
     expect(hiddenSideTabs(value).has("assignments")).toBe(false);
     // 保存が壊れて全部隠れていても、全部見せる

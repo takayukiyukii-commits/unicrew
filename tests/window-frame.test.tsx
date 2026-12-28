@@ -489,6 +489,11 @@ it("本体と画面で、印の名前・外す窓・許可がそろっている"
   const css = read("app/globals.css");
   expect(css).toContain("body:has(> .window-buttons) .crew-shell .unicrew-side[data-overlay=true]:not(:has(.unicrew-review))");
   expect(css).toContain("body:has(> .window-buttons) .settings-overlay { padding-top: 3rem; }");
+  // 会話と AI の設定の板（z-index 40）は窓のボタンより下にある。角が重なると、板の「閉じる」を押したつもりで窓が閉じる
+  expect(css).toContain("body:has(> .window-buttons) .crew-shell [data-office-panel] { top: 50px; }");
+  const panels = read("components/office/OfficeDialogs.tsx").match(/<aside [^>]*\bright-3 top-3 z-40\b[^>]*>/g) ?? [];
+  expect(panels).toHaveLength(2);
+  for (const panel of panels) expect(panel).toContain('data-office-panel=""');
   expect(css).toContain(".window-buttons button:is(:hover, [data-hover])");
   expect(css).toContain("padding-top: var(--window-buttons-top, 0px);");
   expect(read("components/WindowButtons.tsx")).toContain("watchWindowGrab(frame, bar.current)");

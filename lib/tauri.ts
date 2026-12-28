@@ -1878,6 +1878,15 @@ export async function steerAgent(sessionId: string, turn: string, text: string):
   await invoke("agent_send", { req: { session_id: sessionId, text, steer_turn: turn } });
 }
 
+/** クリック時の道具だけを対象にする。優先指定の可否は実際の接続で決める。 */
+export async function steerClaude(sessionId: string, tools: string[], text: string, wait: boolean): Promise<"now" | "next"> {
+  if (!isTauri() || !tools.length) throw new Error("STEER_UNAVAILABLE");
+  const invoke = await loadInvoke();
+  const timing = await invoke("agent_send", { req: { session_id: sessionId, text, steer_tools: tools, steer_wait: wait } });
+  if (timing !== "next" && (wait || timing !== "now")) throw new Error("STEER_UNCONFIRMED");
+  return timing;
+}
+
 export async function compactAgent(sessionId: string): Promise<void> {
   if (!isTauri()) throw new Error("COMPACT_UNAVAILABLE");
   const invoke = await loadInvoke();

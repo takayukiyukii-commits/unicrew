@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow, SettingTile } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import type { AppSettings } from "@/lib/types";
@@ -28,16 +29,16 @@ export function ConversationToolSettings({ settings, onSave }: {
     setStatus("chatTools.saved");
   }
   return <div className="grid min-w-0 gap-1.5 text-xs leading-relaxed" data-chat-tools="">
-    <label className="flex items-center gap-2 py-1 text-sm font-medium">
+    <SettingRow item="conversationTools">
       <input data-testid="setting-conversationTools" type="checkbox" role="switch" checked={settings.conversationTools === true}
         onChange={(e) => setFailed(!onSave({ ...settings, conversationTools: e.target.checked, ...(!e.target.checked && { settingsTools: undefined, questionTools: undefined, projectTools: undefined, workspaceTools: undefined, browserTools: undefined, githubTools: undefined, privateTools: undefined, linkTools: undefined, feedbackTools: undefined, mcpTools: undefined }) }, settings))} />
       {t("settingsItem.conversationTools")}
-    </label>
+    </SettingRow>
     <p>{t("chatTools.use")}</p>
     {settings.conversationTools && <p>{t("chatTools.next")}</p>}
     {failed && <p role="alert">{t("settings.saveFailed")}</p>}
     <details className="min-w-0">
-      <summary data-testid="setting-conversationJson" className="cursor-pointer py-1 font-medium">{t("settingsItem.conversationJson")}</summary>
+      <summary data-testid="setting-conversationJson" className="cursor-pointer py-1 font-medium"><SettingTile item="conversationJson" />{t("settingsItem.conversationJson")}</summary>
       <p>{t("chatTools.jsonHint")}</p>
       <textarea className="my-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-2 font-mono"
         aria-label={t("settingsItem.conversationJson")} rows={3} autoComplete="off" spellCheck={false}

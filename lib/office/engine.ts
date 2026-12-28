@@ -2147,7 +2147,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       return { run: pushLog(run, { kind: "boss", staffId: null, text: input.text, at: input.at, steering: "sending" }), effects };
     case "steer_result":
       return { run: { ...run, log: run.log.map((m) => m.id === input.id && m.steering === "sending"
-        ? { ...m, steering: input.sent ? "sent" : "unknown" } : m) }, effects };
+        ? { ...m, steering: input.sent ? "sent" : "unknown", steerTiming: input.sent ? input.timing : undefined } : m) }, effects };
     case "discard_request": {
       if (!run.pausedRequests?.includes(input.item)) return {run, effects};
       const kept = run.pausedRequests.filter(item => item !== input.item);

@@ -49,6 +49,7 @@ export function makeLog(clock, { keep = 5000 } = {}) {
         if (!Number.isFinite(f[key])) throw new Error("数でない値");
         rec[key] = f[key];
       }
+      if (keep === 0) return;
       if (lines.length >= keep) lines.shift();
       lines.push(JSON.stringify(rec));
     },

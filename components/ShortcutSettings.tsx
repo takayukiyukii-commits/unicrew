@@ -1,7 +1,8 @@
 "use client";
 
+import { SettingTile, type Mark } from "@/components/SettingsLayout";
 import { useState } from "react";
-import { Keyboard, Plus, Search, X } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import { askUser } from "@/lib/ask-user";
 import { t as translate, useTranslation } from "@/lib/i18n";
 import { isPreviewAction, bindingsFrom, checkBindings, eventKey, officeShortcut, saveBindings, shortcutActions, shortcutPlaces, shortcutSystem,
@@ -20,6 +21,41 @@ const labels: Record<ShortcutAction, string> = {
   threadFind: "find.chat", projectFind: "find.project",
   regenerateTitle: "title.regenerate", capture: "settingsItem.windowCapture", dictation: "settingsItem.voiceInput", routines: "palette.routines.open", addons: "sidebar.addons", runner: "sidebar.runner", focus: "keys.focus",
 };
+const shortcutMarks = {
+  palette: { icon: "Command", tone: "slate" },
+  settings: { icon: "Settings2", tone: "slate" },
+  routines: { icon: "CalendarClock", tone: "slate" },
+  addons: { icon: "Puzzle", tone: "slate" },
+  runner: { icon: "ListChecks", tone: "slate" },
+  back: { icon: "ArrowLeft", tone: "blue" },
+  forward: { icon: "ArrowRight", tone: "blue" },
+  previousAI: { icon: "ArrowUp", tone: "blue" },
+  nextAI: { icon: "ArrowDown", tone: "blue" },
+  copyReference: { icon: "Copy", tone: "blue" },
+  branch: { icon: "GitBranch", tone: "blue" },
+  modelPicker: { icon: "Bot", tone: "blue" },
+  threadFind: { icon: "Search", tone: "blue" },
+  office: { icon: "UsersRound", tone: "blue" },
+  new: { icon: "MessageSquarePlus", tone: "blue" },
+  regenerateTitle: { icon: "Heading", tone: "blue" },
+  sidebar: { icon: "PanelLeft", tone: "cyan" },
+  terminal: { icon: "SquareTerminal", tone: "cyan" },
+  focus: { icon: "ArrowRightToLine", tone: "cyan" },
+  worktree: { icon: "FolderGit2", tone: "amber" },
+  projectFind: { icon: "FolderSearch", tone: "amber" },
+  file: { icon: "FileText", tone: "amber" },
+  preferred: { icon: "SquarePen", tone: "amber" },
+  explorer: { icon: "FolderTree", tone: "amber" },
+  dictation: { icon: "Mic", tone: "purple" },
+  capture: { icon: "Crop", tone: "teal" },
+  previewFind: { icon: "Search", tone: "indigo" },
+  previewIn: { icon: "ZoomIn", tone: "indigo" },
+  previewOut: { icon: "ZoomOut", tone: "indigo" },
+  previewReset: { icon: "RotateCcw", tone: "indigo" },
+  previewAddress: { icon: "Link", tone: "indigo" },
+  previewReload: { icon: "RefreshCw", tone: "indigo" },
+} satisfies Record<ShortcutAction, Mark>;
+
 const field = "max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-xs text-[var(--color-text)]";
 const btn = field + " hover:bg-slate-50 disabled:opacity-50";
 type Snapshot = { common: string | null; local: string | null };
@@ -147,10 +183,10 @@ function BindingList({ folder, system }: { folder: string | null; system: Shortc
         <button type="button" className={btn} onClick={() => open()}>{t("keys.cancel")}</button>
       </div>
     </fieldset> : <>
-      <div className="flex flex-wrap gap-2">
-        <label className={field + " flex min-w-0 flex-1 items-center gap-2"}>
-          <Search size={14} aria-hidden />
-          <input data-testid="setting-shortcuts" className="min-w-0 flex-1" type="search" value={query} aria-label={t("keys.search")}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative flex min-w-0 flex-1 items-center">
+          <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5" />
+          <input data-testid="setting-shortcuts" className="set-search min-w-0 flex-1" type="search" value={query} aria-label={t("keys.search")}
             onChange={(e) => setQuery(e.target.value)} placeholder={t("keys.search")} />
         </label>
         <button className={btn + " flex items-center gap-1"} type="button" disabled={busy || bad} onClick={() =>
@@ -159,7 +195,8 @@ function BindingList({ folder, system }: { folder: string | null; system: Shortc
           open({ kind: "json", common, local, value: bad && current ? current : JSON.stringify(bindings, null, 2) })}>{t("keys.json")}</button>
       </div>
       <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
-        {results.map(({ action, key, when, index }) => <li key={index} className="flex flex-wrap items-center gap-1 px-2 py-1.5">
+        {results.map(({ action, key, when, index }) => <li key={index} className="flex flex-wrap items-center gap-x-[13px] gap-y-1 px-2 py-1.5">
+          <SettingTile item={shortcutMarks[action]} />
           <span className="min-w-28 flex-1 break-words">{label(action)}<span className="block text-[var(--color-secondary-text)]">{place(when)}</span></span>
           <button type="button" className={btn + " font-mono"} disabled={busy || bad}
             aria-label={t("keys.edit", { name: label(action), key })} onClick={() => draft(index, { action, key, when })}>{key}</button>
@@ -181,8 +218,8 @@ export function ShortcutSettings({ project }: { project: string | null }) {
   const [local, setLocal] = useState(false);
   const folder = local && project ? project : null;
   return <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4">
-    <h3 className="flex items-center gap-2 text-sm font-semibold"><Keyboard size={16} aria-hidden />{t("settingsNav.shortcuts")}</h3>
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <SettingTile item="shortcuts" />
       <select aria-label={t("keys.scope")} value={folder ? "project" : "device"} className={field}
         onChange={(e) => setLocal(e.target.value === "project")}>
         <option value="device">{t("keys.device")}</option>

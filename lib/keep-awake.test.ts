@@ -97,3 +97,17 @@ describe("いつ PC を起こしておくか", () => {
     expect(c.current.active).toBe(false);
   });
 });
+
+it("共有とAIの設定は独立し、最後の共有を切ればすぐ解除する",async()=>{
+  const {c,calls}=setup();
+  c.update(false,false,true);
+  c.update(true,true,false);
+  c.update(true,false,true);
+  c.update(false,true,false);
+  await c.settled();
+  expect(calls).toEqual([true,false]);
+  const unsupported=setup(false);
+  unsupported.c.update(false,false,true);
+  await unsupported.c.settled();
+  expect(unsupported.c.current).toEqual({supported:false,active:false});
+});

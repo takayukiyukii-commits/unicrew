@@ -75,7 +75,7 @@ export function StaffPanel({
   const name = agentName(preview, preview.staff.find((s) => s.id === staff.id), t("staff.unset"));
 
   return (
-    <aside className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={[t("staff.title"), roleName].filter(Boolean).join(" · ")}>
+    <aside data-office-panel="" className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={[t("staff.title"), roleName].filter(Boolean).join(" · ")}>
       <header className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[15px] font-extrabold"><AgentIcon provider={draft.provider} size={20} />{name}</div>
@@ -207,7 +207,7 @@ export function CompanyPanel({
   latest.current = office;
   const patch = (p: Partial<Office>) => onChange({ ...office, ...p, updatedAt: Date.now() });
   return (
-    <aside className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={t("company.title")}>
+    <aside data-office-panel="" className="pointer-events-auto absolute bottom-3 right-3 top-3 z-40 flex w-[400px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 office-shadow-modal" aria-label={t("company.title")}>
       <header className="flex items-center border-b border-slate-200 px-4 py-3">
         <h2 className="flex-1 text-[15px] font-extrabold">{t("company.title")}</h2>
         <button type="button" onClick={onClose} aria-label={t("staff.close")} className="rounded-full p-1.5 text-slate-500 hover:bg-slate-100">

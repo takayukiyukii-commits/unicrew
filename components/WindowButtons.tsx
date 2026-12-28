@@ -1,10 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "@/lib/i18n";
 import { ownsWindowButtons, watchWindowGrab, watchWindowRows } from "@/lib/window-frame";
 
 const still = () => () => {};
+const loginFrame = "unicrew:login-frame";
+export function refreshLoginFrame() { window.dispatchEvent(new Event(loginFrame)); }
+function onLoginFrame(changed: () => void) {
+  window.addEventListener(loginFrame, changed);
+  return () => window.removeEventListener(loginFrame, changed);
+}
+const loginTarget = () => document.querySelector<HTMLDialogElement>("[data-desktop-login][open]");
 const frame = () => import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow());
 const failed = (error: unknown) =>
   console.warn("[unicrew/window] 窓のボタンが効きませんでした", error instanceof Error ? error.name : "window");
@@ -17,6 +25,8 @@ const failed = (error: unknown) =>
 export function WindowButtons() {
   const { t } = useTranslation();
   const shown = useSyncExternalStore(still, ownsWindowButtons, () => false);
+  // 全画面のサインイン中も、通常と同じ3ボタンを最前面に1組だけ置く。
+  const login = useSyncExternalStore(shown ? onLoginFrame : still, loginTarget, () => null);
   const [full, setFull] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
 
@@ -24,7 +34,7 @@ export function WindowButtons() {
     if (!shown || !bar.current) return;
     let ended = false;
     let unlisten: (() => void) | undefined;
-    const stopRows = watchWindowRows(bar.current);
+    const stopRows = login ? () => {} : watchWindowRows(bar.current);
     // ボタンの入れ物も渡す＝確認の小窓が開いていても、外側の地ごしにボタンと窓の移動が効く
     const stopGrab = watchWindowGrab(frame, bar.current);
     // 大きさが変わるたびに、最大化しているかを読み直す（スナップやキー操作で変わった分も拾う）
@@ -40,14 +50,14 @@ export function WindowButtons() {
       stopGrab();
       stopRows();
     };
-  }, [shown]);
+  }, [shown, login]);
 
   if (!shown) return null;
   const press = (name: "minimize" | "toggleMaximize" | "close") => () => {
     void frame().then((w) => w[name]()).catch(failed);
   };
   const size = full ? t("window.restore") : t("window.maximize");
-  return <div ref={bar} className="window-buttons" data-window-buttons="" role="group" aria-label={t("window.buttons")}>
+  const buttons = <div ref={bar} className="window-buttons" data-window-buttons="" role="group" aria-label={t("window.buttons")}>
     <button type="button" tabIndex={-1} data-window-minimize="" aria-label={t("window.minimize")} title={t("window.minimize")}
       onClick={press("minimize")}>
       <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10v-1H0z" fill="currentColor" /></svg>
@@ -69,4 +79,5 @@ export function WindowButtons() {
       </svg>
     </button>
   </div>;
+  return login ? createPortal(buttons, login) : buttons;
 }

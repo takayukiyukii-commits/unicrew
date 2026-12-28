@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -69,7 +70,7 @@ export function ProjectRepositories({ target }: { target: ProjectTarget }) {
       setNotice(undefined);
     }
   }}>
-    <summary tabIndex={0} data-testid="setting-projectRepositories" className="cursor-pointer py-1 font-medium">
+    <summary tabIndex={0} data-testid="setting-projectRepositories" className="cursor-pointer py-1 font-medium"><SettingTile item="projectRepositories" />
       {t("settingsItem.projectRepositories")}{folders.length > 0 && ` (${folders.length})`}
     </summary>
     <div className="space-y-2 pt-1 text-xs [overflow-wrap:anywhere]">

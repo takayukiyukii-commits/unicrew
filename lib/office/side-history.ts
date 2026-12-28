@@ -20,6 +20,37 @@ export function adjacentConversations(office: Office, list: Office[]) {
   });
 }
 
+/** 右の一覧は、元の会話と同じ保存世代でつながる枝だけ。名前やフォルダーの一致から推測しない。 */
+export function relatedConversations(current: Office, list: Office[]) {
+  const byId = new Map(list.map(o => [o.id, o]));
+  const links = new Map<Office, Office[]>();
+  if (byId.size !== list.length || byId.get(current.id) !== current) return [];
+  for (const child of list) {
+    const parent = child.sideOrigin && byId.get(child.sideOrigin.id);
+    if (parent && linked(parent, child)) {
+      const children = links.get(parent) ?? [];
+      children.push(child);
+      links.set(parent, children);
+    }
+  }
+  const visited = new Set<Office>();
+  let root = current;
+  while (root.sideOrigin) {
+    const parent = byId.get(root.sideOrigin.id);
+    if (!parent || !linked(parent, root)) break;
+    if (visited.has(parent)) return [];
+    visited.add(root);
+    root = parent;
+  }
+  const rows = [{ office: root, depth: 0 }];
+  // 幅優先。同じ深さでは保存順を保ち、未読の解除で位置を飛ばさない。
+  for (let i=0; i<rows.length; i++) {
+    const {office, depth} = rows[i];
+    for (const child of links.get(office) ?? []) rows.push({ office: child, depth: depth + 1 });
+  }
+  return rows;
+}
+
 export function quoteIntoDraft(draft: string, selection: string) {
   if (!canCopyInstruction(selection)) return null;
   const text = selection.trim().split(/\r\n?|\n/).map((line) => "> " + line).join("\n");

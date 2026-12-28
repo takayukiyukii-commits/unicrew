@@ -21,7 +21,7 @@
 
 use super::clock::{Clock, SystemClock};
 use super::commands::CommandSink;
-use super::noise::PcKeys;
+use super::noise::{device_id_for, PcKeys};
 use super::pc::{CloseWhy, DeviceAccess, OrgLimits, OwnerState, RelayConfig, RelayIn, RelayOut, RemotePc};
 use super::protocol::{ConnId, ConvId, DeviceId, PcId};
 use super::ticket::{self, Trust};
@@ -94,6 +94,8 @@ impl LineConfig {
 /// 待っている登録と組織の制限（PC の前の画面に出すもの。公開鍵と範囲だけで秘密ではない）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerView {
+    pub devices: Vec<([u8;32],DeviceAccess)>,
+    pub online: Vec<DeviceId>,
     pub enrollments: Vec<([u8; 32], DeviceAccess)>,
     pub limits: OrgLimits,
 }
@@ -176,7 +178,7 @@ pub enum Ctl {
     PcTicket(Zeroizing<String>),
     /// PC の前で「この端末を許す」を押した（本人の部屋で登録して、許すのを待っている端末だけ）
     Approve { public: [u8; 32], reply: oneshot::Sender<bool> },
-    /// PC の前で「断る」を押した（待っている一覧から外すだけ）
+    /// PC の前で「断る」を押した（待っている一覧から外し、中継にも伝える＝スマホが待ち続けない）
     Decline { public: [u8; 32], reply: oneshot::Sender<bool> },
     /// 許すのを待っている端末の一覧と組織の制限（公開鍵と範囲。秘密ではない）
     Enrollments { reply: oneshot::Sender<OwnerView> },
@@ -218,6 +220,8 @@ pub struct LineStatus {
 }
 
 pub struct LineHandle {
+    // 接続・名乗りの最中は命令の列をまだ読めないため、停止を別にも知らせる。
+    closing: tokio::sync::watch::Sender<()>,
     tx: mpsc::UnboundedSender<Ctl>,
     pub status: Arc<LineStatus>,
     pc_public: [u8; 32],
@@ -226,6 +230,7 @@ pub struct LineHandle {
 
 impl LineHandle {
     pub fn send(&self, c: Ctl) -> bool {
+        if matches!(c, Ctl::Stop) { self.closing.send_replace(()); }
         self.tx.send(c).is_ok()
     }
     /// 線へ頼む口（窓の返事を、別の糸から渡すため）
@@ -241,7 +246,7 @@ impl LineHandle {
     }
     /// 止めて、糸が終わるのを待つ。
     pub fn stop(mut self) {
-        let _ = self.tx.send(Ctl::Stop);
+        let _ = self.send(Ctl::Stop);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -250,7 +255,7 @@ impl LineHandle {
 
 impl Drop for LineHandle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Ctl::Stop);
+        let _ = self.send(Ctl::Stop);
     }
 }
 
@@ -263,6 +268,7 @@ pub fn start<S: CommandSink + Send + 'static>(
     sink: S,
 ) -> std::io::Result<LineHandle> {
     let (tx, rx) = mpsc::unbounded_channel();
+    let (closing, closed) = tokio::sync::watch::channel(());
     let status = Arc::new(LineStatus::default());
     let pc_public = *keys.public();
     let st = status.clone();
@@ -280,9 +286,9 @@ pub fn start<S: CommandSink + Send + 'static>(
         for (public, access) in &devices {
             let _ = pc.register_device_as(public, *access);
         }
-        rt.block_on(drive(cfg, pc, rx, st));
+        rt.block_on(drive(cfg, pc, rx, st, closed));
     })?;
-    Ok(LineHandle { tx, status, pc_public, thread: Some(thread) })
+    Ok(LineHandle { tx, closing, status, pc_public, thread: Some(thread) })
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -303,6 +309,7 @@ fn why_str(w: CloseWhy) -> &'static str {
         CloseWhy::Failed | CloseWhy::Choose => "failed",
         CloseWhy::Expired => "expired",
         CloseWhy::BadTicket => "bad_ticket",
+        CloseWhy::OldGen => "old_gen",
     }
 }
 
@@ -322,6 +329,13 @@ fn devices_json<C: Clock, S: CommandSink>(pc: &RemotePc<C, S>) -> Value {
     json!({ "t": "devices", "gen": pc.generation(), "owner_seq": pc.owner_seq(), "devices": ids })
 }
 
+/// PC の前で断った・外した端末を添えた一覧。中継は、その端末を本人の部屋の登録からも外す。
+fn dropped_json<C: Clock, S: CommandSink>(pc: &RemotePc<C, S>, device: &DeviceId) -> Value {
+    let mut v = devices_json(pc);
+    v["drop"] = json!(device.as_str());
+    v
+}
+
 pub(super) struct Driver<C: Clock, S: CommandSink> {
     cfg: LineConfig,
     pc: RemotePc<C, S>,
@@ -333,13 +347,28 @@ pub(super) struct Driver<C: Clock, S: CommandSink> {
     saved: Option<OwnerState>,
     /// 中継へ渡して返事を待っている PC の札（中継が受けたら使う札にする。断られたら捨てる）
     pc_ticket_offer: Option<Zeroizing<String>>,
+    /// 管理から受け取って使っている札の期限。線が静かなときも PC 側で接続表示を戻す。
+    pc_expires: Option<u64>,
 }
 
 impl<C: Clock, S: CommandSink> Driver<C, S> {
     /// 試験から線の処理を直接動かすため（線の糸は `start` が作る）
     pub(super) fn new(cfg: LineConfig, pc: RemotePc<C, S>, status: Arc<LineStatus>) -> Self {
         let saved = cfg.state_path.as_ref().map(|_| pc.owner_state());
-        Driver { cfg, pc, status, since_snapshot: HashMap::new(), beats: true, saved, pc_ticket_offer: None }
+        let mut driver = Driver { cfg, pc, status, since_snapshot: HashMap::new(), beats: true, saved, pc_ticket_offer: None, pc_expires: None };
+        driver.read_deadline();
+        driver
+    }
+
+    fn read_deadline(&mut self) {
+        if self.cfg.authority.is_some() && !self.cfg.trust.is_empty() {
+            self.pc_expires = Some(ticket::verify_jws(&self.cfg.trust, &self.cfg.ticket, ticket::TICKET_TYP)
+                .and_then(|v| v.get("exp")?.as_u64()).unwrap_or(0));
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.pc_expires.is_some_and(|end| self.pc.unix_ms() >= end)
     }
 
     /// 本人の部屋との前後関係が変わっていたら残す（ファイルの道が無ければ何もしない）。
@@ -401,11 +430,13 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
         if let Some(t) = self.pc_ticket_offer.take() {
             if self.pc_ticket_ok(&t) {
                 self.cfg.ticket = t;
+                self.read_deadline();
             }
         }
         let Some(t) = self.cfg.pc_ticket_file.as_deref().and_then(read_pc_ticket) else { return };
         if t.as_str() != self.cfg.ticket.as_str() && self.pc_ticket_ok(&t) {
             self.cfg.ticket = t;
+            self.read_deadline();
             self.pc_ticket_offer = None;
         }
     }
@@ -435,7 +466,7 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
             Ctl::Revoke { device } => {
                 let out = self.pc.revoke(self.pc.generation() + 1, device.as_ref());
                 self.status.gen.store(self.pc.generation(), Ordering::Release);
-                Applied::Out(out, Some(devices_json(&self.pc)))
+                Applied::Out(out, Some(device.map_or_else(|| devices_json(&self.pc), |d| dropped_json(&self.pc, &d))))
             }
             Ctl::Check { ticket, reply } => {
                 let _ = reply.send(self.pc.claim(&ticket));
@@ -458,12 +489,14 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
                 Applied::Out(vec![], ok.then(|| devices_json(&self.pc)))
             }
             Ctl::Decline { public, reply } => {
-                let _ = reply.send(self.pc.decline_enroll(&public));
+                let gone = self.pc.decline_enroll(&public);
+                let _ = reply.send(gone);
                 self.status.enrollments.store(self.pc.enrollments().len() as u64, Ordering::Release);
-                Applied::Out(vec![], None)
+                let told = device_id_for(&public).filter(|_| gone).map(|d| dropped_json(&self.pc, &d));
+                Applied::Out(vec![], told)
             }
             Ctl::Enrollments { reply } => {
-                let _ = reply.send(OwnerView { enrollments: self.pc.enrollments(), limits: self.pc.limits() });
+                let _ = reply.send(OwnerView { devices:self.pc.owner_state().devices, online: self.pc.online_devices(), enrollments: self.pc.enrollments(), limits: self.pc.limits() });
                 Applied::Out(vec![], None)
             }
             Ctl::DropLine => Applied::Drop,
@@ -549,6 +582,7 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
             Ok(c) if c.role.is_none() && c.pc == self.pc.pc_id().as_str() && c.device == device.as_str() => Ok(c.exp_ms as u64),
             Ok(_) => Err(CloseWhy::BadTicket),
             Err(ticket::Why::Expired) => Err(CloseWhy::Expired),
+            Err(ticket::Why::OldGen) if self.pc.registered_devices().contains(device) => Err(CloseWhy::OldGen),
             Err(ticket::Why::OldGen) => Err(CloseWhy::Revoked),
             Err(_) => Err(CloseWhy::BadTicket),
         }
@@ -623,6 +657,7 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
                     // 中継が受けた札を、次の名乗りにも使う
                     if let Some(t) = offer {
                         self.cfg.ticket = t;
+                        self.read_deadline();
                         self.status.pc_ticket_swapped.fetch_add(1, Ordering::Relaxed);
                     }
                 } else {
@@ -645,6 +680,9 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
 
     /// つないで名乗る。返り値＝読む側と書く側。
     async fn open_line(&self) -> std::io::Result<(mpsc::Receiver<std::io::Result<WsMsg>>, WsWriter)> {
+        if self.expired() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "札の更新待ち"));
+        }
         let path = format!("/pc/{}", self.pc.pc_id().as_str());
         let (reader, mut writer) = match &self.cfg.secure {
             Some(to) => ws::connect_tls(to, &path).await?,
@@ -748,6 +786,10 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
         let polls = self.cfg.pc_ticket_file.is_some();
         loop {
             self.persist();
+            if self.expired() {
+                let _ = writer.close().await;
+                return End::Lost;
+            }
             // 次に起きる時：待たせている枠を送る時か、窓へ渡した命令の期限の早いほう
             let wait = [self.pc.next_flush_in_ms(), self.pc.next_deadline_in_ms()].into_iter().flatten().min().map(Duration::from_millis);
             let r: std::io::Result<()> = tokio::select! {
@@ -764,6 +806,8 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
                     out.extend(self.pc.flush());
                     Self::write_all(&mut writer, out, None).await
                 }
+                // 眠っていた PC でも、壁時計が期限を越えていれば次の確認で切る。
+                _ = sleep(Duration::from_secs(1)), if self.pc_expires.is_some() => Ok(()),
                 _ = tick.tick() => writer.ping(b"beat").await,
                 _ = ticket_tick.tick(), if polls => match self.poll_pc_ticket() {
                     Some(m) => writer.text(&m.to_string()).await,
@@ -795,12 +839,16 @@ fn random_u64() -> u64 {
     }
 }
 
-async fn drive<S: CommandSink>(cfg: LineConfig, pc: RemotePc<SystemClock, S>, mut rx: mpsc::UnboundedReceiver<Ctl>, status: Arc<LineStatus>) {
+async fn drive<S: CommandSink>(cfg: LineConfig, pc: RemotePc<SystemClock, S>, mut rx: mpsc::UnboundedReceiver<Ctl>, status: Arc<LineStatus>, mut closed: tokio::sync::watch::Receiver<()>) {
     let mut retry = cfg.retry_min;
     let mut d = Driver::new(cfg, pc, status);
     loop {
         d.refresh_pc_ticket_for_register();
-        let opened = tokio::time::timeout(d.cfg.register_wait, d.open_line()).await;
+        let opened = tokio::select! {
+            biased;
+            _ = closed.changed() => return,
+            result = tokio::time::timeout(d.cfg.register_wait, d.open_line()) => result,
+        };
         d.status.tls_failed.store(matches!(&opened, Ok(Err(e)) if ws::tls_failed(e)), Ordering::Release);
         d.status.connect_failed.store(!matches!(&opened, Ok(Ok(_))), Ordering::Release);
         if let Ok(Ok((reader, writer))) = opened {
@@ -835,6 +883,7 @@ async fn drive<S: CommandSink>(cfg: LineConfig, pc: RemotePc<SystemClock, S>, mu
                         d.persist();
                         return;
                     }
+                    _ if d.pc_ticket_offer.is_some() => break,
                     _ => {}
                 },
             }
@@ -861,7 +910,9 @@ mod tests {
         cfg.relay_id = Some("relay-0".to_owned());
         cfg.trust = Trust::from_jwks(&v["jwks"]);
         let ticket = v["cases"].as_array().unwrap().iter().find(|c| c["name"]=="pc_register").unwrap()["ticket"].as_str().unwrap();
-        let pc = RemotePc::new(PcId::parse("pc-1").unwrap(), PcKeys::generate().unwrap(), RelayConfig::default(), ManualClock::with_unix(0,now), MockSink::default());
+        cfg.authority = Some(0);
+        let clock = ManualClock::with_unix(0,now);
+        let pc = RemotePc::new(PcId::parse("pc-1").unwrap(), PcKeys::generate().unwrap(), RelayConfig::default(), clock.clone(), MockSink::default());
         let mut d=Driver::new(cfg,pc,Arc::new(LineStatus::default()));
         d.apply(Ctl::PcTicket(Zeroizing::new(ticket.to_owned())));
         d.refresh_pc_ticket_for_register();
@@ -869,6 +920,44 @@ mod tests {
         d.apply(Ctl::PcTicket(Zeroizing::new("invalid".to_owned())));
         d.refresh_pc_ticket_for_register();
         assert!(d.cfg.ticket.as_str()==ticket);
+        assert!(!d.expired());
+        clock.advance(360_000);
+        assert!(d.expired());
+        assert!(!d.pc_ticket_ok(ticket));
+    }
+
+    /// PC の前で断った・1台だけ外した端末を、中継への一覧に添える（中継が登録から外し、スマホが待ち続けない）。
+    #[test]
+    fn 断った端末と外した端末を_中継へ伝える() {
+        use crate::remote_relay::clock::ManualClock;
+        let [kept, gone, waiting] = [(); 3].map(|()| *PcKeys::generate().unwrap().public());
+        let id = |k: &[u8; 32]| json!(device_id_for(k).unwrap().as_str());
+        let mut pc = RemotePc::new(PcId::parse("pc-1").unwrap(), PcKeys::generate().unwrap(), RelayConfig::default(), ManualClock::with_unix(0, 0), MockSink::default());
+        pc.register_device_as(&kept, DeviceAccess::Control).unwrap();
+        pc.register_device_as(&gone, DeviceAccess::View).unwrap();
+        assert!(pc.owner_enroll(1, waiting, DeviceAccess::Control));
+        let cfg = LineConfig::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9), Zeroizing::new(String::new()));
+        let mut d = Driver::new(cfg, pc, Arc::new(LineStatus::default()));
+        let decline = |d: &mut Driver<ManualClock, MockSink>| {
+            let (reply, mut answer) = oneshot::channel();
+            let Applied::Out(_, told) = d.apply(Ctl::Decline { public: waiting, reply }) else { panic!("線を閉じた") };
+            (answer.try_recv().unwrap(), told)
+        };
+        // 断る：世代は上げない（つないでいる端末を切らない）
+        let (ok, told) = decline(&mut d);
+        let told = told.expect("断ったことを中継へ伝えない");
+        assert!(ok);
+        assert_eq!((&told["t"], &told["gen"], &told["drop"]), (&json!("devices"), &json!(0), &id(&waiting)));
+        assert_eq!(told["devices"].as_array().unwrap().len(), 2);
+        // もう待っていない端末：何も伝えない
+        assert_eq!(decline(&mut d), (false, None));
+        // 1台だけ外す：外した端末だけが一覧から消える
+        let Applied::Out(_, told) = d.apply(Ctl::Revoke { device: device_id_for(&gone) }) else { panic!("線を閉じた") };
+        let told = told.expect("外したことを中継へ伝えない");
+        assert_eq!((&told["gen"], &told["devices"], &told["drop"]), (&json!(1), &json!([id(&kept)]), &id(&gone)));
+        // 全部を外す：1台の印は付けない
+        let Applied::Out(_, told) = d.apply(Ctl::Revoke { device: None }) else { panic!("線を閉じた") };
+        assert_eq!(told.expect("外したことを中継へ伝えない").get("drop"), None);
     }
 
     #[test]

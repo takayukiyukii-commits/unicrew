@@ -3,19 +3,19 @@
 #[path = "conversation_window.rs"]
 mod conversation_window;
 
-use conversation_window::{close_views, conversation_view, create_main, prepare};
+use conversation_window::{
+    close_views, conversation_view, create_main, hold_like_webview, prepare, wait_for_last_view,
+};
 use tauri::{Manager, WebviewUrl};
 
 #[test]
 #[ignore = "非表示の WebView2 二つで会話の描画先と親画面の関係を確認する"]
 fn shared_document_in_webview() {
     use std::{sync::mpsc, time::Duration};
-    let data = tempfile::tempdir().unwrap();
     let mut context = tauri::generate_context!();
     context.config_mut().identifier = format!("test.unicrew.popout.{}", std::process::id());
     let config = &mut context.config_mut().app.windows[0];
     config.visible = false;
-    config.data_directory = Some(data.path().to_path_buf());
     config.url = WebviewUrl::External("about:blank".parse().unwrap());
     prepare(&mut context);
     let (tx, rx) = mpsc::channel();
@@ -23,6 +23,9 @@ fn shared_document_in_webview() {
         .any_thread()
         .setup(move |app| {
             create_main(app.handle())?;
+            let data = app.path().app_local_data_dir()?;
+            // 起動の待ちは、動いている画面を「使用中」と読めることに頼っている。本物で確かめる。
+            let in_use = !wait_for_last_view(&data, Duration::from_millis(300));
             let main = app.get_webview_window("main").unwrap();
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -86,7 +89,7 @@ fn shared_document_in_webview() {
                     }
                 }
                 close_views(&handle);
-                let _ = tx.send(seen);
+                let _ = tx.send((seen, in_use));
                 handle.exit(0);
             });
             Ok(())
@@ -96,8 +99,38 @@ fn shared_document_in_webview() {
     app.run_return(|_, _| {});
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(1)).unwrap(),
-        "shared-原稿-closed"
+        ("shared-原稿-closed".into(), true)
     );
+}
+
+#[test]
+#[ignore = "前の画面の処理がまだ残っている形（保存先が使用中）を作り、窓を作れないことが失敗として返るかを、非表示の窓で確認する"]
+fn a_window_that_could_not_be_made_is_an_error() {
+    use std::{sync::mpsc, time::Duration};
+    let mut context = tauri::generate_context!();
+    context.config_mut().identifier = format!("test.unicrew.nowindow.{}", std::process::id());
+    let config = &mut context.config_mut().app.windows[0];
+    config.visible = false;
+    config.url = WebviewUrl::External("about:blank".parse().unwrap());
+    prepare(&mut context);
+    let (tx, rx) = mpsc::channel();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .setup(move |app| {
+            let data = app.path().app_local_data_dir()?;
+            let in_use = hold_like_webview(&data);
+            let made = create_main(app.handle());
+            drop(in_use);
+            let _ = tx.send((made.is_err(), data));
+            app.handle().exit(0);
+            Ok(())
+        })
+        .build(context)
+        .unwrap();
+    app.run_return(|_, _| {});
+    let (failed, data) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    let _ = std::fs::remove_dir_all(data);
+    assert!(failed);
 }
 
 /// 自分で作った画面の部品のうち、本体の命令を使わない所だけを取り込む。

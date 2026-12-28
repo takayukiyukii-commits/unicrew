@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Smartphone, X } from "lucide-react";
@@ -168,11 +169,11 @@ export function AndroidSettings({ enabled, onEnable, permissions }: {
   const { t } = useTranslation();
   const here = androidAvailable();
   return <section className="space-y-1.5 text-xs text-[var(--color-text)] [overflow-wrap:anywhere]">
-    <label className={line + " font-semibold"}>
+    <SettingRow item="androidPreview" className={line + " font-semibold"}>
       <input data-testid="setting-androidPreview" type="checkbox" role="switch" aria-describedby="android-help"
         disabled={!here && !enabled} checked={enabled} onChange={(e) => onEnable(e.target.checked)} />
       {t("settingsItem.androidPreview")} · {t("android.experimental")}
-    </label>
+    </SettingRow>
     <p id="android-help" className="text-[var(--color-secondary-text)]">{t(here ? "android.hint" : "android.windows")}</p>
     {here && enabled && <>
       <Devices />

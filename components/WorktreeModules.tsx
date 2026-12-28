@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { checkModules } from "@/lib/tauri";
@@ -15,7 +16,7 @@ export function WorktreeModules({ scope, mode, shared, onChange }: {
   const project = scope === "project";
   const description = "modules-help-" + scope;
   return <div className="min-w-0 space-y-1">
-    <label className="flex flex-wrap items-center justify-between gap-2">
+    <SettingRow item="worktreeSubmodules">
       <span className="font-medium">{t("settingsItem.worktreeSubmodules")}</span>
       <select value={mode ?? (project ? "" : "none")} aria-describedby={description}
         data-testid={scope === "shared" ? "setting-worktreeSubmodules" : undefined} data-module-mode={scope}
@@ -28,7 +29,7 @@ export function WorktreeModules({ scope, mode, shared, onChange }: {
         {project && <option value="">{t("projectPrefs.use", { value: t("modules." + (shared ?? "none")) })}</option>}
         {moduleModes.map((v) => <option value={v} key={v}>{t("modules." + v)}</option>)}
       </select>
-    </label>
+    </SettingRow>
     <p id={description} className="text-xs">{t(scope === "once" && mode === "none" ? "modules.offHint" : "modules.about")}</p>
   </div>;
 }

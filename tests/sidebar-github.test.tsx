@@ -3,9 +3,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitHubPanel } from "@/components/office/GitHubPanel";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
-import { githubActivity, githubPullList, githubProject, workspaceStatus } from "@/lib/tauri";
+import { githubActivity, githubPullList, githubProject, isTauri, workspaceStatus } from "@/lib/tauri";
 
 vi.mock("@/lib/tauri", () => ({
+  isTauri: vi.fn(),
   githubProject: vi.fn(), githubPullList: vi.fn(), githubActivity: vi.fn(), workspaceStatus: vi.fn(),
 }));
 
@@ -25,6 +26,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
+  vi.mocked(isTauri).mockReturnValue(true);
   vi.mocked(workspaceStatus).mockResolvedValue(status);
   vi.mocked(githubProject).mockResolvedValue(project);
   vi.mocked(githubActivity).mockResolvedValue({ items: [], limited: false });
@@ -66,6 +68,17 @@ it.each(["pulls", "issues"] as const)("左の %s を開くだけでは閲覧先�
   expect(githubActivity).toHaveBeenCalledTimes(1);
   expect(githubActivity).toHaveBeenCalledWith(source, project, section);
   expect(onDraft).not.toHaveBeenCalled();
+});
+
+it("ブラウザでは入口から案内だけを開き、作業場所や一覧を取得しない", async () => {
+  vi.mocked(isTauri).mockReturnValue(false);
+  await draw();
+  await click(entry("issues"));
+  expect(dialog.open).toBe(true);
+  expect(dialog.querySelector("[role=alert]")).not.toBeNull();
+  expect(workspaceStatus).not.toHaveBeenCalled();
+  expect(githubProject).not.toHaveBeenCalled();
+  expect(githubActivity).not.toHaveBeenCalled();
 });
 
 it("記録したブランチと異なるときは依頼先を決めない", async () => {

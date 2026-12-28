@@ -41,6 +41,7 @@ def verify(browser, lang, width):
         page.evaluate("window.phase='matched'")
         expect(page.locator("[data-pair-code]")).to_have_text("680045", timeout=8500)
         page.locator("[data-device-confirm]").click()
+        page.locator("[data-device-advanced] > summary").click()
         toggle = panel.locator("[data-tail-toggle]")
         expect(toggle).not_to_be_checked()
         expect(panel.locator("[data-device-install]")).to_be_visible()
@@ -80,6 +81,7 @@ def verify(browser, lang, width):
         assert page.evaluate("window.sharedName") == NAME
         assert "install" not in page.evaluate("window.ownerActions")
         page.locator("[data-device-stop]").click()
+        page.locator("[data-device-advanced] > summary").click()
         expect(toggle).to_have_count(1)
         expect(toggle).not_to_be_checked()
         expect(panel.locator("[data-device-install]")).to_have_count(1)

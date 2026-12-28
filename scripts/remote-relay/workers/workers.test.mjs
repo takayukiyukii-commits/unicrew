@@ -585,6 +585,54 @@ test("本人の部屋：無料は PC 3台まで、RUNner 利用中は上限な�
   }
 });
 
+test("無料の枠が足りないときだけ、UNIHUB での登録が終わった PC の分を空ける。足りている間・登録の直後・一覧の無い依頼では外さない", need, async () => {
+  const relay = await startWorkers({ now: 1_800_000_000_000 });
+  const call = (name, args) => relay.op({ op: "owner", owner: "o-free", call: name, args });
+  const add = (pc, live, binding = `b-${pc}`) => call("addPc", { pc, binding, live });
+  const pcs = async () => (await relay.owner("o-free").info()).pcs;
+  try {
+    const three = ["pc-1", "pc-2", "pc-3"];
+    for (const pc of three) assert.equal((await add(pc, three)).added, true);
+    assert.equal((await call("enroll", { pc: "pc-3", public: "A".repeat(43), device: "dev-a", access: "view" })).ok, true);
+    const live = ["pc-1", "pc-2", "pc-4"];
+    // 登録の直後：UNIHUB が一覧を作った後で登録したかもしれない
+    assert.deepEqual(await add("pc-4", live), { ok: false, why: "pc_limit" });
+    await relay.advance(61_000);
+    // 結び直しの直後も同じ（同じ PC でサインインし直した）
+    assert.equal((await add("pc-3", three, "b-again")).added, false);
+    assert.deepEqual(await add("pc-4", live), { ok: false, why: "pc_limit" });
+    await relay.advance(61_000);
+    assert.deepEqual(await add("pc-4"), { ok: false, why: "pc_limit" }, "一覧の無い依頼で外した");
+    // 足りている間は、終わった PC も残す（同じ PC が戻ったとき、スマホの許可をそのまま使える）
+    assert.equal((await add("pc-1", ["pc-1"])).added, false);
+    assert.deepEqual(await pcs(), three);
+    // 4台目：終わった PC の分だけが空く
+    assert.equal((await add("pc-4", live)).added, true);
+    assert.deepEqual(await pcs(), live);
+    assert.equal(await relay.op({ op: "ownerOf", pc: "pc-3" }), null);
+    // UNIHUB に残っている PC は、枠が無くても外さない
+    await relay.advance(61_000);
+    assert.deepEqual(await add("pc-3", [...three, "pc-4"], "b-again"), { ok: false, why: "pc_limit" });
+    assert.deepEqual(await pcs(), live);
+    // 空ければ戻れる。前の端末の許可は戻らず、PC には全部の取り消しが渡る
+    assert.equal((await add("pc-3", ["pc-1", "pc-3", "pc-4"], "b-again")).added, true);
+    assert.deepEqual(await pcs(), ["pc-1", "pc-4", "pc-3"]);
+    assert.equal((await relay.owner("o-free").state("pc-3")).kept, 1);
+    // 上限なし（RUNner 利用中）では、枠の都合で外さない
+    await relay.advance(61_000);
+    assert.equal(await relay.owner("o-free").setPlan("runner"), "runner");
+    assert.equal((await add("pc-5", ["pc-5"])).added, true);
+    assert.equal((await pcs()).length, 4);
+    // 無料に戻って上限を超えている間：残っている PC だけで数え直す
+    assert.equal(await relay.owner("o-free").setPlan("free"), "free");
+    await relay.advance(61_000);
+    assert.equal((await add("pc-5", ["pc-1", "pc-5"])).added, false);
+    assert.deepEqual(await relay.owner("o-free").info(), { plan: "free", limit: 3, pcs: ["pc-1", "pc-5"], usable: ["pc-1", "pc-5"] });
+  } finally {
+    await relay.close();
+  }
+});
+
 test("PC を外すと、その PC の線と端末の線を閉じ、札は出ず、前の札でも名乗れない。登録し直すと番号は続き、外す前に当てはめていない分は全部の取り消しになる", need, async () => {
   const relay = await startWorkers({ hubHttp: true, hubToken: "synthetic-token" });
   const at = (path) => fetch(`http://127.0.0.1:${relay.port}${path}`, { headers: { authorization: "Bearer synthetic-token" } });

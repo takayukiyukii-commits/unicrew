@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { vi, expect, it } from "vitest";
 import { emptyRun } from "../office/engine";
 import { buildOffice, OFFICE_TEMPLATES } from "../office/templates";
 import { ownerTarget, type OwnerContext } from "../office/owner-view";
@@ -301,4 +301,37 @@ it("文を切った許可には、Rust の確かめが通っても窓が答え�
   await relay.receive({ ticket: "t2", scope: "share-1", request: { action: "answer", prompt: short.question!.id, allow: true } });
   expect(reply()).toBe(true);
   expect(sent).toEqual([expect.objectContaining({ t: "permission", askId: "ask-2", allow: true })]);
+});
+
+it("画面の時計を止めても合図だけで次の会話差分を一度送る",async()=>{
+  const {relay,run,calls,last}=setup();
+  const {relayClock}=await import("../office/owner-link");
+  let work:Promise<void>|undefined;
+  const clock=relayClock(()=>{work=relay.tick()});
+  vi.useFakeTimers({toFake:["performance","setTimeout","clearTimeout","setInterval","clearInterval"]});
+  try{
+    clock.pulse();await work;
+    run.log.push({kind:"boss",staffId:null,id:"2",at:40,text:"合図だけの変更"});
+    vi.advanceTimersByTime(1000);
+    clock.pulse();await work;
+    expect(JSON.stringify(last("remote_relay_emit"))).toContain("合図だけの変更");
+    clock.backup();await work;
+    expect(calls.filter(c=>c.cmd==="remote_relay_emit")).toHaveLength(2);
+  }finally{vi.useRealTimers()}
+});
+
+it("鍵の話をしている報告は中継へ流し、会話へ入れたあとに共有が終わっても「入れた」と返す", async () => {
+  const { relay, last, sent, run, state, context } = setup();
+  const talk = "パスワードの入力欄を直しました";
+  run.log.push({ kind: "boss", staffId: null, id: "1", at: 30, text: talk });
+  run.log.push({ kind: "boss", staffId: null, id: "2", at: 31, text: "api_key=abcdef" });
+  await relay.tick();
+  const lines = (last("remote_relay_emit")!.full as { lines: { text: string }[] }).lines.map(l => l.text);
+  expect(lines).toEqual([talk, t("devices.hiddenLine")]);
+  // 入れた直後に共有が終わる（会話を切り替えた等）：断ったと返すと、同じ依頼がもう一度送られる
+  context.dispatch = input => { sent.push(input); state.context = undefined; return true };
+  const stamp = (last("remote_relay_share")!.shared as { jobs: string[] }[])[0].jobs[0];
+  await relay.receive({ ticket: "t1", scope: "share-1", request: { action: "send", text: talk, stamp } });
+  expect(sent).toHaveLength(1);
+  expect((last("remote_relay_reply") as { reply: { ok: boolean } }).reply.ok).toBe(true);
 });

@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { editorName, installedEditors, isEditorId, type EditorId } from "@/lib/document-open";
@@ -37,9 +38,9 @@ export function PreferredEditorSetting({ value, project, onChange }: {
   const description = !desktop ? t("preferred.desktop") : loading ? t("preferred.loading")
     : list === "failed" ? t("preferred.lookupFailed") : absent ? t("preferred.missing", { name: editorName(current) })
     : t("preferred.help");
-  return <div className="space-y-1.5 text-xs">
+  return <div data-editor-setting="" className="text-xs">
     <div className="flex min-w-0 items-center gap-1">
-      <label className="flex flex-wrap min-w-0 items-center gap-2 font-medium">
+      <SettingRow item="preferredEditor">
         {t("settingsItem.preferredEditor")}
         <select data-testid="setting-preferredEditor" className="min-w-0 max-w-full rounded-lg bg-[var(--color-surface)] p-1.5 text-[var(--color-text)]"
           aria-describedby="preferred-help" value={current ?? ""}
@@ -48,7 +49,7 @@ export function PreferredEditorSetting({ value, project, onChange }: {
           {absent && <option disabled value={current}>{editorName(current)}</option>}
           {options.map((id) => <option key={id} value={id}>{editorName(id)}</option>)}
         </select>
-      </label>
+      </SettingRow>
       {desktop && <button type="button" aria-label={t("preferred.retry")} title={t("preferred.retry")}
         disabled={loading} className="shrink-0 rounded-md p-2 hover:bg-[var(--color-surface)] disabled:opacity-50"
         onClick={() => { setList(undefined); setRevision((n) => n + 1); }}>

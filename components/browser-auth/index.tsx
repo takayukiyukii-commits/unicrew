@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { KeyRound, ShieldCheck } from "lucide-react";
+import { SettingGroup } from "@/components/SettingsLayout";
+import { KeyRound } from "lucide-react";
 import {
   loginState, ownerAction, registerConnection, requestLogin, stopLogin, validSite,
   type LoginAccount, type LoginPhase, type LoginRegistration, type LoginRequest, type LoginResult, type OwnerAction,
@@ -248,8 +249,8 @@ export function BrowserAuthSettings() {
       setBusy(false);
     }
   }
-  return <section className="uc-auth" aria-label={t("ブラウザのログイン", "Browser sign-ins")}>
-    <h3 className="uc-auth-line"><ShieldCheck size={16} aria-hidden />{t("ブラウザのログイン", "Browser sign-ins")}</h3>
+  return <SettingGroup item={{icon:"ShieldCheck",tone:"teal"}} className="uc-auth"
+    heading={<h3>{t("ブラウザのログイン", "Browser sign-ins")}</h3>}>
     {failure ? <Unavailable reason={failure} /> : <>
       <p>{t("仕事のブラウザでサイトを開き、接続を追加してください。ログインの許可に投稿・支払いは含みません。",
         "Open a site in the job browser to add a connection. Sign-in never authorizes posts or payments.")}</p>
@@ -279,5 +280,5 @@ export function BrowserAuthSettings() {
       {note && <p role="status">{note}</p>}
       <CliSetup />
     </>}
-  </section>;
+  </SettingGroup>;
 }

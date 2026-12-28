@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup } from "@/components/SettingsLayout";
 import { useId, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -38,12 +39,12 @@ export function ConversationAutomation({ target }: { target?: AutomationControl 
     setSaved(target.change(level));
   }
 
-  return <section data-testid="setting-automation" tabIndex={-1} className="space-y-2 rounded-lg py-2 [overflow-wrap:anywhere]">
-    <h5 className="font-semibold">{t("settingsItem.automation")}</h5>
+  return <SettingGroup item="automation" data-testid="setting-automation" tabIndex={-1}
+    heading={<h4>{t("settingsItem.automation")}</h4>} className="space-y-2 [overflow-wrap:anywhere]">
     {target ? <>
       <p className="text-xs text-[var(--color-secondary-text)]">{t("automation.target")} · <bdi className="font-medium text-[var(--color-text)]">{target.name}</bdi>
         {target.workspace && <> · <bdi dir="ltr">{target.workspace}</bdi></>}</p>
-      <div role="group" aria-label={chat("auto.title")} aria-describedby={hint} className="flex flex-wrap gap-1">
+      <div role="group" aria-label={chat("auto.title")} aria-describedby={hint} className="set-choices">
         {(["ask", "tools", "full"] as const).map((level) => <button type="button"
           key={level} aria-pressed={target.level === level} title={description(level)}
           className="rounded-md bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:underline aria-pressed:bg-[var(--color-text)] aria-pressed:text-[var(--color-surface)]"
@@ -57,5 +58,5 @@ export function ConversationAutomation({ target }: { target?: AutomationControl 
       {saved === false && <p role="alert" className="border-l-2 border-red-500 pl-2 text-xs font-medium text-[var(--color-text)]">{t("automation.failed")}</p>}
       <span role="status" className="sr-only">{saved ? t("automation.saved", { name: target.name, level: title(target.level) }) : ""}</span>
     </> : <p className="text-xs text-[var(--color-secondary-text)]">{t("automation.none")}</p>}
-  </section>;
+  </SettingGroup>;
 }

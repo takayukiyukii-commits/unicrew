@@ -26,5 +26,6 @@ export const num = (v, d) => {
 export const stubs = (env) => ({
   pc: (id) => env.PC_ROOM.get(env.PC_ROOM.idFromName(id)),
   owner: (id) => env.OWNER_ROOM.get(env.OWNER_ROOM.idFromName(id)),
-  keys: () => env.KEYS.get(env.KEYS.idFromName("keys")),
+  // 本番は非公開サービスに直接依頼する。未設定時に手元の合成鍵へ切り替えない。
+  keys: () => env.RELAY_STAGE === "production" ? env.SIGNER : env.KEYS.get(env.KEYS.idFromName("keys")),
 });

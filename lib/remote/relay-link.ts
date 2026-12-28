@@ -1,17 +1,20 @@
 /**
- * 端末接続の段2（開発用の門の内側だけ）：共有中の会話を、手元の中継との線（src-tauri/src/remote_relay/）へ流し、
+ * スマホとの共有中だけ、会話を中継との線（src-tauri/src/remote_relay/）へ流し、
  * 端末からの命令を、既存の端末接続（owned_link）と同じ決まりで会話へ入れる。
  *
  * - 共有の選び方・見るだけ／操作の区別・許可の確かめは、既存のもの（owner-link.ts の共有・owner-view.ts の RemoteView）をそのまま使う。
  *   新しい決まりは作らない。端末ごとの見るだけ／操作は、PC 役（Rust）が登録のときの範囲で決める（見るだけの端末の命令は read_only）。
  * - 出すのは、既存の共有で端末へ渡している表示（RemoteView.snapshot）の一部だけ。1 枠（16KB）に収まるように、古い行から落とす。
  *   秘密の入力欄・AI のログイン情報・ファイルシステムは、もともと表示に入っていない（ここでも足さない）。
- * - Rust の門が閉じているとき（配布版・開発用の環境変数が無い）は、`remote_relay_status` が active を返さないので、何も始めない。
+ * - 中身は PC で許可した本人のスマホだけが読める（端末どうしの暗号化）。ここで伏せるのは、鍵やパスワードの値に見える文だけ
+ *   （shareable）。「パスワードの欄を直した」のような話まで伏せると、仕事の報告が読めなくなる。
+ * - Rust がいまの共有に対して接続を用意した後だけ、差分を送る。
  * - 許可・確認の文を 1 枠に収めるために切ったときは、端末からは答えられないようにする（canAnswer: false・「PC で確かめて」の印）。
  * - 端末の命令は、会話へ入れる直前に札で Rust へ確かめる（`remote_relay_check`：その命令を出した接続がいまも生きていて、
  *   紐付けが渡したときと同じ世代か）。通らなければ入れない（端末が切れた・取り消された・共有が終わったあとの命令を入れない）。
  */
 import { ownerAccess, ownerTarget, RemoteView, type DirectCommand, type OwnerContext, type Sharing } from "../office/owner-view";
+import { shareable } from "../office/shareable";
 import { remember, viewReply, type Sent, type Snapshot } from "../office/view-delta";
 import { t } from "../i18n";
 
@@ -118,7 +121,7 @@ export interface RelayHost {
 
 /** 1 つの共有を、段2の線へ流す。共有が終わったら stop。 */
 export class RelayShare {
-  readonly view = new RemoteView();
+  readonly view = new RemoteView(shareable);
   private feed = new RelayFeed();
   private bound = "";
   /** 最後に紐付けた、端末から答えられる確認の番号（文を切った確認・答えられない確認は入らない） */
@@ -175,7 +178,8 @@ export class RelayShare {
       }
     } catch (error) { console.warn("端末からの操作を処理できませんでした", error instanceof Error ? error.name : "request") }
     try {
-      await this.host.invoke("remote_relay_reply", { ticket: msg.ticket, reply: { ok: ok && !!this.host.context() } });
+      // 会話へ入れたあとに共有が終わっても「入れた」と返す（断ったと返すと、同じ依頼をもう一度送らせてしまう）
+      await this.host.invoke("remote_relay_reply", { ticket: msg.ticket, reply: { ok } });
     } catch { /* 待っている側が時間切れにする */ }
     if (ok) void this.tick();
   }

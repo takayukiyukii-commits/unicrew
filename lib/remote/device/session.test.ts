@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { decodeBase64Url, encodeBase64Url, encodeFrame, ourHello, parseFrame, CAP_EVENTS, CAP_RESUME, CAP_SNAPSHOT, type Frame } from "../protocol";
 import { deviceIdFor, prologue, ticketExp, type NoiseSession } from "./noise";
+import { notApplied } from "./notice";
 import {
   backoffMs,
   DeviceSession,
@@ -9,6 +10,7 @@ import {
   ticketError,
   MAX_TICKET_FAILS,
   OPEN_TIMEOUT_MS,
+  KNOWN_MS,
   QUERY_AFTER_MS,
   RESUME_GAP_MS,
   SHARE_RETRY_MS,
@@ -95,7 +97,15 @@ describe("端末の側の接続の進め方", () => {
         ["ended", reason === "pending" ? "ticket" : "account_check"]);
     }
   });
-  for (const reason of ["revoked", "choose_devices", "share_changed"] as const) {
+  it("受付停止は、共有の終わりと分けて伝えて止める", async () => {
+    for (const [reason, notice] of [["disabled", "paused"], ["not_sharing", "share_changed"], ["unavailable", "share_changed"]]) {
+      const r = rig({ ticket: async () => { throw ticketError({ reason }); } });
+      r.s.start();
+      await flush();
+      expect([r.s.phase, r.s.notice]).toEqual(["ended", notice]);
+    }
+  });
+  for (const reason of ["revoked", "choose_devices", "share_changed", "paused"] as const) {
     it(`札の確認が ${reason} の場合、接続中でも再接続時でも再試行しない`, async () => {
       for (const connected of [true, false]) {
         const r = rig({ ttl: 60_000 });
@@ -207,9 +217,9 @@ describe("端末の側の接続の進め方", () => {
     expect(r.frames().filter((f) => f.t === "resume").at(-1)).toEqual({ t: "resume", conv: "share-1", lastSeq: 1 });
   });
 
-  it("つなぎ直しの間は 1・2・4…秒で上限 30 秒、半分から全部までに揺らす", () => {
-    expect([0, 1, 2, 3, 4, 5, 6, 20].map((a) => backoffMs(a, 1))).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
-    expect([0, 1, 5].map((a) => backoffMs(a, 0))).toEqual([500, 1000, 15000]);
+  it("つなぎ直しの間は 1・2・4…秒で上限 10 秒、半分から全部までに揺らす", () => {
+    expect([0, 1, 2, 3, 4, 5, 6, 20].map((a) => backoffMs(a, 1))).toEqual([1000, 2000, 4000, 8000, 10000, 10000, 10000, 10000]);
+    expect([0, 1, 5].map((a) => backoffMs(a, 0))).toEqual([500, 1000, 5000]);
     expect(backoffMs(2, 0.5)).toBe(3000);
     expect(backoffMs(-1, 2)).toBe(1000);
   });
@@ -228,7 +238,7 @@ describe("端末の側の接続の進め方", () => {
     }
     expect(waits).toEqual([500, 1000, 2000, 4000]);
     await r.up();
-    r.t.now += 30_000;
+    r.t.now += 10_000;
     r.s.closed(4000, "failed");
     const opens = r.t.opens;
     r.after(500);
@@ -384,6 +394,25 @@ describe("端末の側の接続の進め方", () => {
     expect(outcome).toEqual({ ok: true, state: "none", duplicate: false });
   });
 
+  it("PC が番号を忘れる 24 時間の手前からは、「無い」を「届いていない」と言わない（二重に頼ませない）", async () => {
+    // PC の控えは 24 時間（src-tauri の dedupe_ttl_ms）。それより手前で切り替わること
+    expect(KNOWN_MS).toBeLessThan(24 * 60 * 60 * 1000);
+    for (const [asleep, state] of [[KNOWN_MS - 60_000, "none"], [KNOWN_MS, "unknown"], [25 * 60 * 60 * 1000, "unknown"]] as const) {
+      const r = rig();
+      r.s.start();
+      await r.up();
+      let outcome: CommandOutcome | undefined;
+      void r.s.command("send", "stamp-1", "続きを").then((o) => { outcome = o; });
+      const commandId = (r.frames().at(-1) as Extract<Frame, { t: "command" }>).commandId;
+      r.s.closed(4000, "failed");
+      r.after(asleep);
+      await r.up();
+      r.pc({ t: "result", commandId, state: "none" });
+      await flush();
+      expect(outcome).toEqual({ ok: true, state, duplicate: false });
+    }
+  });
+
   it("返事の来ない命令は、しばらくして結果を 1 回だけ問い合わせる", async () => {
     const r = rig();
     r.s.start();
@@ -416,6 +445,19 @@ describe("端末の側の接続の進め方", () => {
     expect(v.s.phase).toBe("live");
     expect(v.frames().filter((f) => f.t === "query")).toEqual([]);
     expect(await v.s.command("stop", "stamp-1")).toEqual({ ok: false, why: "view_only" });
+  });
+
+  it("PC が見るだけと断った命令は、断られたと分かる（送ったまま切れた命令と混ぜない）", async () => {
+    const r = rig();
+    r.s.start();
+    await r.up();
+    const sent = r.s.command("stop", "stamp-1");
+    const id = (r.frames().at(-1) as Extract<Frame, { t: "command" }>).commandId;
+    r.pc({ t: "error", code: "read_only", commandId: id });
+    const outcome = await sent;
+    expect(outcome).toEqual({ ok: false, why: "read_only" });
+    expect(notApplied(outcome)).toBe(true);
+    expect(r.s.canControl).toBe(false);
   });
 
   it("版が合わない・使う PC の選び直しは、やめて知らせる", async () => {
@@ -568,4 +610,21 @@ describe("端末の側の小さな部品", () => {
     for (const bad of ["", "a.b", "a.b.c.d", "a.!!.c", `a.${encodeBase64Url(enc.encode("[]"))}.c`, `a.${encodeBase64Url(enc.encode('{"exp":"1"}'))}.c`, `a.${encodeBase64Url(enc.encode('{"exp":-1}'))}.c`])
       expect(ticketExp(bad), bad).toBeNull();
   });
+});
+
+it("共有の終了は再試行しない。圏外なら読み直さずに同じ会話へ戻る",async()=>{
+  const closed=rig({ticket:async()=>{throw ticketError({reason:"not_sharing"})}});
+  closed.s.start();
+  await flush();
+  expect([closed.s.phase,closed.s.notice]).toEqual(["ended","share_changed"]);
+  const back=rig();
+  const ticket=back.host.ticket;
+  back.host.ticket=async()=>{throw ticketError({reason:"offline"})};
+  back.s.start();
+  await flush();
+  expect([back.s.phase,back.s.notice]).toEqual(["waiting","pc_asleep"]);
+  back.host.ticket=ticket;
+  back.after(60000);
+  await back.up();
+  expect(back.s.phase).toBe("live");
 });

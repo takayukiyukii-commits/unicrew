@@ -7,15 +7,20 @@
 // - 台帳に積んだ1件は、鍵の部屋で署名を付けて、その PC の部屋（中継）へ押す。PC の線が無ければ、つなぎ直したときに PC の部屋が取りに来る
 // - 押し出しが失敗したら（部屋どうしの呼び出しの誤り）、目覚まし（alarm）でやり直す。
 //   失敗したままの PC へ次の1件を積んだときは、まだ渡していない分を番号の順に全部押す（後の番号を先に渡さない）
-// 区分の正本は UNIHUB（RUNner の判定）。ここに置くのは写し。写す口（本番）はまだ無く、試験の操作からだけ変えられる。
+// 区分の正本は UNIHUB。管理から届いた写しを使う。
 import { DurableObject } from "cloudflare:workers";
+import { production } from "../production/intake.mjs";
 import { KEEP, emptyLedger, makeLedger, plain } from "../../ledger.mjs";
 import { clockOf, devState, num, stubs } from "./env.mjs";
 
 /** 無料で登録できる PC の数（設計 7-1） */
 export const FREE_PCS = 3;
+/** 登録・結び直しからこの時間（ms）のうちは、UNIHUB の一覧に無くても外さない（UNIHUB が一覧を作った後で登録したかもしれない） */
+const SETTLE_MS = 60_000;
 /** 押し出しのやり直しの回数の上限（これを超えたら、PC がつなぎ直したときに渡る分に任せる） */
 const MAX_TRIES = 8;
+
+const emptyMeta = () => ({ plan: "free", pcs: [], active: [], retry: [], tries: 0 });
 
 export class OwnerRoom extends DurableObject {
   constructor(ctx, env) {
@@ -25,7 +30,7 @@ export class OwnerRoom extends DurableObject {
     this.cache = new Map();
     this.dirty = new Set();
     this.queue = Promise.resolve();
-    this.meta = { plan: "free", pcs: [], active: [], retry: [], tries: 0 };
+    this.meta = emptyMeta();
     this.ledger = makeLedger({
       clock: this.clock,
       perDay: num(env.PER_DAY, 20),
@@ -127,28 +132,53 @@ export class OwnerRoom extends DurableObject {
 
   /**
    * PC を登録する。無料は 3台まで。ほかの人が登録した PC は登録できない。
+   * live＝UNIHUB に登録が残っている PC（枠が足りないときの片付けに使う。trim）
    * @returns {Promise<{ ok: true, added: boolean } | { ok: false, why: "pc_limit" | "taken" }>}
    */
-  addPc({ owner, pc, binding }) {
+  addPc({ owner, pc, binding, live }) {
     return this.run(async () => {
       // 一覧で外した PC を次の定期照会で勝手に復活させない。結び直しには新しい本人確認が要る。
       if (binding && this.meta.removed?.[pc] === binding) return { ok: false, why: "removed" };
+      await this.trimNow(owner, live, pc);
       const current = this.meta.pcs.find((p) => p.id === pc);
       if (current) {
-        if (binding && current.binding !== binding) {
-          current.binding = binding;
+        // 旧形式の登録に初めて更新が来たときも、同じ本人と確認してから印を付ける。
+        if (!current.registration && production(this.env)) {
+          const r = await stubs(this.env).pc(pc).setOwner({ pc, owner });
+          if (!r.ok || !r.registration) return { ok: false, why: "taken" };
+          current.registration = r.registration;
           await this.saveMeta();
         }
-        return { ok: true, added: false };
+        if (binding && current.binding !== binding) {
+          current.binding = binding;
+          current.at = this.clock.now();
+          await this.saveMeta();
+        }
+        return { ok: true, added: false, ...(current.registration ? { registration: current.registration } : {}) };
       }
       const lim = this.limit();
       if (lim !== null && this.meta.pcs.length >= lim) return { ok: false, why: "pc_limit" };
       const r = await stubs(this.env).pc(pc).setOwner({ pc, owner });
       if (!r.ok) return { ok: false, why: "taken" };
-      this.meta.pcs.push({ id: pc, at: this.clock.now(), ...(binding ? { binding } : {}) });
+      const registration = r.registration ? { registration: r.registration } : {};
+      this.meta.pcs.push({ id: pc, at: this.clock.now(), ...registration, ...(binding ? { binding } : {}) });
       if (this.meta.removed) delete this.meta.removed[pc];
       await this.saveMeta();
-      return { ok: true, added: true };
+      return { ok: true, added: true, ...registration };
+    });
+  }
+
+  // PC 側の始末が全て済むまで一覧を保つ。一部だけ失敗しても、同じ依頼でやり直せる。
+  forget({ owner }) {
+    return this.run(async () => {
+      const pcs = new Set([...this.meta.pcs.map((p) => p.id), ...Object.keys(this.meta.removed ?? {})]);
+      await Promise.all([...pcs].map((pc) => stubs(this.env).pc(pc).forget({ owner })));
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.cache.clear();
+      this.dirty.clear();
+      this.meta = emptyMeta();
+      return { ok: true };
     });
   }
 
@@ -159,27 +189,55 @@ export class OwnerRoom extends DurableObject {
    */
   removePc({ owner, pc }) {
     return this.run(async () => {
-      if (!this.has(pc)) return { ok: true, removed: false };
-      await this.load(pc);
-      const seq = this.cache.get(pc).seq;
       const binding = this.meta.pcs.find((p) => p.id === pc)?.binding;
       if (binding) {
         this.meta.removed ??= {};
         this.meta.removed[pc] = binding;
       }
-      this.meta.pcs = this.meta.pcs.filter((p) => p.id !== pc);
-      this.meta.active = (this.meta.active ?? []).filter((p) => p !== pc);
-      this.meta.retry = this.meta.retry.filter((p) => p !== pc);
-      this.cache.delete(pc);
-      this.dirty.delete(pc);
-      // 手元で前回の最終番号まで受け取っていても、登録し直したときに旧端末の許可を残さない。
-      if (binding) await this.ctx.storage.put(`led:${pc}`, { ...emptyLedger(), seq: seq + 1, log: [{ kind: "revoke", seq: seq + 1, device: null }] });
-      else if (seq > 0) await this.ctx.storage.put(`led:${pc}`, { ...emptyLedger(), seq });
-      else await this.ctx.storage.delete(`led:${pc}`);
-      await this.saveMeta();
-      await stubs(this.env).pc(pc).clearOwner({ pc, owner });
-      return { ok: true, removed: true };
+      if (this.has(pc)) {
+        await this.drop(owner, pc);
+        return { ok: true, removed: true };
+      }
+      // 前の依頼が PC の部屋の片付けだけ失敗していたときは、同じ依頼でやり直せる
+      if (this.meta.removed?.[pc]) await stubs(this.env).pc(pc).clearOwner({ pc, owner });
+      return { ok: true, removed: false };
     });
+  }
+
+  /** 一覧から消し、台帳の中身を捨てて、PC の線を閉じる。順番待ち（run）の中から呼ぶ */
+  async drop(owner, pc) {
+    await this.load(pc);
+    const seq = this.cache.get(pc).seq;
+    const binding = this.meta.pcs.find((p) => p.id === pc)?.binding;
+    this.meta.pcs = this.meta.pcs.filter((p) => p.id !== pc);
+    this.meta.active = (this.meta.active ?? []).filter((p) => p !== pc);
+    this.meta.retry = this.meta.retry.filter((p) => p !== pc);
+    this.cache.delete(pc);
+    this.dirty.delete(pc);
+    // 手元で前回の最終番号まで受け取っていても、登録し直したときに旧端末の許可を残さない。
+    if (binding) await this.ctx.storage.put(`led:${pc}`, { ...emptyLedger(), seq: seq + 1, log: [{ kind: "revoke", seq: seq + 1, device: null }] });
+    else if (seq > 0) await this.ctx.storage.put(`led:${pc}`, { ...emptyLedger(), seq });
+    else await this.ctx.storage.delete(`led:${pc}`);
+    await this.saveMeta();
+    await stubs(this.env).pc(pc).clearOwner({ pc, owner });
+  }
+
+  /**
+   * 枠が足りないとき（4台目が来た・無料に戻って上限を超えている）だけ、UNIHUB での登録が終わった PC の分を空ける。
+   * 期限が切れた PC と、外した知らせが中継に届かなかった PC がこれに当たる。画面の一覧に出ないので、本人は選んで外せない。
+   * 足りている間は残す：同じ PC が戻ったとき、スマホの許可をそのまま使える。
+   * 外した印（removed）は付けない：UNIHUB に登録がある PC なら、次の照会で自分で戻れる。
+   */
+  trim({ owner, live }) {
+    return this.run(() => this.trimNow(owner, live));
+  }
+
+  async trimNow(owner, live, adding) {
+    const lim = this.limit();
+    const more = adding === undefined || this.has(adding) ? 0 : 1;
+    if (!live || lim === null || this.meta.pcs.length + more <= lim) return;
+    const until = this.clock.now() - num(this.env.SETTLE_MS, SETTLE_MS);
+    for (const p of this.meta.pcs.filter((p) => p.id !== adding && p.at < until && !live.includes(p.id))) await this.drop(owner, p.id);
   }
 
   /**
@@ -281,6 +339,23 @@ export class OwnerRoom extends DurableObject {
   }
 
   /**
+   * PC の前で断った・外した端末を、登録の一覧から外す（次に札を求めたスマホへ「取り消し」が伝わる）。
+   * PC はもう当てはめているので、台帳に積まず、PC へ押し返さない（世代を上げず、ほかの端末を切らない）。
+   */
+  dropDevice({ pc, device }) {
+    return this.run(async () => {
+      if (!this.has(pc)) return;
+      await this.load(pc);
+      const row = this.cache.get(pc);
+      const left = (row.devices ?? []).filter((d) => d.id !== device);
+      if (left.length === (row.devices ?? []).length) return;
+      row.devices = left;
+      this.dirty.add(pc);
+      await this.flush();
+    });
+  }
+
+  /**
    * PC の部屋が、名乗り・一覧のときに取りに来る：PC が当てはめたと名乗った番号を覚え（下がることはない）、
    * PC がまだ当てはめていない分（署名つき）と、一覧に重ねる取り消しを返す。
    * 覚えるのを先にする：台帳より新しい番号を名乗った PC には、その先から数える（あとで覚えると、あいだに積んだ1件が古い番号になり、PC が捨てる）。
@@ -289,6 +364,7 @@ export class OwnerRoom extends DurableObject {
   async sync({ pc, applied }) {
     if (!this.has(pc)) return { pending: [], revokes: [] };
     await this.load(pc);
+    if (!this.has(pc)) return { pending: [], revokes: [] };
     this.ledger.ack(pc, applied);
     const revokes = this.ledger.revokesAfter(pc, applied);
     const list = this.ledger.pending(pc, applied);
@@ -308,6 +384,7 @@ export class OwnerRoom extends DurableObject {
   alarm() {
     return this.run(async () => {
       const s = stubs(this.env);
+      if (!this.meta.retry.length) return;
       const again = [];
       for (const pc of this.meta.retry) {
         if (!this.has(pc)) continue;

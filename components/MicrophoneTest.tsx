@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup, SettingTile } from "@/components/SettingsLayout";
 import { microphoneId, type MicChoice } from "@/lib/voice/microphones";
 
 import { useEffect, useRef, useState } from "react";
@@ -15,7 +16,7 @@ export function MicrophoneTest({ choices }: { choices?: MicChoice[] } = {}) {
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(duration);
   const current = useRef<AbortController | null>(null);
-  const section = useRef<HTMLElement>(null);
+  const section = useRef<HTMLDivElement>(null);
   const active = phase === "waiting" || phase === "listening";
 
   useEffect(() => {
@@ -101,13 +102,13 @@ export function MicrophoneTest({ choices }: { choices?: MicChoice[] } = {}) {
   }
 
   return (
-    <section ref={section} className="space-y-2 px-4 py-3 text-[13px]" aria-labelledby="mic-test-heading">
-      <h4 id="mic-test-heading" className="font-semibold">{t("settingsItem.microphone")}</h4>
+    <SettingGroup ref={section} item="microphone" heading={<h4 id="mic-test-heading">{t("settingsItem.microphone")}</h4>}
+      className="space-y-2 text-[13px]" aria-labelledby="mic-test-heading">
       <p className="text-xs text-[var(--color-muted)]">{t("mic.local")}</p>
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" data-testid="setting-microphone"
           className="rounded-lg bg-slate-100 px-3 py-2 font-medium text-slate-900 hover:bg-slate-200"
-          onClick={() => active ? current.current?.abort() : void start()}>
+          onClick={() => active ? current.current?.abort() : void start()}><SettingTile item="microphone" />
           {t(active ? "mic.stop" : "mic.start")}
         </button>
         {phase === "listening" && <>
@@ -118,6 +119,6 @@ export function MicrophoneTest({ choices }: { choices?: MicChoice[] } = {}) {
       <p role="status" className="text-xs empty:hidden">
         {phase !== "idle" && t(`mic.${phase}`)}
       </p>
-    </section>
+    </SettingGroup>
   );
 }

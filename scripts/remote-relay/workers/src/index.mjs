@@ -9,7 +9,9 @@
 //   時計を止める・何でも札を作る・形をそのまま PC へ渡す・押し出しをわざと失敗させる、は受けない
 // 既定では、線の振り分けのほかは何も開かない。鍵（DEV_KEYS=1）が無ければ、どの札も通らない。
 import { ID_RE } from "../../room-core.mjs";
+import { sourceKey } from "../production/source.mjs";
 import { manage } from "./management.mjs";
+import { control, limitOf, production } from "../production/intake.mjs";
 import { pageAsset } from "../../device-page/assets.mjs";
 import { clockOf, devMode, devState, num, stubs } from "./env.mjs";
 
@@ -18,6 +20,9 @@ export { OwnerRoom } from "./owner-room.mjs";
 export { PcRoom } from "./pc-room.mjs";
 
 const empty = (status) => new Response(null, { status });
+// 受付の開け閉めは、返事の頭（x-uc-intake）でも答える。番号だけでは、故障や Cloudflare が返す 503・429 と見分けられない
+const gate = (status, intake, more) => new Response(null, { status, headers: { "x-uc-intake": intake, ...more } });
+const limited = (seconds) => gate(429, "open", { "retry-after": String(seconds) });
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 // 合い言葉が設定に無いときは、どの値も通さない（「Bearer undefined」のような値で通る道を作らない）
@@ -157,8 +162,14 @@ const worker = {
       if (req.method !== "POST" || u.search || req.headers.has("origin") || req.headers.has("cookie")) return empty(404);
       if (!bearer(req, env.RELAY_MANAGEMENT_TOKEN)) return empty(401);
       if (Number(req.headers.get("content-length")) > 4096) return empty(413);
+      let input;
       try {
-        const result = await manage(env, await req.json());
+        input = await req.json();
+      } catch {
+        return json({ ok: false, reason: "refused" }, 403);
+      }
+      try {
+        const result = await manage(env, input);
         return json(result, result.ok ? 200 : 403);
       } catch {
         return json({ ok: false, reason: "retry" }, 503);
@@ -173,6 +184,21 @@ const worker = {
     if (kind === "ws" || kind === "pc") {
       if (more !== undefined || !ID_RE.test(id ?? "")) return empty(404);
       if (req.method !== "GET" || req.headers.get("upgrade")?.toLowerCase() !== "websocket") return empty(426);
+      if (production(env)) {
+        if (env.INTAKE !== "open") return gate(503, "closed");
+        if (typeof env.SOURCE_LIMIT?.limit !== "function") return empty(503);
+        const key = sourceKey(req.headers.get("cf-connecting-ip"));
+        const result = await env.SOURCE_LIMIT.limit({ key });
+        if (result?.success === false) return limited(60);
+        if (result?.success !== true) return empty(503);
+        // 部屋を起こす前に全体の入場枠を取る。名乗りの残り時間には転送時間も含める。
+        const at = await control(env).reserve(limitOf(env));
+        if (at === null) return limited(10);
+        if (!Number.isSafeInteger(at)) return empty(503);
+        const forwarded = new Request(req.url, { headers: { upgrade: "websocket" } });
+        forwarded.headers.set("x-uc-admitted", String(at));
+        return stubs(env).pc(id).fetch(forwarded);
+      }
       return stubs(env).pc(id).fetch(req);
     }
     if (kind === "hub") return env.HUB_HTTP === "1" && env.HUB_TOKEN ? hubHttp(req, env, u) : empty(404);

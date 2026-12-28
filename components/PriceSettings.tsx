@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingRow } from "@/components/SettingsLayout";
 import { useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { priceFields, priceTargets, updateRate, type PriceField, type PriceTarget } from "@/lib/office/pricing";
@@ -59,14 +60,13 @@ export function PriceSettings() {
   const prices = usePrices();
   return (
     <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
-      <h4 className="font-semibold">{t("settingsNav.usage")}</h4>
       <p>{t("price.explain")}</p>
-      <label className="flex flex-wrap items-center gap-2">{t("price.model")}
+      <SettingRow item="prices">{t("price.model")}
         <select data-testid="setting-prices" className="rounded-md border bg-[var(--color-surface)] px-2 py-1.5" value={target}
           onChange={(e) => setTarget(e.target.value as PriceTarget)}>
           {priceTargets.map((id) => <option key={id} value={id}>{priceLabels[id]}</option>)}
         </select>
-      </label>
+      </SettingRow>
       {!prices ? <p role="alert">{t("price.storage")}</p> :
         <div className="grid gap-3 sm:grid-cols-2">
           {priceFields.filter((field) => field !== "write" || target.startsWith("claude.") || target === "cursor").map((field) =>

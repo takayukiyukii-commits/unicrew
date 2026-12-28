@@ -65,7 +65,8 @@ async function screenFiles() {
   entries.push(join(next, "client", "app-next.js"));
   const options = {
     conditions: ["style"], jsx: "automatic", platform: "browser", define: { "process.env.NODE_ENV": '"production"' },
-    loader: { ".woff": "empty", ".woff2": "empty", ".ttf": "empty" },
+    // 本体のマークも依存元ファイルとして追跡し、画像をコードとして解析しない。
+    loader: { ".woff": "empty", ".woff2": "empty", ".ttf": "empty", ".png": "dataurl" },
     plugins: [{
       name: "unicrew",
       setup(b) {
@@ -119,6 +120,18 @@ function declared(dir, seen = new Set()) {
   return seen;
 }
 
+function npmPart(dir) {
+  const { name, version, license } = json(join(dir, "package.json"));
+  const inside = dir.match(/\/next\/dist\/compiled\/(.+)$/);
+  return {
+    name: inside ? inside[1] : name, version: inside ? `next ${json(join(ROOT, "node_modules", "next", "package.json")).version}` : version,
+    license: typeof license === "string" ? license : license?.type ?? "", texts: licenseTexts(dir, name),
+  };
+}
+
+/** 束ねた1つのファイルに実際に入った、npm の部品。files は esbuild の metafile の outputs にあるファイル。 */
+export const bundledParts = (files) => [...new Set(files.map((file) => owner(slash(file))))].filter(Boolean).map(npmPart);
+
 export async function npmParts() {
   const dirs = new Set([...(await screenFiles())].map(owner));
   // next.config.ts がそのまま複写する部品（エディタ・PDF・SQLite）。中のフォントや色の定義も一緒に配る。
@@ -129,26 +142,18 @@ export async function npmParts() {
   dirs.delete(undefined);
 
   const next = join(ROOT, "node_modules", "next");
-  const nextVersion = json(join(next, "package.json")).version;
-  const parts = [...dirs].map((dir) => {
-    const { name, version, license } = json(join(dir, "package.json"));
-    const inside = dir.match(/\/next\/dist\/compiled\/(.+)$/);
-    return {
-      name: inside ? inside[1] : name, version: inside ? `next ${nextVersion}` : version,
-      license: typeof license === "string" ? license : license?.type ?? "", texts: licenseTexts(dir, name),
-    };
-  });
+  const parts = [...dirs].map(npmPart);
   // 古いブラウザー向けの補い。Next.js が中身だけを持っていて、許諾文は付いていない。
   const coreJs = read(join(next, "dist", "build", "polyfills", "polyfill-nomodule.js")).match(/zloirock\/core-js\/blob\/v([\d.]+)\/LICENSE/);
   if (coreJs) parts.push({ name: "core-js", version: coreJs[1], license: "MIT", texts: [] });
   return parts;
 }
 
-export function rustParts() {
+export function rustParts(folder = join(ROOT, "src-tauri"), targets = TARGETS) {
   const found = new Map();
-  for (const target of TARGETS) {
+  for (const target of targets) {
     const { packages, resolve } = JSON.parse(execFileSync("cargo",
-      ["metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", target, "--manifest-path", join(ROOT, "src-tauri", "Cargo.toml")],
+      ["metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", target, "--manifest-path", join(folder, "Cargo.toml")],
       { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "inherit"] }));
     const byId = new Map(packages.map((p) => [p.id, p]));
     const nodes = new Map(resolve.nodes.map((n) => [n.id, n]));

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { History } from "lucide-react";
+import { SettingGroup, SettingTile } from "@/components/SettingsLayout";
 import { useTranslation } from "@/lib/i18n";
 import { recordTime, savedInspectionHistory, watchInspectionHistory } from "@/lib/site-inspection/history";
 import { diagnose, findings, findingText, hasPage, indicatorName, type Language } from "@/lib/site-inspection/report";
@@ -22,7 +22,7 @@ function SavedCheck({ row, language }: { row: InspectionRecord; language: Langua
       ? (ja ? "取得済み・指摘 " + codes.length + "件" : "Checked · " + codes.length + " findings")
       : (ja ? "未確認" : "Unchecked")}</p>
     <details>
-      <summary>{ja ? "保存した結果" : "Saved result"}</summary>
+      <summary><SettingTile item="inspectionHistory" />{ja ? "保存した結果" : "Saved result"}</summary>
       <p>{ja ? "仕事 " : "Job "}{row.jobId} · {ja ? "区画 " : "Profile "}{row.profileId}</p>
       <p>{ja ? "点検の許可期限 " : "Permission end "}{stamp(row.expiresAt, language)}</p>
       {!row.ok && <p>{diagnose(row.reason, language)}</p>}
@@ -89,10 +89,9 @@ export function InspectionHistorySettings() {
     </div>;
   }
 
-  return <section className="uci-inspection uci-archive" aria-label={t("settingsItem.inspectionHistory")}>
+  return <SettingGroup item="inspectionHistory" className="uci-inspection uci-archive"
+    heading={<h3>{t("settingsItem.inspectionHistory")}</h3>}>
     <div className="uci-row">
-      <History size={16} aria-hidden />
-      <h3>{t("settingsItem.inspectionHistory")}</h3>
       <button type="button" data-testid="setting-inspectionHistory" aria-expanded={open}
         onClick={() => { if (open) { setSaved(undefined); setPending(undefined); setError(undefined); setRemoved(false); } else read(); }}>
         {open ? (ja ? "一覧を閉じる" : "Close history") : (ja ? "履歴を見る" : "View history")}
@@ -118,5 +117,5 @@ export function InspectionHistorySettings() {
         </article>)}
       </div>}
     </>}
-  </section>;
+  </SettingGroup>;
 }

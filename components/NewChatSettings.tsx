@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingTile } from "@/components/SettingsLayout";
 import { useEffect, useImperativeHandle, useState, useSyncExternalStore, type Ref } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
@@ -107,8 +108,11 @@ export function NewChatSettings({ part, target, projectRef }: { part: Part; targ
 
   return <details className="text-[13px] text-[var(--color-text)] [overflow-wrap:anywhere]"
     onToggle={(e) => setShow(e.currentTarget.open)}>
-    <summary tabIndex={0} data-testid={"setting-" + section} className="cursor-pointer py-2 font-semibold">
-      {t("settingsItem." + section)}
+    <summary tabIndex={0} data-testid={"setting-" + section} className="cursor-pointer py-2 font-semibold"><SettingTile item={section} />
+      <span>{t("settingsItem." + section)}</span>
+      {selection && !missing && <span className="set-value">
+        {isAgent ? agentTitle(selection.agent.provider)+(selection.agent.choice ? " · "+modelLabel(selection.agent.choice) : "") : name(selection.level)}
+      </span>}
     </summary>
     {show && <div className="space-y-3 pb-3">
       {initial && <div role="group" aria-label={t("start.scope")} className={row}>
@@ -126,7 +130,7 @@ export function NewChatSettings({ part, target, projectRef }: { part: Part; targ
         <p className="text-xs">{t("start.unchanged")}{local ? " · " + t(changed ? "settingsNav.scopeProject" : "start.inherit")
           : startDefaults(project)?.[part] !== undefined ? " · " + t("start.localValue") : ""}</p>
         {isAgent ? <AgentOptions key={String(local) + fromOtherWindow} agent={selection.agent} save={save} /> : <>
-          <div role="group" aria-label={t("settingsItem.startPermission")} className={row}>
+          <div role="group" aria-label={t("settingsItem.startPermission")} className="set-choices">
             {(["ask", "tools", "full"] as const).map((mode) => <button type="button" className={button}
               data-start-level={mode} aria-pressed={selection.level === mode} title={description(mode)} key={mode}
               onClick={() => { if (mode !== selection.level || !changed) save(mode); }}>{name(mode)}</button>)}
@@ -153,7 +157,7 @@ export function ProjectStartSummary({ root, open }: { root: string; open: (part:
   if (!result || !overrides) return <p role="alert">{t("start.invalid")}</p>;
   const { provider, choice } = result.agent;
   return <div className="space-y-1">
-    <h5 className="font-medium">{t("start.count")}</h5>
+    <p className="font-medium">{t("start.count")}</p>
     <div className={row}>
       <button type="button" className={action} onClick={() => open("agent")}><AgentIcon provider={provider} />
         {agentTitle(provider)}{choice && " · " + modelLabel(choice)} · {t(overrides.agent ? "projectPrefs.local" : "projectPrefs.shared")}

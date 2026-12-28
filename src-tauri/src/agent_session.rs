@@ -89,6 +89,16 @@ impl Operation<'_> {
         self.guard.as_mut().ok_or(CLOSED)?.steer(turn, text).map_err(Into::into)
     }
 
+    pub(super) async fn follow_up(&mut self, text: &str, tools: &[String], wait: bool) -> Result<bool, String> {
+        if *self.stop.borrow() != State::Active { return Err(CLOSED.into()); }
+        let handle = self.guard.as_mut().ok_or(CLOSED)?;
+        tokio::select! {
+            biased;
+            _ = self.stop.wait_for(|value| *value == State::Force) => Err(CLOSED.into()),
+            result = handle.follow_up(text, tools, wait) => result.map_err(Into::into),
+        }
+    }
+
     pub(super) async fn compact(&mut self) -> Result<(), String> {
         let handle = self.guard.as_mut().ok_or(CLOSED)?;
         tokio::select! {
@@ -157,6 +167,9 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl SessionHandle for Fake {
+        async fn follow_up(&mut self, _: &str, _: &[String], _: bool) -> Result<bool, ProviderError> {
+            Ok(true)
+        }
         async fn send_user_message(&mut self, _: &str) -> Result<(), ProviderError> {
             self.seen.writing.notify_one();
             std::future::pending().await
@@ -187,6 +200,17 @@ mod tests {
             fail_once,
         };
         (Arc::new(Control::new("main".into(), Box::new(fake))), seen)
+    }
+
+    #[tokio::test]
+    async fn follow_up_rechecks_stop_even_after_acquiring_the_session() {
+        for state in [State::Stopping, State::Force] {
+            let (agent, _) = fixture(false);
+            let mut op = agent.operation().await.unwrap();
+            agent.state.send_replace(state);
+            assert_eq!(op.follow_up("遅い指示", &["a".into()], false).await.unwrap_err(), CLOSED);
+            assert!(agent.operation().await.is_err());
+        }
     }
 
     #[tokio::test(start_paused = true)]

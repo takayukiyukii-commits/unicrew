@@ -14,9 +14,9 @@ COMMANDS = """
       const ticket='ffc01bd5-6088-4c58-a3db-6233be8524fd';
       (window.ownerCalls??=[]).push(r.action);
       switch(r.action) {
-        case 'info':return {available:true,supported:true,signed:false,installed:true};
+        case 'programInfo': case 'info':return {available:true,supported:true,signed:false,installed:true};
         case 'begin':window.phase='matched';return {host,code:'00002803'};
-        case 'poll':return {phase:window.phase,host,code:'398724',grants:[]};
+        case 'poll':return {phase:window.phase,direct:true,host,code:'398724',grants:[]};
         case 'accept':
           if (r.code!=='398724') throw Error('number');
           window.phase='paired';return true;
@@ -49,6 +49,7 @@ def scenario(browser, lang, width, action, cancel=False):
         page.locator("[data-device-name]").fill("QA")
         page.locator("[data-device-panel] button[type=submit]").click()
         page.locator("[data-device-confirm]").click()
+        page.locator("[data-device-advanced] > summary").click()
         expect(page.locator("[data-device-preview]")).to_be_visible()
         page.locator("[data-owner-close]").click()
         page.evaluate("v=>window.peer=v", None if action == "environment_link" else "active")

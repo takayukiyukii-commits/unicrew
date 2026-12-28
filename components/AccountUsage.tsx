@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingGroup } from "@/components/SettingsLayout";
 import { useEffect, useState } from "react";
 import { useOfficeT } from "@/lib/office/i18n";
 import { availableCliEntries } from "@/lib/office/cli-profile";
@@ -44,8 +45,7 @@ export function AccountUsage() {
       setBusy(false);
     }
   }
-  return <div data-usage-check="" className="space-y-2 border-b border-[var(--color-border)] pb-3">
-    <h3 className="font-semibold">{t("quota.title")}</h3>
+  return <SettingGroup item="deviceUsage" heading={<h3>{t("quota.title")}</h3>} data-usage-check="" className="space-y-2">
     <p className="text-xs text-[var(--color-secondary-text)]">{t("quota.notice")}</p>
     <div className="flex flex-wrap items-center gap-2">
       <select className="min-w-0 max-w-full rounded border bg-[var(--color-surface)] p-1" aria-label={t("quota.connection")}
@@ -78,5 +78,5 @@ export function AccountUsage() {
       })}
     </div>}
     <p className="text-xs text-[var(--color-secondary-text)]">{t("quota.claude")}</p>
-  </div>;
+  </SettingGroup>;
 }
