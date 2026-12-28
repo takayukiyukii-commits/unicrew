@@ -9,6 +9,10 @@ on:
 # 検査は読むだけ。リポジトリの既定の権限（書き込みあり）を渡さない
 permissions:
   contents: read
+# PR に続けて push したら、古いコミットの検査を止める。main は1件ずつ最後まで回す（出荷の元になるので結果を残す）
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
