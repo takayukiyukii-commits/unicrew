@@ -234,16 +234,18 @@ it.each(["窓を確かめられる", "窓を確かめられない"])("空きが�
 it("開き直せない会話を消せなかったときは、同じ画面に戻り、もう一度選べる", async () => {
   await reopenFull();
   await open();
-  const save = Storage.prototype.setItem;
-  const broken = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+  // 上限つきの保存（limit）はそのまま残し、一覧の保存だけを失敗させる。
+  const storage = vi.mocked(Storage.prototype.setItem);
+  const limited = storage.getMockImplementation()!;
+  storage.mockImplementation(function (this: Storage, key, value) {
     if (key === "unicrew.projects.v1") throw new DOMException("full", "QuotaExceededError");
-    save.call(this, key, value);
+    limited.call(this, key, value);
   });
   await press(DELETE);
   await wait();
   expect(host.querySelector("main")!.textContent).toMatch(REASON);
   expect(loadOffices()).toHaveLength(2);
-  broken.mockRestore();
+  storage.mockImplementation(limited);
   await press(DELETE);
   await wait(20);
   expect(loadOffices().map((o) => o.id)).toEqual(["b"]);
