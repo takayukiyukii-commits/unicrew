@@ -27,8 +27,14 @@ jobs:
         run: npx next typegen
       - name: typecheck (必須)
         run: npx tsc --noEmit -p tsconfig.json
+      # 前回の lint の結果。中身が変わったファイルだけを見直す（部品か lint の設定が変わったら使わず、全部見る）
+      - uses: actions/cache@v4
+        with:
+          path: .cache/eslint
+          key: eslint-${{ hashFiles('package-lock.json', 'eslint.config.mjs') }}-${{ github.sha }}
+          restore-keys: eslint-${{ hashFiles('package-lock.json', 'eslint.config.mjs') }}-
       - name: lint (必須)
-        run: npm run lint --silent
+        run: npm run lint --silent -- --cache --cache-strategy content --cache-location .cache/eslint/
       - name: test (必須)
         run: npm test --silent
       # Claude の既定のつなぎ方。つなぎ役は配布のときにだけ作るので、ここで作って最初の1行まで動かす（AI にはつながない）。
