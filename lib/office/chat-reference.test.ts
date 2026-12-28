@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
 import { adjacentAI, chatReference, findChatReference, isChatReference } from "./chat-reference";

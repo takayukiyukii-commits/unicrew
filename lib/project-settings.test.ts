@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { clampToParent, parseProjectOverrides, projectKey, resolvePermission } from "./project-settings";
 

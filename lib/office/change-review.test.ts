@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect,it } from "vitest";
 import { changeRequests, type ChangeStatus } from "./change-review";
 import { lineDraft, reviewLines, reviewRange, type DisplayRow } from "./line-review";

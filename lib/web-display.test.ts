@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { webDisplay, webWidth } from "./web-display";
 import { pageDisplay } from "./preview-display";

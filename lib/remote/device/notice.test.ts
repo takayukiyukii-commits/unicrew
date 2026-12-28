@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { blockedText, commandText, notApplied } from "./notice";
 import type { CommandOutcome } from "./session";

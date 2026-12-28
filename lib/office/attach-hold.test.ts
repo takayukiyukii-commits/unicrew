@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { KEPT_ASK_MAX, askQuotes, keptAsk } from "./attach-hold";
 

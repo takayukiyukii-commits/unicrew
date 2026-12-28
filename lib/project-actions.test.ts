@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { actionIdentity, actionResult, chooseAction, pendingAction, validateReview,
   type ActionStatus, type ProjectReview } from "./project-actions";

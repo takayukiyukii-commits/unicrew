@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {it,expect} from "vitest";
 import { idleReply, dueForIdleCompact } from "./idle-compact";
 import {canCompact,canTakeInstruction,emptyRun,step} from "./engine";

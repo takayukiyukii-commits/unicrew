@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { agentAddress, agentName, agentStamp, leadTitle, stampedName } from "./agents";
 import { emptyRun, step } from "./engine";

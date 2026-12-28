@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { CURATED_ADDONS, UNI_PRODUCTS } from "./addons";
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
 import { askStopJob, canStopDirect } from "./stop-job";
 import { emptyRun, step } from "./engine";

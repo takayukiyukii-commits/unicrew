@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { prepareReview, reviewActions } from "./github-actions";
 import { it, expect } from "vitest";
 import { quotedThread, sameReview, threadPage, type CommentThread, type ReviewPage } from "./github-review";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { availableUpdates, claimVersionCheck, observeVersion, PressureHistory, takeVersionWarnings } from "./device-notices";
 import type { CliVersionInfo } from "./tauri";

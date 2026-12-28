@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { chatLayout, chatWidth, DEFAULT_PANEL, panelFor, updatePanel } from "./chat-layout";
 

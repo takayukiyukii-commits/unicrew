@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { appendPrompt, cutDraft, draftLimit, linkLimit, parsePromptLink, promptIssue, promptLimit, promptLink, promptModel, promptPrefix, promptRepository } from "./prompt-link";
 

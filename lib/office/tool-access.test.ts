@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {expect,it} from "vitest";
 import type { AppSettings } from "../types";
 import { toolGroups, workspaceGuide } from "./tool-access";

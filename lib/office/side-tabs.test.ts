@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { SIDE_TABS, firstSideTab, hiddenSideTabs, moveSideTab, showSideTab, sideTabOrder } from "./side-tabs";
 import { SETTINGS, APP_SETTINGS_KEYS } from "../settings-registry";

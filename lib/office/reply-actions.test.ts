@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { appendReplyAction, replyAction, replyDirectives, templateKinds } from "./reply-actions";
 

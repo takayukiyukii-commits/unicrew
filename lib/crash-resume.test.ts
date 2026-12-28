@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { ALIVE_WINDOW_MS, collectCrash, MARKER_PREFIX, resumePickerCommand, writeBeat, type KVStore } from "./crash-resume";
 

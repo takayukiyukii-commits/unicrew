@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { answerOrContinue, beginWorkflow, canStopWorkflow, currentAttempt, FILE_LIMIT, parseWorkflow, prepareTask, readWorkflows,
   reconcile, saveWorkflows, taskText, trimWorkflows, type Workflow, type WorkflowRun } from "./workflow";

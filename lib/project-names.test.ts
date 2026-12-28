@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { asFileReference, projectFileWithin, validProjectFile } from "./project-names";
 import { insertReference, referenceAt, referenceChoices, type ReferenceList } from "./office/composer-reference";

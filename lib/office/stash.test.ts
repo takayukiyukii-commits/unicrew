@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { deleteStash, loadStash, looksLikeResend, MAX_STASH, MAX_STASH_TEXT, parseStash, pushStash, removeStash, saveStash } from "./stash";
 

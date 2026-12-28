@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { detectExistingUser, LOCALE_ROSTER, resolveInitialLocale, rosterCodeFromOs, selectableLocales } from "./locales";
 

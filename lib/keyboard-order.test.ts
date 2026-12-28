@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {describe,expect,it} from "vitest";
 import {orderPreview} from "./keyboard-order";
 import {hiddenSideTabs,reorderSideTabs,SIDE_TABS,sideTabOrder} from "./office/side-tabs";

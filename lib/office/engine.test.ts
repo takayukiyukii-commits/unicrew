@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
 import { beforeDoing, boardOf, emptyRun, reconcileRun, step, waitingForBoss } from "./engine";

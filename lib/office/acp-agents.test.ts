@@ -1,3 +1,4 @@
+// @vitest-environment node
 /** ACP で話す AI（Kimi・Qwen ほか）の、許可・道具の記録・失敗の扱い。Rust 側は src-tauri/src/providers/acp_transport/tests.rs。 */
 import { describe, expect, it } from "vitest";
 import { agentFailure, failureKind } from "./agent-failure";

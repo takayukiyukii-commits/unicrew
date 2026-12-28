@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { emptyRun, step } from "./engine";
 import { sentPrompts, stepPrompt } from "./prompt-history";

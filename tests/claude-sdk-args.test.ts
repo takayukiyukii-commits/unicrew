@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { permissionResult, translate } from "@/sidecar/claude-sdk/args";
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { agentAddress } from "./agents";
 import { delegationOptions } from "./delegation-options";

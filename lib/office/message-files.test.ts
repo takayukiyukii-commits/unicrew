@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { messageFiles } from "./message-files";
 import type { BossMessage, Delivery } from "./types";

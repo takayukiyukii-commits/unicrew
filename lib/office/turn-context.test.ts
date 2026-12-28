@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { agentEnvironment, readInterruption, restartMessage, safeBranch } from "./turn-context";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";

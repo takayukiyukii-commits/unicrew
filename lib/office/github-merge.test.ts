@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { canMergeNow, defaults, mergeChoice, mergeOptions, mergeTarget, rememberMerge } from "./github-merge";
 import { proposedChange } from "./github-tool-write";

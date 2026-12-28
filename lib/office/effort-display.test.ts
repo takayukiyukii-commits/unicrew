@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { glyphHeight, resolveEffortGlyph } from "./effort-display";
 import { levels, modelLabel, type ModelChoice, type ModelRow } from "./model-options";

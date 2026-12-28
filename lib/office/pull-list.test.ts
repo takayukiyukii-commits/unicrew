@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { addPullPage, allPulls, groupPulls, pullChoices, type PullFilter, type PullRow } from "./pull-list";
 

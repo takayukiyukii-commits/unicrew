@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { historyId, historyLines, withPage } from "./terminal-history";
 import { conversationTerminal, currentStaffTerminal, sameStaffTerminal } from "./staff-terminal";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { androidContext, recentStep, type AndroidQuestion } from "../android-preview";
 import { agentAddress, agentSessionKey } from "./agents";

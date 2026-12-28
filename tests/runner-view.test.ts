@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { addRunnerItem, keepSelection, loadRunnerItems, type RunnerItem } from "@/components/RunnerView";
 

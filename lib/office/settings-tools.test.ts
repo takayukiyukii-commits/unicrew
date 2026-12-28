@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { AppSettings } from "../types";
 import { applyChange, changeText, planChange, planTheme, readForAgent, SETTINGS_FIELDS, settingsSnapshot, themeReport } from "./settings-tools";
