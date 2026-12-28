@@ -122,8 +122,6 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     env:
-      # 待つだけの試験（プロセスの起動・時間切れ）が多いので、CPU の数（4）より多く同時に回す
-      RUST_TEST_THREADS: "8"
       # 検査では配布物を作らない。デバッグの情報を作らず、コンパイルとキャッシュの出し入れを短くする（失敗した行の番号は出る）
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:

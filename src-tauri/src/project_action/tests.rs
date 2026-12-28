@@ -112,7 +112,8 @@ fn locked_until_exit_and_never_prune_an_active_job() {
 async fn run(dir: &Path, command: &str) -> Outcome {
     let (_hold, receive) = oneshot::channel();
     let task = Task::launch(dir, command).unwrap();
-    tokio::time::timeout(Duration::from_secs(12), task.finish(receive))
+    // 混んだ機械では、node の最初の起動だけで10秒を超える
+    tokio::time::timeout(Duration::from_secs(60), task.finish(receive))
         .await
         .unwrap()
         .unwrap()
@@ -145,7 +146,7 @@ async fn reads_both_pipes_and_preserves_exit_code() {
 #[tokio::test]
 async fn stopping_a_script_leaves_another_one_running() {
     let temp = tempfile::tempdir().unwrap();
-    let a = Task::launch(temp.path(), r#"node -e "setTimeout(()=>{}, 30000)""#).unwrap();
+    let a = Task::launch(temp.path(), r#"node -e "setTimeout(()=>{}, 300000)""#).unwrap();
     let b = Task::launch(
         temp.path(),
         r#"node -e "setTimeout(()=>console.log('done'), 550)""#,
@@ -155,7 +156,7 @@ async fn stopping_a_script_leaves_another_one_running() {
     let (_hold, other) = oneshot::channel();
     tokio::time::sleep(Duration::from_millis(190)).await;
     stop.send(()).unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
+    let result = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(a.finish(receive), b.finish(other))
     })
     .await
