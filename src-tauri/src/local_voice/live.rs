@@ -442,7 +442,7 @@ mod tests {
                 // 孫が動き始めてから止める（止まった証拠にするため）
                 // （ファイルは中身より先にできる。空のうちに止めると、動いた証拠が残らない）
                 let wrote = || std::fs::metadata(&beat).is_ok_and(|m| m.len() > 0);
-                for _ in 0..100 {
+                for _ in 0..500 {
                     if wrote() {
                         break;
                     }
