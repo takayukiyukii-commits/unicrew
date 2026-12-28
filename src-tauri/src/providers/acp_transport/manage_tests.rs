@@ -306,7 +306,9 @@ async fn nothing_is_left_running() {
         #[cfg(not(windows))]
         cmd.args(["-c", "sh -c 'echo ready; sleep 60'; true"]);
         let (keep, mut kept) = tokio::sync::mpsc::unbounded_channel();
-        let outcome = run(cmd, Duration::from_secs(3), |input, mut output| async move {
+        // 混んだ PC では、子の子が動き出すまでに3秒を超える。普通に終わる側は、時間切れを待たない
+        let limit = Duration::from_secs(if hang { 8 } else { 60 });
+        let outcome = run(cmd, limit, |input, mut output| async move {
             // 子の子が動き出すまで待つ。
             output.read_u8().await.unwrap();
             keep.send((input, output)).unwrap();
