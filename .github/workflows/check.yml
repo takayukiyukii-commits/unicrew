@@ -150,15 +150,19 @@ jobs:
         run: |
           mkdir -p ~/.apt-debs
           sudo apt-get update
-          sudo apt-get install -y -o Dir::Cache::archives="$HOME/.apt-debs" -o APT::Keep-Downloaded-Packages=true \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            patchelf \
-            libssl-dev \
-            build-essential \
-            file
+          install() {
+            sudo apt-get install -y -o Dir::Cache::archives="$HOME/.apt-debs" -o APT::Keep-Downloaded-Packages=true \
+              libwebkit2gtk-4.1-dev \
+              libayatana-appindicator3-dev \
+              librsvg2-dev \
+              libxdo-dev \
+              patchelf \
+              libssl-dev \
+              build-essential \
+              file
+          }
+          # 控えが壊れていたら、控えを捨てて1回だけ取り寄せ直す
+          install || { sudo rm -f ~/.apt-debs/*.deb; install; }
           sudo rm -rf ~/.apt-debs/partial ~/.apt-debs/lock
           sudo chown -R "$USER" ~/.apt-debs
       # Tauri は画面のビルド結果（out/）が無いとコンパイルを止める。ここでは中身を見ないので、仮の1枚を置く
