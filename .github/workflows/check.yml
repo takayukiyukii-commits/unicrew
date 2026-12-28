@@ -57,6 +57,12 @@ jobs:
       # 社内限定の符丁・鍵・他社のロゴ画像が混ざっていないか。過去に2回、同じ型の混入事故がある
       - name: public repo boundary (必須)
         run: python3 scripts/verify_public_repo.py --selftest && python3 scripts/verify_public_repo.py
+      # 配布物に入る部品の許諾文の一覧が、いまの部品と同じか。一覧は3つの OS の分をまとめて持つ。
+      # npm の部品が入っているこのジョブで見る（Windows で npm ci をもう1回やらない）。cargo は部品の取り寄せにだけ使う
+      - name: licenses (必須)
+        run: |
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+          node scripts/build_licenses.mjs --check
       # 古い macOS（Safari 16.4 未満の WKWebView）で JS が構文エラーになり、画面は出るのに
       # ボタンが全部効かなかった（2026-10-13）。Windows（最新 Chromium）では再現しないので、
       # 配布用の静的ビルドを作って機械で検査する（配布ビルドでは scripts/build_tauri.js も同じ検査で止める）
@@ -108,18 +114,3 @@ jobs:
       - name: cargo (必須)
         working-directory: src-tauri
         run: ${{ matrix.command }}
-      # 配布物に入る部品の許諾文の一覧が、いまの部品と同じか。一覧は Windows で作り、中身は3つの OS の分をまとめて持つ。
-      # ほかの OS で同じ結果になるかは確かめていないので、作った所と同じ Windows だけで見る。
-      - uses: actions/setup-node@v4
-        if: matrix.platform == 'windows-latest'
-        with:
-          node-version: "22"
-          cache: "npm"
-      - name: licenses (必須)
-        if: matrix.platform == 'windows-latest'
-        shell: bash
-        run: |
-          npm ci --ignore-scripts
-          # 上の cargo は Windows の部品しか取らない。Mac と Linux の部品の許諾文も読むので、全部取る
-          cargo fetch --locked --manifest-path src-tauri/Cargo.toml
-          node scripts/build_licenses.mjs --check
