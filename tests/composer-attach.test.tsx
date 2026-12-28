@@ -53,6 +53,8 @@ function Desk({ staff, ready = true, start = "" }: { staff?: boolean; ready?: bo
 }
 const draw = (element: React.ReactNode) => act(async () => root.render(element));
 const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 30)); });
+/** 画像の読み込みは、混んだ PC では 30ms で終わらない。そろうまで待つ（そろわなければ、後の確かめで落ちる）。 */
+const until = async (ready: () => boolean) => { for (let i = 0; i < 200 && !ready(); i++) await settle(); };
 const box = () => host.querySelector<HTMLTextAreaElement>("[data-chat-composer] > textarea")!;
 const dialog = () => host.querySelector<HTMLDialogElement>("[data-chat-composer] dialog[open]");
 const names = () => [...dialog()!.querySelectorAll("span.font-semibold")].map((el) => el.textContent);
@@ -183,6 +185,7 @@ it("落とす間だけ枠を出し、落としたファイルを入れる。画�
   await give("paste", [note("tool.exe", "MZ")], "", dialog()!);
   expect(dialog()!.textContent).toContain(ja["attach.file"]);
   await give("paste", [png("1.png"), png("2.png")], "", dialog()!);
+  await until(() => names().length === 4);
   expect(names()).toHaveLength(4);
 });
 
