@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { readerError } from "./reader";
 import { zipIndex, zipPreview } from "./zip-preview";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach,expect,it,vi } from "vitest";
 import { branchUpstream,fetchBranch,githubActivity,githubProject,previewBranch } from "../tauri";
 import { changeTopic } from "./github-topic";

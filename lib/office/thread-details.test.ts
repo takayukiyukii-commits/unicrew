@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { sections, changeDetail, detailsLayout } from "./thread-details";
 import { moveSideTab, showSideTab } from "./side-tabs";

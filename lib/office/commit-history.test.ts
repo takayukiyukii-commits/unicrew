@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { matchesCommit, savedComparison } from "./commit-history";
 import { lineDraft } from "./line-review";

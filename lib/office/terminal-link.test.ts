@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { nextTerminalActivity, paneNumberOf, parseToolLine, ToolLineWatcher, type TerminalActivity } from "./terminal-link";
 

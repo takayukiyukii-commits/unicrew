@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { canEnter, goalFolder, isGoalKey, onResumePane, requestResumePane, resumeCommand, sessionFromRunLog } from "./run-resume";
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { codePointLabel, decodeTagText, findHiddenChars, recommendStrip, stripHiddenChars } from "./hidden-chars";
 

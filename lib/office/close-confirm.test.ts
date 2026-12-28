@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from "vitest";
 import { applyResets, plannedResets } from "../settings-registry";
 import { syncLiveSettings } from "../settings-store";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { afterBranchChange, branchNeighbors, changeFolder, localBranches, type BranchPlan } from "./branch";
 import { emptyRun } from "./engine";

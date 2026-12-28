@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { usageDays, usageSummary } from "./pricing";
 import { totalTokens } from "./token-budget";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { connectionFor, readStatus } from "./claude-connection";
 import { planSend } from "./runner";

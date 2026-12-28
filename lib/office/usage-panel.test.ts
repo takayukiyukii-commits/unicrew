@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { panelRows, resetIn, usageTargets } from "./usage-panel";
 import type { CliEntry } from "../tauri";

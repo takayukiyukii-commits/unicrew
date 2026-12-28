@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { parseRunLog, RUN_PANE_BASE, RUN_RECENT_MS, RUN_WAIT_MAX_MS, RUN_WORK_IDLE_MS, RunWatcher } from "./run-link";
 import { chooseRunDir } from "./run-link";

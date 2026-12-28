@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { connectPull, confirmPull, pullHere, pullMatches, validPull } from "./chat-pull";
 import { category, type Activity } from "./conversation-list";

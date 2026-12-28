@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { collectArtifacts, pickPrimary } from "./turn-artifacts";
 import type { ToolUseBlock } from "./types";

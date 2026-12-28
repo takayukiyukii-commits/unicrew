@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { agentSessionKey } from "./agents";
 import { expect, it } from "vitest";
 import { handoffWindow, shortConversation, shortDraft } from "./conversation-fork";

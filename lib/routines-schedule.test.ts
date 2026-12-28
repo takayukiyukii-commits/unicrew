@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { nextRunAt, ROUTINE_TEMPLATES, runsOnDay, shouldFire, markFired, type Routine } from "./routines";
 

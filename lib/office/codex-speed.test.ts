@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { CODEX_SPEEDS, serviceTierFor } from "./codex-speed";
 import { readCatalog } from "./model-options";

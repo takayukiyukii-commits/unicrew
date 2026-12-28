@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { grantReview, sameReview } from "./same-review";
 import type { ToolReview } from "./tool-review";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {beforeEach,expect,it,vi} from "vitest";
 import {buildOffice,OFFICE_TEMPLATES} from "./templates";
 import {leadOf,emptyRun} from "./engine";

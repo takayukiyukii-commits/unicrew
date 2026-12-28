@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Thread } from "./types";
 import { archivedCount, orderThreadsForSidebar } from "./past-list";

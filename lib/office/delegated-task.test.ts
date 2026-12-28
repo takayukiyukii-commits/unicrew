@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { agentAddress } from "./agents";
 import { canResumeTask, lastDelegation, taskSnapshot } from "./delegated-task";

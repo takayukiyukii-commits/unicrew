@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { agentSessionKey, sameSession } from "./agents";
 import { availableCliEntries, chosenProfile, validGoogleProject, validProfile } from "./cli-profile";

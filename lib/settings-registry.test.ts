@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { settingIcons } from "./setting-icons";
 import { describe, expect, it } from "vitest";
 import {

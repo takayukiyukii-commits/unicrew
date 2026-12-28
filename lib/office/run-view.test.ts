@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { controlBody, controlPath, controlTempName, latestRunOpen, newControlId, noteOutcome, onRunPane, requestRunPane, RUN_NOTE_MAX, runLogView, runTakesNote, RunStartSeen } from "./run-view";
 

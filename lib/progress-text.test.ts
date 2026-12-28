@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { describeTool, summarizeProgress } from "./progress-text";
 import type { Block, ToolUseBlock } from "./types";

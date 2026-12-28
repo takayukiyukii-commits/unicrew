@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { INFER_MS, PaneWorkState } from "./pane-work-state";
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // 端末接続の通信の約束事の試験。例は protocol-vectors.json（Rust 側の試験も同じものを読む）。値はすべて合成。
 import { describe, expect, test } from "vitest";
 import vectors from "./protocol-vectors.json";

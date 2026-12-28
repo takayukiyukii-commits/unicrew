@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
 import { addedService, connections, readyService, requestAccount } from "./mcp-access";
 import type { McpNames } from "./agent-mcp";

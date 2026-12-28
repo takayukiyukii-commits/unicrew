@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { searchSettings } from "./settings-search";
 import type { SettingDef } from "./settings-registry";

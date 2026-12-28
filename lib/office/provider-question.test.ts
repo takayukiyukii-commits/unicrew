@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {it,expect} from "vitest";
 import {emptyRun,step} from "./engine";
 import {providerQuestions,canAnswerProvider} from "./provider-question";

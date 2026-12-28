@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { readReply } from "../android-preview";
 const current = {name:"Small",session:"ucabba",version:2};

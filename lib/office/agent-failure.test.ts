@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { ALL_PROVIDERS } from "../provider-registry";
 import { agentFailure, failureKind, restartsAfterRefusal } from "./agent-failure";

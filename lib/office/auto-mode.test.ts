@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { agentAddress } from "./agents";
 import { describe, expect, it } from "vitest";
 import { askDetail, visibleText } from "./ask-text";

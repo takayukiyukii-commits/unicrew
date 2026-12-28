@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { cleanTerminalCopy, displayWidth, joinHardWrappedLines } from "./terminal-copy";
 

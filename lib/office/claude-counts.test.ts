@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { claudeCounts, readClaudeBaseline } from "./claude-counts";
 import { emptyRun, step } from "./engine";

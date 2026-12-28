@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { clampPane, paneKey, paneRange, paneWidth } from "./right-pane";
 

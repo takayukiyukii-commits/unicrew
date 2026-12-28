@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { emptyRun, reconcileRun, step } from "./engine";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";

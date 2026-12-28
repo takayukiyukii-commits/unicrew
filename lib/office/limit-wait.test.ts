@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { agentSessionKey } from "./agents";
 import { describe, expect, it, vi } from "vitest";
 import { emptyRun, step } from "./engine";

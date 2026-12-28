@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect } from "vitest";
 import { agentSessionKey } from "./agents";
 import { continuationFor, mayContinue, readContinuation } from "./continue-after-close";

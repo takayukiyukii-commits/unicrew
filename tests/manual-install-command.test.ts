@@ -1,3 +1,4 @@
+// @vitest-environment node
 // 失敗時に画面が案内する手動コマンドが、アプリが実際に実行する導線と一致していることの回帰テスト。
 //
 // 背景（実害）: 旧実装は Windows で `winget install --id Anthropic.ClaudeCode` を案内していたが、
