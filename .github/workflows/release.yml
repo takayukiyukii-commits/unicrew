@@ -101,7 +101,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+          # Mac の控えは main に無く、タグごとに約350MB を保存するだけだった。Windows と Linux は main の検査が残した控えを読む
+          cache: ${{ matrix.platform != 'macos-latest' && 'npm' || '' }}
 
       # Rust stable + macOS は universal バイナリ用に両アーキ追加
       - name: Install Rust stable
@@ -114,6 +115,9 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
           key: ${{ matrix.platform }}
+          # タグで保存した控えは、ほかのタグから読めない（読めるのは同じタグと main の分だけ）。
+          # v0.12.2〜v0.13.0 の12ジョブは全部「No cache found.」だったので、読まれない控え（1版で約1.9GB）は残さない
+          save-if: false
 
       # Linux ビルドに必要な webkit2gtk / appindicator / rsvg などを導入。
       # Tauri v2 公式 prerequisites（Ubuntu 22.04）に合わせて Ayatana 系のみに統一。
