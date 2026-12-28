@@ -132,7 +132,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          key: check-${{ matrix.platform }}
+          key: check-v2-${{ matrix.platform }}
       # 部品の配り元が遅い日は、下の取り寄せだけで5〜30分かかった。取り寄せた物を週ごとに置いておく（版が変わった部品だけ、また取り寄せる）
       - name: Week
         id: week
@@ -167,8 +167,13 @@ jobs:
         run: |
           mkdir -p out
           echo '<!doctype html><title>check</title>' > out/index.html
+      # 部品が全部キャッシュにあれば、一覧の問い合わせ（Windows で約20秒）をしない。足りなければ、ふだんどおり取り寄せる
+      - name: Use cached crates
+        shell: bash
+        run: |
+          if cargo fetch --locked --offline --quiet --manifest-path src-tauri/Cargo.toml; then
+            echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+          fi
       - name: cargo (必須)
         working-directory: src-tauri
-        env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: ${{ matrix.part == 'git' && 'rust-lld' || 'link.exe' }}
         run: ${{ matrix.command }}
