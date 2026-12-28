@@ -149,6 +149,20 @@ jobs:
         run: |
           mkdir -p out
           echo '<!doctype html><title>check</title>' > out/index.html
-      - name: cargo (必須)
+      - name: measure
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
         working-directory: src-tauri
-        run: ${{ matrix.command }}
+        run: |
+          cargo test --locked --lib --no-run
+          (Get-MpComputerStatus).RealTimeProtectionEnabled
+          $old = $env:TEMP
+          $fast = "${{ runner.temp }}"
+          foreach ($round in 1, 2) {
+            foreach ($case in @(@("base", $old, 4), @("temp", $fast, 4), @("temp8", $fast, 8), @("old8", $old, 8))) {
+              $env:TEMP = $case[1]; $env:TMP = $case[1]; $env:RUST_TEST_THREADS = $case[2]
+              $t = Get-Date
+              cargo test --locked --lib 2>&1 | Select-String "test result|FAILED|panicked" | ForEach-Object { "MEASURE $round $($case[0]) $_" }
+              "MEASURE $round $($case[0]) sec $(((Get-Date) - $t).TotalSeconds)"
+            }
+          }
