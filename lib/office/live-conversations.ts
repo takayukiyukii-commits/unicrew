@@ -2,10 +2,11 @@ import { trackConversation } from "../routine-delivery";
 import { markUnread, type ListSettings } from "./conversation-list";
 import { canSeparate } from "./projects";
 import type { OfficeRunner, RunnerHost } from "./runner";
-import { detachRun, openReviewedRun } from "./store";
+import { detachRun, openOwnerRun, openReviewedRun } from "./store";
+import { ownerReady, type OwnerInput } from "./owner-ready";
 import type { Attachment } from "./attachments";
 import { sameConversations } from "../worktree-cleanup";
-import type { Office, OfficeRun } from "./types";
+import type { Office, OfficeInput, OfficeRun } from "./types";
 
 interface Job {
   office: Office;
@@ -65,14 +66,26 @@ export class LiveConversations {
   start(office: Office, expected: string | null, text: string, files: readonly Attachment[],
     host: RunnerHost, create: () => OfficeRunner, settled?: () => void, question?: string) {
     if (this.jobs.has(office.id) || host.getOffice()?.id === office.id || !this.hasRoom(1)) return false;
-    const record = openReviewedRun(office, expected, host.getLocale(), question);
+    return this.begin(office, openReviewedRun(office, expected, host.getLocale(), question), host, create,
+      (runner) => runner.sendReviewed(text, files, question), settled);
+  }
+
+  /** 本人が自分の端末から送った一通で、画面に出していない会話を動かす。 */
+  startForOwner(office: Office, expected: string | null, input: OwnerInput, host: RunnerHost, create: () => OfficeRunner, settled?: () => void) {
+    if (this.jobs.has(office.id) || host.getOffice()?.id === office.id || !this.hasRoom(1)) return false;
+    return this.begin(office, openOwnerRun(office, expected, host.getLocale(), (run) => ownerReady(office, run, input)), host, create,
+      (runner) => runner.sendFromOwner(input), settled);
+  }
+
+  private begin(office: Office, record: (Job["record"] & { run: OfficeRun }) | null, host: RunnerHost, create: () => OfficeRunner,
+    send: (runner: OfficeRunner) => boolean, settled?: () => void) {
     if (!record || !record.current()) return false;
     const runner = create();
     const job = this.register(office, record.run, runner, host, record);
     job.settled = settled;
     try {
       runner.attachInBackground();
-      if (runner.sendReviewed(text, files, question)) return true;
+      if (send(runner)) return true;
     } catch (error) {
       this.release(job, true);
       throw error;
@@ -147,16 +160,21 @@ export class LiveConversations {
     }
   }
 
-  // 同じ作業が裏で続いている間だけ、既存の取りまとめ役へ渡す。
-  deskContext(office: Office): import("./owner-view").OwnerContext | undefined {
+  /** 裏で続いている会話を、本人の端末から読む・続ける。渡すのは、読んだ時点から仕事が変わっていないときだけ。 */
+  deskChat(office: Office) {
     const job = this.jobs.get(office.id);
-    if (!job || job.office!==office || job.failed || !job.record.current()) return;
-    const run=job.run;
-    return {office,run,available:true,dispatch: input=>{
-      if(this.jobs.get(office.id)!==job || job.run!==run || job.failed || !job.record.current()) return false;
-      job.runner.dispatch(input);
-      return job.run!==run;
-    }};
+    if (!job || !sameConversations([job.office], [office])) return;
+    const run = job.run;
+    const ready = () => this.jobs.get(office.id) === job && job.run === run && !job.failed && job.record.current();
+    return {
+      office, run, ready,
+      dispatch: (input: OfficeInput) => {
+        if (!ready()) return false;
+        job.runner.dispatch(input);
+        return job.run !== run;
+      },
+      answer: (text: string, askId: string) => ready() && job.runner.sendAnswer(text, askId),
+    };
   }
 
   get size(){return this.jobs.size}

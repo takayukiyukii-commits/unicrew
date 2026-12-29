@@ -1,4 +1,6 @@
 import { DeskBridge, type DeskAsk } from "../remote/desk/bridge";
+import type { DeskSource } from "./desk/source";
+import { showToast } from "../toast";
 import { isTauri } from "../tauri";
 import { autoLevelOf } from "./engine";
 import { openExternal } from "../preview-window";
@@ -42,6 +44,8 @@ const site="https://hub.uni-core.jp/connect/unicrew";
 const initial:Status={open:false};
 let ui=initial;
 let source:(()=>OwnerContext|undefined)|undefined;
+/** 端末に見せる会話の読み口。source と違い、PC でどの画面・どの窓を開いているかに左右されない。 */
+let conversations:(()=>DeskSource|undefined)|undefined;
 let handoff:Incoming|undefined;
 let handlePage:PageHandler|undefined;
 let handleTopic:TopicHandler|undefined;
@@ -59,8 +63,15 @@ const views=new Map<string,RemoteView>();
 let relay:{stop:()=>void}|undefined;
 let deskBridge:DeskBridge|undefined;
 export function forgetDesk(device:string){deskBridge?.forget(device)}
-export function allowDesk(scope:string,device:string,control:boolean){
-  if(ui.share?.desk&&ui.share.id===scope)deskBridge?.enroll(device,control);
+/** last＝ほかに許可を待っている端末が無い。用が済んだので窓を閉じる。 */
+export function allowDesk(scope:string,device:string,control:boolean,last:boolean){
+  if(!ui.share?.desk||ui.share.id!==scope)return;
+  deskBridge?.enroll(device,control);
+  if(last&&ui.open)deskAllowed();
+}
+function deskAllowed(){
+  hideDevices();
+  showToast(getLocale()==="en"?"Connected to RUNner":"RUNnerとつながりました");
 }
 let relayRevision:number|undefined;
 let relayStart=0;
@@ -147,6 +158,10 @@ export function sendJob(id:string,request:JobRequest){
   return native<JobReply>("peer",{id,request});
 }
 export function bindHandoff(fn:Incoming){handoff=fn;return ()=>{if(handoff===fn)handoff=undefined}}
+export function bindDesk(read:()=>DeskSource|undefined){
+  conversations=read;
+  return ()=>{if(conversations===read)conversations=undefined};
+}
 export function bindOwner(read:()=>OwnerContext|undefined){
   source=read;
   const context=read();
@@ -211,11 +226,23 @@ async function startRelay(started:Sharing,now:number){
     if(!current())return;
     if(!first?.active||first.scope!==started.id){end("CONNECTION_ENDED");return}
     let control=first.control;
+    // 許可を求めるために、こちらから開いた窓か。答えが出たら閉じる（本人が開いていた窓は、断ったときは残す）。
+    let opened=false;
     const desk=started.desk&&ui.profile?.host?new DeskBridge(started.id,ui.profile.host,
-      (cmd,args)=>invoke(cmd,args),()=>source?.(),
+      (cmd,args)=>invoke(cmd,args),()=>conversations?.(),
       ()=>({active:current()&&!!ui.profile?.limits&&ui.profile.limits.remote!=="off"&&!ui.relayClosed&&!ui.retrying,
         control:control===true&&ui.profile?.limits?.remote==="control",askOnly:ui.profile?.limits?.askOnly===true}),
-      deskAsk=>{if(current()||!deskAsk)set({deskAsk,...(deskAsk?{open:true}:{})})}):undefined;
+      (deskAsk,result)=>{
+        if(deskAsk){
+          if(!current())return;
+          opened=!ui.open;
+          set({deskAsk,open:true});
+        }else if(ui.deskAsk){
+          set({deskAsk:undefined,...(opened?{open:false}:{})});
+          opened=false;
+          if(result==="allowed")deskAllowed();
+        }
+      }):undefined;
     if(started.desk&&!desk)throw new Error("CONNECTION_REFUSED");
     deskBridge=desk;
     const share=desk??new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>{

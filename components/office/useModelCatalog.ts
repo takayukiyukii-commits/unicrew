@@ -3,31 +3,12 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { initialList, parseModelList, pickerModels, readModelList, watchModelLists } from "@/lib/office/model-preferences";
 import { savedCodexPlace, watchCodexPlace } from "@/lib/office/codex-place";
-import { catalogRound, forgetWslCatalogs, keepCatalog, keptCatalog, watchWslCatalogs } from "@/lib/office/wsl-catalog";
-import { agentConnectedModels, agentModelCatalog } from "@/lib/tauri";
+import { catalogRound, forgetWslCatalogs, keptCatalog, watchWslCatalogs } from "@/lib/office/wsl-catalog";
+import { loadModelCatalog } from "@/lib/office/model-catalog";
+import { agentConnectedModels } from "@/lib/tauri";
 import {
-  connectedClaude, fixedModel, hasRemoteLevels, namedProvider, isModelChoice, isExtraModel, isModelProvider, modelRows, modelTitle, type ExtraModel, readCatalog, selectable, type ModelChoice, type ModelCatalog, type ModelProvider,
+  connectedClaude, fixedModel, hasRemoteLevels, namedProvider, isModelChoice, isExtraModel, isModelProvider, modelRows, type ExtraModel, readCatalog, selectable, type ModelChoice, type ModelCatalog, type ModelProvider,
 } from "@/lib/office/model-options";
-
-// 開いたときに調べる。同時に同じ一覧を開いた場合は CLI の問い合わせをまとめる。
-const reading = new Map<string, Promise<ModelCatalog | null>>();
-export function loadModelCatalog(provider: ModelProvider, requested?: ExtraModel, place?: string, profile?:string) {
-  const round = place === undefined ? 0 : catalogRound();
-  const key = JSON.stringify([provider, requested, place, round, profile]);
-  const pending = reading.get(key);
-  if (pending) return pending;
-  const model = requested ? modelTitle(requested) : undefined;
-  const next = (profile === undefined ? agentModelCatalog(provider,model,place) : agentModelCatalog(provider,model,place,profile))
-    .then((raw) => {
-      const catalog = readCatalog(provider, raw, requested);
-      if (place !== undefined && catalog) keepCatalog(place, catalog, round);
-      return catalog;
-    })
-    .catch((error) => { console.warn("CLI のモデル一覧を確認できませんでした", error); return null; })
-    .finally(() => reading.delete(key));
-  reading.set(key, next);
-  return next;
-}
 
 /** 会話の画面の Codex を動かす WSL の名前。この PC で動かすとき・Codex でないときは undefined。 */
 export const useCodexPlace = (codex: boolean) =>

@@ -204,6 +204,48 @@ describe("取り消し・停止・開き直し", () => {
     expect(w.run.pausedRequests?.at(-1)).toMatchObject({ text: "5つで" });
   });
 
+  it("本人の答えだけを待っていた仕事は、何度開き直しても、答えと OK がその仕事の続きになる", () => {
+    for (const text of [Q("見出しは3つと5つのどちらに？"), OK("見出し案")]) {
+      const w = world();
+      w.reply(w.lead.id, text);
+      for (let i = 0; i < 3; i++) w.setRun(reconcileRun(JSON.parse(JSON.stringify(w.run)), w.office, { afterRestart: true, locale: "ja" }));
+      const shown = shownAsk(w.run)!, n = w.sends(w.lead.id).length;
+      expect(w.run.jobs).toHaveLength(1);
+      expect(w.run.staff[w.lead.id].status).toBe("waiting");
+      if (shown.kind === "question") w.boss("5つで", shown.id);
+      else w.send({ t: "approve", approvalId: shown.id, ok: true, comment: "", at: w.tick() });
+      expect(w.sends(w.lead.id)).toHaveLength(n + 1);
+      expect(w.sent(w.lead.id).at(-1)).toContain(shown.kind === "question" ? "5つで" : "は OK です");
+      expect(w.run.pausedRequests ?? []).toEqual([]);
+      // 終わったら、開いたままの仕事を残さない
+      w.reply(w.lead.id, "できました。[[完了]]");
+      expect(w.run.jobs ?? []).toEqual([]);
+      expect(w.run.busy).toBe(false);
+    }
+  });
+
+  it("開き直したとき、答えだけを待つ仕事は残し、担当が動いていたほかの仕事は止めた仕事にする", () => {
+    const w = world();
+    w.reply(w.lead.id, Q("見出しは3つと5つのどちらに？"));
+    const asked = shownAsk(w.run)!;
+    w.boss("仕事B：お問い合わせの文を直して");
+    w.reply(w.lead.id, `[[新規]]\n${ask(agentAddress(w.b), "お問い合わせの文を直して")}`);
+    expect(w.run.awaiting).toEqual([w.b.id]);
+    w.setRun(reconcileRun(w.run, w.office, { afterRestart: true, locale: "ja" }));
+    expect(w.run.jobs?.find((j) => j.id === asked.job)?.state).toBeUndefined();
+    expect(w.run.jobs?.find((j) => j.id !== asked.job)).toMatchObject({ state: "stopped", uncertain: true });
+    expect(answerFate(w.run, { askId: asked.id })?.kind).toBe("answer");
+  });
+
+  it("本人が止めた仕事の質問は、開き直しても答えを渡さない（毒味の対）", () => {
+    const w = world();
+    w.reply(w.lead.id, Q("見出しは3つと5つのどちらに？"));
+    const id = shownAsk(w.run)!.id;
+    w.send({ t: "stop", at: w.tick() });
+    w.setRun(reconcileRun(w.run, w.office, { afterRestart: true, locale: "ja" }));
+    expect(answerFate(w.run, { askId: id })?.kind).not.toBe("answer");
+  });
+
   it("答えを渡している途中で開き直したら「届いたか分からない」として残し、送り直さない", () => {
     const w = world();
     askWhileWaiting(w, Q("見出しは3つと5つのどちらに？"));

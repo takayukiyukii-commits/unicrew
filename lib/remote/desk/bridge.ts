@@ -1,13 +1,18 @@
-import { OfficeDesk } from "../../office/desk/office";
-import type { OwnerContext } from "../../office/owner-view";
-import { MAX_DOWN_BYTES, MAX_WATCH, PART_BYTES, type AnyTable, type DoCall, type Watch } from "./contract";
+import { OfficeDesk, type DeskRead } from "../../office/desk/office";
+import { forgetClosed } from "../../office/desk/rows";
+import type { DeskSource } from "../../office/desk/source";
+import { MAX_DOWN_BYTES, MAX_READS, MAX_WATCH, PART_BYTES, type AnyTable, type DoCall, type Watch, type Why } from "./contract";
 
 type Native=(command:string,args:Record<string,unknown>)=>Promise<unknown>;
 type Sub=Watch&{sub:string};
 type Peer={conn:string;opened:number;device:string;control:boolean};
 type Event=Peer&{scope:string;msg?:{t:"watch";on:Sub[]}|{t:"read";id:string;op:string;args:Record<string,unknown>};request?:{action:"do";id:string;call:DoCall};ticket?:string};
-type Page={sub:Sub;n:number;last?:AnyTable};
-type Line=Peer&{pages:Map<string,Page>;desk:OfficeDesk;busy:boolean;seen:number;beat:number;refused?:boolean};
+type Page={sub:Sub;n:number;last?:AnyTable;failing?:number};
+type Line=Peer&{pages:Map<string,Page>;desk:OfficeDesk;busy:boolean;reads:number;seen:number;beat:number;refused?:boolean};
+/** 会話の切り替え・保存の途中に届いた指示を待つ時間。窓が指示を受け取る期限（Rust の 8 秒）より短くする。 */
+const PAUSE_MS=4000;
+/** 作れない表を、直るのを待たずに終わらせるまでの時間。 */
+const BROKEN_MS=5000;
 const key=(s:unknown)=>typeof s==="string"&&/^[\w-]{43}$/.test(s);
 const uuid=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
 export function deskCode(device:string) {
@@ -19,7 +24,8 @@ export type DeskAsk={device:string;code:string;until:number;control:boolean;answ
 type Access={control:boolean;askOnly:boolean;active:boolean};
 const valid=(s:Sub)=>s&&typeof s.sub==="string"&&/^[a-zA-Z0-9]{1,16}$/.test(s.sub)&&
   (s.ch==="desk"||((s.ch==="list"&&(!s.sections||Array.isArray(s.sections)))||(s.ch==="chat"&&typeof s.id==="string"))&&Number.isInteger(s.limit)&&s.limit>0);
-const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+const same=(a:unknown,b:unknown)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+const tooBig=(error:unknown)=>error instanceof Error&&error.message==="too_big";
 export function patch(prev:AnyTable,now:AnyTable){
   const drop=prev.order.filter(id=>!Object.hasOwn(now.rows,id));
   const changed=now.order.filter(id=>!same(now.rows[id],prev.rows[id]));
@@ -43,9 +49,11 @@ export class DeskBridge {
   private ask?:DeskAsk;
   private granted=new Map<string,boolean>();
   private changing=false;
+  private pausing=new Set<()=>void>();
   private readonly record:string;
-  constructor(private scope:string,host:string,private invoke:Native,private context:()=>OwnerContext|undefined,
-    private access:()=>Access, private prompt:(ask?:DeskAsk)=>void) {
+  /** prompt は、許可を求める札を出す（ask あり）・下げる（ask なし。答えが出ていれば result）。 */
+  constructor(private scope:string,host:string,private invoke:Native,private source:()=>DeskSource|undefined,
+    private access:()=>Access, private prompt:(ask?:DeskAsk,result?:"allowed"|"refused")=>void) {
     this.record="unicrew.desk.allowed.v1."+host;
     try {
       const data:unknown=JSON.parse(localStorage.getItem(this.record)??"[]");
@@ -58,21 +66,37 @@ export class DeskBridge {
   }
   forget(device?:string){
     if(!device||device===this.ask?.device){this.ask=undefined;this.prompt()}
-    if(device){this.granted.delete(device);this.lines.delete(device)}
-    else {this.granted.clear();this.lines.clear()}
+    if(device){this.granted.delete(device);this.drop(device)}
+    else {this.granted.clear();this.lines.clear();forgetClosed()}
     this.remember();
   }
   enroll(device:string,control:boolean){
     if(this.closed||!key(device)||!this.access().active)return;
-    if(this.ask?.device===device){this.ask=undefined;this.prompt()}
+    if(this.ask?.device===device){this.ask=undefined;this.prompt(undefined,"allowed")}
     this.granted.set(device,control&&this.access().control);this.remember();
+  }
+  /** 見ている端末がいなくなったら、読んでおいた会話の記録も手放す。 */
+  private drop(device:string){
+    if(this.lines.delete(device)&&!this.lines.size)forgetClosed();
+  }
+  /** 会話を切り替えている間だけ待つ。窓が隠れていると時計が遅れるので、中継の合図（tick）でも確かめる。 */
+  private settle(done:()=>boolean){
+    return new Promise<void>(resolve=>{
+      const until=Date.now()+PAUSE_MS;
+      const check=()=>{
+        if(!done()&&Date.now()<until)return;
+        clearInterval(timer);this.pausing.delete(check);resolve();
+      };
+      const timer=setInterval(check,100);
+      this.pausing.add(check);check();
+    });
   }
   private async send(line:Line,msg:object){
     const {conn,opened,device}=line;
     for(const part of split(msg)){
       if(this.closed||this.lines.get(device)!==line||!this.access().active)return false;
       if(await this.invoke("remote_relay_desk_send",{scope:this.scope,conn,opened,device,msg:part})!==true){
-        if(this.lines.get(device)===line)this.lines.delete(device);
+        if(this.lines.get(device)===line)this.drop(device);
         return false;
       }
     }
@@ -85,13 +109,15 @@ export class DeskBridge {
       const {device}=line,until=Date.now()+120000;
       const ask:DeskAsk={device,until,control:line.control&&this.access().control,code:deskCode(device),answer:allow=>{
         if(this.closed||this.ask!==ask)return;
-        this.ask=undefined;this.prompt();
+        this.ask=undefined;
         if(!allow||Date.now()>=until||!this.access().active||this.lines.get(device)!==line){
+          this.prompt(undefined,"refused");
           // 同じ接続の定期通知では再度聞かない。本人の再接続では改めて許可を求める。
           line.refused=true;
-          void this.send(line,{t:"access",state:"refused"}).catch(()=>this.lines.delete(device));
+          void this.send(line,{t:"access",state:"refused"}).catch(()=>this.drop(device));
           return;
         }
+        this.prompt(undefined,"allowed");
         this.granted.set(device,ask.control);this.remember();
         void this.tick();
       }};
@@ -105,29 +131,40 @@ export class DeskBridge {
     const msg=e.msg;
     let line=this.lines.get(e.device);
     if(!msg){
-      if(!e.ticket||e.request?.action!=="do"||!uuid(e.request.id))return;
-      let ok=false;
+      const {ticket,request}=e,sender=line;
+      if(!ticket||request?.action!=="do"||!uuid(request.id))return;
+      const usable=()=>!this.closed&&!!sender?.control&&!!this.granted.get(e.device)&&this.access().active&&this.access().control&&this.lines.get(e.device)===sender;
+      let why:Why|undefined="view_only";
       try {
-        if(line?.control&&this.granted.get(e.device)&&await this.invoke("remote_relay_check",{ticket:e.ticket})===true&&
-          !this.closed&&this.access().active&&this.access().control&&this.lines.get(e.device)===line&&this.granted.get(e.device)){
-          const reason=line.desk.act(e.request.id,e.request.call);ok=!reason;
+        if(sender&&usable()){
+          await this.settle(()=>!usable()||!sender.desk.pausing(request.call));
+          if(usable()){
+            why="failed";
+            // 確かめ（札）から会話へ入れるまでは、待ちを挟まない。
+            if(await this.invoke("remote_relay_check",{ticket})===true&&usable()){
+              try {why=sender.desk.act(request.id,request.call)}
+              catch(error){console.warn("端末からの操作を会話に入れられませんでした",error instanceof Error?error.name:"desk")}
+            }
+          }
         }
-      } finally {await this.invoke("remote_relay_reply",{ticket:e.ticket,reply:{ok}})}
-      if(ok)await this.tick();
+        // 断った理由は、成否より先に送る。成否を返す仕組み（Rust）は理由を運ばない。
+        if(why&&sender&&this.lines.get(e.device)===sender)await this.send(sender,{t:"reply",id:request.id,ok:false,why}).catch(()=>{});
+      } finally {await this.invoke("remote_relay_reply",{ticket,reply:{ok:!why}})}
+      if(!why)await this.tick();
       return;
     }
     if(msg.t==="watch"){
       if(!Array.isArray(msg.on)||msg.on.length>MAX_WATCH||!msg.on.every(valid)||new Set(msg.on.map(s=>s.sub)).size!==msg.on.length)return;
       if(!line||line.conn!==e.conn||line.opened!==e.opened||line.control!==e.control){
         if(this.ask?.device===e.device){this.ask=undefined;this.prompt()}
-        line={conn:e.conn,opened:e.opened,device:e.device,control:e.control,pages:new Map(),busy:false,seen:Date.now(),beat:0,
-          desk:new OfficeDesk(this.context,()=>!!this.granted.get(e.device)&&e.control&&this.access().control,()=>this.access().askOnly)};
+        line={conn:e.conn,opened:e.opened,device:e.device,control:e.control,pages:new Map(),busy:false,reads:0,seen:Date.now(),beat:0,
+          desk:new OfficeDesk(this.source,()=>!!this.granted.get(e.device)&&e.control&&this.access().control,()=>this.access().askOnly)};
         this.lines.set(e.device,line);
       }
       line.seen=Date.now();
       if(!msg.on.length){
         if(this.ask?.device===e.device){this.ask=undefined;this.prompt()}
-        this.lines.delete(e.device);return;
+        this.drop(e.device);return;
       }
       if(!this.allow(line)){
         await this.send(line,{t:"access",state:line.refused?"refused":"waiting",code:deskCode(e.device)});
@@ -136,11 +173,33 @@ export class DeskBridge {
       line.pages=new Map(msg.on.map(s=>[s.sub,same(before.get(s.sub)?.sub,s)?before.get(s.sub)!:{sub:s,n:0}]));
       if(this.granted.has(e.device))await this.tick();
     }else if(msg.t==="read"&&line&&line.conn===e.conn&&line.opened===e.opened&&this.granted.has(e.device)&&uuid(msg.id)&&msg.args){
-      const data=line.desk.read(msg.op,msg.args);
-      await this.send(line,data?{t:"reply",id:msg.id,ok:true,data}:{t:"reply",id:msg.id,ok:false,why:"gone"});
+      const reader=line,still=()=>!this.closed&&this.lines.get(e.device)===reader;
+      const reply=(result:DeskRead)=>this.send(reader,"why" in result?{t:"reply",id:msg.id,ok:false,why:result.why}:{t:"reply",id:msg.id,ok:true,data:result.data});
+      if(reader.reads>=MAX_READS){await reply({why:"full"});return}
+      let result:DeskRead;
+      reader.reads++;
+      try {result=await reader.desk.read(msg.op,msg.args,still)}
+      catch(error){result={why:"failed"};console.warn("端末へ返す内容を読めませんでした",error instanceof Error?error.name:"desk")}
+      finally {reader.reads--}
+      if(!still())return;
+      try {await reply(result)}
+      catch(error){if(!tooBig(error))throw error;await reply({why:"too_big"})}
+    }
+  }
+  /** 表の今の中身。1つの会話の記録が壊れていても、ほかの表とつながりは止めない。 */
+  private read(line:Line,page:Page):{table?:AnyTable;why?:Why}|undefined{
+    try {
+      const table=line.desk.table(page.sub);
+      page.failing=undefined;
+      return table?{table}:{why:"gone"};
+    }catch(error){
+      if(!page.failing)console.warn("端末に見せる表を作れませんでした",error instanceof Error?error.name:"desk");
+      page.failing??=Date.now();
+      return Date.now()-page.failing>=BROKEN_MS?{why:"failed"}:undefined;
     }
   }
   async tick(){
+    for(const check of [...this.pausing])check();
     if(this.closed||this.changing)return;
     const {active,control}=this.access();
     if(!active)return;
@@ -154,28 +213,34 @@ export class DeskBridge {
     }
     for(const line of this.lines.values()){
       if(!this.granted.has(line.device)||line.busy)continue;
-      if(Date.now()-line.seen>45000){this.lines.delete(line.device);continue}
+      if(Date.now()-line.seen>45000){this.drop(line.device);continue}
       line.busy=true;
       try{
         for(const p of line.pages.values()){
           if(this.closed||this.lines.get(line.device)!==line||!this.access().active)return;
-          // PCで別の画面に切り替えた間は一覧を読めない。購読を残し、復帰後に差分を送る。
-          if(!this.context()?.desk)break;
-          const state=line.desk.table(p.sub);
-          if(!state){
-            await this.send(line,{t:"end",sub:p.sub.sub,why:"gone"});line.pages.delete(p.sub.sub);continue;
+          // 起動の途中などで会話を読めない間は、購読を残し、読めるようになったら差分を送る。
+          if(!this.source())break;
+          const now=this.read(line,p);
+          if(!now)continue;
+          const {table:state}=now;
+          let why=now.why;
+          if(state){
+            const delta=p.last?patch(p.last,state):undefined;
+            if(p.last&&!delta)continue;
+            try {
+              if(!await this.send(line,{t:"push",sub:p.sub.sub,n:p.n+1,...(delta?{patch:delta}:{state})}))break;
+              p.last=state;p.n++;line.beat=Date.now();
+            }catch(error){if(!tooBig(error))throw error;why="too_big"}
           }
-          const delta=p.last?patch(p.last,state):undefined;
-          if(p.last&&!delta)continue;
-          if(!await this.send(line,{t:"push",sub:p.sub.sub,n:p.n+1,...(delta?{patch:delta}:{state})}))break;
-          p.last=state;p.n++;line.beat=Date.now();
+          if(why){await this.send(line,{t:"end",sub:p.sub.sub,why});line.pages.delete(p.sub.sub)}
         }
         if(Date.now()-line.beat>=10000){await this.send(line,{t:"beat"});line.beat=Date.now()}
       }finally{line.busy=false}
     }
   }
   async stop(){
-    this.closed=true;this.lines.clear();this.prompt();
+    this.closed=true;this.lines.clear();this.ask=undefined;this.prompt();forgetClosed();
+    for(const check of [...this.pausing])check();
     await this.invoke("remote_relay_unshare",{conv:this.scope});
   }
 }

@@ -314,7 +314,7 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
         <div className="space-y-4 break-words p-4 text-[13px] leading-5">
           {state.deskAsk&&<section className="phone-requests" role="group" data-desk-request="">
             <h3 className="font-semibold">{getLocale()==="en"?"Allow this device in RUNner?":"この端末のRUNnerを許可しますか？"}　{state.deskAsk.code}</h3>
-            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC.":"自分のスマホに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話をすべて読めるようになります。"}</p>
+            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC.":"自分のスマホかブラウザに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話をすべて読めるようになります。"}</p>
             {state.deskAsk.control&&<p>{getLocale()==="en"?"It can also send instructions, stop work and answer requests.":"指示の送信、仕事の停止、確認への回答もできます。"}</p>}
             <div className="phone-actions">
               <button type="button" className="phone-button" onClick={()=>state.deskAsk?.answer(false)}>{getLocale()==="en"?"Decline":"断る"}</button>

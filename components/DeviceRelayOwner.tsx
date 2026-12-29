@@ -144,7 +144,7 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
     setBusy(true);setProblem("");
     try{
       if(!await call<boolean>("remote_relay_approve",{key,allow}))setProblem(t("devices.enrollGone"));
-      else if(share?.desk&&allow&&entry)allowDesk(share.id,entry.device,entry.access==="control");
+      else if(share?.desk&&allow&&entry)allowDesk(share.id,entry.device,entry.access==="control",view.enrollments.length===1);
     }catch{setProblem(t("devices.problem"))}
     await reload();
     setBusy(false);

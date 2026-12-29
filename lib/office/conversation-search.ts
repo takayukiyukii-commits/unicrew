@@ -6,7 +6,7 @@ import { BOSS_PREFIX } from "./engine";
 import { savedConversation } from "./store";
 import type { Office } from "./types";
 
-interface Line { text: string; key: string }
+export interface BodyLine { text: string; key: string; at: number; id?: string; /** 担当の個別の指示の引用。別の端末には出さない */ quote?: true }
 /** 当たった所の前後。hit だけを太くする。 */
 export interface BodyHit { before: string; hit: string; after: string }
 export interface SearchTarget {
@@ -14,7 +14,7 @@ export interface SearchTarget {
   /** 会話の更新時刻。変わらない間は、読んだ結果を使い回す。 */
   stamp: string;
 }
-export type BodyCache = Map<string, { stamp: string; lines: Line[] | null }>;
+export type BodyCache = Map<string, { stamp: string; lines: BodyLine[] | null }>;
 export interface BodyResult { hits: Map<string, BodyHit>; unreadable: number }
 
 /** 1文字では当たりが多すぎるので、本文は探さない。 */
@@ -25,16 +25,17 @@ const SLICE_MS = 12;
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
 /** あなたの依頼・AI の返事・質問だけを、新しい順に取り出す。読めない記録は null。許可・道具の記録・未送信の指示は扱わない。 */
-export function bodyLines(raw: string | null | undefined, id: string): Line[] | null {
+export function bodyLines(raw: string | null | undefined, id: string): BodyLine[] | null {
   if (raw === null) return [];
   if (!raw) return null;
   try {
     const saved = JSON.parse(raw);
     if (saved?.officeId !== id || !Array.isArray(saved.log)) return null;
     const unsent = new Set(strings(saved.pending).map((text) => text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text));
-    const rows: { text: string; at: number }[] = [];
-    const add = (line: { text?: unknown; at?: unknown }) => {
-      if (typeof line.text === "string" && line.text.trim()) rows.push({ text: line.text, at: typeof line.at === "number" ? line.at : 0 });
+    const rows: Omit<BodyLine, "key">[] = [];
+    const add = (line: { text?: unknown; at?: unknown; id?: unknown; privateQuote?: unknown }) => {
+      if (typeof line.text === "string" && line.text.trim()) rows.push({ text: line.text, at: typeof line.at === "number" ? line.at : 0,
+        ...(typeof line.id === "string" ? { id: line.id } : {}), ...(line.privateQuote ? { quote: true as const } : {}) });
     };
     for (const line of saved.log) {
       if (!line || line.workOnly || !["boss", "lead", "question"].includes(line.kind) || (line.kind === "boss" && unsent.has(line.text))) continue;
@@ -44,8 +45,8 @@ export function bodyLines(raw: string | null | undefined, id: string): Line[] | 
     for (const lines of Object.values(saved.threads ?? {})) {
       if (Array.isArray(lines)) for (const line of lines) if (line?.role === "direct" || line?.role === "out") add(line);
     }
-    return rows.map((row, i) => ({ ...row, i })).sort((a, b) => b.at - a.at || b.i - a.i)
-      .map(({ text }) => ({ text, key: nameSearchKey(text) }));
+    return rows.map((row, i) => ({ row, i })).sort((a, b) => b.row.at - a.row.at || b.i - a.i)
+      .map(({ row }) => ({ ...row, key: nameSearchKey(row.text) }));
   } catch {
     return null;
   }
@@ -65,7 +66,7 @@ function sourceRange(text: string, from: number, length: number) {
 }
 
 /** いちばん新しい当たりを1つ。needle は nameSearchKey でそろえた言葉。 */
-export function findBody(lines: Line[], needle: string): BodyHit | null {
+export function findBody(lines: BodyLine[], needle: string): BodyHit | null {
   for (const { text, key } of lines) {
     const found = key.indexOf(needle);
     if (found < 0) continue;

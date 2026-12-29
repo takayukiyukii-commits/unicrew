@@ -1,0 +1,32 @@
+import { shownApprovalId, shownQuestionId } from "./ask-ui";
+import { canTakeInstruction } from "./engine";
+import { ordinaryQuestion } from "./ordinary-question";
+import { needsFileCheck, working } from "./projects";
+import type { Office, OfficeRun } from "./types";
+
+/**
+ * 本人が、PC で許可した自分の端末から送った一通。指示・表示中の質問への答え（askId）・確認への返事。
+ * 画面で開いていない会話にも、画面の入力欄と同じように渡す。
+ */
+export type OwnerInput =
+  | { t: "boss"; text: string; askId?: string; at: number }
+  | { t: "approve"; approvalId: string; ok: boolean; comment: string; at: number };
+
+/** いま本人の返事を待っている質問の番号。仕事に番号の無い会話では、最後に残った質問の行の番号。 */
+export const askedId = (office: Office, run: OfficeRun) => shownQuestionId(run) ?? ordinaryQuestion(office, run)?.id;
+
+/** 本人の返事を待っている確認の番号。 */
+export const approvalId = (run: OfficeRun) => shownApprovalId(run) ?? run.approval?.id;
+
+/**
+ * 画面にも裏にも出ていない会話が、この一通を受け取れるか。
+ * 動いている仕事・許可の返事待ちがある記録は、別の窓が動かしている途中なので受け取らない。
+ */
+export function ownerReady(office: Office, run: OfficeRun, input: Pick<OwnerInput, "t"> & { askId?: string; approvalId?: string }): boolean {
+  if (run.officeId !== office.id || run.deviceMove || needsFileCheck(run) || working(run) || !!run.pending?.length ||
+      Object.values(run.staff).some((member) => member.status === "working") || (!!run.limitWait && !run.limitWait.claimedAt) ||
+      ["running", "waiting"].includes(run.routineResults?.[0]?.state ?? "") || !canTakeInstruction(run, office)) return false;
+  const approval = approvalId(run);
+  if (input.t === "approve") return !!approval && approval === input.approvalId;
+  return !approval && askedId(office, run) === input.askId;
+}
