@@ -94,11 +94,40 @@ it("会話のリポジトリを先頭に、レビュー待ち、本人の物、�
   expect([...dialog.querySelectorAll("[data-inbox-group]")].map((e) => e.getAttribute("data-inbox-group"))).toEqual(["here", "review", "mine", "other"]);
   expect(rows()).toEqual(["demo/here#4", "team/site#3", "demo/trip#2", "demo/lib#1"]);
   expect(dialog.textContent).toContain("old/gone");
+  // 「続き」は、いま見ている状態のまま、本人に関わる物を開く。
+  const next = () => new URL(vi.mocked(visit).mock.lastCall![0]);
   await press("footer button");
-  expect(vi.mocked(visit).mock.lastCall?.[0]).toBe("https://github.com/pulls");
+  expect([next().pathname, next().searchParams.get("q")]).toEqual(["/pulls", "is:open is:pr involves:@me archived:false sort:updated-desc"]);
+  // くわしい画面はいまのブランチの物だけを扱うので、名前にそう書き、閉じた物の側には出さない。
+  expect(at("[data-inbox-detail]")!.textContent).toBe(text["ghList.branch"]);
+  await press("[data-inbox-closed=true]");
+  expect(at("[data-inbox-detail]")).toBeNull();
+  await press("footer button");
+  expect(next().searchParams.get("q")).toContain("is:closed is:pr ");
+  await press("[data-inbox-closed=false]");
+  await press("[data-inbox-section=issues]");
+  expect(at("[data-inbox-detail]")!.textContent).toBe(text["ghList.askIssue"]);
+  await press("[data-inbox-section=pulls]");
   await press("[data-inbox-detail]");
   expect(detail).toHaveBeenCalledWith("pulls");
   expect(dialog.open).toBe(false);
+});
+
+it("会話のリポジトリを読めなかったときは、「ありません」と言わず、読めなかったことを出す", async () => {
+  vi.mocked(githubInbox).mockResolvedValue(inbox({ here: "demo/here", unread: ["demo/here"], rows: [row()] }));
+  await draw();
+  await open();
+  const here = () => dialog.querySelector("[data-inbox-group=here]")!.textContent;
+  expect(here()).toContain(text["ghList.unreadHere"].replace("{name}", "sample-user"));
+  expect(here()).not.toContain(text["ghList.noneHere"]);
+  expect(dialog.textContent).not.toContain(text["ghList.unread"]);
+  vi.mocked(githubInbox).mockResolvedValue(inbox({ here: "demo/here", unread: ["demo/here", "old/gone"], rows: [] }));
+  await press("[data-inbox-refresh]");
+  expect(here()).toContain(text["ghList.unreadHere"].replace("{name}", "sample-user"));
+  const empty = dialog.querySelector("[data-inbox-empty]")!.textContent;
+  expect(empty).toContain(text["ghList.noneRead"]);
+  expect(empty).not.toContain(text["ghList.none"]);
+  expect(dialog.textContent).toContain("old/gone");
 });
 
 it("0件なら、空の画面ではなく「ありません」と、最近閉じた物への道を出す", async () => {
@@ -157,6 +186,61 @@ it("遅れて届いた応答を、別の種類の一覧に出さない", async (
   expect(rows()).toEqual(["demo/trip#7"]);
 });
 
+it("サインインが切れた・別の人に替わったら、ほかの種類にも前の人の一覧を残さない", async () => {
+  await draw();
+  await open();
+  await press("[data-inbox-section=issues]");
+  vi.mocked(githubInbox).mockRejectedValueOnce("GITHUB_SIGNIN");
+  await press("[data-inbox-refresh]");
+  expect(steps()).toEqual(["signin"]);
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise(() => {}));
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual([]);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await draw();
+  await open();
+  await press("[data-inbox-section=issues]");
+  expect(rows()).toEqual(["demo/trip#7"]);
+  vi.mocked(githubInbox).mockResolvedValueOnce(inbox({ viewer: "other-user", rows: [row({ number: 1 })] }));
+  await press("[data-inbox-refresh]");
+  expect(rows()).toEqual(["demo/trip#1"]);
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise(() => {}));
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual([]);
+});
+
+it("サインインし直す前に頼んだ分が、後から届いても出さない", async () => {
+  await draw();
+  let late!: (value: Inbox) => void;
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise((ok) => { late = ok; }));
+  await open();
+  vi.mocked(githubInbox).mockRejectedValueOnce("GITHUB_SIGNIN");
+  await press("[data-inbox-section=issues]");
+  vi.mocked(githubSignIn).mockResolvedValue(undefined as never);
+  vi.mocked(githubInbox).mockResolvedValue(inbox({ viewer: "other-user", rows: [row({ number: 2 })] }));
+  await press("[data-inbox-step=signin]");
+  expect(rows()).toEqual(["demo/trip#2"]);
+  await act(async () => late(inbox({ rows: [row({ number: 1 })] })));
+  expect(rows()).toEqual(["demo/trip#2"]);
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual(["demo/trip#2"]);
+});
+
+it("読んでいる途中で閉じて開き直しても、同じ一覧を重ねて頼まない", async () => {
+  await draw();
+  let done!: (value: Inbox) => void;
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise((ok) => { done = ok; }));
+  await open();
+  await act(async () => dialog.close());
+  await open();
+  expect(githubInbox).toHaveBeenCalledTimes(1);
+  expect(dialog.querySelector(".inbox-body")!.getAttribute("aria-busy")).toBe("true");
+  await act(async () => done(inbox()));
+  expect(rows()).toEqual(["demo/trip#7"]);
+  expect(dialog.querySelector(".inbox-body")!.getAttribute("aria-busy")).toBe("false");
+});
+
 it("サインインしていなければ、することを1つだけ出す。番号を写して GitHub を開き、終わったら一覧が出る", async () => {
   vi.mocked(githubInbox).mockRejectedValueOnce("GITHUB_SIGNIN");
   let code!: (value: string) => void;
@@ -173,6 +257,18 @@ it("サインインしていなければ、することを1つだけ出す。番
   await press("[data-inbox-step=code]");
   expect(writeClipboardText).toHaveBeenCalledWith("ABCD-1234");
   expect(openSystemPage).toHaveBeenCalledWith("https://github.com/login/device");
+  expect(dialog.textContent).toContain(text["ghList.waiting"]);
+  // 写せなかったときは、写したとは言わない。
+  vi.mocked(writeClipboardText).mockResolvedValue(false as never);
+  await press("[data-inbox-step=code]");
+  expect(dialog.textContent).toContain(text["ghList.waitingTyped"]);
+  expect(dialog.textContent).not.toContain(text["ghList.waiting"]);
+  // 番号が出た後は、閉じてもブラウザで続けられる。
+  await act(async () => dialog.close());
+  expect(githubSignInStop).not.toHaveBeenCalled();
+  vi.mocked(githubInbox).mockRejectedValueOnce("GITHUB_SIGNIN");
+  await open();
+  expect(dialog.querySelector("[data-inbox-code]")!.textContent).toBe("ABCD-1234");
   await act(async () => done());
   expect(rows()).toEqual(["demo/trip#7"]);
   expect(dialog.textContent).not.toContain("ABCD-1234");
@@ -195,6 +291,26 @@ it("サインインをやめたら元の案内へ戻り、遅れて届いた番�
   await press("[data-inbox-step=signin]");
   await act(async () => fail("GITHUB_SIGNIN_FAILED"));
   expect(dialog.querySelector("[role=alert]")!.textContent).toContain(text["ghList.signInFailed"]);
+  expect(steps()).toEqual(["signin"]);
+  // 読み直したら、前の失敗は消す。
+  await press("[data-inbox-refresh]");
+  expect(dialog.querySelector("[role=alert]")!.textContent).toContain(text["ghList.signIn"]);
+});
+
+it("番号が出る前でも、サインインをやめられる。閉じたら頼んだことも取りやめる", async () => {
+  vi.mocked(githubInbox).mockRejectedValue("GITHUB_SIGNIN");
+  vi.mocked(githubSignIn).mockReturnValue(new Promise(() => {}) as never);
+  await draw();
+  await open();
+  await press("[data-inbox-step=signin]");
+  expect(dialog.textContent).toContain(text["ghList.preparing"]);
+  await press("[data-inbox-stop]");
+  expect(githubSignInStop).toHaveBeenCalledTimes(1);
+  expect(steps()).toEqual(["signin"]);
+  await press("[data-inbox-step=signin]");
+  await act(async () => dialog.close());
+  expect(githubSignInStop).toHaveBeenCalledTimes(2);
+  await open();
   expect(steps()).toEqual(["signin"]);
 });
 

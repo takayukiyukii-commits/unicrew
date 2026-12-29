@@ -1,6 +1,6 @@
 //! フォルダを選ばなくても見える一覧。本人に関わる物と、登録したプロジェクトの物を1回の問い合わせで集める。
 //! 本人が押したときに読むだけで、保存も書き込みもしない。渡されたフォルダは origin だけを調べ、中を探し回らない。
-use super::{gh, repository, Section, FORMAT, LIMIT};
+use super::{gh, repository, start, Section, FORMAT, LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
@@ -62,23 +62,21 @@ struct Name {
 }
 
 async fn origin(folder: String) -> Option<String> {
-    let path = Path::new(&folder);
-    if !path.is_absolute() {
+    if !Path::new(&folder).is_absolute() {
         return None;
     }
-    let mut git = crate::build_silent_command("git");
-    git.current_dir(path)
-        .args(["remote", "get-url", "origin"])
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    // 切れた共有フォルダでは、始めるところで待たされる。画面のほかの処理を止めない場所で始める。
-    let run = async {
-        let child = tokio::task::spawn_blocking(move || git.spawn()).await.ok()?.ok()?;
-        child.wait_with_output().await.ok()
+    let git = move || {
+        let mut git = crate::build_silent_command("git");
+        git.current_dir(folder)
+            .args(["remote", "get-url", "origin"])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        git
     };
+    let run = async { start(git).await.ok()?.wait_with_output().await.ok() };
     let out = timeout(FOLDER_WAIT, run).await.ok()??;
     if !out.status.success() {
         return None;
@@ -149,8 +147,8 @@ fn args(section: Section, closed: bool, repos: &[String], here: bool) -> Result<
 }
 
 /// 読めないリポジトリが1つ混ざると gh は失敗で終わるが、ほかの分は返っている。本文があれば読む。
-async fn ask(args: &[String]) -> Result<Vec<u8>, String> {
-    let mut child = gh(args).spawn().map_err(|error| match error.kind() {
+async fn ask(args: Vec<String>) -> Result<Vec<u8>, String> {
+    let mut child = start(move || gh(&args)).await.map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => "GITHUB_MISSING",
         _ => "GITHUB_QUERY",
     })?;
@@ -258,7 +256,7 @@ pub(crate) async fn github_inbox(
 ) -> Result<Inbox, String> {
     let (here, repos) = repositories(here, folders).await;
     let args = args(section, closed, &repos, here.is_some())?;
-    let data = timeout(READ_WAIT, ask(&args)).await.map_err(|_| "GITHUB_TIMEOUT")??;
+    let data = timeout(READ_WAIT, ask(args)).await.map_err(|_| "GITHUB_TIMEOUT")??;
     parse(&data, section, &repos, here)
 }
 

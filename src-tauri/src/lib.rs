@@ -7338,6 +7338,7 @@ pub fn run() {
             // それでも保存できなかった会話は記録して、次の起動で知らせる
             if let tauri::RunEvent::Exit = event {
                 owned_link::exit(app);
+                github_activity::sign_in::leave();
                 providers::end_all();
                 thread_store::flush_on_exit(app, std::time::Duration::from_secs(5));
                 keep_awake::release_on_exit();

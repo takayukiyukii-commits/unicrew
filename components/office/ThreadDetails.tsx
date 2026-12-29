@@ -302,6 +302,8 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
   const [failed,setFailed] = useState(false);
   const [revision,refresh] = useState(0);
   const pending = useRef({ version: 0 });
+  /** 窓をしまっている間に読まなかった分。戻ったときに1回だけ読む。 */
+  const missed = useRef(false);
   const layout = detailsLayout(settings.sideTabs?.details);
   const hidden = hiddenSideTabs(settings.sideTabs);
   const runtime = member && run.staff[member.id];
@@ -329,7 +331,9 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
   const repos = new Set([...(links.links??[]).map(l=>l.repo), ...(links.pull ? [links.pull.repo] : [])].map(repo=>repo.toLowerCase()));
   const subjects = [...repos].flatMap(repo => allLinks(office, links, repo));
   function read(manual=true) {
-    if (!folder || (manual && busy) || !desktop || document.hidden) return;
+    if (!folder || (manual && busy) || !desktop) return;
+    missed.current = document.hidden;
+    if (missed.current) return;
     const request = pending.current;
     const id = ++request.version;
     setBusy(true);
@@ -348,15 +352,18 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
       if (event.type===RUN_SAVED && (event as CustomEvent).detail===office.id) return;
       refresh(v=>v+1);
     };
+    const back = () => { if (missed.current) read(false); };
     const request = pending.current;
     const events = [listChange, RUN_SAVED, NEW_SERVICE, ROUTINES_UPDATED, "storage"];
     events.forEach(key=>window.addEventListener(key,update));
+    document.addEventListener("visibilitychange",back);
     // 会話を開いた時と、下の「仕事が終わった時」だけ。表示の更新や並べ替えでは Git を読み直さない。
     const timer = window.setTimeout(()=>read(false),READ_AFTER);
     return () => {
       clearTimeout(timer);
       ++request.version;
       events.forEach(key=>window.removeEventListener(key,update));
+      document.removeEventListener("visibilitychange",back);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -386,6 +393,17 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
     openGit(section);
   }
   const allowed = (id: GitHubSection) => !(id === "pulls" ? settings.chatHidePulls : settings.chatHideIssues);
+  /** 設定や右の欄の側で隠した項目。カードに出さず、項目を選ぶ所でも「出している」ように見せない。 */
+  function off(id: DetailSection) {
+    switch(id) {
+      case "scripts": case "changes": case "repositories": return hidden.has("changes");
+      case "github": return !allowed("pulls") && !allowed("issues");
+      case "threads": return hidden.has("threads");
+      case "tasks": return hidden.has("assignments") && hidden.has("inbox");
+      case "usage": case "context": return !!settings.chatHideUsage;
+    }
+    return false;
+  }
   const arrow = <ChevronRight size={14} aria-hidden/>;
   const count = (n:number,wait=false) => n ? <span className="details-badge" data-tone={wait?"wait":undefined}>{n}</span> : t("threadInfo.none");
   const compact = (n:number)=>n>=1000 ? Math.round(n/1000)+"k" : n.toLocaleString();
@@ -394,6 +412,7 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
   const lines = files?.flatMap(f=>[f.staged_lines,f.working_lines]).filter(v=>v && !v.binary);
   const scheduled = () => { close(); automation?.(); };
   function content(id: DetailSection): ReactNode {
+    if (off(id)) return null;
     switch(id) {
       case "environment": return <Row icon={Monitor} end={folder && desktop &&
         <Action icon={FolderOpen} label={t("threadInfo.showFolder")} click={()=>void revealInFileManager(folder).catch(()=>showToast(t("threadInfo.failed"),"error"))}/>}>
@@ -407,22 +426,22 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         {folder && navigation.onTerminal && (!member || member.lead) &&
           <Row icon={SquareTerminal} title={t("side.terminal")} onClick={()=>{close();if(!navigation.below) navigation.onTerminal?.();}}><span aria-hidden>{t("threadInfo.terminal")}</span><span className="sr-only">{t("side.terminal")}</span></Row>}
       </>;
-      case "scripts": return folder && desktop && !hidden.has("changes") &&
+      case "scripts": return folder && desktop &&
         <Row icon={Play} onClick={()=>go("changes","scripts")}>{t("threadInfo.scripts")}</Row>;
       case "branch": return folder && desktop && <>
         <Row icon={GitBranch} title={attached || undefined} end={<Action icon={RefreshCw} label={t("threadInfo.refresh")} click={()=>read()} busy={busy}/>}>
           {attached ? <bdi>{attached}</bdi> :
             <small>{t(state==="checking" ? "threadInfo.checking" : state==="plain" ? "threadInfo.noGit" : "threadInfo.unreported")}</small>}</Row>
         {failed && <p className="details-error" role="alert">{t("threadInfo.gitFailed")}</p>}</>;
-      case "changes": return folder && !hidden.has("changes") && <Row icon={FileDiff} onClick={()=>go("changes")} end={<>
+      case "changes": return folder && <Row icon={FileDiff} onClick={()=>go("changes")} end={<>
         {!!lines?.length && <span className="details-lines"><span className="add">+{lines.reduce((n,v)=>n+(v?.added??0),0)}</span>
           <span className="del">−{lines.reduce((n,v)=>n+(v?.deleted??0),0)}</span></span>}
         {files?.length===0 && t("threadInfo.none")}{arrow}</>}>
         {t("changes.title")}{!!files?.length && <small> {t(files.length===1?"threadInfo.one":"threadInfo.count",{n:files.length})}{snapshot?.truncated&&"+"}</small>}</Row>;
-      case "repositories": return folder && desktop && !hidden.has("changes") &&
+      case "repositories": return folder && desktop &&
         <Row icon={FolderGit2} onClick={()=>go("changes","repositories")} end={<>
           {registered && (registered.folders?.length??0)>1 && count(registered.folders!.length)}{arrow}</>}>{t("threadInfo.repositories")}</Row>;
-      case "github": return (allowed("pulls") || allowed("issues")) && <>
+      case "github": return <>
         {subjects.map(l => allowed(l.kind==="pull"?"pulls":"issues") &&
           <Row key={l.kind+l.repo+l.number} state={l.kind==="issue" && l.state==="closed"?"merged":l.state} title={l.repo} icon={l.kind==="issue"?CircleDot:l.state==="merged"?GitMerge:GitPullRequest}
             end={t(l.state==="closed"?"threadInfo.closed":`github.${l.state}`)}>
@@ -439,7 +458,7 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         <h3 className="details-head">{t("threadInfo.routines")}<Action icon={SlidersHorizontal} label={t("threadInfo.routines")} click={scheduled}/></h3>
         {routines.slice(0,3).map(r=><Schedule key={r.id} item={r} open={scheduled}/>)}</> :
         <Row icon={CalendarClock} onClick={scheduled}>{t("threadInfo.routines")}</Row>);
-      case "threads": return !hidden.has("threads") && (related.length>1 ? <>
+      case "threads": return related.length>1 ? <>
         <h3 className="details-head">{t("family.title")} · {related.length}
           <Action icon={PanelRight} label={t("family.title")} click={()=>go("threads")}/></h3>
         {related.slice(0,5).map(({item,state})=>{
@@ -450,14 +469,14 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
             onClick={visit && item!==office ? ()=>{if(visit(item.id))close();} : undefined}
             mark={<span className="details-mark"><AgentMark provider={provider}/>
               <i data-status={status}/><span className="sr-only">{t(`status.${status}`)}</span></span>}>{name}</Row>;
-        })}</> : <Row icon={MessagesSquare} onClick={()=>go("threads")}>{t("family.title")}</Row>);
-      case "tasks": return (!hidden.has("assignments") || !hidden.has("inbox")) && <>
+        })}</> : <Row icon={MessagesSquare} onClick={()=>go("threads")}>{t("family.title")}</Row>;
+      case "tasks": return <>
         {!hidden.has("assignments") && <Row icon={Activity} onClick={()=>go("assignments")} end={<>{count(working.length)}{arrow}</>}>{t("threadInfo.active")}</Row>}
         {!hidden.has("inbox") && <Row icon={Inbox} onClick={()=>go("inbox")} end={<>{count(run.inbox.filter(q=>q.reply===null).length,true)}{arrow}</>}>{t("threadInfo.waiting")}</Row>}</>;
-      case "usage": return !settings.chatHideUsage && <UsagePopup office={office} run={run} codexInWsl={office.staff.some(s=>!!codexPlaceFor(s.provider,settings.codexWsl))}>
+      case "usage": return <UsagePopup office={office} run={run} codexInWsl={office.staff.some(s=>!!codexPlaceFor(s.provider,settings.codexWsl))}>
         <Gauge size={16} aria-hidden/><span className="details-label">{t("threadInfo.usage")}</span>
         <span className="details-end">{t("threadInfo.tokens",{n:totalTokens(run.usage).toLocaleString()})}{arrow}</span></UsagePopup>;
-      case "context": return !settings.chatHideUsage && <Meter icon={MessageSquareText} label={t("threadInfo.context")}
+      case "context": return <Meter icon={MessageSquareText} label={t("threadInfo.context")}
         percent={context?.limit?context.used/context.limit*100:undefined}
         value={context ? compact(context.used)+(context.limit?" / "+compact(context.limit):"") :
           runtime?.latestInput?t("threadInfo.scope")+" · "+compact(runtime.latestInput):t("threadInfo.unreported")}/>;
@@ -483,7 +502,8 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         const Icon = icons[key];
         if (edit) return <div className="flex items-center gap-1" key={key} data-detail-option={key}>
           <label className="flex min-w-0 flex-1 items-center gap-2">
-            <input type="checkbox" checked={visible} onChange={()=>save(key,"show")} disabled={visible && layout.hidden.length===layout.order.length-1} className="detail-toggle"/><Icon size={15} aria-hidden/>{title}
+            <input type="checkbox" checked={visible && !off(key)} onChange={()=>save(key,"show")} disabled={off(key) || visible && layout.hidden.length===layout.order.length-1} className="detail-toggle"/><Icon size={15} aria-hidden/>{title}
+            {off(key) && <small>{t("threadInfo.off")}</small>}
           </label>
           <button type="button" aria-label={t("threadInfo.up",{name:title})} disabled={!i} onClick={()=>save(key,-1)}><ArrowUp size={14}/></button>
           <button type="button" aria-label={t("threadInfo.down",{name:title})} disabled={i===layout.order.length-1} onClick={()=>save(key,1)}><ArrowDown size={14}/></button>

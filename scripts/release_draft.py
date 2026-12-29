@@ -7,6 +7,8 @@ import re
 import subprocess
 import time
 
+from release_scope import others
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -35,7 +37,16 @@ def check_tag(call, prefix, tag, commit):
     require(obj["type"] == "commit" and obj["sha"] == commit, "タグとビルド対象が一致しません")
 
 
-def target(call, prefix, tag, commit, body, expected=None):
+def text(version):
+    """下書きの題名と説明。Windows だけの版は、Mac と Linux の人の行き先を説明の先頭に置く。"""
+    keep = others(version)
+    if keep is None:
+        return "UNICREW v" + version, (ROOT / ".github/release-body.md").read_text(encoding="utf8")
+    body = (ROOT / ".github/release-body-windows.md").read_text(encoding="utf8")
+    return f"UNICREW v{version}（Windows 版）", body.replace("{version}", version).replace("{others}", keep)
+
+
+def target(call, prefix, tag, commit, body, expected=None, name=None):
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "正式な版のタグが必要です")
     require(re.fullmatch("[a-f0-9]{40}", commit), "コミットを確認できません")
     marker = "<!-- unicrew-source=" + commit + " -->"
@@ -62,7 +73,7 @@ def target(call, prefix, tag, commit, body, expected=None):
         require(current == expected, "作成時と配布先が変わりました")
     elif current is None:
         row = call(prefix + "/releases", {
-            "tag_name": tag, "name": "UNICREW " + tag, "target_commitish": commit,
+            "tag_name": tag, "name": name or "UNICREW " + tag, "target_commitish": commit,
             "body": body.strip() + "\n\n" + marker, "draft": True, "prerelease": False,
         })
         require(row["draft"] is True and row["tag_name"] == tag, "下書きが作成できませんでした")
@@ -155,15 +166,16 @@ def main():
         return
     require(os.environ.get("GITHUB_ACTIONS") == "true", "配布処理は Actions 専用です")
     tag = os.environ["TAG"]
-    require(tag == "v" + json.loads((ROOT / "package.json").read_text(encoding="utf8"))["version"],
-            "タグと配布版の版数が違います")
+    version = json.loads((ROOT / "package.json").read_text(encoding="utf8"))["version"]
+    require(tag == "v" + version, "タグと配布版の版数が違います")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    release = target(api, "repos/" + os.environ["GITHUB_REPOSITORY"], tag, commit,
-                     (ROOT / ".github/release-body.md").read_text(encoding="utf8"), args.verify)
+    name, body = text(version)
+    release = target(api, "repos/" + os.environ["GITHUB_REPOSITORY"], tag, commit, body, args.verify, name)
+    keep = others(version)
     if args.verify is None:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
-            print(f"release_id={release}\ncommit={commit}\ntag={tag}", file=output)
-    print("確認した下書き", release, tag, commit)
+            print(f"release_id={release}\ncommit={commit}\ntag={tag}\nwindows_only={'true' if keep else 'false'}", file=output)
+    print("確認した下書き", release, tag, commit, f"Windows だけの版（Mac と Linux は {keep}）" if keep else "3 OS の版")
 
 
 if __name__ == "__main__":

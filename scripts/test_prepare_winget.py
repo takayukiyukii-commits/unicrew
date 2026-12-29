@@ -59,6 +59,12 @@ class WinGetTest(unittest.TestCase):
             load.side_effect = [redirect("x64-setup.exe"), redirect("universal.dmg"), redirect("amd64.AppImage", final)]
             with self.subTest(final), (nullcontext() if final == self.version else self.assertRaises(ValueError)):
                 winget.check_download(self.version)
+        # Windows だけの版では、Mac と Linux は前の版のまま。3 OS とも新しい版を指していたら、行き先にファイルが無い
+        for rest in ("1.2.2", self.version):
+            load.side_effect = [redirect("x64-setup.exe"), redirect("universal.dmg", rest), redirect("amd64.AppImage", rest)]
+            with self.subTest("Windows だけ", rest=rest), patch("prepare_winget.others", return_value="1.2.2"), \
+                    (nullcontext() if rest == "1.2.2" else self.assertRaises(ValueError)):
+                winget.check_download(self.version)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,11 @@ fn gh(args: &[String]) -> tokio::process::Command {
     cli
 }
 
+/// 道具を探すところから、画面のほかの処理を止めない場所で始める。PATH に切れた共有フォルダがあると、そこで待たされる。
+async fn start(command: impl FnOnce() -> tokio::process::Command + Send + 'static) -> std::io::Result<tokio::process::Child> {
+    tokio::task::spawn_blocking(move || command().spawn()).await.map_err(std::io::Error::other)?
+}
+
 async fn query_limited(args: &[String], limit: u64) -> Result<Vec<u8>, String> {
     let mut child = gh(args).spawn().map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => "GITHUB_MISSING",

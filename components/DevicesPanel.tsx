@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Bell, CheckCheck, Download, ExternalLink, Eye, ListChecks, MessageSquare, MonitorSmartphone, Send, ShieldOff, SlidersHorizontal, Smartphone, X } from "lucide-react";
+import { Bell, CheckCheck, Download, ExternalLink, Eye, Info, ListChecks, MessageSquare, MonitorSmartphone, Send, ShieldOff, SlidersHorizontal, Smartphone, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { ChatButton } from "./office/ChatHint";
 import { askUser } from "@/lib/ask-user";
@@ -23,6 +23,7 @@ import {
 } from "@/lib/office/owner-link";
 import { fileCandidates, ownerTarget, RemoteView } from "@/lib/office/owner-view";
 import { shareable } from "@/lib/office/shareable";
+import { LINK_TRIAL } from "@/lib/office/link-trial";
 
 const button="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel,var(--color-bg))] px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface)] disabled:opacity-50";
 const primary=button+" !border-transparent !bg-[var(--color-accent)] !text-white";
@@ -41,7 +42,9 @@ export function Pairing({required=false}:{required?:boolean}={}){
   const helpId=required?"login-name-needed":"device-name-needed";
   const needsName=info?.available&&!label.trim();
   if(!profile)return <form className="space-y-3" onSubmit={e=>{e.preventDefault();if(info?.available&&label.trim())void signInOwner(label.trim(),required)}}>
-    {!required&&<><p className={muted}>{t("devices.description")}</p>{!info?.noVault&&<p className={muted}>{t("devices.login")}</p>}</>}
+    {!required&&<><p className={muted}>{t("devices.description")}</p>
+      {LINK_TRIAL&&<p data-link-trial="" role="note" className="phone-notice"><Info size={18} className="shrink-0" aria-hidden/>{t("devices.trial")}</p>}
+      {!info?.noVault&&<p className={muted}>{t("devices.login")}</p>}</>}
     <label className="block space-y-1.5"><span>{t("devices.label")}</span>
       <input data-device-name="" className={input} maxLength={40} autoComplete="off" value={label}
         aria-describedby={info?.available?helpId:undefined}
@@ -289,8 +292,10 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   useEffect(()=>{
     if(open&&pending&&panel.current)panel.current.scrollTop=0;
   },[open,pending,state.deskAsk]);
+  // 試している間は、サインインした PC と、伝えることがあるときだけ見出しに出す。ほかの人は押しても使えない。
+  const entry=!LINK_TRIAL||!!profile||!!status;
   return <>
-    {header&&createPortal(<>
+    {header&&entry&&createPortal(<>
       <ChatButton data-owner-active="" data-phone-tone={tone} aria-haspopup="dialog" aria-expanded={open}
         label={[t("devices.phoneEntry"),status].filter(Boolean).join(" · ")} onClick={()=>void showDevices()}>
         <Smartphone size={17} aria-hidden/>
@@ -324,7 +329,7 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
               <button type="button" className="phone-button phone-primary" disabled={!!busy||!!askRequired} onClick={()=>void startSharing(source.target,false,undefined,false,undefined,false,true)}>
                 <Smartphone size={16}/>{getLocale()==="en"?"Use these conversations in RUNner":"RUNnerでも同じ会話を使う"}</button>
             </section>}
-          {share?.desk&&<p role="status">{getLocale()==="en"?"Open RUNner in the UNIHUB app on your phone. Sharing stays on when you switch conversations on this PC.":"スマホのUNIHUBアプリでRUNnerを開いてください。PCで別の会話に移っても共有は続きます。"}</p>}
+          {share?.desk&&<p role="status">{getLocale()==="en"?"On your phone, open UNIHUB in Safari or Chrome and choose RUNner. Sharing stays on when you switch conversations on this PC.":"スマホの Safari か Chrome で UNIHUB を開き、RUNner を選んでください。PCで別の会話に移っても共有は続きます。"}</p>}
           {connected&&!state.keptOffline&&share?.relay&&<RelayOwner compact view={relayOwner.view} reload={relayOwner.reload}/>}
           {busy&&!share&&busy!=="programInfo"&&<p role="status">{t("devices.working")}</p>}
           {notice&&<p data-owner-notice="" role="status" className="phone-notice"><Bell size={17} aria-hidden/>{notice}</p>}

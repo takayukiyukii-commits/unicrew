@@ -13,6 +13,7 @@ import urllib.request
 
 import yaml
 
+from release_scope import others
 from verify_release_files import ROOT, check_feed, entries, require, unique
 from verify_version_sync import check as check_version
 
@@ -57,15 +58,16 @@ def published(version):
 
 
 class LocationOnly(urllib.request.HTTPRedirectHandler):
-    # 3 OS の転送先を確認する。ここでは本体を再ダウンロードしない。
+    # 3 OS の転送先を確認する。ここでは本体を再ダウンロードしない。Windows だけの版では、Mac と Linux は前の版のまま。
     def http_error_302(self, req, fp, code, msg, headers):
         return fp
 
 
 def check_download(version):
     site = urllib.request.build_opener(LocationOnly)
-    for os_name, suffix in (("win", "x64-setup.exe"), ("mac", "universal.dmg"), ("linux", "amd64.AppImage")):
-        expected = f"{RELEASE}/download/v{version}/UNICREW_{version}_{suffix}"
+    rest = others(version) or version
+    for os_name, number, suffix in (("win", version, "x64-setup.exe"), ("mac", rest, "universal.dmg"), ("linux", rest, "amd64.AppImage")):
+        expected = f"{RELEASE}/download/v{number}/UNICREW_{number}_{suffix}"
         with site.open("https://zuboland.jp/api/unicrew/dl?os=" + os_name, timeout=30) as response:
             require(response.status == 302 and response.headers["Location"] == expected,
                     f"公式ダウンロードの転送先が一致しません（{os_name}）。固定版と公開状態を確認してください")

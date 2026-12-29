@@ -315,7 +315,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   }, [sharedSettings, local, shortRaw, gitRaw]);
   const [showThreads, setShowThreads] = useState(false);
   const { root, measured, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible } =
-    useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth, showThreads, settings.reviewAuto === true);
+    useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth, showThreads);
   const sideOpen = layout.overlay;
   // 設定の「対応済みの会話」から来たら、しまってある会話の一覧を出す
   // 会話の画面が出ている間だけ動き、一覧が見出しへ移れる（finishArchive）まで出し続ける。
@@ -2941,7 +2941,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                 else delete next[reviewKey];
                 return next;
               })}
-              autoAllowed={active && !showingWeb && layout.right && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
+              onAutomatic={() => { if (!layout.right) setSideOpen(true); }}
+              autoAllowed={active && !showingWeb && (layout.right || layout.room) && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
               fill
               office={office}
               run={run}

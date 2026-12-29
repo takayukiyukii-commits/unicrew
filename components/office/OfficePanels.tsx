@@ -1287,6 +1287,7 @@ export function OfficeSide({
   memo,
   onMemo,
   autoAllowed,
+  onAutomatic,
   office,
   run,
   theme,
@@ -1317,7 +1318,10 @@ export function OfficeSide({
   onForget: (key: string) => void;
   memo?: ReviewMemo;
   onMemo: (value?: ReviewMemo) => void;
+  /** 大きな変更を自動で見せてよいか。欄が閉じていても、会話の横に並べられる広さなら見せる。 */
   autoAllowed: boolean;
+  /** 自動で見せるとき。閉じていた欄を開く。 */
+  onAutomatic?: () => void;
   /** 右の欄いっぱいに出す（2026-12-13 段3） */
   fill?: boolean;
   onOpenFile: (file: string, from?: "chat" | "review") => void;
@@ -1375,6 +1379,8 @@ export function OfficeSide({
       setChoosing(false);
     }
   };
+  const automaticRef = useRef(onAutomatic);
+  useEffect(() => { automaticRef.current = onAutomatic; });
   const allowed = autoAllowed && !choosing && settings.reviewAuto === true
     // 右欄の順番を変えた人は、開いたときの欄（先頭）を見ている間も自動で開く（追補644）。
     && tab !== "threads" && (tab === "deliveries" || tab === firstSideTab(settings.sideTabs)) && !review && !creating;
@@ -1394,6 +1400,7 @@ export function OfficeSide({
         if (!status || !visible() || !status.paths.length || (branch && status.history?.branch !== branch)) return;
         setAutomatic({ key: reviewKey, status });
         setTab("changes");
+        automaticRef.current?.();
       } catch (err) {
         if (!visible() || String(err).includes("NOT_A_REPO")) return;
         console.warn("変更の大きさを確認できませんでした", err);

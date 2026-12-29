@@ -96,16 +96,19 @@ if (location.origin === "https://unicrew.local.test" && self === top) {
 
 
 def details(page):
-    """会話の右上の詳細のカード。広い画面では最初から出ているので、少し待っても出ないときだけ押して出す。"""
+    """会話の右上の詳細のカード。広い画面では自分で開くので、ボタンが「閉じている」のまま落ち着いたときだけ押して出す。"""
     toggle = page.locator("[data-toggle-details]:visible").first
     toggle.wait_for()
     card = page.locator("[data-thread-details-card]")
-    try:
-        card.wait_for(timeout=600)
-    except PlaywrightTimeout:
-        toggle.click()
-        card.wait_for()
-    return card
+    for _ in range(12):
+        try:
+            card.wait_for(timeout=600)
+            return card
+        except PlaywrightTimeout:
+            # 混んだ PC では開くのが遅れる。開きかけを押すと、出たカードを自分で閉じてしまう。
+            if toggle.get_attribute("aria-expanded") == "false":
+                toggle.click()
+    raise AssertionError("詳細のカードが出ない")
 
 
 # 会話のフォルダが local/demo につながっているときの一覧。github_inbox を見る検査が switch の先頭に足す。

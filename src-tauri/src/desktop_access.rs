@@ -16,6 +16,10 @@ use tauri::{ipc::Invoke, AppHandle, Manager, WebviewWindow};
 
 const MODE: &str = "desktop-access-v1";
 const DENIED: &str = "DESKTOP_SIGN_IN_REQUIRED";
+// 新しい PC に UNIHUB のサインインを求めるか。UNIHUB が全員の受付を始めるまでは、求めると誰も先へ進めないので false。
+// 受付を始める版で true にする（画面の側は lib/office/link-trial.ts。そろっているかは tests/link-trial.test.tsx が見る）。
+// false の版で使い始めた PC は「前から使っている PC」と記録するので、true の版に更新した後も、サインインを求められない。
+const NEW_PC_SIGNS_IN: bool = false;
 // 通常の10分ごとのポーリングと通信再試行2回分。サーバーの期限は越えない。
 const FRESH_MS: u64 = 12 * 60_000;
 
@@ -81,7 +85,12 @@ fn previous_use(local: &Path, data: &Path, webkit: Option<&Path>) -> io::Result<
     Ok(false)
 }
 
-fn choose(local: &Path, data: &Path, webkit: Option<&Path>) -> io::Result<Mode> {
+fn choose(
+    local: &Path,
+    data: &Path,
+    webkit: Option<&Path>,
+    new_pc_signs_in: bool,
+) -> io::Result<Mode> {
     let path = local.join(MODE);
     let repair = match read_mode(&path) {
         Ok(mode) => return Ok(mode),
@@ -94,7 +103,7 @@ fn choose(local: &Path, data: &Path, webkit: Option<&Path>) -> io::Result<Mode> 
         }
         Err(e) => return Err(e),
     };
-    let previous = !repair && previous_use(local, data, webkit)?;
+    let previous = !new_pc_signs_in || (!repair && previous_use(local, data, webkit)?);
     fs::create_dir_all(local)?;
     let mut draft = tempfile::NamedTempFile::new_in(local)?;
     draft.write_all(if previous {
@@ -174,7 +183,7 @@ impl Gate {
         );
         #[cfg(not(target_os = "macos"))]
         let webkit: Option<std::path::PathBuf> = None;
-        let mode = choose(&local, &data, webkit.as_deref()).map_err(|_| {
+        let mode = choose(&local, &data, webkit.as_deref(), NEW_PC_SIGNS_IN).map_err(|_| {
             "UNICREWの起動設定を確認できません。保存先の読み書きを確認してください。"
         })?;
         self.mode
@@ -416,14 +425,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path().join("local");
         let roaming = dir.path().join("data");
-        assert_eq!(choose(&local, &roaming, None).unwrap(), Mode::Required);
+        assert_eq!(choose(&local, &roaming, None, true).unwrap(), Mode::Required);
         fs::create_dir_all(roaming.join("threads")).unwrap();
         fs::write(roaming.join("threads/previous.json"), b"{}").unwrap();
-        assert_eq!(choose(&local, &roaming, None).unwrap(), Mode::Required);
+        assert_eq!(choose(&local, &roaming, None, true).unwrap(), Mode::Required);
         // 更新前の会話があっても、破損を理由にサインイン不要へ戻してはならない。
         for damaged in [b"".as_slice(), b"broken", &[b'x'; 80]] {
             fs::write(local.join(MODE), damaged).unwrap();
-            assert_eq!(choose(&local, &roaming, None).unwrap(), Mode::Required);
+            assert_eq!(choose(&local, &roaming, None, true).unwrap(), Mode::Required);
             assert_eq!(fs::read(local.join(MODE)).unwrap(), b"required-v1\n");
             assert_eq!(fs::read_dir(&local).unwrap().count(), 1);
             assert_eq!(
@@ -434,21 +443,48 @@ mod tests {
     }
 
     #[test]
+    fn new_pc_starts_without_sign_in_until_unihub_opens_to_everyone() {
+        // 受付を始める前の版。何も無い PC でも、最初の起動からサインインなしで使える。
+        const { assert!(!NEW_PC_SIGNS_IN) };
+        let dir = tempfile::tempdir().unwrap();
+        let (local, roaming) = (dir.path().join("local"), dir.path().join("data"));
+        assert_eq!(choose(&local, &roaming, None, NEW_PC_SIGNS_IN).unwrap(), Mode::Existing);
+        assert_eq!(fs::read(local.join(MODE)).unwrap(), b"existing-v1\n");
+        let gate = Gate::default();
+        gate.mode.set(Mode::Existing).unwrap();
+        assert!(gate.open());
+        assert_eq!(gate.snapshot(), json!({"mode":"existing"}));
+        // 記録が壊れても閉め出さない。
+        fs::write(local.join(MODE), b"broken").unwrap();
+        assert_eq!(choose(&local, &roaming, None, NEW_PC_SIGNS_IN).unwrap(), Mode::Existing);
+        // 受付を始める版に更新しても、いま使っている人にサインインを求めない。
+        assert_eq!(choose(&local, &roaming, None, true).unwrap(), Mode::Existing);
+        // 受付を始めた版で決まった扱いは、この版でも変えない。
+        let other = dir.path().join("other");
+        assert_eq!(choose(&other, &roaming, None, true).unwrap(), Mode::Required);
+        assert_eq!(choose(&other, &roaming, None, NEW_PC_SIGNS_IN).unwrap(), Mode::Required);
+    }
+
+    #[test]
     fn never_replace_directory_or_link_when_repairing_marker() {
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path();
         let target = local.join(MODE);
         fs::create_dir(&target).unwrap();
-        assert!(choose(local, local, None).is_err());
-        assert!(target.is_dir());
+        for signs_in in [true, false] {
+            assert!(choose(local, local, None, signs_in).is_err());
+            assert!(target.is_dir());
+        }
         #[cfg(unix)]
         {
             let separate = tempfile::tempdir().unwrap();
             let original = separate.path().join("original");
             fs::write(&original, b"broken").unwrap();
             std::os::unix::fs::symlink(&original, separate.path().join(MODE)).unwrap();
-            assert!(choose(separate.path(), local, None).is_err());
-            assert_eq!(fs::read(original).unwrap(), b"broken");
+            for signs_in in [true, false] {
+                assert!(choose(separate.path(), local, None, signs_in).is_err());
+                assert_eq!(fs::read(&original).unwrap(), b"broken");
+            }
         }
     }
 
@@ -470,6 +506,7 @@ mod tests {
                     &root.join("local"),
                     &root.join("data"),
                     Some(&root.join("webkit")),
+                    true,
                 )
                 .unwrap()
             };

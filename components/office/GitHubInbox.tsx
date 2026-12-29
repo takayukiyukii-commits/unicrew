@@ -29,7 +29,7 @@ const icons = {
 
 type View = { section: GitHubSection; closed: boolean };
 type Answer = { inbox?: Inbox; at?: number; error?: string };
-type SignIn = { code?: string; opened?: boolean; failed?: boolean };
+type SignIn = { code?: string; opened?: boolean; copied?: boolean; failed?: boolean };
 
 /**
  * 会話の右上のカードで「プルリクエスト」「課題」を押したときの一覧。
@@ -49,11 +49,12 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
   const title = useId();
   const [view, setView] = useState<View | null>(null);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
-  const [reading, setReading] = useState("");
+  const [reading, setReading] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<OfficeKey | null>(null);
   const [signIn, setSignIn] = useState<SignIn | null>(null);
-  const turn = useRef(0);
+  /** 一覧ごとに1つだけ頼む。サインインし直したら空にして、前に頼んだ分が届いても使わない。 */
+  const flights = useRef(new Map<string, object>());
   const attempt = useRef("");
   const desktop = isTauri();
   const place = office.workspace ?? "";
@@ -61,29 +62,35 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
 
   async function load(next: View) {
     if (!desktop) return;
-    const current = ++turn.current;
     const name = nameOf(next);
-    setReading(name);
     setNotice(null);
-    let answer: (before?: Answer) => Answer;
+    setSignIn((now) => now?.failed ? null : now);
+    if (flights.current.has(name)) return;
+    const flight = {};
+    flights.current.set(name, flight);
+    setReading([...flights.current.keys()]);
+    let inbox: Inbox | undefined;
+    let error: string | undefined;
     try {
-      const inbox = await githubInbox(next.section, next.closed, office.workspace || null, inboxFolders(office, offices));
-      const at = Date.now();
-      answer = () => ({ inbox, at });
-    } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      // つながらないだけなら、前に読んだ分を残す。サインインが切れたときは、だれの一覧か分からない物を出さない。
-      answer = (before) => ({ ...(error === "GITHUB_SIGNIN" ? {} : before), error });
-    }
-    setAnswers((all) => ({ ...all, [name]: answer(all[name]) }));
-    if (current === turn.current) setReading("");
+      inbox = await githubInbox(next.section, next.closed, office.workspace || null, inboxFolders(office, offices));
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+    if (flights.current.get(name) !== flight) return;
+    flights.current.delete(name);
+    setReading([...flights.current.keys()]);
+    const at = Date.now();
+    setAnswers((all) => {
+      // つながらないだけなら、前に読んだ分を残す。
+      // サインインが切れた・別の人に替わったときは、ほかの種類の側にも、前の人の一覧を残さない。
+      if (!inbox) return error === "GITHUB_SIGNIN" ? { [name]: { error } } : { ...all, [name]: { ...all[name], error } };
+      const same = Object.entries(all).filter(([, a]) => !a.inbox || a.inbox.viewer === inbox.viewer);
+      return { ...Object.fromEntries(same), [name]: { inbox, at } };
+    });
   }
   function show(next: View) {
     const before = answers[nameOf(next)];
     setView(next);
     setNotice(null);
     if (!before?.at || before.error || Date.now() - before.at > FRESH) void load(next);
-    else { ++turn.current; setReading(""); }
   }
   useImperativeHandle(entryRef, () => (section: GitHubSection) => {
     if (dialog.current?.open || !sections[section]) return;
@@ -96,10 +103,11 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
 
   const answer = view ? answers[nameOf(view)] : undefined;
   const error = answer?.error;
+  const busy = !!view && reading.includes(nameOf(view));
   const waiting = view !== null && (error === "GITHUB_MISSING" || error === "GITHUB_SIGNIN") && !signIn;
   // GitHub CLI を入れた・別の窓でサインインした人は、戻ってきただけで続きが出る。
   const retry = useRef<() => void>(() => {});
-  retry.current = () => { if (view && !reading) void load(view); };
+  retry.current = () => { if (view) void load(view); };
   useEffect(() => {
     if (!waiting) return;
     const back = () => retry.current();
@@ -117,8 +125,10 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
       if (!mine()) return;
       attempt.current = "";
       setSignIn(null);
+      flights.current.clear();
+      setReading([]);
       setAnswers({});
-      retryAfterSignIn.current();
+      retry.current();
     } catch (e) {
       if (!mine()) return;
       attempt.current = "";
@@ -126,8 +136,6 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
       setSignIn(code === "GITHUB_SIGNIN_STOPPED" ? null : { failed: true });
     }
   }
-  const retryAfterSignIn = useRef<() => void>(() => {});
-  retryAfterSignIn.current = () => { if (view) void load(view); };
   function stopSignIn() {
     attempt.current = "";
     setSignIn(null);
@@ -137,8 +145,8 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
     const copied = await writeClipboardText(code).catch(() => false);
     try {
       await openSystemPage(SIGN_IN_PAGE);
-      setSignIn((now) => now?.code === code ? { code, opened: true } : now);
-      setNotice(copied ? null : "github.copyError");
+      setSignIn((now) => now?.code === code ? { code, opened: true, copied } : now);
+      setNotice(null);
     } catch { setNotice("ghList.openError"); }
   }
   async function open(url: string, event: MouseEvent) {
@@ -151,20 +159,22 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
 
   const inbox = answer?.inbox;
   const rows = useMemo(() => findInbox(inbox?.rows ?? [], query), [inbox, query]);
-  const busy = !!view && reading === nameOf(view);
+  // 会話のリポジトリの分は、その見出しの下で知らせる。
+  const unread = inbox?.unread.filter((repo) => repo !== inbox.here) ?? [];
   const again = (label: OfficeKey, Icon: LucideIcon, run: () => void, key?: string) =>
     <button type="button" className="inbox-step" data-inbox-step={key} onClick={run}><Icon size={16} aria-hidden />{t(label)}</button>;
 
   function step(): ReactNode {
     if (!desktop) return <p>{t("ghList.desktop")}</p>;
+    const stop = <button type="button" className="inbox-link" data-inbox-stop="" onClick={stopSignIn}>{t("ghList.stop")}</button>;
     if (signIn?.code) return <>
       <p>{t("ghList.enterCode")}</p>
       <p className="inbox-code" data-inbox-code="">{signIn.code}</p>
       {again(signIn.opened ? "ghList.openAgain" : "ghList.openCode", ExternalLink, () => void openCode(signIn.code!), "code")}
-      {signIn.opened && <p role="status">{t("ghList.waiting")}</p>}
-      <button type="button" className="inbox-link" onClick={stopSignIn}>{t("ghList.stop")}</button>
+      {signIn.opened && <p role="status">{t(signIn.copied ? "ghList.waiting" : "ghList.waitingTyped")}</p>}
+      {stop}
     </>;
-    if (signIn && !signIn.failed) return <p role="status">{t("ghList.preparing")}</p>;
+    if (signIn && !signIn.failed) return <><p role="status">{t("ghList.preparing")}</p>{stop}</>;
     if (!error) return null;
     return <>
       <p role="alert">{t(signIn?.failed ? "ghList.signInFailed" : failures[error] ?? "ghList.failed")}</p>
@@ -176,7 +186,13 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
   const blocked = view && !inbox && (busy && !signIn ? null : step());
 
   return createPortal(<dialog ref={dialog} data-github-inbox="" aria-labelledby={title}
-    onClose={() => { if (!dialog.current?.open) { ++turn.current; setReading(""); setView(null); setNotice(null); } }}
+    onClose={() => {
+      if (dialog.current?.open) return;
+      // 番号が出る前に閉じたら、頼むのもやめる。番号が出た後は、ブラウザで続けている人を待つ。
+      if (attempt.current && !signIn?.code) stopSignIn();
+      setView(null);
+      setNotice(null);
+    }}
     onKeyDown={(e) => e.stopPropagation()}
     onClick={(e) => { e.stopPropagation(); if (e.target === dialog.current) dialog.current.close(); }}>
     {view && <div className="inbox">
@@ -213,11 +229,13 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
           {inboxGroups.map((group) => {
             const list = rows.filter((row) => row.group === group);
             const here = group === "here" && inbox.here;
+            const lost = here && inbox.unread.includes(here);
             if (!list.length && (!here || query.trim())) return null;
             return <section key={group} data-inbox-group={group} aria-label={t(`ghList.${group}`)}>
               <h3><span>{t(`ghList.${group}`)}{here && <bdi>{here}</bdi>}</span>
-                {here && <button type="button" className="inbox-link" data-inbox-detail=""
-                  onClick={() => { const { section } = view; dialog.current?.close(); onDetail(section); }}>{t("ghList.detail")}</button>}</h3>
+                {here && !view.closed && <button type="button" className="inbox-link" data-inbox-detail=""
+                  onClick={() => { const { section } = view; dialog.current?.close(); onDetail(section); }}>
+                  {t(view.section === "pulls" ? "ghList.branch" : "ghList.askIssue")}</button>}</h3>
               {list.length ? <ul>{list.map((row) => {
                 const Icon = icons[view.section][row.state];
                 const state = t(row.state === "closed" && view.section === "pulls" ? "github.prClosed" : `github.${row.state}`);
@@ -228,18 +246,20 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
                     <small><bdi>{row.repo}</bdi> #{row.number}{row.author && <> · <bdi>{row.author}</bdi></>} · {ago(Date.parse(row.updated), answer.at!, locale)}</small></span>
                   <span className="inbox-end">{row.state === "open" ? <span className="sr-only">{state}</span> : state}</span>
                 </button></li>;
-              })}</ul> : inbox.rows.length > 0 && <p className="inbox-note">{t(view.closed ? "ghList.noneHereClosed" : "ghList.noneHere")}</p>}
+              })}</ul> : lost ? <p className="inbox-note" data-inbox-lost="">{t("ghList.unreadHere", { name: inbox.viewer })}</p>
+                : inbox.rows.length > 0 && <p className="inbox-note">{t(view.closed ? "ghList.noneHereClosed" : "ghList.noneHere")}</p>}
             </section>;
           })}
-          {!inbox.rows.length && <div className="inbox-state" data-inbox-empty=""><p>{t(view.closed ? "ghList.noneClosed" : "ghList.none")}</p>
+          {!inbox.rows.length && <div className="inbox-state" data-inbox-empty=""><p>{t(inbox.unread.length
+            ? view.closed ? "ghList.noneReadClosed" : "ghList.noneRead" : view.closed ? "ghList.noneClosed" : "ghList.none")}</p>
             {!view.closed && <button type="button" className="inbox-step" data-inbox-step="closed"
               onClick={() => show({ ...view, closed: true })}>{t("ghList.showClosed")}</button>}</div>}
           {!!inbox.rows.length && !rows.length && <p className="inbox-state" role="status">{t("ghList.noMatch", { q: query.trim() })}</p>}
-          {inbox.unread.length > 0 && <p className="inbox-note">{t("ghList.unread")} <bdi>{inbox.unread.join(", ")}</bdi></p>}
+          {unread.length > 0 && <p className="inbox-note">{t("ghList.unread")} <bdi>{unread.join(", ")}</bdi></p>}
           <footer>
             <span role="status">{t("ghList.account", { name: inbox.viewer })} · {t("ghList.at", { time: clock.time(answer.at!) })}</span>
             {inbox.more && <span>{t("ghList.more")} <button type="button" className="inbox-link"
-              onClick={(e) => void open(inboxPage(view.section), e)}>{t("ghList.all")}</button></span>}
+              onClick={(e) => void open(inboxPage(view.section, view.closed), e)}>{t("ghList.all")}</button></span>}
           </footer>
         </>}
         {!busy && <div className="inbox-guides"><SourceGuides /></div>}

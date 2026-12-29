@@ -61,7 +61,8 @@ describe("一覧の絞り込みと日付", () => {
   });
   it("並びの名前と続きの行き先が決まっている", () => {
     expect(inboxGroups).toEqual(["here", "review", "mine", "other"]);
-    expect(inboxPage("pulls")).toBe("https://github.com/pulls");
-    expect(inboxPage("issues")).toBe("https://github.com/issues");
+    const page = (...args: Parameters<typeof inboxPage>) => { const url = new URL(inboxPage(...args)); return [url.origin + url.pathname, url.searchParams.get("q")]; };
+    expect(page("pulls", false)).toEqual(["https://github.com/pulls", "is:open is:pr involves:@me archived:false sort:updated-desc"]);
+    expect(page("issues", true)).toEqual(["https://github.com/issues", "is:closed is:issue involves:@me archived:false sort:updated-desc"]);
   });
 });

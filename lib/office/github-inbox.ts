@@ -44,8 +44,9 @@ export function findInbox(rows: InboxRow[], query: string): InboxRow[] {
   }) : rows;
 }
 
-/** GitHub の自分の一覧。読んだ分より多いときの続き。 */
-export const inboxPage = (section: GitHubSection) => "https://github.com/" + section;
+/** 本人に関わる物を、同じ状態のまま GitHub で全部見る。読んだ分より多いときの続き。 */
+export const inboxPage = (section: GitHubSection, closed: boolean) => "https://github.com/" + section + "?q=" +
+  encodeURIComponent(`is:${closed ? "closed" : "open"} is:${section === "pulls" ? "pr" : "issue"} involves:@me archived:false sort:updated-desc`);
 
 /** 「3時間前」。1分に満たない物は「今」。 */
 export function ago(at: number, now: number, locale: string) {

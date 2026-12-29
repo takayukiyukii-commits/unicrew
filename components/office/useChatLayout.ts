@@ -5,9 +5,7 @@ import { chatLayout, panelFor, updatePanel, type ChatWidth, type Panels } from "
 
 /** ウィンドウ全幅ではなく、ファイルや端末を除いたチャットの幅を測る。 */
 export function useChatLayout(id: string | null, mounted: boolean, active: boolean, beside: boolean,
-  sidebar: Ref<() => void> | undefined, hideTerminal?: () => void, web?: boolean, column?: ChatWidth, threads = false,
-  /** 終わった変更を自動で開く設定の人は、広い画面では資料の欄を出したまま待つ */
-  waiting = false) {
+  sidebar: Ref<() => void> | undefined, hideTerminal?: () => void, web?: boolean, column?: ChatWidth, threads = false) {
   const root = useRef<HTMLDivElement>(null);
   const leftOpener = useRef<HTMLButtonElement>(null);
   const [{ width, rem }, measure] = useState({ width: 0, rem: 16 });
@@ -15,8 +13,7 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
   const [floating, setFloating] = useState(false);
   const [panels, setPanels] = useState<Panels>({});
   const key = id ?? "";
-  const started = threads || waiting;
-  const panel = panelFor(panels, key, started);
+  const panel = panelFor(panels, key, threads);
   const normal = chatLayout(width, rem, hideLeft, floating, panel, beside, undefined, column);
   // 関連スレッドを明示的に開いた時はブラウザと同じ本文の最小幅で並べる。
   const dock = web === undefined && threads && column !== "full" && !normal.room &&
@@ -39,10 +36,10 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
     text.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     return () => { observer.disconnect(); text.disconnect(); };
   }, [mounted, active]);
-  const start = useRef(started);
-  useLayoutEffect(() => { start.current = started; }, [started]);
+  const start = useRef(threads);
+  useLayoutEffect(() => { start.current = threads; }, [threads]);
   // 開いたまま幅や会話を変えたとき、前の会話の重ね表示を持ち込まない。
-  // 重ねた欄の中で「関連スレッド」を選んだだけ（started が変わっただけ）では閉じない。
+  // 重ねた欄の中で「関連スレッド」を選んだだけ（threads が変わっただけ）では閉じない。
   useLayoutEffect(() => {
     setFloating(false);
     setPanels((prev) => updatePanel(prev, key, { popoverOpen: false }, start.current));
@@ -68,11 +65,11 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
     if (show) prepareSide();
     setPanels((prev) => updatePanel(prev, key, dock ? { inlineOpen: show, popoverOpen: false }
       : beside && show ? { inlineOpen: true, popoverOpen: true }
-      : normal.room ? { inlineOpen: show } : { popoverOpen: show }, started));
-  }, [normal.room, key, beside, prepareSide, dock, started]);
+      : normal.room ? { inlineOpen: show } : { popoverOpen: show }, threads));
+  }, [normal.room, key, beside, prepareSide, dock, threads]);
   const keepSideVisible = () => {
     if (dock || normal.room || (column !== "full" && chatLayout(width,rem,hideLeft,floating,panel,beside,true).room)) {
-      setPanels(prev => updatePanel(prev, key, { inlineOpen: true, popoverOpen: dock }, started));
+      setPanels(prev => updatePanel(prev, key, { inlineOpen: true, popoverOpen: dock }, threads));
     }
   };
   useLayoutEffect(() => {
