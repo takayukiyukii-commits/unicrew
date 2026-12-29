@@ -3,10 +3,11 @@ import json
 import sys
 from pathlib import Path
 from verify_change_review import MOCK as REVIEW
-from verify_chat_recovery import BRIDGE, URL, RUN, expect, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, INBOX, URL, RUN, details, expect, github_details, route, seed, sync_playwright
 
 MOCK="""
       switch (cmd) {
+        """+INBOX+"""
         case "resource_snapshot":
           window.resources=(window.resources??0)+1;
           return {cpu_percent:24,memory_percent:52,free_bytes:null};
@@ -15,7 +16,8 @@ MOCK="""
         case "workspace_status":return {paths:[{file:"test.txt",working_lines:{added:80,deleted:3,binary:false},staged:false,working:true}],
           history:{branch:"feature/layout",commits:[{id:"a".repeat(40)}]}};
         case "github_project":return {repo:"local/demo",searchBranch:"feature/layout"};
-        case "github_activity":case "account_usage":case "project_action_start":
+        case "github_activity":window.githubReads=(window.githubReads??0)+1;throw "GITHUB_OFFLINE";
+        case "account_usage":case "project_action_start":
           window.external=(window.external??0)+1;throw "PROHIBITED";
 """
 def verify(browser,out,lang,width):
@@ -34,15 +36,23 @@ def verify(browser,out,lang,width):
         page.goto(URL)
         draft=page.locator("[data-boss-composer]:visible").first
         draft.fill("Local draft")
-        assert not page.evaluate("window.resources")
         toggle=page.locator("button[data-toggle-details]:visible").first
+        card=page.locator("[data-thread-details-card]")
+        wide=page.locator(".crew-main").evaluate("e=>e.clientWidth>=1100")
+        # 広い画面では押す前から出ている。書いている途中の場所は動かさない。
+        expect(card).to_have_count(1 if wide else 0)
+        if wide:
+            expect(draft).to_be_focused()
+            toggle.click()
+            expect(card).to_have_count(0)
+        else:
+            assert not page.evaluate("window.resources")
         toggle.focus()
         page.keyboard.press("Enter")
-        card=page.locator("[data-thread-details-card]")
         expect(card).to_be_focused()
         expect(card.locator("[data-thread-detail=resources]")).to_contain_text("24%")
         expect(card).to_contain_text("feature/layout")
-        assert page.evaluate("window.gitReads") == 1
+        assert page.evaluate("window.gitReads") <= (2 if wide else 1)
         assert card.locator("section:not(:has(svg,img))").count()==0
         assert card.locator("[data-thread-detail=servers]").count()==0
         height=card.bounding_box()["height"]
@@ -51,6 +61,7 @@ def verify(browser,out,lang,width):
         expect(card).to_contain_text("feature/layout")
         assert card.evaluate("e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth+1")
         inline=card.evaluate("e=>getComputedStyle(e).getPropertyValue('--details-mode').trim()==='inline'")
+        assert inline==wide
         if inline: assert draft.bounding_box()["x"]+draft.bounding_box()["width"] < card.bounding_box()["x"]
         page.screenshot(path=str(out/f"details-{lang}-{width}.png"),animations="disabled")
         card.locator("[data-details-customize]").click()
@@ -61,22 +72,24 @@ def verify(browser,out,lang,width):
         expect(card.locator("[data-thread-detail=context]")).to_have_count(0)
         page.keyboard.press("Escape")
         expect(toggle).to_be_focused()
-        toggle.click()
+        # 会話に重なる狭い画面では閉じる。横に並べている間は、Esc では消さない。
+        expect(card).to_have_count(1 if wide else 0)
+        if not wide: toggle.click()
         expect(card.locator("section").first).to_have_attribute("data-thread-detail","open")
         card.locator("button[data-usage-open]").click()
         expect(page.locator("dialog[data-usage-panel]")).to_be_visible()
         page.keyboard.press("Escape")
         expect(card).to_be_visible()
-        card.locator("[data-thread-detail=github] button").first.click()
-        expect(page.locator("dialog[open]")).to_contain_text("local/demo")
+        # GitHub の中身は、一覧から「くわしく見る」を選ぶまで読まない。
+        assert not page.evaluate("window.githubReads")
+        expect(github_details(page)).to_contain_text("local/demo")
+        page.wait_for_function("window.githubReads===1")
         page.keyboard.press("Escape")
-        toggle.click()
-        card.locator("[data-thread-detail=threads] button").click()
+        details(page).locator("[data-thread-detail=threads] button").click()
         expect(page.locator("[data-side-tab=threads]:visible")).to_have_attribute("aria-selected","true")
         if page.locator("[data-close-side]:visible").count(): page.locator("[data-close-side]:visible").first.click()
         expect(draft).to_have_value("Local draft")
-        toggle.click()
-        card.locator("[data-thread-detail=scripts] button").click()
+        details(page).locator("[data-thread-detail=scripts] button").click()
         expect(page.locator("[data-project-actions]")).to_be_visible()
         assert not page.evaluate("window.external") and not page.evaluate("sent.length")
         assert not errors,errors
@@ -103,12 +116,15 @@ def streaming(browser):
         if draft.input_value(): draft.press("Control+Enter")
         page.wait_for_function("sent.includes('agent_send')")
         session=page.evaluate("calls.find(x=>x.cmd==='agent_send').id")
+        # 最初から出ているカードをいったん閉じ、数え始めてから開き直す。
+        details(page)
+        page.locator("[data-toggle-details]:visible").first.click()
         page.evaluate("""key=>{
           window.reads=0;
           const get=Storage.prototype.getItem;
           Storage.prototype.getItem=function(k){if(k===key) window.reads++;return get.call(this,k)};
         }""",RUN+"other")
-        page.locator("[data-toggle-details]:visible").first.click()
+        details(page)
         marks=page.locator(".details-mark .agent-mark")
         expect(marks).to_have_count(2)
         assert len(set(marks.all_text_contents()))==2
@@ -139,8 +155,7 @@ def forced_weekly(browser):
         ctx.set_default_timeout(6000)
         page=ctx.new_page()
         page.goto(URL)
-        page.locator("[data-toggle-details]:visible").first.click()
-        card=page.locator("[data-thread-details-card]")
+        card=details(page)
         expect(card.locator("[data-thread-detail=routines]")).to_contain_text("Mon, Fri")
         expect(card.locator("[data-thread-detail=resources]")).to_contain_text("82%")
         assert card.evaluate("""e=>{
@@ -164,12 +179,11 @@ def with_review(browser,width):
         ctx.set_default_timeout(6000)
         page=ctx.new_page()
         page.goto(URL)
-        page.locator("[data-side-tab=changes]:visible").click()
+        details(page).locator("[data-thread-detail=changes] button").first.click()
         page.locator('[data-open-change="staged"]:visible').click()
         review=page.locator(".unicrew-review:visible")
         review.locator('[data-review-line="after-3"]').wait_for()
-        page.locator("[data-toggle-details]:visible").first.click()
-        page.locator("[data-thread-detail=threads] button").click()
+        details(page).locator("[data-thread-detail=threads] button").click()
         expect(page.get_by_text("開いている資料で",exact=False).first).to_be_visible()
         page.wait_for_function("document.activeElement.closest('.unicrew-review')")
         assert not page.evaluate("sent.length")

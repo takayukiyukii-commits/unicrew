@@ -1,6 +1,6 @@
 """公式案内は選んだものだけを開き、ログインや書き込みを勝手に始めない。"""
 import json
-from verify_chat_recovery import BRIDGE, RUN, URL, expect, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, RUN, URL, details, expect, route, seed, sync_playwright
 
 GUIDES={
  "GitHub":"cli.github.com",
@@ -16,6 +16,7 @@ COMMANDS="""
         window.guideCalls??=[];
         switch(cmd){
           case "workspace_status":return {paths:[],history:{branch:"main",commits:[{id:"a".repeat(40),title:"Sample"}]}};
+          case "github_inbox":return {viewer:"sample-user",here:null,rows:[],more:false,unread:[]};
           case "github_project":throw "GITHUB_ORIGIN";
           case "open_web_page":window.guideCalls.push(new URL(args.url).hostname);return;
           case "agent_mcp_auth":case "github_topic_change":case "github_review_change":
@@ -35,9 +36,7 @@ def verify(browser,lang,width):
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.goto(URL)
         page.locator("[data-boss-composer]:visible").first.wait_for()
-        if not page.locator("[data-github-entry]:visible").count():
-            page.keyboard.press("Control+b")
-        page.locator("[data-github-entry]:visible").first.click()
+        details(page).locator("[data-github-entry]").first.click()
         guide=page.locator("dialog[open] [data-source-guides]")
         guide.locator("summary").click()
         for i,(name,host) in enumerate(GUIDES.items()):

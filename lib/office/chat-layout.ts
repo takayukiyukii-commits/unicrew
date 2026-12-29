@@ -8,22 +8,27 @@ export function chatWidth(value: unknown): ChatWidth {
 
 export type PanelVisibility = { inlineOpen: boolean; popoverOpen: boolean };
 export type Panels = Record<string, PanelVisibility>;
-export const DEFAULT_PANEL: PanelVisibility = { inlineOpen: true, popoverOpen: false };
+/** 会話の右上には詳細のカードが最初から出る。資料の欄は、押したときに隣へ出す。 */
+export const DEFAULT_PANEL: PanelVisibility = { inlineOpen: false, popoverOpen: false };
+/** 関連スレッドを開いて会話を移っている間などは、移った先でも開いたまま始める。 */
+export const OPENED_PANEL: PanelVisibility = { inlineOpen: true, popoverOpen: false };
 
-export function panelFor(byThread: Panels, thread: string) {
-  return Object.hasOwn(byThread, thread) ? byThread[thread] : DEFAULT_PANEL;
+export function panelFor(byThread: Panels, thread: string, opened = false) {
+  return Object.hasOwn(byThread, thread) ? byThread[thread] : opened ? OPENED_PANEL : DEFAULT_PANEL;
 }
 
-export function updatePanel(byThread: Panels, thread: string, change: Partial<PanelVisibility>): Panels {
-  const current = panelFor(byThread, thread);
+export function updatePanel(byThread: Panels, thread: string, change: Partial<PanelVisibility>, opened = false): Panels {
+  const current = panelFor(byThread, thread, opened);
   const next = { ...current, ...change };
-  if (next.inlineOpen && !next.popoverOpen) {
+  if (!opened && !next.inlineOpen && !next.popoverOpen) {
     if (!Object.hasOwn(byThread, thread)) return byThread;
     const copy = { ...byThread };
     delete copy[thread];
     return copy;
   }
-  if (next.inlineOpen === current.inlineOpen && next.popoverOpen === current.popoverOpen) return byThread;
+  // 開いて始まった会話は、始め方の理由が無くなっても閉じないように、見えたとおりを残す。
+  if ((!opened || Object.hasOwn(byThread, thread)) &&
+      next.inlineOpen === current.inlineOpen && next.popoverOpen === current.popoverOpen) return byThread;
   return { ...byThread, [thread]: next };
 }
 

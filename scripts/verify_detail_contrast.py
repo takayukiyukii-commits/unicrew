@@ -1,6 +1,6 @@
 """配布用画面のテーマごとに、描画色を sRGB に変換してコントラストを測る。"""
 import json
-from verify_chat_recovery import BRIDGE, URL, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, URL, details, route, seed, sync_playwright
 from verify_thread_details import MOCK
 
 MEASURE = """root=>{
@@ -76,8 +76,7 @@ def check(browser, theme):
         ctx.add_init_script(BRIDGE.replace("DATA",json.dumps(data)).replace("switch (cmd) {",MOCK))
         page=ctx.new_page()
         page.goto(URL)
-        page.locator("[data-toggle-details]:visible").first.click()
-        card=page.locator("[data-thread-details-card]")
+        card=details(page)
         card.locator(".details-bar").first.wait_for()
         pairs=card.evaluate(MEASURE)
         page.keyboard.press("Escape")

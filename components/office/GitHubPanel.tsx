@@ -5,7 +5,7 @@ import { WebLinks } from "./WebLinks";
 import { useContext, useEffect, useImperativeHandle, useRef, useState, type MouseEvent, type Ref } from "react";
 import { GitHubItemDetails } from "./GitHubItemDetails";
 import { isTauri } from "@/lib/tauri";
-import { CircleDot, GitPullRequest, X } from "lucide-react";
+import { GitPullRequest, X } from "lucide-react";
 import type { Office } from "@/lib/office/types";
 import { effectiveWriters } from "@/lib/project-writer";
 import { prStyleHint, sameWriting, type GitWriting } from "@/lib/git-writing";
@@ -149,10 +149,11 @@ function ReviewedFiles({ item, allowGuide }: { item: GitHubItem; allowGuide: boo
   </details>;
 }
 
-type Entry = { source: GitHubSource; shortcuts?: never }
-  | { source?: never; shortcuts: Record<GitHubSection, boolean> };
+/** source = 変更の欄で確かめた場所。無ければ entryRef から開き、会話のフォルダを調べる。 */
+type Entry = { source: GitHubSource; sections?: never }
+  | { source?: never; sections: Record<GitHubSection, boolean> };
 
-export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVisit, entryRef, writing, guide, styleSettings }: Entry & {
+export function GitHubPanel({ office, source: initial, sections, onDraft, onVisit, entryRef, writing, guide, styleSettings }: Entry & {
   styleSettings: GitWriting;
   entryRef?: Ref<(section: GitHubSection) => void>;
   office: Office;
@@ -206,9 +207,9 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
   }, [office]);
   useEffect(() => () => { ++generation.current; }, []);
 
-  function saveLink(before: Revision, next?: ChatPull) {
+  function saveLink(before: Revision, next?: ChatPull, place = source, repository = project) {
     const saved = loadOffices().filter((o) => listKey(o) === before.key);
-    if (saved.length !== 1 || (next && (!source || !project || !pullMatches(next, saved[0], source, project))) ||
+    if (saved.length !== 1 || (next && (!place || !repository || !pullMatches(next, saved[0], place, repository))) ||
       !revise(before, { ...before.value, pull: next })) {
       setNotice("github.savedFail");
       setLinked(arrangement(office));
@@ -217,7 +218,8 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
     setNotice(null);
   }
 
-  // 入口では端末上のブランチと接続先だけを調べる。外部の一覧は確認後に読み込む。
+  // 変更の欄の入口では端末上のブランチと接続先だけを調べ、外部の一覧は種類を選んでから読む。
+  // 一覧（GitHubInbox）から来たときは、読む物をもう選んでいるので続けて読む。
   const start = async (next: GitHubSection | null, preferred: GitHubSection | null = null) => {
     const current = ++generation.current;
     setBusy(true);
@@ -226,9 +228,11 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
     setResult(null);
     setError(null);
     setNotice(null);
+    let place = source, wanted = next, repository = project, tracked = linked;
     try {
       if (!next) {
-        setLinked(arrangement(office));
+        tracked = arrangement(office);
+        setLinked(tracked);
         setProject(null);
         setViews([]);
         setFilter(openIssues);
@@ -255,29 +259,32 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
           setChecked(target);
         }
         const resolved = await githubProject(target);
-        if (current === generation.current) setProject(resolved);
-      } else {
-        if (!source || !project) throw new Error("BRANCH_CHANGED");
-        const loaded = await githubActivity(source, project, next);
         if (current !== generation.current) return;
-        setResult(loaded);
-        // 既に選んだ1件だけを更新。開いている一覧にないことをマージの証拠にしない。
-        if (next === "pulls" && pull && same) {
-          try {
-            const status = await githubPullStatus(source, project, pull.number);
-            if (current !== generation.current) return;
-            const fresh = confirmPull(pull, status, Date.now());
-            if (!fresh) setNotice("github.trackingChanged");
-            else if (fresh.state !== pull.state || fresh.mergedAt !== pull.mergedAt) saveLink(linked, fresh);
-          } catch (e) {
-            if (current === generation.current) setNotice(["GITHUB_PR_CHANGED", "BRANCH_CHANGED"].includes(String(e))
-              ? "github.trackingChanged" : "github.outdated");
-          }
+        setProject(resolved);
+        [place, repository, wanted] = [target, resolved, preferred];
+      }
+      if (!wanted) return;
+      if (!place || !repository) throw new Error("BRANCH_CHANGED");
+      const loaded = await githubActivity(place, repository, wanted);
+      if (current !== generation.current) return;
+      setResult(loaded);
+      // 既に選んだ1件だけを更新。開いている一覧にないことをマージの証拠にしない。
+      const known = tracked.value.pull;
+      if (wanted === "pulls" && known && pullMatches(known, office, place, repository)) {
+        try {
+          const status = await githubPullStatus(place, repository, known.number);
+          if (current !== generation.current) return;
+          const fresh = confirmPull(known, status, Date.now());
+          if (!fresh) setNotice("github.trackingChanged");
+          else if (fresh.state !== known.state || fresh.mergedAt !== known.mergedAt) saveLink(tracked, fresh, place, repository);
+        } catch (e) {
+          if (current === generation.current) setNotice(["GITHUB_PR_CHANGED", "BRANCH_CHANGED"].includes(String(e))
+            ? "github.trackingChanged" : "github.outdated");
         }
-        if (next === "issues") {
-          try { setViews(loadViews(repo)); }
-          catch { setViews([]); setError("github.storage"); }
-        }
+      }
+      if (wanted === "issues") {
+        try { setViews(loadViews(repository.repo)); }
+        catch { setViews([]); setError("github.storage"); }
       }
     } catch (e) {
       if (current === generation.current) setError(errorKey[e instanceof Error ? e.message : String(e)] ?? "github.query");
@@ -368,7 +375,7 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
   };
 
   useImperativeHandle(entryRef, () => (next: GitHubSection) => {
-    if (!busy && !dialog.current?.open && shortcuts?.[next]) void start(null, next);
+    if (!busy && !dialog.current?.open && sections?.[next]) void start(null, next);
   });
   const issues = section === "issues";
   const itemDetails = (item: { number: number; head?: string | null }) => source && project && (
@@ -413,7 +420,7 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
             <div className="flex flex-wrap gap-2">
               {(["pulls", "issues"] as const).map((s) => <button type="button" key={s} disabled={busy} aria-pressed={s === section}
                 className={button + " aria-pressed:border-indigo-600 aria-pressed:bg-indigo-50 aria-pressed:text-indigo-800"}
-                onClick={() => void start(s)}>{shortcuts && !result && s === section
+                onClick={() => void start(s)}>{sections && !result && s === section
                   ? t(s === "issues" ? "github.loadIssues" : "github.loadPulls")
                   : t(s === "issues" ? "github.issues" : "github.pulls")}</button>)}
               <button type="button" data-pull-list="" disabled={busy} aria-pressed={section === "repository"}
@@ -524,19 +531,11 @@ export function GitHubPanel({ office, source: initial, shortcuts, onDraft, onVis
       </div>
     </dialog>
   );
+  // 会話の右上のカードと一覧から開く分は、どちらが閉じても隠れない場所に置く。
+  if (sections) return createPortal(panel, document.body);
   return <>
-    {shortcuts ? <nav aria-label="GitHub" className="grid gap-0.5">
-      {(["pulls","issues"] as const).map(s => shortcuts[s] &&
-        <button key={s} type="button" data-github-entry={s} aria-haspopup="dialog"
-          title={t(s === "pulls" ? "github.pullsEntry" : "github.issuesEntry")}
-          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium [overflow-wrap:anywhere] hover:bg-[var(--color-picked)]"
-          onClick={() => void start(null, s)}>
-          {s === "pulls" ? <GitPullRequest size={15} className="shrink-0" aria-hidden /> : <CircleDot size={15} className="shrink-0" aria-hidden />}
-          {t(s === "pulls" ? "github.pullsShortcut" : "github.issuesShortcut")}
-        </button>)}
-    </nav> : <button type="button" aria-haspopup="dialog" className="flex w-full items-center justify-center gap-1 rounded-md border px-2 py-2 font-semibold hover:bg-slate-50"
-      onClick={() => void start(null)}><GitPullRequest size={14} aria-hidden="true" />{t("github.entry")}</button>}
-    {/* 左の一覧が小さい画面で閉じても、開いた確認画面を隠さない。 */}
-    {shortcuts ? createPortal(panel, document.body) : panel}
+    <button type="button" aria-haspopup="dialog" className="flex w-full items-center justify-center gap-1 rounded-md border px-2 py-2 font-semibold hover:bg-slate-50"
+      onClick={() => void start(null)}><GitPullRequest size={14} aria-hidden="true" />{t("github.entry")}</button>
+    {panel}
   </>;
 }

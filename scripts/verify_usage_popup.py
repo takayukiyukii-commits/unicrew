@@ -3,7 +3,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from verify_chat_recovery import BRIDGE, URL, RUN, expect, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, URL, RUN, details, expect, route, seed, sync_playwright
 
 MOCK = """
       window.usageCalls ??= [];
@@ -38,9 +38,7 @@ def verify(browser, out, lang, width):
         page.on("pageerror",lambda err:errors.append(err.name))
         page.goto(URL)
         page.locator("[data-boss-composer]:visible").first.wait_for()
-        trigger=page.locator("[data-usage-open]").first
-        if not trigger.is_visible():
-            page.locator(".crew-breadcrumb button[aria-expanded=false]").first.click()
+        trigger=details(page).locator("button[data-usage-open]")
         trigger.focus()
         page.keyboard.press("Enter")
         panel=page.locator("dialog[data-usage-panel][open]")

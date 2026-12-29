@@ -22,6 +22,8 @@ MOCK=r"""
 
 def verify(browser,lang,width):
     data,_=seed(lang,None)
+    # 右上のカードも同じ変更を読む。ここでは変更の欄が読む回数だけを数える。
+    data["unicrew.detailsCard.v1"]="closed"
     errors=[]
     with browser.new_context(locale=lang,viewport={"width":width,"height":940},service_workers="block") as ctx:
         ctx.set_default_timeout(8500)
