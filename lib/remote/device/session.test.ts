@@ -88,6 +88,20 @@ function rig(o: { ttl?: number; ticket?: () => Promise<string> } = {}) {
 }
 
 describe("端末の側の接続の進め方", () => {
+  it("送信済みの返答待ちで切断された場合、未送信とは判定しない",async()=>{
+    const r=rig();
+    r.host.desk=()=>{};
+    r.s.start();await r.up({caps:[...ourHello().caps,"desk.v1"]});
+    const probe=r.frames().find(f=>f.t==="query");
+    if(probe?.t!=="query")throw Error();
+    r.pc({t:"result",commandId:probe.commandId,state:"none"});
+    const id="00000000-0000-4000-8000-100000000000";
+    const pending=r.s.deskDo(id,{op:"chat.start",args:{text:"新しい指示"}});
+    expect(r.frames().at(-1)).toMatchObject({t:"command",commandId:id});
+    r.s.stop();
+    expect(await pending).toMatchObject({ok:true,state:"unknown"});
+    expect(await r.s.deskDo(id,{})).toMatchObject({ok:false,why:"not_connected"});
+  });
   it("両端でRUNnerに対応するときだけ、確かめた端末の番号で命令と照会を分けて送る",async()=>{
     const r=rig(),events:unknown[]=[];
     r.host.desk=m=>events.push(m);

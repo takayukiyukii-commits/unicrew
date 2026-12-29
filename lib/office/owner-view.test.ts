@@ -141,6 +141,14 @@ it("省略や秘密が混じっていれば承認できず、内容が変わっ�
   expect(view.act(context,{action:"answer",allow:false,prompt:newer.question!.id})).toBe(true)
   expect(sent).toEqual([expect.objectContaining({t:"permission",askId:"Q1",allow:false})])
 })
+it("ひとつの会話を共有した端末でも、成果物の確認番号をPCに戻す",async()=>{
+  const {context,run,view,scope,lead,sent}=setup()
+  run.approval={id:"revision",staffId:lead.id,title:"確認",body:"仕上がりを確認",file:null,at:72}
+  const snap=await view.snapshot(context,scope)
+  if(!snap.ok||!snap.question?.canAnswer)throw new Error("確認が表示されない")
+  expect(view.act(context,{action:"answer",allow:true,prompt:snap.question.id})).toBe(true)
+  expect(sent[0]).toMatchObject({t:"approve",approvalId:"revision",ok:true})
+})
 it("端末情報や秘密の保管場所は候補にしない",()=>{
   for(const path of [".env","path/.env.test","dir/.git/config","id_ed25519","secrets/account","keys/server.pem","../private"])expect(safePath(path),path).toBe(false)
   expect(safePath("src/section.ts")).toBe(true)

@@ -217,7 +217,7 @@ export class RemoteView {
     const at=Date.now();
     if(msg.action==="answer"){
       if(!request?.canAnswer || !msg.prompt || msg.prompt!==this.prompt || request.mark!==this.pending?.mark || typeof msg.allow!=="boolean")return false;
-      input=request.approval?{t:"approve",ok:msg.allow,comment:"",at}:{t:"permission",askId:request.id,allow:msg.allow,at};
+      input=request.approval?{t:"approve",approvalId:request.id,ok:msg.allow,comment:"",at}:{t:"permission",askId:request.id,allow:msg.allow,at};
     }else{
       if(request || msg.stamp!==this.stamp)return false;
       if(msg.action==="send"&&canTakeInstruction(run,office)&&this.visible(msg.text,4000)&&!/^\s*\//.test(msg.text)){

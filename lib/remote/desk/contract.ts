@@ -526,7 +526,7 @@ export type LineState =
 export type Pc = { pc: string; name: string; app?: string; online: boolean; allowed: boolean; state: "ok" | "asleep" | "off" | "old" | "limit"; seen?: number };
 
 /** 送る前に預かっている指示（文だけ）。つながったら、同じ番号で1回だけ送る */
-export type Held = { id: Uuid; at: number } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string } });
+export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string } });
 
 export type DoAnswer<K extends DoOp> =
   | { state: "done"; result: Dos[K]["result"] }

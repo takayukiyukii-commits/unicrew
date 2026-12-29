@@ -616,7 +616,8 @@ export class DeviceSession {
     this.discard();
     this.negotiated = null;
     if (was !== "idle" && was !== "ended" && was !== "waiting") this.host.close();
-    for (const id of [...this.pending.keys()]) this.settle(id, { ok: false, why: "not_connected" });
+    // 線が閉じても、送信済みの指示は PC で実行された可能性がある。
+    for (const id of [...this.pending.keys()]) this.settle(id, { ok: true, state: "unknown", duplicate: false });
     // 取り消されたら、それまでに受けた会話も画面から消す（もう見てよい端末ではない）
     if (notice === "revoked") this.conv = emptyConv();
     this.say(notice);

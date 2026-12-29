@@ -88,7 +88,10 @@ export class OfficeDesk {
     if(raw!==undefined)this.summaries.set(office,{raw,locale,row});
     return row;
   }
-  private project(o:Office){return this.mark("p:"+o.workspace,o.workspace??"")}
+  private project(o:Office){
+    const path=o.worktree?.source??o.workspace;
+    return this.mark("p:"+path,path??"");
+  }
   private isWritable(o:Office) {return this.canControl() && (!this.askOnly()||autoLevelOf(o)==="ask") && safe(o)}
   private turn({office,run}:Selected) {
     return this.mark("t:"+office.id, JSON.stringify([ownerTarget(office),ownerAccess(office),run.busy,
@@ -250,7 +253,7 @@ export class OfficeDesk {
         const {answer,ask}=call.args;
         if(!live||!q?.canAnswer||this.mark("q:"+o.id,q.mark)!==ask||!answer||!["allow","deny"].includes(answer.kind))return "changed";
         const allow=answer.kind==="allow";
-        ok=live.dispatch(q.approval?{t:"approve",ok:allow,comment:"",at}:{t:"permission",askId:q.id,allow,at});break;
+        ok=live.dispatch(q.approval?{t:"approve",approvalId:q.id,ok:allow,comment:"",at}:{t:"permission",askId:q.id,allow,at});break;
       }
       default:return "old";
     }

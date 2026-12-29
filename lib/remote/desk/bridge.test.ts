@@ -115,6 +115,56 @@ it("PCでの許可以前、閲覧のみ、取消後、別端末の指示を受�
   await bridge.receive(act);await bridge.stop();await bridge.receive(act);
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
+it("会話以外へ切り替えても購読を維持し、戻ると続きが届く",async()=>{
+  const {current,office,run}=fixture();
+  let view:OwnerContext|undefined=current;
+  const invoke=vi.fn(async(_cmd:string,_data:Record<string,unknown>)=>true);
+  const bridge=new DeskBridge(peer.scope,crypto.randomUUID(),invoke,()=>view,()=>({active:true,control:true,askOnly:true}),()=>{});
+  bridge.enroll(peer.device,true);
+  await bridge.receive({...peer,msg:{t:"watch",on:[{sub:"1",ch:"chat",id:office.id,limit:10}]}});
+  invoke.mockClear();view=undefined;await bridge.tick();
+  expect(JSON.stringify(invoke.mock.calls)).not.toContain('"gone"');
+  view=current;run.busy=true;await bridge.tick();
+  expect(JSON.stringify(invoke.mock.calls)).toContain('"push"');
+});
+it.each(["timeout","decline"])("許可待ち %s 後は新しい接続だけ再依頼できる",async mode=>{
+  const {current}=fixture();
+  let ask:DeskAsk|undefined;
+  const bridge=new DeskBridge(peer.scope,crypto.randomUUID(),async()=>true,()=>current,()=>({active:true,control:true,askOnly:true}),v=>{ask=v});
+  const watch={...peer,msg:{t:"watch",on:[{sub:"1",ch:"desk"}]}};
+  await bridge.receive(watch);
+  const first=ask!;
+  if(mode==="timeout"){
+    vi.useFakeTimers();
+    try{vi.setSystemTime(first.until+1);await bridge.tick()}finally{vi.useRealTimers()}
+  }else first.answer(false);
+  await bridge.receive(watch);expect(ask).toBeUndefined();
+  await bridge.receive({...watch,opened:2,conn:"new"});
+  expect(ask).toBeDefined();expect(ask).not.toBe(first);
+  first.answer(true);expect(ask).toBeDefined();
+});
+it("成果物への回答は、表示したPCの確認番号を付けて一度だけ渡す",()=>{
+  const {office,desk,dispatch,run}=fixture();
+  run.approval={id:"answer1",staffId:leadOf(office)!.id,title:"確認",body:"確認してください",file:null,at:1};
+  const {head}=desk.table({ch:"chat",id:office.id,limit:25}) as Tables["chat"];
+  const call={op:"chat.answer" as const,args:{id:office.id,ask:head.asks[0].id,answer:{kind:"allow" as const}}};
+  expect(desk.act(id,call)).toBeUndefined();
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({t:"approve",approvalId:"answer1"}));
+  run.approval.id="answer2";expect(desk.act(id,call)).toBe("changed");
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+it("専用の作業場所でも、元のプロジェクトを一覧と新規依頼で共有する",()=>{
+  const {office,desk,current,create}=fixture();
+  const base={...office,id:"parent"};
+  office.worktree={root:"D:/wt",source:base.workspace!,branch:"feature"};
+  office.workspace="D:/wt";
+  current.desk!.list=()=>[office,base];
+  const {head}=desk.table({ch:"desk"}) as Tables["desk"];
+  expect(head.projects).toHaveLength(1);
+  expect(head.start.project).toBe(head.projects[0].id);
+  expect(desk.act(id,{op:"chat.start",args:{...head.start,text:"資料を作って"}})).toBeUndefined();
+  expect(create).toHaveBeenCalledWith(office,expect.objectContaining({workspace:"D:/sample"}),"資料を作って");
+});
 it("大きい日本語の会話は枠ごとに分割する",()=>{
   const parts=split({text:"作業中".repeat(12000)});
   expect(parts.length).toBeGreaterThan(1);

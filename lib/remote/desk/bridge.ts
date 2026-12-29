@@ -7,7 +7,7 @@ type Sub=Watch&{sub:string};
 type Peer={conn:string;opened:number;device:string;control:boolean};
 type Event=Peer&{scope:string;msg?:{t:"watch";on:Sub[]}|{t:"read";id:string;op:string;args:Record<string,unknown>};request?:{action:"do";id:string;call:DoCall};ticket?:string};
 type Page={sub:Sub;n:number;last?:AnyTable};
-type Line=Peer&{pages:Map<string,Page>;desk:OfficeDesk;busy:boolean;seen:number;beat:number};
+type Line=Peer&{pages:Map<string,Page>;desk:OfficeDesk;busy:boolean;seen:number;beat:number;refused?:boolean};
 const key=(s:unknown)=>typeof s==="string"&&/^[\w-]{43}$/.test(s);
 const uuid=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(s);
 export function deskCode(device:string) {
@@ -41,7 +41,6 @@ export class DeskBridge {
   private closed=false;
   private ready="";
   private ask?:DeskAsk;
-  private denied=new Set<string>();
   private granted=new Map<string,boolean>();
   private changing=false;
   private readonly record:string;
@@ -65,7 +64,6 @@ export class DeskBridge {
   }
   enroll(device:string,control:boolean){
     if(this.closed||!key(device)||!this.access().active)return;
-    this.denied.delete(device);
     if(this.ask?.device===device){this.ask=undefined;this.prompt()}
     this.granted.set(device,control&&this.access().control);this.remember();
   }
@@ -82,14 +80,15 @@ export class DeskBridge {
   }
   private allow(line:Line){
     if(this.granted.has(line.device))return true;
-    if(this.denied.has(line.device)||this.ask&&this.ask.device!==line.device)return false;
+    if(line.refused||this.ask&&this.ask.device!==line.device)return false;
     if(!this.ask){
       const {device}=line,until=Date.now()+120000;
       const ask:DeskAsk={device,until,control:line.control&&this.access().control,code:deskCode(device),answer:allow=>{
         if(this.closed||this.ask!==ask)return;
         this.ask=undefined;this.prompt();
         if(!allow||Date.now()>=until||!this.access().active||this.lines.get(device)!==line){
-          this.denied.add(device);
+          // 同じ接続の定期通知では再度聞かない。本人の再接続では改めて許可を求める。
+          line.refused=true;
           void this.send(line,{t:"access",state:"refused"}).catch(()=>this.lines.delete(device));
           return;
         }
@@ -131,7 +130,7 @@ export class DeskBridge {
         this.lines.delete(e.device);return;
       }
       if(!this.allow(line)){
-        await this.send(line,{t:"access",state:this.denied.has(e.device)?"refused":"waiting",code:deskCode(e.device)});
+        await this.send(line,{t:"access",state:line.refused?"refused":"waiting",code:deskCode(e.device)});
       }
       const before=line.pages;
       line.pages=new Map(msg.on.map(s=>[s.sub,same(before.get(s.sub)?.sub,s)?before.get(s.sub)!:{sub:s,n:0}]));
@@ -160,6 +159,8 @@ export class DeskBridge {
       try{
         for(const p of line.pages.values()){
           if(this.closed||this.lines.get(line.device)!==line||!this.access().active)return;
+          // PCで別の画面に切り替えた間は一覧を読めない。購読を残し、復帰後に差分を送る。
+          if(!this.context()?.desk)break;
           const state=line.desk.table(p.sub);
           if(!state){
             await this.send(line,{t:"end",sub:p.sub.sub,why:"gone"});line.pages.delete(p.sub.sub);continue;
