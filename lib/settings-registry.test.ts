@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { settingIcons } from "./setting-icons";
 import {
   APP_SETTINGS_KEYS,
   applyResets,
@@ -277,7 +278,10 @@ it("利用枠の表示と代わりのモデルを確認し、手入力の単価�
   expect(SETTINGS.find((d) => d.id === "prices")?.bulkResettable).toBe(false);
 });
 
-it("設定の項目と節の数", () => {
+it("全項目と各節に表示できる絵がある", () => {
   expect(SETTINGS).toHaveLength(194);
   expect(SETTINGS_SECTIONS).toHaveLength(24);
+  for (const row of [...SETTINGS, ...SETTINGS_SECTIONS]) {
+    expect(settingIcons[row.icon], row.id).toBeDefined();
+  }
 });

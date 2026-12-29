@@ -15,10 +15,10 @@ import { DeviceSignals, useSignals } from "./DeviceSignals";
 import { MoveEntry, MoveNotice, useTransferListener } from "./DeviceWork";
 import { PhoneShare, phoneStatusKey } from "./PhoneShare";
 import { RelayOwner, RelayPlanLine, useRelayOwner } from "./DeviceRelayOwner";
-import { useTranslation } from "@/lib/i18n";
+import { getLocale, useTranslation } from "@/lib/i18n";
 import {
   checkProgram, confirmAccount, disconnect, reopenAccount, hideDevices, installProgram,
-  initialPcLabel, invitePeer, maintainOwner, onOwnerChange, openInvite, ownerContext,
+  initialPcLabel, invitePeer, maintainOwner, noVaultKey, onOwnerChange, openInvite, ownerContext,
   ownerStatus, refreshPeers, removeAll, removePeer, reviewGrant, showDevices, signInOwner, startSharing,
 } from "@/lib/office/owner-link";
 import { fileCandidates, ownerTarget, RemoteView } from "@/lib/office/owner-view";
@@ -129,7 +129,7 @@ function SharingArea({suggested,relayOwner}:{suggested:boolean;relayOwner:Return
             {t(limits?.remote==="view"?"devices.phoneReview":"devices.phoneRequest")}</li>
         </ul>:<p>{phoneScope}</p>}
         <p className="phone-note">{t("devices.phoneEnd")}</p>
-        {tail===undefined?<button data-device-start="" className="phone-button phone-primary w-full" disabled={!!busy||reading}
+        {tail===undefined?<button data-device-start="" className="phone-button w-full" disabled={!!busy||reading}
           onClick={()=>void start("phone")}><Smartphone size={17} aria-hidden/>{t("devices.phoneStart")}</button>:
           privateLink?<button data-device-start="" className={primary+" w-full"} disabled={!!busy||reading}
           onClick={()=>void start("tail")}>{t("devices.tailStart")}</button>:<p className={muted}>{t("devices.tailExplain")}</p>}
@@ -250,6 +250,8 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   const state=useSyncExternalStore(onOwnerChange,ownerStatus,ownerStatus);
   const {open,profile,share,busy,source,info,error,notice,retrying}=state;
   const connected=profile?.phase==="live"||profile?.phase==="paired";
+  const currentOffice=ownerContext()?.office;
+  const askRequired=profile?.limits?.askOnly&&currentOffice&&autoLevelOf(currentOffice)!=="ask";
   const expires=profile?.expires&&Date.parse(profile.expires);
   const panel=useRef<HTMLDialogElement>(null);
   useEffect(maintainOwner,[]);
@@ -259,18 +261,34 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   useGuestListener();
   const signalWarning=useSignals(state.keptOffline||!profile?.limits?.outside||(!profile.direct&&!share?.tail)?undefined:profile,open);
   const relayOwner=useRelayOwner(share?.relay?share.id:undefined);
-  const pending=share?.relay?relayOwner.view?.enrollments.length??0:0;
+  const pending=(share?.relay?relayOwner.view?.enrollments.length??0:0)+Number(!!state.deskAsk);
   const status=pending?t("devices.phoneWaiting"):share?t(share.relay?phoneStatusKey(state):retrying?"devices.reconnect":
     profile?.phase==="live"?"devices.live":"devices.starting"):notice||(signalWarning?t("signals.warning"):!profile?error:undefined);
   const tone=pending?"waiting":!share?status?"notice":"idle":share.relay?state.relayReady?"ready":"starting":
     !retrying&&profile?.phase==="live"?"ready":"starting";
   useEffect(()=>{
-    if(open&&!panel.current?.open)panel.current?.showModal();
-    if(!open&&panel.current?.open)panel.current.close();
+    const dialog=panel.current;
+    if(!dialog)return;
+    if(!open){if(dialog.open)dialog.close();return}
+    if(!dialog.open)dialog.showModal();
+    // WebKit の標準 cancel は次の端末の依頼が届いた後に発生し得る。
+    // 保存中に入力部品が無効になって body へフォーカスが戻った場合も、押した時点の画面だけを閉じる。
+    const doc=dialog.ownerDocument;
+    const close=(e:KeyboardEvent)=>{
+      if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.keyCode===229||!dialog.open)return;
+      const target=e.target;
+      if(target===doc.body){
+        if(doc.querySelectorAll("dialog[open]").length!==1)return;
+      }else if(!(target instanceof Element)||target.closest("dialog")!==dialog)return;
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)hideDevices();
+    };
+    doc.addEventListener("keydown",close);
+    return ()=>doc.removeEventListener("keydown",close);
   },[open]);
   useEffect(()=>{
     if(open&&pending&&panel.current)panel.current.scrollTop=0;
-  },[open,pending]);
+  },[open,pending,state.deskAsk]);
   return <>
     {header&&createPortal(<>
       <ChatButton data-owner-active="" data-phone-tone={tone} aria-haspopup="dialog" aria-expanded={open}
@@ -289,12 +307,30 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
           <button className={button} data-owner-close="" aria-label={t("common.close")} onClick={hideDevices}><X size={16}/></button>
         </header>
         <div className="space-y-4 break-words p-4 text-[13px] leading-5">
+          {state.deskAsk&&<section className="phone-requests" role="group" data-desk-request="">
+            <h3 className="font-semibold">{getLocale()==="en"?"Allow this device in RUNner?":"この端末のRUNnerを許可しますか？"}　{state.deskAsk.code}</h3>
+            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC.":"自分のスマホに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話をすべて読めるようになります。"}</p>
+            {state.deskAsk.control&&<p>{getLocale()==="en"?"It can also send instructions, stop work and answer requests.":"指示の送信、仕事の停止、確認への回答もできます。"}</p>}
+            <div className="phone-actions">
+              <button type="button" className="phone-button" onClick={()=>state.deskAsk?.answer(false)}>{getLocale()==="en"?"Decline":"断る"}</button>
+              <button type="button" className="phone-button phone-primary" onClick={()=>state.deskAsk?.answer(true)}>{getLocale()==="en"?"Allow":"許可する"}</button>
+            </div>
+          </section>}
+          {profile?.phase==="paired"&&info?.available&&!state.keptOffline&&!profile.closing&&!share&&source?.target&&profile.limits?.remote!=="off"&&
+            <section className="phone-box phone-intro" data-desk-offer="">
+              <h3 className="phone-title">{getLocale()==="en"?"RUNner · Early access":"RUNner 先行利用"}</h3>
+              <p>{getLocale()==="en"?"Approved devices can see all supported conversations on this PC, including new ones, and the work assigned to agents. This PC remembers device permissions.":"このPCの共有対象の会話すべてと担当の作業を、許可した端末に表示します。新しく作る会話も含みます。端末の許可はこのPCに保存します。"}</p>
+              {askRequired&&<p className="phone-note">{t("devices.requireAsk")}</p>}
+              <button type="button" className="phone-button phone-primary" disabled={!!busy||!!askRequired} onClick={()=>void startSharing(source.target,false,undefined,false,undefined,false,true)}>
+                <Smartphone size={16}/>{getLocale()==="en"?"Use these conversations in RUNner":"RUNnerでも同じ会話を使う"}</button>
+            </section>}
+          {share?.desk&&<p role="status">{getLocale()==="en"?"Open RUNner in the UNIHUB app on your phone. Sharing stays on when you switch conversations on this PC.":"スマホのUNIHUBアプリでRUNnerを開いてください。PCで別の会話に移っても共有は続きます。"}</p>}
           {connected&&!state.keptOffline&&share?.relay&&<RelayOwner compact view={relayOwner.view} reload={relayOwner.reload}/>}
           {busy&&!share&&busy!=="programInfo"&&<p role="status">{t("devices.working")}</p>}
           {notice&&<p data-owner-notice="" role="status" className="phone-notice"><Bell size={17} aria-hidden/>{notice}</p>}
           {error&&<p role="alert" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3">{error}</p>}
           {state.removed&&!error&&!notice&&<p role="status">{t("devices.signedOut")}</p>}
-          {error!==t("devices.vaultFailed")&&(info?.noVault||profile?.noVault)&&<p role="status">{t("devices.noVault")}</p>}
+          {error!==t("devices.vaultFailed")&&(info?.noVault||profile?.noVault)&&<p role="status">{t(noVaultKey())}</p>}
           {state.keptOffline&&<p role="status" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">{t("devices.keptOffline")}</p>}
           <MoveNotice/>
           <TopicNotice/>

@@ -33,6 +33,7 @@ function row() {
       <span id="role" role="tab">タブ</span>
       <dialog id="dialog" open><p id="in-dialog">小窓の中</p></dialog>
       <div role="menu" id="menu"><div id="in-menu">余白</div></div>
+      <div role="region" tabindex="-1" data-thread-details-card="" id="card"><div id="in-card">余白</div></div>
     </header>`;
   return (id: string) => box.querySelector<HTMLElement>("#" + id)!;
 }
@@ -53,7 +54,7 @@ it("上の行の、押せる物でない所だけが窓をつかむ。ボタン�
     return out;
   };
   for (const id of ["row", "text", "title", "deep", "still"]) expect(grabsWindow(path(id)), id).toBe(true);
-  for (const id of ["button", "icon", "link", "label", "input", "tab", "edit", "role", "dialog", "in-dialog", "menu", "in-menu", "plain", "outside"]) {
+  for (const id of ["button", "icon", "link", "label", "input", "tab", "edit", "role", "dialog", "in-dialog", "menu", "in-menu", "card", "in-card", "plain", "outside"]) {
     expect(grabsWindow(path(id)), id).toBe(false);
   }
 });

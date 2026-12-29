@@ -1171,7 +1171,7 @@ export function SettingsModal({
               </span>
             </SettingRow>
           </SettingGroup>
-          <SettingGroup item={{icon:"ShieldCheck",tone:"teal"}} heading={<h4 id="close-confirm-heading">{tr("check.before")}</h4>}>
+          <SettingGroup item={{icon:"ShieldCheck"}} heading={<h4 id="close-confirm-heading">{tr("check.before")}</h4>}>
             <CloseConfirm settings={settings} change={(key,value) => saveNow({ ...latestSettings.current, [key]:value })} />
             <QuitSetting value={settings.confirmQuit} change={(confirmQuit) => saveNow({ ...settings, confirmQuit })} />
           </SettingGroup>
@@ -2703,7 +2703,7 @@ export function SettingsModal({
               </li>
               <li>
                 <details>
-                  <summary className="cursor-pointer font-semibold"><SettingTile item={{icon:"Info",tone:"slate"}} />T3 Code (MIT) · Copyright (c) 2026 T3 Tools Inc.</summary>
+                  <summary className="cursor-pointer font-semibold"><SettingTile item={{icon:"Info"}} />T3 Code (MIT) · Copyright (c) 2026 T3 Tools Inc.</summary>
                   <pre className="mt-2 select-text whitespace-pre-wrap font-sans leading-relaxed">{process.env.NEXT_PUBLIC_T3_LICENSE}</pre>
                 </details>
               </li>
@@ -2788,7 +2788,7 @@ function CategoryAccordion({
   return (
     <details ref={group} data-ai-group={category}>
       <summary>
-        {category === "open_local" ? <SettingTile item={{icon:"Server",tone:"slate"}} /> :
+        {category === "open_local" ? <SettingTile item={{icon:"Server"}} /> :
           <AgentMark provider={category === "claude_family" ? "claude" : category === "openai_family" ? "codex" : "gemini"} />}
         <span className="font-semibold text-[13px] text-[var(--color-text)]">
           {categoryLabel(category, locale)}

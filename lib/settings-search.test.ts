@@ -5,7 +5,7 @@ import type { SettingDef } from "./settings-registry";
 
 function setting(id: string, ...keywords: string[]): SettingDef {
   return {
-    id, icon: "Search", tone: "blue", keywords, labelKey: id, section: "general", scope: "device",
+    id, icon: "Search", keywords, labelKey: id, section: "general", scope: "device",
     store: { kind: "none" }, bulkResettable: false,
   };
 }

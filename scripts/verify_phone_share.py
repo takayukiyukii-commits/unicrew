@@ -201,11 +201,15 @@ def verify(browser, folder, theme, lang, width, zoom=1):
         awake.uncheck()
         panel.locator("[data-share-alert]").check()
         assert page.evaluate("window.notifications&&!calls.some(a=>['install','programInfo','tailInfo','prepare','online'].includes(a))")
+        # 遅れて届く標準の cancel が、直後に開く別の許可依頼を閉じないようにする。
+        panel.evaluate("""d=>{ window.lateCancel=0;
+            d.addEventListener('cancel',()=>window.lateCancel++,{once:true}) }""")
         page.keyboard.press("Escape")
         expect(entry).to_be_focused()
         page.evaluate("""Object.defineProperty(document,"hasFocus",{value:()=>false});
             window.pending=[waiting];beat()""")
         expect(entry).to_have_attribute("data-phone-tone","waiting",timeout=7500)
+        assert page.evaluate("window.lateCancel===0")
         assert entry.evaluate("""e=>{const h=e.closest("header").getBoundingClientRect(),r=e.getBoundingClientRect();
             return r.top>=h.top&&r.bottom<=h.bottom&&r.right<=h.right&&getComputedStyle(e).position!=="fixed"}""")
         assert page.locator(".crew-header [role=status]").filter(has_text="スマホ" if lang=="ja" else "Phone").count()
@@ -279,8 +283,23 @@ def verify(browser, folder, theme, lang, width, zoom=1):
         start.click()
         panel.locator("[data-device-stop]").click()
         expect(start).to_be_visible()
+        assert page.evaluate("calls.filter(a=>a==='stop').length===1")
+        # 端末の許可を頼む前に共有範囲を説明し、1会話用の招待を混ぜない。
+        offer=panel.locator("[data-desk-offer]")
+        expect(offer).to_contain_text("新しく作る会話" if lang=="ja" else "including new ones")
+        desk_button=offer.locator("button")
+        expect(desk_button).to_be_enabled()
+        desk_button.click()
+        expect(panel.locator("[data-device-stop]")).to_be_enabled()
+        expect(offer).to_have_count(0)
+        expect(panel.locator("[data-phone-url],[data-phone-qr],[data-share-alert]")).to_have_count(0)
+        capture(13,"runner")
+        panel.locator("[data-device-stop]").click()
+        expect(offer).to_be_visible()
+        assert page.evaluate("calls.filter(a=>a==='stop').length===2&&!window.scope")
         page.evaluate("window.rule='off';advance()")
         expect(panel.locator("[data-device-limits]")).to_be_visible()
+        expect(offer).to_have_count(0)
         expect(start).to_have_count(0)
         capture(3,"blocked")
         page.evaluate("window.offline=true;advance()")
@@ -290,7 +309,7 @@ def verify(browser, folder, theme, lang, width, zoom=1):
         login=page.locator("[data-desktop-login][open]")
         login.locator("[data-device-name]").wait_for()
         capture(1,"signed-out",login)
-        assert page.evaluate("calls.filter(a=>a==='stop').length===1&&calls.includes('signout')&&!sent.length")
+        assert page.evaluate("calls.filter(a=>a==='stop').length===2&&calls.includes('signout')&&!sent.length")
         assert page.evaluate("window.notices.length===2")
         assert not errors,errors
 

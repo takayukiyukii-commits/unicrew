@@ -2324,10 +2324,11 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     const safe=()=>!windowBlocked && reachable();
     const ready=panel==="none"&&!editId&&!unsaved&&!titleEdit&&!creating&&!transferring&&!queuedMove&&
       !saveFailed.run&&!saveFailed.offices&&!recovering&&mayTransfer(office,current);
-    const single=(opened?:readonly string[])=>opened?.filter(id=>id===office.id).length===1 &&
+    const intact=()=>
       !removingWorktree()&&!draftWarning.current&&!terminalBusy.current&&!hasPendingStop(office.id)&&
       officeRef.current===office&&isRunCurrent(office.id)&&sameConversations(loadOffices(),officesRef.current)&&
       settingsRef.current.authMode==="subscription"&&loadSettings().authMode==="subscription";
+    const single=(opened?:readonly string[])=>opened?.filter(id=>id===office.id).length===1&&intact();
     const keep=(next:OfficeRun)=>{
       if(!saveRun(next))return false;
       runRef.current=next;
@@ -2392,6 +2393,28 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       },
     };
     return { office, run: current, move,
+      desk: {
+        list: () => officesRef.current,
+        observe: target => liveRef.current?.deskContext(target),
+        running: () => liveRef.current?.size ?? 0,
+        resume: (target,expected,text) => {
+          const host=hostRef.current;
+          return !!host && safe() && !removingWorktree() && sameConversations(loadOffices(),officesRef.current) &&
+            !!liveRef.current?.start(target,expected,text,[],host,()=>new OfficeRunner(host));
+        },
+        create: (owner,next,text) => {
+          const live=liveRef.current;
+          if(owner!==office||!live?.hasRoom(1)||!safe()||!intact()||unsaved||conflicts.length||queuedMove||
+             !officesRef.current.some(o=>!o.worktree&&o.workspace===next.workspace)||
+             next.worktree||next.autoLevel!=="ask"||officesRef.current.some(o=>o.id===next.id)||
+             savedConversation(next)!==null)return false;
+          const list=[...officesRef.current,next];
+          if(!saveOffices(list))return false;
+          lastSaved.current=alreadySaved.current=officesRef.current=list;
+          setOffices(list);
+          return startReviewed({office:next,text,notify:true});
+        },
+      },
       launch: (owner, jobs) => safe() ? launchRef.current?.create(owner,jobs) : undefined,
       get available() { return safe(); }, get reachable() { return reachable(); }, dispatch(input) {
       if (!reachable()) return false;

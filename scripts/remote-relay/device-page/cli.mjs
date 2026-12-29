@@ -43,7 +43,12 @@ let socket = null;
 /** 表示の番号（head）が進んだ順（重なり・後戻りが無いことを試験が見る） */
 const heads = [];
 let opens = 0;
+let deskState = "";
 const host = {
+  ...(mode === "desk" && { desk(msg) {
+    deskState = msg.t;
+    if (msg.t === "ready") session.deskWatch({ t:"watch", on:[{ ch:"desk", sub:"hello" }] });
+  } }),
   noise: (privateKey, remotePublic, prologue) => new noise.Initiator(privateKey, remotePublic, prologue),
   open() {
     opens += 1;
@@ -84,6 +89,7 @@ const status = () => {
     question: view?.question?.id ?? null,
     heads,
     opens,
+    deskState,
   };
 };
 const timer = setInterval(() => session.tick(), 100);
@@ -103,6 +109,7 @@ async function waitFor(what, want) {
 for await (const line of createInterface({ input: process.stdin })) {
   const [op, a, b, ...rest] = line.trim().split(" ");
   if (op === "wait") print(await waitFor(a, b));
+  else if (op === "desk") print({ outcome:await session.deskDo(a, {op:"chat.start",args:{team:"auto",level:"ask",text:"作業を分担"}}) });
   else if (op === "cmd") {
     const job = b === "@stamp" ? session.conv.view?.stamp : b === "@question" ? session.conv.view?.question?.id : b;
     print({ outcome: await session.command(a, job ?? "", rest.length ? rest.join(" ") : undefined) });

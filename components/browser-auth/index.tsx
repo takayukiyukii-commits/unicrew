@@ -249,7 +249,7 @@ export function BrowserAuthSettings() {
       setBusy(false);
     }
   }
-  return <SettingGroup item={{icon:"ShieldCheck",tone:"teal"}} className="uc-auth"
+  return <SettingGroup item={{icon:"ShieldCheck"}} className="uc-auth"
     heading={<h3>{t("ブラウザのログイン", "Browser sign-ins")}</h3>}>
     {failure ? <Unavailable reason={failure} /> : <>
       <p>{t("仕事のブラウザでサイトを開き、接続を追加してください。ログインの許可に投稿・支払いは含みません。",

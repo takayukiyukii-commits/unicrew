@@ -52,6 +52,7 @@ afterEach(async () => {
   await disconnect(true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("kept の再起動では番号を発行せず、期限の代わりに保持の案内を出す",async()=>{
@@ -149,4 +150,20 @@ it("保管できない PC の期限切れで保持を約束しない",async()=>{
   const content=host.querySelector("[data-desktop-login]")?.textContent;
   expect(content).toContain("サインインの期限が切れました（最長12時間）");
   expect(content).not.toContain("サインアウトするまで続きます");
+});
+it("保管できない Linux では、入れれば残せる部品の名前まで出す",async()=>{
+  mode="required";
+  stub.mockImplementation(async(cmd,args)=>{
+    if(cmd==="desktop_access")return {mode:"required"};
+    if(cmd==="owner_link"&&args.request.action==="info")return {available:true,noVault:true,signed:false};
+  });
+  for(const [os,named] of [["Linux x86_64",true],["Win32",false],["MacIntel",false]] as const){
+    vi.spyOn(navigator,"platform","get").mockReturnValue(os);
+    await render();
+    const content=host.querySelector("[data-desktop-login]")?.textContent;
+    expect(content).toContain("アプリを開くたびにサインインが要ります");
+    expect(content?.includes("libsecret-tools")).toBe(named);
+    await act(async()=>root.unmount());
+    root=createRoot(host);
+  }
 });

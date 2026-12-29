@@ -9,12 +9,12 @@ import type { AppSettings } from "@/lib/types";
 import { hiddenSideTabs, reorderSideTabs, moveSideTab, showSideTab, sideTabOrder, type SideTab } from "@/lib/office/side-tabs";
 
 const sideMarks = {
-  deliveries: { icon: "PackageCheck", tone: "teal" },
-  changes: { icon: "FileDiff", tone: "amber" },
-  notices: { icon: "Bell", tone: "purple" },
-  inbox: { icon: "Inbox", tone: "indigo" },
-  assignments: { icon: "ListChecks", tone: "green" },
-  threads: { icon: "MessagesSquare", tone: "blue" },
+  deliveries: { icon: "PackageCheck" },
+  changes: { icon: "FileDiff" },
+  notices: { icon: "Bell" },
+  inbox: { icon: "Inbox" },
+  assignments: { icon: "ListChecks" },
+  threads: { icon: "MessagesSquare" },
 } satisfies Record<SideTab, Mark>;
 
 /** 仕事の右欄に出す欄と順番（追補644）。 */

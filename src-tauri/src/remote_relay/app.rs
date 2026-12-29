@@ -324,6 +324,22 @@ pub(crate) fn remote_relay_emit(window: WebviewWindow, state: tauri::State<'_, R
     }
 }
 
+/// 変化した表を、本人が許可した端末の線だけへ返す。
+#[tauri::command]
+pub(crate) async fn remote_relay_desk_send(window: WebviewWindow, state: tauri::State<'_, RelayState>,
+    conn: String, opened:u64, device:String, scope:String, msg:Value) -> Result<bool,&'static str> {
+    let l=live(&window,&state)?;
+    let conn=super::protocol::ConnId::parse(&conn).ok_or(DENIED)?;
+    let device=DeviceId::parse(&device).ok_or(DENIED)?;
+    let conv=ConvId::parse(&scope).ok_or(DENIED)?;
+    if !l.bindings.is_bound(&conv,None) || !matches!(msg["t"].as_str(),Some("push"|"reply"|"end"|"part"|"beat"|"access")) {
+        return Err(DENIED)
+    }
+    let (reply,rx)=tokio::sync::oneshot::channel();
+    if !l.line.send(Ctl::Desk{ conn,opened,device,conv,msg,reply }) {return Err(DENIED)}
+    Ok(matches!(tokio::time::timeout(CHECK_WAIT,rx).await,Ok(Ok(true))))
+}
+
 fn ticket_ok(ticket: &str) -> bool {
     ticket.len() == 43 && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }

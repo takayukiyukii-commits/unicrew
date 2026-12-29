@@ -1,10 +1,10 @@
 "use client";
 
 // 共有中の PC で、新しく届いた端末の申し込みを確認する。
-import { ownerStatus, syncRelayStatus } from "@/lib/office/owner-link";
+import { allowDesk, forgetDesk, ownerStatus, syncRelayStatus } from "@/lib/office/owner-link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Eye, Hand, ShieldQuestion, Smartphone, Unplug, Wifi, WifiOff, X } from "lucide-react";
-import { useTranslation, t as translate } from "@/lib/i18n";
+import { getLocale, useTranslation, t as translate } from "@/lib/i18n";
 import { isTauri } from "@/lib/tauri";
 import { planOf, planView } from "@/lib/remote/plan-view";
 
@@ -99,7 +99,7 @@ export function ApprovedDevices({view,ready,reload}:{view?:RelayOwnerView;ready:
   if(!view?.devices?.length)return null;
   const remove=async(device:string)=>{
     setBusy(true);setProblem("");
-    try{await call("remote_relay_revoke",{device})}
+    try{forgetDesk(device);await call("remote_relay_revoke",{device})}
     catch{setProblem(t("devices.problem"))}
     await reload();
     setBusy(false);
@@ -138,10 +138,13 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
   if(!view)return null;
   const limited=!view.limits.remote||!view.limits.control;
   if(!view.enrollments.length&&(!limited||compact))return null;
+  const share=ownerStatus().share;
   const answer=async(key:string,allow:boolean)=>{
+    const entry=view.enrollments.find(e=>e.key===key);
     setBusy(true);setProblem("");
     try{
       if(!await call<boolean>("remote_relay_approve",{key,allow}))setProblem(t("devices.enrollGone"));
+      else if(share?.desk&&allow&&entry)allowDesk(share.id,entry.device,entry.access==="control");
     }catch{setProblem(t("devices.problem"))}
     await reload();
     setBusy(false);
@@ -153,7 +156,7 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
     </>}
     {view.enrollments.length>0&&<>
       <h3 className="phone-title" role="status"><ShieldQuestion size={19} aria-hidden/>{t("devices.enrollTitle")}</h3>
-      <p>{t("devices.enrollHelp")}</p>
+      <p>{share?.desk?(getLocale()==="en"?"Only allow matching numbers. This shares your conversations and team reports with this device in RUNner.":"RUNnerと番号が一致する場合だけ許可してください。このPCの会話一覧と担当の報告も共有します。"):t("devices.enrollHelp")}</p>
       {view.enrollments.map(e=>{
         const number=phoneNumber(e.device);
         const denied=!view.limits.remote||(!view.limits.control&&e.access==="control");

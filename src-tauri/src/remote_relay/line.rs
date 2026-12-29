@@ -158,6 +158,7 @@ fn read_pc_ticket(path: &Path) -> Option<Zeroizing<String>> {
 
 /// 線へ頼むこと。
 pub enum Ctl {
+    Desk { conn: ConnId, opened: u64, device: DeviceId, conv: ConvId, msg: Value, reply: oneshot::Sender<bool> },
     /// 会話の表示が変わった。`data` は前の出来事からの差分、`full` はこの出来事のあとの表示全体（まとめに使う）
     Emit { conv: ConvId, data: Value, full: Value },
     /// 端末を取り消す（None＝全部）。失効の世代を上げ、中継にも許した端末の一覧を渡し直す
@@ -452,6 +453,11 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
 
     fn apply(&mut self, c: Ctl) -> Applied {
         match c {
+            Ctl::Desk { conn, opened, device, conv, msg, reply } => {
+                let out=self.pc.desk_send(conn,opened,device,conv,msg);
+                let _=reply.send(out.is_some());
+                Applied::Out(out.unwrap_or_default(),None)
+            }
             Ctl::Emit { conv, data, full } => {
                 let since = self.since_snapshot.get(&conv).copied();
                 let due = since.is_none_or(|n| n + 1 >= self.cfg.snapshot_every);

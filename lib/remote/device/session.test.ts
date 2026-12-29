@@ -88,6 +88,30 @@ function rig(o: { ttl?: number; ticket?: () => Promise<string> } = {}) {
 }
 
 describe("端末の側の接続の進め方", () => {
+  it("両端でRUNnerに対応するときだけ、確かめた端末の番号で命令と照会を分けて送る",async()=>{
+    const r=rig(),events:unknown[]=[];
+    r.host.desk=m=>events.push(m);
+    r.s.start();await r.up({caps:[...ourHello().caps,"desk.v1"]});
+    const probe=r.frames().find(f=>f.t==="query");
+    if(probe?.t!=="query")throw Error();
+    r.pc({t:"result",commandId:probe.commandId,state:"none"});
+    expect(events).toEqual([{t:"ready"}]);
+    const id="00000000-0000-4000-8000-100000000000";
+    const pending=r.s.deskDo(id,{op:"chat.start",args:{text:"新しい指示"}});
+    expect(r.frames().at(-1)).toMatchObject({t:"command",job:"desk_v1",commandId:id,payload:{desk:{op:"chat.start"}}});
+    r.pc({t:"result",commandId:id as typeof probe.commandId,state:"done"});
+    expect(await pending).toMatchObject({ok:true,state:"done"});
+    const check=r.s.deskCheck(id);
+    expect(r.frames().at(-1)).toMatchObject({t:"query",commandId:id});
+    r.pc({t:"result",commandId:id as typeof probe.commandId,state:"done"});
+    expect(await check).toMatchObject({state:"done"});
+    expect(r.s.deskWatch({t:"watch",on:[]})).toBe(true);
+    r.relay({t:"data",d:b64([0xaa,...enc.encode(JSON.stringify({t:"desk",conv:"share-1",msg:{t:"beat"}}))])});
+    expect(events.at(-1)).toEqual({t:"beat"});
+    const old=rig();old.host.desk=m=>events.push(m);old.s.start();await old.up();
+    expect(events.at(-1)).toEqual({t:"old"});
+    expect(old.s.deskWatch({t:"watch",on:[]})).toBe(false);
+  });
   it("PC 不在は自動復帰を待ち、PC の未許可と本人確認は案内して止める", async () => {
     for (const reason of ["offline", "pending", "mfa_required", "mfa_setup_required", "access_blocked"]) {
       const r = rig({ ticket: async () => { throw ticketError({ reason }); } });

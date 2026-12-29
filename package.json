@@ -1,6 +1,6 @@
 {
   "name": "unicrew",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "private": true,
   "description": "UNICREW - 複数のAIに仕事を頼めるデスクトップアプリ。各社のCLIやClaude Agent SDKを使います。",
   "browserslist": [

@@ -1021,8 +1021,37 @@ impl<C: Clock, S: CommandSink> RemotePc<C, S> {
         self.reply(conn, &Frame::Error { code, command_id: command_id.cloned(), conv: None })
     }
 
+    /// 購読の返事は履歴や他端末へ載せない。つなぎ直した同名の線も拒む。
+    pub(super) fn desk_send(&mut self, conn: ConnId, opened: u64, device: DeviceId, conv: ConvId, msg: Value) -> Option<Vec<RelayOut>> {
+        let c = self.conns.get(&conn)?;
+        let gen = self.sink.conv_gen(&conv)?;
+        if !c.ready || c.opened!=opened || c.device!=device || !self.devices.contains_key(&device)
+            || !matches!(c.mode,Some(Mode::Control|Mode::View)) || c.subs.get(&conv)!=Some(&gen)
+            || c.until_ms.is_some_and(|end| self.clock.unix_ms()>=end) { return None }
+        let text=serde_json::json!({"t":"desk","conv":conv.as_str(),"msg":msg}).to_string();
+        if text.len()>super::protocol::MAX_FRAME_BYTES { return None }
+        Some(self.pace(vec![Out::Plain { conn,text,conv:Some((conv,gen)) }]))
+    }
+
     fn on_plain(&mut self, conn: &ConnId, pt: &[u8]) -> Vec<Out> {
         let size = pt.len();
+        // 既存の認証済みの線だけで扱う。購読からは命令を実行できない。
+        if size <= super::protocol::MAX_FRAME_BYTES && pt.starts_with(br#"{"t":"desk","#) {
+            if let Ok(v) = serde_json::from_slice::<Value>(pt) {
+                if let (Some(c), Some(cv), Some(msg)) = (self.conns.get(conn),
+                    v["conv"].as_str().and_then(ConvId::parse), v.get("msg")) {
+                    if c.ready && matches!(c.mode,Some(Mode::Control|Mode::View)) &&
+                        self.devices.contains_key(&c.device) && self.watches(conn,&cv) &&
+                        matches!(msg["t"].as_str(),Some("watch"|"read")) &&
+                        self.sink.desk(serde_json::json!({"scope":cv.as_str(),"conn":conn.as_str(),
+                            "opened":c.opened,"device":c.device.as_str(),"control":c.mode==Some(Mode::Control)
+                            && self.limits.control && self.sink.allows_control(&cv),"msg":msg})) {
+                        return vec![];
+                    }
+                }
+            }
+            return self.error(conn,ErrorCode::NotBound,None,size);
+        }
         let frame = match std::str::from_utf8(pt).map_err(|_| ErrorCode::BadFrame).and_then(parse_frame) {
             Ok(f) => f,
             Err(code) => return self.error(conn, code, None, size),
@@ -1056,7 +1085,8 @@ impl<C: Clock, S: CommandSink> RemotePc<C, S> {
     }
 
     fn on_hello(&mut self, conn: &ConnId, device: &DeviceId, h: Hello) -> Vec<Out> {
-        let ours = Hello::ours();
+        let mut ours = Hello::ours();
+        if h.caps.iter().any(|s| s == "desk.v1") { ours.caps.push("desk.v1".to_owned()); }
         let neg = negotiate(&ours, &h);
         let already = self.conns.get(conn).map(|c| c.mode.is_some()).unwrap_or(false);
         // 新しい接続だけ台数を見る（いまの接続は、契約が切れても切らない）

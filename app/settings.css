@@ -11,7 +11,6 @@
   --s-edge: color-mix(in srgb,var(--s-ink) 15%,var(--s-tile));
   --s-button-edge:color-mix(in srgb,var(--s-ink) 41%,var(--s-tile));
   --s-line: color-mix(in srgb,var(--s-ink) 10%,var(--s-tile));
-  --tl:.935; --tc:.042; --il:.45; --ic:.115;
   background:var(--s-canvas); color:var(--s-ink);
 }
 .settings-panel[data-standard=true] {
@@ -20,7 +19,6 @@
   --s-muted:#665d66; --s-focus:var(--standard-focus,#256147);
   --s-tile:#fdfefd; --s-edge:#d8e1dc; --s-line:#e3eae6;
 }
-[data-canvas-side=dark] .settings-panel { --tl:.33; --tc:.055; --il:.83; --ic:.09; }
 [data-high-contrast=true] .settings-panel { --s-edge:var(--s-muted); --s-line:var(--s-muted); }
 .settings-panel :is(.settings-nav,.settings-body) {
   --color-text:var(--s-ink); --color-muted:var(--s-muted); --color-secondary-text:var(--s-muted);
@@ -28,26 +26,11 @@
 }
 .set-tile {
   display:inline-grid; place-items:center; flex:none; width:34px; height:34px; border-radius:10px;
-  background:var(--s-rail); color:var(--s-muted); vertical-align:middle;
-}
-@supports (color:oklch(.5 .1 255)) {
-  .set-tile { background:oklch(var(--tl) var(--tc) var(--h)); color:oklch(var(--il) var(--ic) var(--h)); }
+  color:var(--s-muted); vertical-align:middle;
 }
 .set-tile[data-size=nav] { width:25px; height:25px; border-radius:8px; }
 .set-tile[data-size=page] { width:46px; height:46px; border-radius:14px; }
 .set-tile[data-size=heading] { width:16px; height:16px; color:var(--s-muted); background:none; }
-.set-tile[data-tone=blue]{--h:255}
-.set-tile[data-tone=cyan]{--h:215}
-.set-tile[data-tone=teal]{--h:185}
-.set-tile[data-tone=green]{--h:158}
-.set-tile[data-tone=lime]{--h:132}
-.set-tile[data-tone=amber]{--h:75}
-.set-tile[data-tone=orange]{--h:48}
-.set-tile[data-tone=red]{--h:22}
-.set-tile[data-tone=pink]{--h:340}
-.set-tile[data-tone=purple]{--h:305}
-.set-tile[data-tone=indigo]{--h:280}
-.set-tile[data-tone=slate]{--h:240;--tc:.012;--ic:.02}
 .settings-nav { background:var(--s-rail); border-color:var(--s-edge); }
 .settings-search { background:var(--s-tile); border:1px solid var(--s-muted); }
 .settings-nav [role=option] { display:grid; grid-template-columns:25px minmax(0,1fr); column-gap:9px; align-items:center; }

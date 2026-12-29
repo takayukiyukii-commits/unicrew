@@ -1,3 +1,4 @@
+import { DeskBridge, type DeskAsk } from "../remote/desk/bridge";
 import { isTauri } from "../tauri";
 import { autoLevelOf } from "./engine";
 import { openExternal } from "../preview-window";
@@ -12,6 +13,7 @@ type Profile={direct?:boolean;kept?:boolean;noVault?:boolean;hooks?:unknown;limi
   ended?:"idle"|"policy"|"paused"|"ended";closing?:boolean};
 type Info={supported?:boolean;installed?:boolean;available:boolean;signed:boolean;kept?:boolean;host?:string;noVault?:boolean};
 type Status={
+  deskAsk?:DeskAsk;
   open:boolean; busy?:string; error?:string; profile?:Profile; number?:string; share?:Sharing;
   /** relayClosed＝UNIHUB が受付を止めているので戻れない（使用量の上限・点検）。通信の不調と分けて見せる */
   relayReady?:boolean;relayClosed?:boolean;notify?:boolean;awake?:boolean;awakeFailed?:boolean;
@@ -55,6 +57,11 @@ let lastAlert:{key:string;at:number}|undefined;
 const views=new Map<string,RemoteView>();
 // 会話を共有している間だけ、中継へ差分を送る。
 let relay:{stop:()=>void}|undefined;
+let deskBridge:DeskBridge|undefined;
+export function forgetDesk(device:string){deskBridge?.forget(device)}
+export function allowDesk(scope:string,device:string,control:boolean){
+  if(ui.share?.desk&&ui.share.id===scope)deskBridge?.enroll(device,control);
+}
 let relayRevision:number|undefined;
 let relayStart=0;
 
@@ -145,7 +152,7 @@ export function bindOwner(read:()=>OwnerContext|undefined){
   const context=read();
   const next=context&&!context.run.deviceMove?{title:moveTitle(context.office),label:shownTitle(context.office,context.run),target:ownerTarget(context.office),ready:!!context.move?.ready}:undefined;
   if(next?.target!==ui.source?.target||next?.title!==ui.source?.title||next?.label!==ui.source?.label||next?.ready!==ui.source?.ready)set({source:next});
-  if(ui.share && ui.share.target!==next?.target) void disconnect(false,t("devices.moved"));
+  if(ui.share && !ui.share.desk && ui.share.target!==next?.target) void disconnect(false,t("devices.moved"));
   return ()=>{if(source===read)source=undefined};
 }
 function closeConnection() {
@@ -157,16 +164,19 @@ function closeConnection() {
   views.clear();
   relay?.stop();
   relay=undefined;
+  deskBridge=undefined;
 }
 // 別の端末から外された場合は手元の表示だけを戻す。新しい登録への signout は送らない。
 export function ownerSignedOut(){
   if(ui.removed)return;
+  deskBridge?.forget();
   const temporary=ui.info?.noVault||(ui.profile?.phase==="paired"&&!ui.profile.kept);
   closeConnection();
   set({removed:true,share:undefined,profile:undefined,number:undefined,peers:undefined,
     pendingPeer:undefined,retrying:false,keptOffline:false,error:undefined,notice:temporary?t("devices.expired"):undefined});
 }
 export async function disconnect(signout:boolean,note?:string) {
+  if(signout)deskBridge?.forget();
   closeConnection();
   const profile=ui.profile;
   set({share:undefined,profile:signout||!profile?undefined:{...profile,phase:"paired",grants:[]},
@@ -201,7 +211,14 @@ async function startRelay(started:Sharing,now:number){
     if(!current())return;
     if(!first?.active||first.scope!==started.id){end("CONNECTION_ENDED");return}
     let control=first.control;
-    const share=new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>{
+    const desk=started.desk&&ui.profile?.host?new DeskBridge(started.id,ui.profile.host,
+      (cmd,args)=>invoke(cmd,args),()=>source?.(),
+      ()=>({active:current()&&!!ui.profile?.limits&&ui.profile.limits.remote!=="off"&&!ui.relayClosed&&!ui.retrying,
+        control:control===true&&ui.profile?.limits?.remote==="control",askOnly:ui.profile?.limits?.askOnly===true}),
+      deskAsk=>{if(current()||!deskAsk)set({deskAsk,...(deskAsk?{open:true}:{})})}):undefined;
+    if(started.desk&&!desk)throw new Error("CONNECTION_REFUSED");
+    deskBridge=desk;
+    const share=desk??new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>{
       const limits=ui.profile?.limits;
       return limits?.remote==="control"&&control===false?{...limits,remote:"view"}:limits;
     }});
@@ -215,7 +232,7 @@ async function startRelay(started:Sharing,now:number){
         if(!next?.active||next.scope!==started.id){end("CONNECTION_ENDED");return}
         if(next.revision!==relayRevision){void startRelay(started,now);return}
         const context=relayContext(started);
-        if(!context){void disconnect(false,t("devices.moved"));return}
+        if(!desk&&!context){void disconnect(false,t("devices.moved"));return}
         control=next.control;
         // 受付が止まると、スマホの札の更新も断られる。PC の線が残っている間（最長5分）も「使えます」とは出さない
         const relayClosed=next.issue==="disabled";
@@ -229,7 +246,7 @@ async function startRelay(started:Sharing,now:number){
       }finally{running=false}
     };
     const clock=relayClock(step);
-    cleanup.push(await listen<RelayMessage>(RELAY_EVENT,e=>{if(current())void share.receive(e.payload)}));
+    cleanup.push(await listen<RelayMessage>(RELAY_EVENT,e=>{if(current())void share.receive(e.payload).catch(()=>console.warn("端末の操作を確認できませんでした"))}));
     cleanup.push(await listen<string>("remote-relay://pulse",e=>{if(e.payload===started.id)clock.pulse()}));
     cleanup.push(await listen<{scope:string;error:string}>("remote-relay://ended",e=>{if(e.payload.scope===started.id)end(e.payload.error)}));
     cleanup.push(await listen<{scope:string;profile:Profile}>("remote-relay://profile",e=>{
@@ -240,7 +257,7 @@ async function startRelay(started:Sharing,now:number){
     const unload=()=>{if(current())void disconnect(false)};
     window.addEventListener("pagehide",unload);
     relayRevision=first.revision;
-    relay={stop:()=>{window.clearInterval(timer);window.removeEventListener("pagehide",unload);cleanup.forEach(fn=>fn());void share.stop()}};
+    relay={stop:()=>{window.clearInterval(timer);window.removeEventListener("pagehide",unload);cleanup.forEach(fn=>fn());void share.stop().catch(()=>console.warn("端末の共有終了を確認できませんでした"))}};
     clock.pulse();
   }catch{
     cleanup.forEach(fn=>fn());
@@ -420,12 +437,15 @@ function isPcLabel(name:string){
   return !!name && name.length<=40 && !/[<>/\\:@]/u.test(name) &&
     !Array.from(name).some(ch=>{const n=ch.charCodeAt(0);return n<32||(n>=127&&n<160)});
 }
+const osName=()=>typeof navigator==="undefined"?"":navigator.platform||navigator.userAgent;
+// Linux では、足りない部品を入れれば残せる。その名前まで案内する
+export const noVaultKey=()=>/Linux/i.test(osName())?"devices.noVaultLinux":"devices.noVault";
 export function initialPcLabel(){
   try{
     const saved=localStorage.getItem(pcLabelKey)?.trim();
     if(saved&&isPcLabel(saved))return saved;
   }catch{console.warn("PC名を読み込めないため初期名を使います")}
-  const os=typeof navigator==="undefined"?"":navigator.platform||navigator.userAgent;
+  const os=osName();
   if(/Mac/i.test(os))return "Mac";
   if(/Win/i.test(os))return getLocale()==="ja"?"Windows の PC":"Windows PC";
   if(/Linux/i.test(os))return getLocale()==="ja"?"Linux の PC":"Linux PC";
@@ -474,7 +494,7 @@ export async function readTailAddress(){
   if(!value||typeof value!=="string")return no();
   return value;
 }
-export async function startSharing(target:string,terminal:boolean,file?:string,notify=false,tail?:string,direct=false){
+export async function startSharing(target:string,terminal:boolean,file?:string,notify=false,tail?:string,direct=false,desk=false){
   return attempt("share",async()=>{
     const context=source?.();
     const access=context&&ownerAccess(context.office);
@@ -491,9 +511,10 @@ export async function startSharing(target:string,terminal:boolean,file?:string,n
       if(epoch!==now) {remove();return}
       release=remove;
       const useRelay=!tail&&!direct;
+      if(desk&&!useRelay)no();
       let awake=true;
       try{awake=localStorage.getItem(SHARE_AWAKE_KEY)!=="0"}catch{console.warn("スリープ設定を読み込めませんでした")}
-      set({share:{id,target,terminal,file,notify,access,tail,relay:useRelay},notice:undefined,retrying:false,relayReady:false,relayClosed:false,notify,awake});
+      set({share:{id,target,terminal,file,notify,access,tail,relay:useRelay,...(desk?{desk:true}:{})},notice:undefined,retrying:false,relayReady:false,relayClosed:false,notify,awake});
       await native("share",{scope:id,notify,ask,tail,...(direct?{direct:true}:{})});
       if(epoch!==now)return;
       const latest=source?.();
@@ -559,7 +580,7 @@ export function maintainOwner() {
   const interval=window.setInterval(()=>{
     if(!ui.profile)return;
     const context=source?.();
-    if(ui.share&&(!context||ui.share.access!==ownerAccess(context.office))) {void disconnect(false,t("devices.moved"));return;}
+    if(ui.share&&!ui.share.desk&&(!context||ui.share.access!==ownerAccess(context.office))) {void disconnect(false,t("devices.moved"));return;}
     // 画面を閉じたままでも、組織の変更・切断は次の確認で届く。時計が戻ったときは待たずに確かめる。
     const age=Date.now()-checkedAt;
     if(age<0||age>=checkEvery(ui,Math.abs(Date.now()-lively),missed,!!ui.share?.relay)-500)void refreshOwner()

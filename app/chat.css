@@ -744,12 +744,16 @@ dialog[data-usage-panel]::backdrop { background: rgb(10 17 28 / 36%); }
 }
 
 .crew-main { position: relative; }
+/* 親が別の描画層になる場合も、表示中の詳細を通常のサイドパネルより手前に置く。 */
+.crew-main:not([inert]):has(> .crew-header [data-thread-details-card]) { z-index: 12; }
 /* 会話の詳細カード（見本）。色は画面の変数をそのまま使う。
    行の高さ・余白・まとまりの作りは T3 Code の ThreadDetails を UNICREW の配色と日本語に合わせて変えたもの。
    MIT License, Copyright (c) 2026 T3 Tools Inc. 許諾全文は THIRD_PARTY_LICENSES/t3code/LICENSE */
 :is([data-thread-details-card],[data-device-panel],[data-owner-active]) {
   --d-ok: #157347; --d-bad: #c02637; --d-merged: #7a3fd1; --d-warn: #8a5200; --d-warn-bg: #f6e3bd; --d-run: #175cbd;
 }
+/* 欄が広いときは欄の右に並べる。狭いときは ThreadDetails.tsx が窓を基準に置き場所を決める（data-floating） */
+[data-thread-details-card][data-floating] { position: fixed; right: auto; }
 [data-thread-details-card] {
   --d-track: color-mix(in srgb, var(--crew-ink) 13%, transparent);
   --d-hover: color-mix(in srgb, var(--crew-ink) 6%, transparent);
@@ -834,7 +838,4 @@ button.details-row:hover, .details-row:has(> .details-main:hover) { background: 
   [data-thread-details-card] { --details-mode:inline; box-shadow: none; }
   /* 入力のたびに会話全体の様式を計算し直さないよう、親ではなく見出しの行に :has を付ける（カードは見出しの行の中に出る） */
   .crew-header:has([data-thread-details-card]) ~ :not(.crew-header) { margin-right:326px; }
-}
-@container crew-main (width < 490px) {
-  [data-thread-details-card] { top:74px; max-height:calc(100% - 86px); }
 }

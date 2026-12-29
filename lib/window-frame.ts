@@ -20,7 +20,7 @@ export function ownsWindowButtons(): boolean {
 const PRESSABLE = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"]);
 const PRESSABLE_ROLES = new Set(["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"]);
 /** 行の中に開く小窓やメニュー。中の余白を押しても窓は動かさない。 */
-const POPUPS = "dialog, [role=dialog], [role=menu], [role=listbox], [popover]";
+const POPUPS = "dialog, [role=dialog], [role=menu], [role=listbox], [popover], [data-thread-details-card]";
 
 function pressable(el: HTMLElement) {
   const edit = el.getAttribute("contenteditable");

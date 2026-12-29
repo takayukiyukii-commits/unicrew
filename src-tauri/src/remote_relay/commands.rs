@@ -82,6 +82,8 @@ pub enum Dispatch {
 /// 命令を会話へ渡す受け口。
 pub trait CommandSink {
     /// 会話（と仕事）の紐付けがあるか。job が Some なら、その仕事がその会話のものであること。実行はしない。
+    /// 操作を伴わない、登録済みの端末からの購読。返事はその接続だけに渡す。
+    fn desk(&self, _msg: Value) -> bool { false }
     fn is_bound(&self, conv: &ConvId, job: Option<&JobId>) -> bool;
     /// 仕事の紐付けの世代。紐付けが無ければ None。外して付け直したら、前と違う値を返すこと。
     fn binding_gen(&self, conv: &ConvId, job: &JobId) -> Option<u64>;

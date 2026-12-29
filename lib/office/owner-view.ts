@@ -22,6 +22,7 @@ import { remember, viewReply, type Sent } from "./view-delta";
 import type { Office, OfficeInput, OfficeRun } from "./types";
 
 export interface OwnerContext {
+  desk?: import("./desk/office").DeskSource;
   office: Office;
   run: OfficeRun;
   /** 手元の画面で確かめてから入れる操作を受けられるか（上に窓を開いているあいだは受けない） */
@@ -33,6 +34,7 @@ export interface OwnerContext {
   launch?: import("./launch-tools").LaunchHost["create"];
 }
 export interface Sharing {
+  desk?: boolean;
   id: string;
   tail?: string;
   relay?: boolean;
@@ -116,7 +118,7 @@ function toolName(value:string,visible:Visible){
   return /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(name)&&visible(name)?name:t("devices.hidden");
 }
 const reachable=(context:OwnerContext)=>context.reachable??context.available;
-function question(office:Office,run:OfficeRun,visible:Visible):Request|undefined {
+export function deskQuestion(office:Office,run:OfficeRun,visible:Visible):Request|undefined {
   const permission=run.permissions[0];
   const approval=permission?null:run.approval;
   const first=permission??approval;
@@ -188,7 +190,7 @@ export class RemoteView {
     const lead=leadOf(office)!;
     const owner=scope.terminal?conversationTerminal(office,lead):null;
     const shown=owner?displayedTerminal(owner):undefined, output=shown?.text;
-    const request=question(office,run,this.visible);
+    const request=deskQuestion(office,run,this.visible);
     const mark=this.mark(context);
     if(this.fingerprint!==mark || !this.stamp) {
       this.invalidate();
@@ -210,7 +212,7 @@ export class RemoteView {
   act(context:OwnerContext,msg:Exclude<DirectCommand,{action:"view"}>) {
     const {run,office}=context;
     if(!reachable(context) || run.officeId!==office.id || !this.stamp || this.fingerprint!==this.mark(context)) return false;
-    const request=question(office,run,this.visible);
+    const request=deskQuestion(office,run,this.visible);
     let input:OfficeInput;
     const at=Date.now();
     if(msg.action==="answer"){

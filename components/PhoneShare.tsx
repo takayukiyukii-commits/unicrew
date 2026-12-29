@@ -72,14 +72,14 @@ export function PhoneShare({view,ready,reload}:{view?:RelayOwnerView;ready:boole
       </button>
     </div>
     <ApprovedDevices view={view} ready={ready} reload={reload}/>
-    {!relayClosed&&<PhoneInvite key={phase} url={url} folded={phase!=="invite"}/>}
+    {!relayClosed&&!state.share?.desk&&<PhoneInvite key={phase} url={url} folded={phase!=="invite"}/>}
     <div className="phone-box">
-      <label className="phone-option"><Bell size={17} aria-hidden/>{t("devices.phoneNotifications")}
+      {!state.share?.desk&&<label className="phone-option"><Bell size={17} aria-hidden/>{t("devices.phoneNotifications")}
         <input type="checkbox" role="switch" data-share-alert=""
           checked={!!notify} disabled={!!busy||saving} onChange={async e=>{
             setSaving(true);
             try{await shareNotifications(e.target.checked)}finally{setSaving(false)}
-          }}/></label>
+          }}/></label>}
       <label className="phone-option"><MonitorCheck size={17} aria-hidden/>{t("devices.phoneAwake")}
         <input data-share-awake="" type="checkbox" role="switch" checked={!!awake} onChange={e=>shareAwake(e.target.checked)}/></label>
       {awake&&awakeFailed&&<p role="alert">{t("devices.phoneAwakeFailed")}</p>}

@@ -112,7 +112,7 @@ export function CliSetup() {
     } finally { setPending(false); }
   }
   return <details className="uc-auth-hint">
-    <summary><SettingTile item={{icon:"KeyRound",tone:"amber"}} />{t("1Password CLIの準備と確認", "Set up and check 1Password CLI")}</summary>
+    <summary><SettingTile item={{icon:"KeyRound"}} />{t("1Password CLIの準備と確認", "Set up and check 1Password CLI")}</summary>
     <p>{t("Windows版の1PasswordとCLI v2を公式サイトから別途導入し、Windows Helloと「設定 → 開発者 → 1Password CLIと連携」を有効にしてください。利用には1Passwordの契約が必要です。",
       "Install 1Password for Windows and CLI v2 separately from 1Password. Enable Windows Hello and Settings → Developer → Integrate with 1Password CLI. A subscription is required.")}</p>
     <p>{t("公式の手動導入例はProgram Files内の「1Password CLI」フォルダーです。別の場所は本人が選べます。選択は今回の起動中だけ有効です。",

@@ -58,7 +58,7 @@ export async function createDevice(lang: Lang, access: Access, restoreOnly=false
   return {
     publicKey, device,
     dispose() { disposed = true; close(); privateKey.fill(0); },
-    async connect(id: string, read: ReadTicket, update: Update) {
+    async connect(id: string, read: ReadTicket, update: Update, desk?: (msg:unknown)=>void) {
       const pc = parsePcId(id);
       if (!pc || disposed) throw new Error("pc");
       close();
@@ -73,6 +73,7 @@ export async function createDevice(lang: Lang, access: Access, restoreOnly=false
       let socket: WebSocket | undefined;
       let ended = false;
       const host: DeviceHost = {
+        desk,
         noise: (key, remote, prologue) => new Initiator(key, remote, prologue),
         open() {
           if (ended) return;
@@ -117,6 +118,10 @@ export async function createDevice(lang: Lang, access: Access, restoreOnly=false
       session.start();
       return {
         stop: close,
+        wake,
+        watch: (msg:unknown) => !ended && session.deskWatch(msg),
+        check: (id:string)=>session.deskCheck(id),
+        act: (id:string,call:Record<string,unknown>) => session.deskDo(id,call),
         // refused＝PC が実行していないことが確か。そうでない失敗だけを、画面は「届いたか分からない」と扱う。
         async command(kind: "send"|"stop"|"approve"|"deny", ref: string, text?: string) {
           const blocked = kind === "send" && typeof text === "string" ? blockedText(text,lang) : undefined;

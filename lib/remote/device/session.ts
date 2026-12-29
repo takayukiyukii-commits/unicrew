@@ -102,6 +102,8 @@ export interface DeviceHost {
   uuid(): string;
   /** 状態が変わった（画面を描き直す） */
   changed(): void;
+  /** 本人の机だけで有効。通常の端末には追加の枠を送らない。 */
+  desk?(message: unknown): void;
 }
 
 export type CommandOutcome =
@@ -259,12 +261,23 @@ export class DeviceSession {
         return this.drop();
       }
       this.phase = "hello";
-      this.sendFrame({ t: "hello", ...ourHello() });
+      const hello=ourHello();
+      if(this.host.desk) hello.caps.push("desk.v1");
+      this.sendFrame({ t: "hello", ...hello });
       return;
     }
     let frame: Frame;
     try {
-      const parsed = parseFrame(new TextDecoder("utf-8", { fatal: true }).decode(this.noise.open(bytes)));
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(this.noise.open(bytes));
+      if(this.host.desk && this.phase==="live" && this.deskReady && text.includes('"desk"')) {
+        const item=JSON.parse(text);
+        if(item?.t==="desk") {
+          if(item.conv!==this.convId || !item.msg) return this.drop();
+          this.host.desk(item.msg);
+          return;
+        }
+      }
+      const parsed = parseFrame(text);
       if (!parsed.ok) return this.drop();
       frame = parsed.frame;
     } catch {
@@ -307,13 +320,36 @@ export class DeviceSession {
    * 命令を送る。`job`＝送る・止めるは表示の印（view.stamp）、承認・却下は確認の番号（view.question.id）。
    * つながっていない・見るだけのときは送らない。
    */
-  command(kind: CommandKind, job: string, text?: string): Promise<CommandOutcome> {
+  private deskReady=false;
+  deskWatch(msg: unknown) {
+    if(this.phase!=="live" || !this.deskReady || !this.noise) return false;
+    const text=JSON.stringify({t:"desk",conv:this.convId,msg});
+    return utf8.encode(text).length<=MAX_FRAME_BYTES && this.sendText(text);
+  }
+
+  deskCheck(id:string):Promise<CommandOutcome>{
+    const commandId=parseCommandId(id);
+    if(!this.deskReady||!commandId||this.phase!=="live"||this.pending.has(commandId))
+      return Promise.resolve({ok:false,why:"not_connected"});
+    return new Promise(resolve=>{
+      this.pending.set(commandId,{resolve,sentAt:this.host.now(),asked:true});
+      this.sendFrame({t:"query",commandId});
+    });
+  }
+
+  deskDo(id: string, call: Record<string,unknown>) {
+    if(!this.deskReady || !parseCommandId(id)) return Promise.resolve<CommandOutcome>({ok:false,why:"bad_request"});
+    return this.command("send","desk_v1","",{id,call});
+  }
+
+  command(kind: CommandKind, job: string, text?: string, desk?: {id:string;call:Record<string,unknown>}): Promise<CommandOutcome> {
     if (this.phase !== "live" || !this.noise) return Promise.resolve({ ok: false, why: "not_connected" });
     if (!canCommand(this.negotiated) || this.control !== "yes") return Promise.resolve({ ok: false, why: "view_only" });
-    const commandId = parseCommandId(this.host.uuid());
+    const commandId = parseCommandId(desk?.id ?? this.host.uuid());
+    if(commandId && this.pending.has(commandId)) return Promise.resolve({ok:false,why:"bad_request"});
     const jobId = parseJobId(job);
     if (!commandId || !jobId || (kind === "send") !== (typeof text === "string")) return Promise.resolve({ ok: false, why: "bad_request" });
-    const frame: Frame = { t: "command", commandId, conv: this.convId, job: jobId, kind, ...(typeof text === "string" ? { payload: { text } } : {}) };
+    const frame: Frame = { t: "command", commandId, conv: this.convId, job: jobId, kind, ...(typeof text === "string" ? { payload: { text, ...(desk ? {desk: desk.call as import("../protocol").JsonValue} : {}) } } : {}) };
     const encoded = encodeFrame(frame);
     if (!encoded.ok) return Promise.resolve({ ok: false, why: encoded.code });
     return new Promise<CommandOutcome>((resolve) => {
@@ -393,6 +429,7 @@ export class DeviceSession {
       const negotiated = negotiate(ourHello(), frame);
       if (negotiated.mode === "none") return this.end("version");
       this.negotiated = negotiated;
+      this.deskReady = !!this.host.desk && frame.caps.includes("desk.v1");
       this.phase = "live";
       this.deadline = 0;
       this.liveAt = this.host.now();
@@ -400,6 +437,7 @@ export class DeviceSession {
       this.scheduleSwap();
       this.say(null);
       this.resume(this.conv.head > 0 ? this.conv.head : null);
+      this.host.desk?.({t:this.deskReady?"ready":"old"});
       if (!canCommand(negotiated)) {
         this.control = "no";
         for (const id of [...this.pending.keys()]) this.settle(id, { ok: false, why: "view_only" });

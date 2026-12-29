@@ -604,6 +604,7 @@
   "devices.phoneView": "This phone can only view the chat.",
   "devices.phonePermission": "Phones with control access can also send requests, stop work and respond to approvals.",
   "devices.noVault": "The system key store is unavailable on this PC. You’ll need to sign in each time you open the app.",
+  "devices.noVaultLinux": "The system key store is unavailable on this PC. You’ll need to sign in each time you open the app. To stay signed in, install libsecret-tools and a keyring service such as GNOME Keyring, then reopen UNICREW.",
   "login.check": "Check your connection and try again. Replies to ongoing work will wait for verification. If your session has expired, sign out and sign in again.",
   "login.checking": "Checking your connection…",
   "login.unavailable": "Could not check your sign-in on this PC. Retry or reopen the app.",

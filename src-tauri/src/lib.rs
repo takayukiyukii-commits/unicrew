@@ -7147,6 +7147,7 @@ pub fn run() {
             remote_relay::app::remote_relay_status,
             remote_relay::app::remote_relay_share,
             remote_relay::app::remote_relay_emit,
+            remote_relay::app::remote_relay_desk_send,
             remote_relay::app::remote_relay_reply,
             remote_relay::app::remote_relay_check,
             remote_relay::app::remote_relay_unshare,

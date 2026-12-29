@@ -155,12 +155,22 @@ impl WindowSink {
     /// 窓へ渡す1件（札・共有の番号・命令だけ。端末の番号・命令の番号・接続の番号は渡さない。確かめは札で PC 役に聞く）。
     /// 既存の端末接続と同じ形・同じ確かめを通らないものは None（窓へ渡さない）。
     pub fn request_for(&self, cmd: &AcceptedCommand, ticket: &str) -> Option<Value> {
+        // 文の送信とは決して混ぜない。本人の操作は従来の札と二重実行防止を通す。
+        if let Some(call) = cmd.payload().and_then(|p| p.get("desk")) {
+            let super::commands::Origin::Remote { device, command_id } = cmd.origin() else { return None };
+            if cmd.kind()!=CommandKind::Send || cmd.job()?.as_str()!="desk_v1" || !call.is_object() { return None }
+            return Some(json!({"scope":cmd.conv().as_str(),"device":device.as_str(),"ticket":ticket,
+                "request":{"action":"do","id":command_id.as_str(),"call":call}}));
+        }
         let request = owner_message(cmd).and_then(self.check)?;
         Some(json!({ "ticket": ticket, "scope": cmd.conv().as_str(), "request": request }))
     }
 }
 
 impl CommandSink for WindowSink {
+    fn desk(&self, msg: Value) -> bool {
+        self.port.request(msg).is_ok()
+    }
     fn is_bound(&self, conv: &ConvId, job: Option<&JobId>) -> bool {
         self.bindings.is_bound(conv, job)
     }

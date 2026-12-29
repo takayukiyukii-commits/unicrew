@@ -10,13 +10,13 @@ import {
 import { loadOffices, PROJECTS_KEY } from "@/lib/office/store";
 
 const listMarks = {
-  folder: { icon: "Folder", tone: "amber" },
-  tomorrow: { icon: "Sunrise", tone: "amber" },
-  date: { icon: "CalendarClock", tone: "blue" },
-  monday: { icon: "CalendarDays", tone: "blue" },
-  branch: { icon: "GitBranch", tone: "purple" },
-  tags: { icon: "Tags", tone: "teal" },
-  evening: { icon: "Sunset", tone: "orange" },
+  folder: { icon: "Folder" },
+  tomorrow: { icon: "Sunrise" },
+  date: { icon: "CalendarClock" },
+  monday: { icon: "CalendarDays" },
+  branch: { icon: "GitBranch" },
+  tags: { icon: "Tags" },
+  evening: { icon: "Sunset" },
 } satisfies Record<typeof rowDetails[number] | typeof reminderChoices[number], Mark>;
 
 const control = "max-w-full rounded-lg bg-[var(--color-panel,var(--color-bg))] px-2 py-1.5 text-[var(--color-text)]";

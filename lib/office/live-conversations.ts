@@ -147,6 +147,20 @@ export class LiveConversations {
     }
   }
 
+  // 同じ作業が裏で続いている間だけ、既存の取りまとめ役へ渡す。
+  deskContext(office: Office): import("./owner-view").OwnerContext | undefined {
+    const job = this.jobs.get(office.id);
+    if (!job || job.office!==office || job.failed || !job.record.current()) return;
+    const run=job.run;
+    return {office,run,available:true,dispatch: input=>{
+      if(this.jobs.get(office.id)!==job || job.run!==run || job.failed || !job.record.current()) return false;
+      job.runner.dispatch(input);
+      return job.run!==run;
+    }};
+  }
+
+  get size(){return this.jobs.size}
+
   hasRoom(count:number) { return Number.isInteger(count) && count > 0 && this.jobs.size + count <= 4; }
   has(id: string) { return this.jobs.has(id); }
 

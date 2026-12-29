@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useMemo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, RefreshCw, SlidersHorizontal, SquareMenu, Monitor, FolderTree, FolderOpen, FolderPlus, SquareTerminal, Play,
   GitBranch, FileDiff, FolderGit2, GitMerge, GitPullRequest, CircleDot, Globe, ExternalLink,
   CalendarClock, MessagesSquare, PanelRight, Activity, Inbox, Gauge, MessageSquareText, Cpu, MemoryStick,
@@ -25,6 +25,7 @@ import { allLinks } from "@/lib/office/topic-links";
 import { activity, category, storedActivity, listTitle, arrangement, listChange } from "@/lib/office/conversation-list";
 import type { GitHubSection } from "@/lib/office/github";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
+import { placeCard } from "@/lib/office/card-place";
 import { ChatButton } from "./ChatHint";
 import type { ChatNavigation } from "./ChatHeader";
 import { UsagePopup } from "./UsagePopup";
@@ -46,6 +47,36 @@ type Props = {
 };
 
 // T3 Code ThreadDetails の行構成を調整。Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
+/**
+ * 会話の欄が狭いときは押したボタンの下、広いときは専用の余白の中に置く。
+ * 位置は画面に出た箱から決め、置いたあとに測り直す（親の作りや拡大で基準がずれても、窓の外へ出さない）。
+ */
+function settle(card: HTMLElement, button: HTMLElement) {
+  const { style } = card;
+  const inline = getComputedStyle(card).getPropertyValue("--details-mode").trim() === "inline";
+  card.setAttribute("data-floating","");
+  const area = card.closest(".crew-main") ?? document.documentElement;
+  const bounds = area.getBoundingClientRect();
+  const at = placeCard(button.getBoundingClientRect(), bounds, {
+    width: window.innerWidth, height: inline ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight,
+  }, inline);
+  style.width = at.width+"px";
+  style.maxHeight = at.height+"px";
+  style.left = at.left+"px";
+  style.top = at.top+"px";
+  const seen = card.getBoundingClientRect();
+  // CSS の zoom があると座標だけでなくカード自身も拡大される。
+  const scale = at.width > 0 && seen.width > 0 ? seen.width / at.width : 1;
+  if (Math.abs(scale-1) > 0.002) {
+    style.width = at.width / scale+"px";
+    style.maxHeight = at.height / scale+"px";
+  }
+  if (Math.abs(seen.left-at.left)>1 || Math.abs(seen.top-at.top)>1) {
+    style.left = at.left+(at.left-seen.left)/scale+"px";
+    style.top = at.top+(at.top-seen.top)/scale+"px";
+  }
+}
+
 const icons = {
   environment: Monitor, open: FolderTree, scripts: Play, branch: GitBranch, changes: FileDiff,
   repositories: FolderGit2, github: GitPullRequest, servers: Globe, routines: CalendarClock,
@@ -138,6 +169,16 @@ export function ThreadDetails(props: Props) {
     setOpened(false);
     if (focus) trigger.current?.focus({ preventScroll:true });
   }
+  useLayoutEffect(() => {
+    const el = card.current, button = trigger.current;
+    if (!opened || !el || !button) return;
+    const place = () => settle(el,button);
+    place();
+    const watch = new ResizeObserver(place);
+    for (const box of [el.closest(".crew-main"),button.parentElement?.parentElement]) if (box) watch.observe(box);
+    window.addEventListener("resize",place);
+    return () => { watch.disconnect(); window.removeEventListener("resize",place); };
+  },[opened]);
   useEffect(() => {
     if (!opened) return;
     card.current?.focus({ preventScroll:true });

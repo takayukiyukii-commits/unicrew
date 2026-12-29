@@ -395,6 +395,10 @@ impl WinState {
     /// owner-view.ts の RemoteView.act のうち、ここで要る所だけを写したもの
     fn act(&mut self, req: &Value) -> bool {
         match req["action"].as_str() {
+            Some("do") if req["call"]["op"] == "chat.start" => {
+                self.sends.push(req["call"]["args"]["text"].as_str().unwrap().to_string());
+                true
+            }
             Some("send") => {
                 if self.question.is_none() && req["stamp"] == json!(self.stamp) {
                     self.sends.push(req["text"].as_str().unwrap_or("").to_string());
@@ -443,6 +447,18 @@ impl WindowPort for FakeWindow {
             std::thread::sleep(delay);
             let Some(tx) = line.get() else { return };
             if frozen {
+                return;
+            }
+            if msg["msg"]["t"] == "watch" && msg["msg"]["on"][0]["ch"] == "desk" {
+                let (reply, _) = tokio::sync::oneshot::channel();
+                let _ = tx.send(Ctl::Desk {
+                    conn: ConnId::parse(msg["conn"].as_str().unwrap()).unwrap(),
+                    opened: msg["opened"].as_u64().unwrap(),
+                    device: DeviceId::parse(msg["device"].as_str().unwrap()).unwrap(),
+                    conv: ConvId::parse(scope).unwrap(),
+                    msg: json!({"t":"push","sub":"hello","n":1,"state":{"head":{},"order":[],"rows":{}}}),
+                    reply,
+                });
                 return;
             }
             let ticket = msg["ticket"].as_str().unwrap().to_string();
@@ -1388,8 +1404,11 @@ impl JsDevice {
     }
 
     fn run(out: &str, key_file: &std::path::Path, port: u16, pc_pub: &[u8; 32]) -> JsDevice {
+        Self::run_mode(out, key_file, port, pc_pub, "run")
+    }
+    fn run_mode(out: &str, key_file: &std::path::Path, port: u16, pc_pub: &[u8; 32], mode: &str) -> JsDevice {
         let mut child = Self::cli(out)
-            .arg("run")
+            .arg(mode)
             .arg(key_file)
             .env("UC_RELAY_PORT", port.to_string())
             .env("UC_PC", "pc-1")
@@ -1461,6 +1480,27 @@ fn js_key_file(name: &str) -> std::path::PathBuf {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "node と node_modules（ws）、端末のページの組み立て（UC_DEVICE_OUT）が要る"]
+async fn e2e_runner_desk_subscribes_and_delivers_just_once() {
+    if remote_cannot("手元の中継でRUNnerとPCを接続") { return }
+    let Some(out) = JsDevice::out_dir() else { return unverified("UC_DEVICE_OUTが無い") };
+    let key = js_key_file("runner-desk");
+    let (public, _) = JsDevice::keys(&out, &key);
+    let mut relay = Relay::start_with(&[("UC_HUB_HTTP", "1"), ("UC_HUB_TOKEN", JS_TOKEN)]);
+    let pc = Pc::start(&mut relay, vec![(public, DeviceAccess::Control)]);
+    pc.wait_lines(1).await;
+    pc.bind(&[(SHARE, &["desk_v1"], true)]);
+    let mut d = JsDevice::run_mode(&out, &key, relay.port, &pc.pc_pub, "desk");
+    d.wait("deskState", "push");
+    d.wait("control", "yes");
+    let cmd = "desk 829f614e-cd7f-4d8c-b1ec-6126d2c57192";
+    let first = d.ask(cmd);
+    assert_eq!(first["outcome"]["state"], "done", "{first}");
+    assert_eq!(d.ask(cmd)["outcome"]["duplicate"], true);
+    assert_eq!(pc.win.lock().unwrap().sends, ["作業を分担"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "手元の中継と端末ページの組立てが必要"]
 async fn e2e_the_page_side_device_code_follows_resumes_and_commands() {
     if remote_cannot("偽の管理の HTTP の口（端末のページ側の道具が、札を取りに行く口）") {
         return;

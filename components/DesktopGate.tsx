@@ -11,7 +11,7 @@ import { useLocaleInit, useTranslation } from "@/lib/i18n";
 import { isTauri } from "@/lib/tauri";
 import { desktopStatus, observeDesktop } from "@/lib/office/desktop-replies";
 import {
-  disconnect, maintainOwner, onOwnerChange, ownerSignedOut, ownerStatus, prepareLogin,
+  disconnect, maintainOwner, noVaultKey, onOwnerChange, ownerSignedOut, ownerStatus, prepareLogin,
 } from "@/lib/office/owner-link";
 import { Pairing } from "./DevicesPanel";
 
@@ -203,7 +203,7 @@ function Login({ started, error, retry, update }: { started: boolean; error: boo
             {(state.error || state.notice || state.removed) && <p role="alert" className="mb-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm text-[var(--color-text)]">
               {state.error || state.notice || t("devices.signedOut")}
             </p>}
-            {state.error!==t("devices.vaultFailed") && state.info?.noVault && <p role="status" className={styles.intro}>{t("devices.noVault")}</p>}
+            {state.error!==t("devices.vaultFailed") && state.info?.noVault && <p role="status" className={styles.intro}>{t(noVaultKey())}</p>}
             {recheck || !state.info?.available ? <div className="space-y-3 text-sm">
               <p role="status">{t(recheck ? "login.check" : state.busy ? "login.checking" : "login.unavailable")}</p>
               <div className="flex flex-wrap gap-2">

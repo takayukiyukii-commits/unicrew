@@ -27,14 +27,23 @@ MEASURE = """root=>{
     }
     ratio("text","selected",color("s-ink"),color("s-picked"));
     ratio("text","close",color("s-canvas"),color("s-focus"));
-    const tile=root.querySelector(".set-tile").cloneNode(true);
-    root.append(tile);
-    for(const tone of "blue cyan teal green lime amber orange red pink purple indigo slate".split(" ")){
-      tile.dataset.tone=tone;
-      const t=getComputedStyle(tile);
-      ratio("icon",tone,t.color,t.backgroundColor);
+    // アイコンの背景は透明。実際に重なる面を下から描き、白地と誤認しない。
+    const icons=root.querySelectorAll(".set-tile");
+    if(!icons.length)throw Error("設定にアイコンがありません");
+    for(const icon of icons){
+      const tile=getComputedStyle(icon);
+      if(tile.backgroundColor!=="rgba(0, 0, 0, 0)"||tile.backgroundImage!=="none")
+        throw Error("設定アイコンに背景が残っています");
+      const surfaces=[];
+      for(let node=icon.parentElement;node;node=node.parentElement){
+        surfaces.unshift(getComputedStyle(node).backgroundColor);
+        if(node===root)break;
+      }
+      ctx.fillStyle="white";ctx.fillRect(0,0,1,1);
+      for(const surface of surfaces){ctx.fillStyle=surface;ctx.fillRect(0,0,1,1)}
+      const panel="rgb("+[...ctx.getImageData(0,0,1,1).data].slice(0,3).join(",")+")";
+      ratio("icon",icon.dataset.size,tile.color,panel);
     }
-    tile.remove();
     const select=getComputedStyle(root.querySelector("[data-testid=setting-timeFormat]"));
     ratio("icon","select border",select.borderTopColor,select.backgroundColor);
     for(const k of ["s-muted","s-focus"]) ratio("icon","switch "+k,color(k),color("s-tile"));
