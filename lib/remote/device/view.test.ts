@@ -58,6 +58,22 @@ describe("端末の側：出来事から表示を組み立て直す", () => {
     expect(onSnapshot(emptyConv(), 2, null).need).toBe("restart");
   });
 
+  it("途中を受けずに、いちばん新しいまとめで追いついても、1 件ずつ受けたときと同じ表示になり、次の出来事が続く", () => {
+    const evs = feedOf(views);
+    // 1 件ずつ受けたときの、各番号の状態
+    const states = [emptyConv()];
+    evs.forEach((ev, i) => states.push(onEvent(states[i], i + 1, ev.data).state));
+    for (let held = 0; held < evs.length; held++)
+      for (let to = held + 1; to <= evs.length; to++) {
+        const snap = onSnapshot(states[held], to, evs[to - 1].full);
+        expect(snap).toEqual({ state: states[to], need: "none", changed: true });
+        if (to < evs.length) expect(onEvent(snap.state, to + 1, evs[to].data)).toEqual({ state: states[to + 1], need: "none", changed: true });
+      }
+    // 毒味：次の 1 件が欠けたら続きを頼み、古い中身のまとめなら読み直す
+    expect(onEvent(onSnapshot(states[1], 3, evs[2].full).state, 5, evs[4].data).need).toBe("resume");
+    expect(onEvent(onSnapshot(states[1], 3, evs[1].full).state, 4, evs[3].data).need).toBe("restart");
+  });
+
   it("同じ番号・前の番号は捨て、間が欠けたら続きを頼む（表示は変えない）", () => {
     const evs = feedOf(views);
     let state: ConvState = onEvent(emptyConv(), 1, evs[0].data).state;

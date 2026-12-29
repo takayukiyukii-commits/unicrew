@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  activity, arrangement, category, foldedTopicsKey, joinTopic, jumpId, listChange, listKey, listShortcut, listTags, listTitle, matchesLabels,
+  activity, arrangement, category, foldedTopicsKey, forgetReadings, joinTopic, jumpId, listChange, listKey, listShortcut, listTags, listTitle, matchesLabels,
   orderChats, positionFor, readFoldedTopics, revise, reviseAll, saveFoldedTopics, storedActivity, validTopic, visibleDetails, type Activity, type Arrangement, type ListSettings,
 } from "./conversation-list";
 import { emptyRun } from "./engine";
@@ -17,7 +17,7 @@ const state: Activity = { latest: now - 7 * day, messageAt: now - 7 * day, atten
 const base = buildOffice({ template: OFFICE_TEMPLATES[0], name: "同じ題", workspace: "D:/one", now });
 const office = (id: string, n: number, workspace = "D:/one") =>
   ({ ...base, id, workspace, name: "chat " + n, createdAt: now + n * 10, updatedAt: now - n });
-beforeEach(() => { localStorage.clear(); });
+beforeEach(() => { localStorage.clear(); forgetReadings([]); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("仕事の整理", () => {
@@ -292,5 +292,112 @@ describe("一覧の行の題と作業中の担当", () => {
       w1: { ...run.staff[lead.id], status: "idle" as const } } };
     expect(activity(office, working).crew).toEqual([{ id: lead.id }, { id: "w2", job: "コピーライティング" }]);
     expect(activity(office, run).crew).toBeUndefined();
+  });
+});
+
+describe("ほかの会話の状態の読み直し", () => {
+  const key = (o: typeof base) => "unicrew.projects.run.v1." + o.id;
+  const record = (o: typeof base, change: object = {}) => {
+    const raw = JSON.stringify({ ...emptyRun(o), log: [{ id: "m", at: now, kind: "lead", staffId: o.staff[0].id, text: "返事" }], ...change });
+    localStorage.setItem(key(o), raw);
+    return raw;
+  };
+  /** 会話の記録を JSON として読み直した回数（ほかの小さな読み込みは数えない） */
+  const reads = (work: () => void) => {
+    const parse = vi.spyOn(JSON, "parse");
+    work();
+    const count = parse.mock.calls.filter(([raw]) => typeof raw === "string" && raw.startsWith('{"officeId"')).length;
+    parse.mockRestore();
+    return count;
+  };
+
+  it("記録も会話も変わらなければ、2回目からは読み直さない。一覧を保存し直して別の物になっても同じ", () => {
+    const list = [office("a", 1), office("b", 2)];
+    list.forEach((o) => record(o));
+    const first = list.map(storedActivity);
+    expect(reads(() => expect(list.map(storedActivity)).toEqual(first))).toBe(0);
+    const copies = structuredClone(list);
+    expect(reads(() => expect(copies.map(storedActivity)).toEqual(first))).toBe(0);
+  });
+
+  it("1件の記録が1字でも変われば、その会話だけを読み直して新しい状態を返す", () => {
+    const list = [office("a", 1), office("b", 2)];
+    list.forEach((o) => record(o));
+    list.map(storedActivity);
+    const raw = localStorage.getItem(key(list[0]))!;
+    // 長さが同じで1字だけ違う記録
+    const next = raw.replace(String(now), String(now + 1));
+    expect(next).toHaveLength(raw.length);
+    localStorage.setItem(key(list[0]), next);
+    expect(reads(() => expect(list.map((o) => storedActivity(o).messageAt)).toEqual([now + 1, now]))).toBe(1);
+    record(list[0], { busy: true });
+    expect(storedActivity(list[0]).attention).toBe("working");
+    record(list[0], { permissions: [{ id: "p", staffId: base.staff[0].id, requestId: "q", at: now, text: "", toolName: "x" }] });
+    expect(storedActivity(list[0]).attention).toBe("waiting");
+    localStorage.setItem(key(list[0]), raw);
+    expect(storedActivity(list[0])).toEqual({ latest: now, messageAt: now, attention: null });
+  });
+
+  it("記録が同じでも、名簿や更新時刻が変われば新しい結果になる", () => {
+    const o = office("a", 1), [one, two] = o.staff;
+    record(o, { log: [], staff: { [one.id]: { status: "working" }, [two.id]: { status: "working" } } });
+    expect(storedActivity(o)).toMatchObject({ latest: o.updatedAt, crew: [{ id: one.id }, { id: two.id }] });
+    expect(storedActivity({ ...o, updatedAt: now + 5 }).latest).toBe(now + 5);
+    expect(storedActivity({ ...o, staff: [two] }).crew).toEqual([{ id: two.id }]);
+    const threads = { [two.id]: [{ role: "out", id: "t", text: "報告", at: now + 9 }] };
+    record(o, { log: [], threads });
+    expect(storedActivity(o).messageAt).toBe(now + 9);
+    expect(storedActivity({ ...o, staff: [one] }).messageAt).toBe(0);
+    // 渡した会話そのものを書き換えた場合も、前の結果を返さない
+    o.staff = [one];
+    expect(storedActivity(o).messageAt).toBe(0);
+  });
+
+  it("壊れた記録・記録なし・読めない保存場所は、読めていた前の状態を使わない", () => {
+    const o = office("a", 1);
+    const raw = record(o);
+    const fine = storedActivity(o);
+    const none = { latest: o.updatedAt, messageAt: 0, attention: null };
+    for (const bad of ["{", "null", "[]", raw.replace('"a"', '"other"'), ""]) {
+      localStorage.setItem(key(o), bad);
+      for (let i = 0; i < 2; i++) expect(storedActivity(o)).toEqual({ ...none, unknown: true });
+      localStorage.setItem(key(o), raw);
+      expect(storedActivity(o)).toEqual(fine);
+    }
+    localStorage.removeItem(key(o));
+    expect(storedActivity(o)).toEqual(none);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("denied"); });
+    expect(storedActivity(o)).toEqual({ ...none, unknown: true });
+    get.mockRestore();
+    localStorage.setItem(key(o), raw);
+    expect(storedActivity(o)).toEqual(fine);
+  });
+
+  it("前の版の保存から読む会話も、新しい保存ができたらそちらを読む", () => {
+    const o = { ...office("a", 1), legacy: true };
+    const raw = record(o);
+    localStorage.removeItem(key(o));
+    localStorage.setItem("unicrew.office.run.v1.a", raw);
+    expect(storedActivity(o).messageAt).toBe(now);
+    record(o, { busy: true });
+    expect(storedActivity(o).attention).toBe("working");
+    localStorage.removeItem(key(o));
+    expect(storedActivity({ ...o, legacy: undefined }).messageAt).toBe(0);
+  });
+
+  it("一覧から消えた会話の分は忘れ、残りは覚えておく", () => {
+    const list = [office("a", 1), office("b", 2)];
+    list.forEach((o) => record(o));
+    list.map(storedActivity);
+    forgetReadings([list[1]]);
+    expect(reads(() => storedActivity(list[1]))).toBe(0);
+    expect(reads(() => storedActivity(list[0]))).toBe(1);
+    // 記録が無くなった会話は、一覧に残っていても忘れる
+    const raw = localStorage.getItem(key(list[1]))!;
+    localStorage.removeItem(key(list[1]));
+    storedActivity(list[1]);
+    localStorage.setItem(key(list[1]), raw);
+    expect(reads(() => storedActivity(list[1]))).toBe(1);
   });
 });

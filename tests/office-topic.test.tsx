@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { arrangement, keepReceipt, lastReceipt, listKey, markRead, moveFolds, revise } from "@/lib/office/conversation-list";
+import { arrangement, keepReceipt, lastReceipt, listKey, markRead, moveFolds, revise, storedActivity } from "@/lib/office/conversation-list";
 import { emptyRun, step } from "@/lib/office/engine";
 import { loadOffices, loadRun, PROJECTS_KEY, saveActiveOfficeId, saveOffices, saveRun } from "@/lib/office/store";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
@@ -129,6 +129,20 @@ it("今の会話が消えて残りの会話が開いたときも、開いた会�
   expect(saveOffices([source])).toBe(true);
   await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: PROJECTS_KEY, newValue: localStorage.getItem(PROJECTS_KEY) })); });
   expect(arrangement(source).value).toEqual({ topic: "旅行", tags: ["宿"] });
+});
+
+it("別の窓で消した会話の記録は、一覧から消えたときに忘れる", async () => {
+  const gone = { ...source, id: "gone", name: "消す会話", createdAt: 2000 };
+  const list = (value: Office[]) => act(async () => {
+    expect(saveOffices(value)).toBe(true);
+    window.dispatchEvent(new StorageEvent("storage", { key: PROJECTS_KEY, newValue: localStorage.getItem(PROJECTS_KEY) }));
+  });
+  localStorage.setItem("unicrew.projects.run.v1.gone", JSON.stringify(emptyRun(gone)));
+  await list([source, gone]);
+  const kept = storedActivity(gone);
+  expect(storedActivity(gone)).toBe(kept);
+  await list([source]);
+  expect(storedActivity(gone)).not.toBe(kept);
 });
 
 it("整理で未読が外れた会話を読んでから元に戻しても、未読には戻さない", () => {

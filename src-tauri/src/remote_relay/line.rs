@@ -23,7 +23,7 @@ use super::clock::{Clock, SystemClock};
 use super::commands::CommandSink;
 use super::noise::{device_id_for, PcKeys};
 use super::pc::{CloseWhy, DeviceAccess, OrgLimits, OwnerState, RelayConfig, RelayIn, RelayOut, RemotePc};
-use super::protocol::{ConnId, ConvId, DeviceId, PcId};
+use super::protocol::{encode_frame, ConnId, ConvId, DeviceId, Frame, PcId};
 use super::ticket::{self, Trust};
 use super::ws::{self, WsMsg, WsWriter};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -51,7 +51,7 @@ pub struct LineConfig {
     pub retry_max: Duration,
     /// つないでから名乗りの返事（registered）を待つ時間
     pub register_wait: Duration,
-    /// まとめ（snapshot）を渡す間（出来事の数）。PC 役の直近の件数より小さくする（超える前に渡す）
+    /// まとめ（snapshot）を必ず渡す間（出来事の数）。PC 役の直近の件数より小さくする（超える前に渡す）。枠に収まるまとめは、この間を待たずに毎回渡す
     pub snapshot_every: usize,
     pub relay: RelayConfig,
     /// 札と本人の部屋の知らせを確かめる鍵の一覧（JWKS から作る）。空なら端末の接続を開かない
@@ -340,7 +340,7 @@ pub(super) struct Driver<C: Clock, S: CommandSink> {
     cfg: LineConfig,
     pc: RemotePc<C, S>,
     status: Arc<LineStatus>,
-    /// 会話ごとの、前のまとめから足した出来事の数（無ければ、次の出来事でまとめを渡す）
+    /// 会話ごとの、前のまとめから足した出来事の数（無ければ、次の出来事でまとめを必ず渡す）
     since_snapshot: HashMap<ConvId, usize>,
     beats: bool,
     /// 最後に残した状態（変わったときだけ書く）
@@ -358,6 +358,11 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
         let mut driver = Driver { cfg, pc, status, since_snapshot: HashMap::new(), beats: true, saved, pc_ticket_offer: None, pc_expires: None };
         driver.read_deadline();
         driver
+    }
+
+    #[cfg(test)]
+    pub(super) fn pc_mut(&mut self) -> &mut RemotePc<C, S> {
+        &mut self.pc
     }
 
     fn read_deadline(&mut self) {
@@ -449,7 +454,10 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
         match c {
             Ctl::Emit { conv, data, full } => {
                 let since = self.since_snapshot.get(&conv).copied();
-                let attach = since.is_none_or(|n| n + 1 >= self.cfg.snapshot_every);
+                let due = since.is_none_or(|n| n + 1 >= self.cfg.snapshot_every);
+                // まとめは、枠に収まる限り毎回渡す（つなぎ直した端末が、抜けた分を 1 件ずつ受けずに済む）。
+                // 収まらないときは、渡す番が来るまで出来事だけを足す（まとめのせいで出来事を落とす場合を増やさない）
+                let attach = due || encode_frame(&Frame::Snapshot { conv: conv.clone(), seq: u64::MAX, snapshot: full.clone() }).is_ok();
                 match self.pc.emit(&conv, data, attach.then_some(full)) {
                     Ok((_, out)) => {
                         self.status.emitted.fetch_add(1, Ordering::Relaxed);
