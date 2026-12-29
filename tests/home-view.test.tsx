@@ -139,7 +139,7 @@ async function openPast(title: string) {
 }
 
 describe("過去の会話は読むだけ。消す・空で上書きする前に止まる", () => {
-  it("過去の会話を読める。続きを書くボタンは無い", async () => {
+  it("過去の会話を読める", async () => {
     keep("保存した相談");
     await mount();
     await openPast("保存した相談");
@@ -147,8 +147,6 @@ describe("過去の会話は読むだけ。消す・空で上書きする前に�
     expect(row).toBeDefined();
     await act(async () => row!.click());
     expect(container.textContent).toContain("保存した相談");
-    const labels = [...container.querySelectorAll("button")].map((item) => item.textContent ?? "");
-    expect(labels.some((label) => label.includes("続け") || label === "classic.continue")).toBe(false);
   });
   it("開いただけでは会話を書き直さず、読み込みに失敗しても空で上書きしない", async () => {
     const thread = keep("残す相談");

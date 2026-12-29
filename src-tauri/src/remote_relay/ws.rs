@@ -547,7 +547,7 @@ pub(crate) mod tests {
         let (port, _server) = fake_server().await;
         let (_p, pem, _s) = fake_tls_server(&["localhost"]).await;
         let to = secure(&format!("wss://localhost:{port}/pc"), &["localhost"], &pem, port);
-        let got = tokio::time::timeout(std::time::Duration::from_secs(5), connect_tls(&to, "/pc")).await;
+        let got = tokio::time::timeout(std::time::Duration::from_secs(1), connect_tls(&to, "/pc")).await;
         assert!(!matches!(got, Ok(Ok(_))), "TLS でない相手につながってはいけない");
     }
 

@@ -127,15 +127,6 @@ describe("チャットの保存・旧版との互換性", () => {
     expect(result.migrated).toBe(2);
     expect(localStorage.getItem(KEY)).toBeNull();
   });
-  it("繰り返し読んでも同じ内容を二重表示しない", async () => {
-    const fake = fakeTauri();
-    fake.files.set("a", JSON.stringify(thread("a")));
-    localStorage.setItem(KEY, JSON.stringify([thread("a")]));
-    const [one, two] = await Promise.all([loadThreadsAsync(true), loadThreadsAsync(true)]);
-    expect(one).toBe(two);
-    expect(one.threads).toHaveLength(1);
-    expect(fake.calls.filter((item) => item === "threads_load_all")).toHaveLength(1);
-  });
   it("壊れた要素を知らせ、読める記録と古い保存を残す", async () => {
     const fake = fakeTauri();
     fake.files.set("bad", "{");

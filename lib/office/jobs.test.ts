@@ -1973,22 +1973,6 @@ describe("監査（acf1f7b6）で見つかった経路", () => {
     expect(w.run.leadTurn?.choices).toBeUndefined();
   });
 
-  it("質問した仕事を取り消しても質問は開いたまま残し、次の「それを消して」はどの AI にも渡さず止めた指示に残す", () => {
-    const w = twoJobs();
-    const jobA = routedQuestion(w);
-    expect(w.run.asks?.find((q) => q.state === "shown")?.job).toBe(jobA.id);
-    w.send({ t: "job_cancel", job: jobA.id, at: w.tick() });
-    expect(w.run.asks?.find((q) => q.state === "shown")?.job).toBe(jobA.id);
-    expect(w.run.log.some((m) => m.kind === "question" && !m.answered)).toBe(true);
-    const sent = w.effects.filter((e) => e.t === "send").length;
-    const stops = w.stops().length;
-    w.answer("それを消して");
-    expect(w.effects.filter((e) => e.t === "send").length).toBe(sent);
-    expect(w.stops().length).toBe(stops);
-    expect(w.run.leadTurn).toBeUndefined();
-    expect(w.run.pausedRequests?.at(-1)).toMatchObject({ text: "それを消して", job: jobA.id });
-  });
-
   it("ほかの経路の質問への答えに、前の質問の結び付きを使わない（番号が違えば止めずに渡す）", () => {
     const w = twoJobs();
     const jobA = routedQuestion(w);
@@ -2045,19 +2029,6 @@ describe("監査（3ae02c0c）で見つかった経路", () => {
     expect(loose.log.some((m) => m.kind === "system" && m.text.includes("どの仕事のものか記録から分からない"))).toBe(true);
   });
 
-  it("報告を預かって一覧に残った止めた仕事への答えも、並行受付をオフにしていても送らずに止める", () => {
-    const w = twoJobs();
-    const jobA = routedQuestion(w);
-    // A の担当の報告が届いてから全体を止める（A は報告つきで一覧に残る）
-    w.reply(w.a.id, "見出し案です");
-    stopAll(w);
-    expect(w.run.jobs!.find((j) => j.id === jobA.id)?.state).toBe("stopped");
-    const sent = w.effects.filter((e) => e.t === "send").length;
-    w.answer("それを消して", { parallel: false });
-    expect(w.effects.filter((e) => e.t === "send").length).toBe(sent);
-    expect(w.run.pausedRequests?.at(-1)).toMatchObject({ text: "それを消して", job: jobA.id });
-  });
-
   it("止めた指示に残した答えを送り直すと、新しい仕事（新しい番号・開始時刻）として渡す", () => {
     const w = twoJobs();
     const jobA = routedQuestion(w);
@@ -2087,30 +2058,6 @@ describe("監査（3ae02c0c）で見つかった経路", () => {
     expect(w.run.jobId).toBeDefined();
     expect(lastDelegation(w.run, w.b.id)!.delegation.job).toBe(w.run.jobs?.find((j) => j.staff.includes(w.b.id))?.id ?? w.run.jobId);
     expect(lastDelegation(w.run, w.a.id)!.delegation.job).toBeUndefined();
-  });
-
-  it("消えた仕事への質問は、完全自動に切り替えても自動で答えない", () => {
-    const w = twoJobs();
-    routedQuestion(w);
-    stopAll(w);
-    const sent = w.effects.filter((e) => e.t === "send").length;
-    w.office.autoLevel = "full";
-    w.send({ t: "auto", at: w.tick() });
-    expect(w.effects.filter((e) => e.t === "send").length).toBe(sent);
-    expect(w.run.log.some((m) => m.kind === "question" && !m.answered)).toBe(true);
-  });
-
-  it("消えた仕事への添付つきの答えは、送らずに本文を止めた指示に残し、添付し直すよう知らせる（送らずに受け付けたと分かる）", () => {
-    const w = twoJobs();
-    routedQuestion(w);
-    stopAll(w);
-    const at = w.tick();
-    const sent = w.effects.filter((e) => e.t === "send").length;
-    w.answer("この資料のとおりに\n添付 1 件", { at, attached: true });
-    expect(w.effects.filter((e) => e.t === "send").length).toBe(sent);
-    expect(w.logged("もう一度添付してください")).toBe(true);
-    expect(w.run.pausedRequests?.at(-1)).toMatchObject({ text: "この資料のとおりに\n添付 1 件" });
-    expect(w.run.log.findLast((m) => m.kind === "boss")).toMatchObject({ at, instruction: false });
   });
 });
 

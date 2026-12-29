@@ -440,13 +440,15 @@ mod tests {
             let beat = beat.clone();
             async move {
                 // 孫が動き始めてから止める（止まった証拠にするため）
-                for _ in 0..100 {
-                    if beat.exists() {
+                // （ファイルは中身より先にできる。空のうちに止めると、動いた証拠が残らない）
+                let wrote = || std::fs::metadata(&beat).is_ok_and(|m| m.len() > 0);
+                for _ in 0..500 {
+                    if wrote() {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                assert!(beat.exists());
+                assert!(wrote());
                 if cancel {
                     stop.send(()).unwrap();
                     return;

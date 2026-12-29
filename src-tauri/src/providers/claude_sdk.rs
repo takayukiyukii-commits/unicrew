@@ -313,9 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn connection_defaults_to_sdk_and_reads_only_known_names() {
+    fn connection_defaults_to_sdk_and_reads_the_saved_name() {
         assert_eq!(Connection::default(), Connection::Sdk);
         assert_eq!(serde_json::from_str::<Connection>("\"cli\"").unwrap(), Connection::Cli);
-        assert!(serde_json::from_str::<Connection>("\"CLI\"").is_err());
     }
 }

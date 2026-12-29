@@ -461,9 +461,12 @@ mod tests {
                 std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
         };
         assert!(!window.is_null());
-        // 窓の無い子も持つ（ブラウザーと同じ形）。
-        let mut helper = std::process::Command::new("cmd.exe").args(["/d", "/q", "/k"])
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        // 窓の無い子も持つ（ブラウザーと同じ形）。起動の途中で AI の側を止められると、残す・残さないと関係なく自分で終わるので、動き出してから知らせる。
+        let mut helper = std::process::Command::new("cmd.exe").args(["/d", "/q", "/k", "echo ready"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(helper.stdout.as_mut().unwrap()), &mut said).unwrap();
+        assert_eq!(said.trim(), "ready");
         println!("\nhelper {}", helper.id());
         std::thread::sleep(Duration::from_secs(60));
         let _ = helper.kill();

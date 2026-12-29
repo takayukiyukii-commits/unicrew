@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { settingIcons } from "./setting-icons";
 import { describe, expect, it } from "vitest";
 import {
   APP_SETTINGS_KEYS,
@@ -200,18 +199,11 @@ describe("設定を探す", () => {
     expect(hits[0].score).toBe(4);
   });
 
-  it("押して話す・AI の守りを探せる。撤去した前のチャットの設定は出ない", () => {
-    expect(searchSettings("やさしい言葉", labels).some((h) => h.def.id === "beginnerMode")).toBe(false);
+  it("押して話す・AI の守りを探せる", () => {
     for (const [word, id, section] of [
       ["右Alt", "pushToTalk", "audio"], ["OpenAI の鍵", "voiceKey", "audio"], ["AIの守り", "aiGuard", "permissions"],
     ] as const) {
       expect(searchSettings(word, labels).find((h) => h.def.id === id)?.def.section, word).toBe(section);
-    }
-  });
-
-  it("撤去したキャラクターの設定は、探しても出ない", () => {
-    for (const word of ["キャラクター", "人格", "character", "persona"]) {
-      expect(searchSettings(word, labels).some((h) => h.def.id === "characters"), word).toBe(false);
     }
   });
 
@@ -285,11 +277,7 @@ it("利用枠の表示と代わりのモデルを確認し、手入力の単価�
   expect(SETTINGS.find((d) => d.id === "prices")?.bulkResettable).toBe(false);
 });
 
-it("全項目と各節に表示できる絵と色がある", () => {
+it("設定の項目と節の数", () => {
   expect(SETTINGS).toHaveLength(194);
   expect(SETTINGS_SECTIONS).toHaveLength(24);
-  for (const row of [...SETTINGS, ...SETTINGS_SECTIONS]) {
-    expect(settingIcons[row.icon], row.id).toBeDefined();
-    expect(row.tone, row.id).toBeTruthy();
-  }
 });

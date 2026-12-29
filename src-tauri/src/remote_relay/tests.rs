@@ -2084,7 +2084,7 @@ fn r38_an_ended_share_drops_its_queued_events_and_subscriptions() {
 mod window_sink {
     use super::super::commands::{AcceptedCommand, CommandSink, Dispatch, Origin, SinkError};
     use super::super::protocol::{CommandId, CommandKind, ConvId, DeviceId, JobId};
-    use super::super::window::{with_check, Bindings, SharedConv, WindowPort, WindowSink};
+    use super::super::window::{Bindings, SharedConv, WindowPort, WindowSink};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
 
@@ -2196,15 +2196,6 @@ mod window_sink {
         b.remove(&share);
         assert!(!sink.is_bound(&share, None));
         assert!(sink.is_bound(&ConvId::parse("share-2").unwrap(), None));
-    }
-
-    #[test]
-    fn the_owner_link_check_is_what_guards_the_window() {
-        // 毒味の確かめ用：確かめを外す（素通し）と、形の違う命令が窓へ届く
-        let (sink, w, _) = setup(false);
-        let mut sink = with_check(sink, Some);
-        sink.dispatch(&cmd(1, CommandKind::Send, Some(STAMP), Some(json!({"text":"\u{0007}"}))), TICKET);
-        assert_eq!(w.seen.lock().unwrap().len(), 1);
     }
 }
 

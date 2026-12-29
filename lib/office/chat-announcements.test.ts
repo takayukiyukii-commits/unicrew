@@ -116,13 +116,11 @@ it("作業の種類を伝える時も、外部の道具の名前や引数や、�
 it("結合文字を途中で切らず、不可視の指示を取り除く", () => {
   expect(briefText("あ\u202eい\u200b  う\nえ")).toBe("あい う え");
   expect(briefText("abか\u3099も", 3)).toBe("ab…");
-  const old = Intl.Segmenter;
   vi.stubGlobal("Intl", { ...Intl, Segmenter: undefined });
   try {
     expect(briefText("𠮷野", 1)).toBe("𠮷…");
   } finally {
     vi.unstubAllGlobals();
   }
-  expect(Intl.Segmenter).toBe(old);
   expect(briefText("か".repeat(2001))).toBe("か".repeat(2000) + "…");
 });

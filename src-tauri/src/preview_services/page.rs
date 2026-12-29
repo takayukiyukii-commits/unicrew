@@ -135,7 +135,17 @@ mod tests {
     async fn sample(status: &str, extra: &str) -> ReadResult<String> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
-        let reply=format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=UTF-8\r\n{extra}Connection: close\r\n\r\n<p>test</p>");
+        // Windows で切断のタイミングに左右されないよう、本文の終端を明示する。
+        // 過大な長さを拒否するケースでは指定された値だけを送る。
+        let body = "<p>test</p>";
+        let length = if extra.starts_with("Content-Length:") {
+            String::new()
+        } else {
+            format!("Content-Length: {}\r\n", body.len())
+        };
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=UTF-8\r\n{extra}{length}Connection: close\r\n\r\n{body}"
+        );
         let response = tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
             let mut raw = Vec::new();
@@ -148,6 +158,7 @@ mod tests {
                 assert!(!req.contains(name))
             }
             s.write_all(reply.as_bytes()).await.unwrap();
+            s.shutdown().await.unwrap();
         });
         let result = get(&origin).await;
         response.await.unwrap();

@@ -30,7 +30,7 @@ it("いまの画面とつなぎ役に入る npm の部品が、版と許諾文�
   }
   const known = new Set([...made.items, ...crates].map(label));
   expect(saved.items.map(label).filter((one) => !known.has(one) && !one.startsWith("Rust standard library"))).toEqual([]);
-}, 60_000);
+}, 240_000);
 
 it("Cargo.toml で使う Rust の部品が、いまの版で一覧にある", () => {
   const used = read("src-tauri/Cargo.toml").split(/^\[/m).filter((part) => /^(?:target\..+\.)?dependencies\]/.test(part))

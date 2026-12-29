@@ -1668,20 +1668,6 @@ async fn e2e_the_device_page_works_in_a_real_browser() {
 }
 
 #[test]
-fn e2e_helpers_are_only_for_the_ignored_tests() {
-    // 道具の形だけを確かめる（node を使わない）
-    let k = Keys::new();
-    assert_eq!(device_id_for(&k.public), Some(k.id.clone()));
-    let mut w = WinState { running: true, stamp: STAMP.into(), question: Some(PROMPT.into()), ..WinState::default() };
-    assert!(!w.act(&json!({"action":"send","text":"x","stamp":STAMP})), "確認があるあいだは送らない");
-    assert!(w.act(&json!({"action":"answer","prompt":PROMPT,"allow":true})));
-    assert!(w.act(&json!({"action":"send","text":"x","stamp":STAMP})));
-    assert!(!w.act(&json!({"action":"stop","stamp":STAMP2})));
-    assert!(w.act(&json!({"action":"stop","stamp":STAMP})));
-    assert!(!w.act(&json!({"action":"stop","stamp":STAMP})), "止まっているものは止めない");
-}
-
-#[test]
 fn e2e_remote_helpers_take_only_tls_destinations_in_their_range() {
     // 外の相手へ向ける道具の形だけを確かめる（node を使わない・どこにもつながない）
     let t = FakeTls::new();

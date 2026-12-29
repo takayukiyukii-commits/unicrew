@@ -93,6 +93,10 @@ mod tests {
         assert_eq!(live(vec![origin.clone()]).await.unwrap(), [origin.clone()]);
         let (mut stream, _) = socket.accept().await.unwrap();
         use tokio::io::AsyncReadExt;
-        assert_eq!(stream.read(&mut [0u8; 1]).await.unwrap(), 0);
+        // 閉じ方は、混んだ Windows では「切断された」になることがある。どちらも、何も送られていない
+        match stream.read(&mut [0u8; 1]).await {
+            Ok(n) => assert_eq!(n, 0),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
+        }
     }
 }

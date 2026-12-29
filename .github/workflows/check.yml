@@ -14,6 +14,7 @@ concurrency:
   group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 jobs:
+  # 互いを待たない4つに分けて同時に回す（2026-12-29。1本のときは、いちばん遅い順に全部を足した時間を待っていた）
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -24,13 +25,19 @@ jobs:
           # 22.13 以上＝package-lock.json に入っている部品（pdfjs-dist など）の条件
           node-version: "22"
           cache: "npm"
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
       # Next 16 は RouteContext/PageProps 等の型を .next/types に生成する。ローカルは .next があるので通るが
       # CI には無い → 先に生成しないと「ローカルだけ通る」型エラーになる（2026-08-23 uniLinks で実測）
       - name: next typegen
         run: npx next typegen
+      # 前回の型の検査の結果。変わったファイルと、それを使うファイルだけを見直す（部品か設定が変わったら使わず、全部見る）
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tsc
+          key: tsc-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
+          restore-keys: tsc-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
       - name: typecheck (必須)
-        run: npx tsc --noEmit -p tsconfig.json
+        run: npx tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .cache/tsc/check.tsbuildinfo
       # 前回の lint の結果。中身が変わったファイルだけを見直す（部品か lint の設定が変わったら使わず、全部見る）
       - uses: actions/cache@v4
         with:
@@ -39,14 +46,6 @@ jobs:
           restore-keys: eslint-${{ hashFiles('package-lock.json', 'eslint.config.mjs') }}-
       - name: lint (必須)
         run: npm run lint --silent -- --cache --cache-strategy content --cache-location .cache/eslint/
-      - name: test (必須)
-        run: npm test --silent
-      # Claude の既定のつなぎ方。つなぎ役は配布のときにだけ作るので、ここで作って最初の1行まで動かす（AI にはつながない）。
-      # Windows の \\?\ 付きのパスを外す所は、下の cargo（windows-latest）の試験が見る。
-      - name: claude sdk bridge (必須)
-        run: |
-          npm run build:claude-sdk --silent
-          node scripts/verify_claude_sdk.mjs --selftest
       # 版数の一元化（v0.4.0）: package.json / Cargo.toml / tauri.conf.json / Cargo.lock / whatsnew fallback /
       # public/whatsnew/<version>.md の一致。5版ぶん告知が止まっていた事故（2026-09-03）の再発防止
       - name: version sync (必須)
@@ -57,6 +56,42 @@ jobs:
       # 社内限定の符丁・鍵・他社のロゴ画像が混ざっていないか。過去に2回、同じ型の混入事故がある
       - name: public repo boundary (必須)
         run: python3 scripts/verify_public_repo.py --selftest && python3 scripts/verify_public_repo.py
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 22.13 以上＝package-lock.json に入っている部品（pdfjs-dist など）の条件
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - name: test (必須)
+        run: npm test --silent -- --shard=${{ matrix.part }}/3
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 22.13 以上＝package-lock.json に入っている部品（pdfjs-dist など）の条件
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      # Claude の既定のつなぎ方。つなぎ役は配布のときにだけ作るので、ここで作って最初の1行まで動かす（AI にはつながない）。
+      # Windows の \\?\ 付きのパスを外す所は、下の cargo（windows-latest）の試験が見る。
+      - name: claude sdk bridge (必須)
+        run: |
+          npm run build:claude-sdk --silent
+          node scripts/verify_claude_sdk.mjs --selftest
       # 配布物に入る部品の許諾文の一覧が、いまの部品と同じか。一覧は3つの OS の分をまとめて持つ。
       # npm の部品が入っているこのジョブで見る（Windows で npm ci をもう1回やらない）。cargo は部品の取り寄せにだけ使う
       - name: licenses (必須)
@@ -79,38 +114,68 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: windows-latest, command: "cargo test --locked --lib" }
+          # Windows の試験は、git を何度も起動する物が半分を占める。名前で2台に分ける（2台目は、1台目の名前を全部「除く」＝合わせて必ず全件になる）
+          - { platform: windows-latest, part: git, command: "cargo test --locked --lib -- branch_switch:: worktree_" }
+          - { platform: windows-latest, part: rest, command: "cargo test --locked --lib -- --skip branch_switch:: --skip worktree_" }
           - { platform: macos-latest, command: "cargo check --locked" }
           - { platform: ubuntu-22.04, command: "cargo check --locked" }
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
+    env:
+      # 検査では配布物を作らない。デバッグの情報を作らず、コンパイルとキャッシュの出し入れを短くする（失敗した行の番号は出る）
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable 2026-12-10
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          key: check-${{ matrix.platform }}
+          key: check-v2-${{ matrix.platform }}
+      # 部品の配り元が遅い日は、下の取り寄せだけで5〜30分かかった。取り寄せた物を週ごとに置いておく（版が変わった部品だけ、また取り寄せる）
+      - name: Week
+        id: week
+        if: matrix.platform == 'ubuntu-22.04'
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: matrix.platform == 'ubuntu-22.04'
+        with:
+          path: ~/.apt-debs
+          key: apt-${{ matrix.platform }}-${{ steps.week.outputs.week }}
+          restore-keys: apt-${{ matrix.platform }}-
       # release.yml の「Install Linux dependencies」と同じ部品
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
+          mkdir -p ~/.apt-debs
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            patchelf \
-            libssl-dev \
-            build-essential \
-            file
+          install() {
+            sudo apt-get install -y -o Dir::Cache::archives="$HOME/.apt-debs" -o APT::Keep-Downloaded-Packages=true \
+              libwebkit2gtk-4.1-dev \
+              libayatana-appindicator3-dev \
+              librsvg2-dev \
+              libxdo-dev \
+              patchelf \
+              libssl-dev \
+              build-essential \
+              file
+          }
+          # 控えが壊れていたら、控えを捨てて1回だけ取り寄せ直す
+          install || { sudo rm -f ~/.apt-debs/*.deb; install; }
+          sudo rm -rf ~/.apt-debs/partial ~/.apt-debs/lock
+          sudo chown -R "$USER" ~/.apt-debs
       # Tauri は画面のビルド結果（out/）が無いとコンパイルを止める。ここでは中身を見ないので、仮の1枚を置く
       - name: Placeholder for the built screens
         shell: bash
         run: |
           mkdir -p out
           echo '<!doctype html><title>check</title>' > out/index.html
+      # 部品が全部キャッシュにあれば、一覧の問い合わせ（Windows で約20秒）をしない。足りなければ、ふだんどおり取り寄せる
+      - name: Use cached crates
+        shell: bash
+        run: |
+          if cargo fetch --locked --offline --quiet --manifest-path src-tauri/Cargo.toml; then
+            echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+          fi
       - name: cargo (必須)
         working-directory: src-tauri
         run: ${{ matrix.command }}

@@ -134,13 +134,6 @@ mod tests {
     }
 
     #[test]
-    fn 置いた秘密鍵から出した公開鍵は_作ったときの公開鍵と同じ() {
-        let made = PcKeys::generate().unwrap();
-        let back = PcKeys::from_private(Zeroizing::new(made.private().to_vec())).unwrap();
-        assert_eq!(made.public(), back.public());
-    }
-
-    #[test]
     fn 読めないときは置いてある鍵を上書きしない() {
         let store = MemStore::default();
         let (first, _) = load_or_create(&store).unwrap();

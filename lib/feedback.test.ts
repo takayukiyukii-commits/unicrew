@@ -13,7 +13,6 @@ import {
 } from "./feedback";
 
 const STORAGE_KEY = "unicrew_feedback_state_v1";
-const HISTORY_KEY = "unicrew_feedback_history_v1";
 
 beforeEach(() => {
   localStorage.clear();
@@ -218,12 +217,5 @@ describe("markFeedbackShown / markFeedbackDismissed", () => {
     markFeedbackDismissed();
     const stored2 = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     expect(stored2.last_shown_at).toBeTruthy();
-  });
-});
-
-// HISTORY_KEY を直接参照する確認用
-describe("storage isolation", () => {
-  it("HISTORY_KEY と STORAGE_KEY は別キー", () => {
-    expect(HISTORY_KEY).not.toBe(STORAGE_KEY);
   });
 });

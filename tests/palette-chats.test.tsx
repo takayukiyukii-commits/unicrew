@@ -59,7 +59,7 @@ import Page from "@/app/page";
 import { askUser } from "@/lib/ask-user";
 import { showToast } from "@/lib/toast";
 import { setLocale } from "@/lib/i18n";
-import { __resetStoreForTest, saveActiveOfficeId, saveOffices } from "@/lib/office/store";
+import { __resetStoreForTest, PROJECT_RUN, saveActiveOfficeId, saveOffices } from "@/lib/office/store";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
 import type { Office } from "@/lib/office/types";
 
@@ -130,7 +130,9 @@ it("文字を打っている間は、会話の保存を読み直さない", asyn
   const read = vi.spyOn(Storage.prototype, "getItem");
   await type("請求");
   await type("請求書");
-  expect(read.mock.calls.filter(([name]) => name.startsWith("unicrew.projects.run."))).toEqual([]);
+  // 開いて 0.4 秒後の自動の保存は、開いている会話だけを読む（混んだ PC では、打っている間に重なる）
+  const others = read.mock.calls.filter(([name]) => name.startsWith(PROJECT_RUN) && name !== PROJECT_RUN + offices[0].id);
+  expect(others).toEqual([]);
   read.mockRestore();
 });
 

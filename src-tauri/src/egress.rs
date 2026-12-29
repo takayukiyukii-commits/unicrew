@@ -1476,7 +1476,6 @@ mod tests {
 
     #[test]
     fn no_ai_proxy_when_the_relay_is_not_running() {
-        assert!(tag_for_program("agy") == "agy" && tag_for_program("C:/x/claude.cmd") == "claude");
         assert_eq!(tag_for_program("node"), "other");
         assert!(state().is_some_and(|s| s.port != 0) || ai_proxy("claude").is_none());
     }
