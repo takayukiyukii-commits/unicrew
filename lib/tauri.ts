@@ -715,9 +715,10 @@ export async function githubSignIn(id: string, onCode: (code: string) => void) {
   try { await invoke<void>("github_sign_in", { id }); }
   finally { stop(); }
 }
-export async function githubSignInStop() {
+/** まだ始まっていない分をやめたときも、後から始まることはない。 */
+export async function githubSignInStop(id: string) {
   const invoke = await loadInvoke();
-  await invoke<void>("github_sign_in_stop");
+  await invoke<void>("github_sign_in_stop", { id });
 }
 
 export async function githubPullStatus(source: GitHubSource, project: GitHubProject, number: number) {

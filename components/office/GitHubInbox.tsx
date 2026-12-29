@@ -54,7 +54,10 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
   const [notice, setNotice] = useState<OfficeKey | null>(null);
   const [signIn, setSignIn] = useState<SignIn | null>(null);
   /** 一覧ごとに1つだけ頼む。サインインし直したら空にして、前に頼んだ分が届いても使わない。 */
-  const flights = useRef(new Map<string, object>());
+  const flights = useRef(new Map<string, number>());
+  const turns = useRef(0);
+  /** 最後に確かめた GitHub の持ち主（サインインしていなければ null）と、それを頼んだ順番 */
+  const owner = useRef<{ who: string | null; turn: number } | null>(null);
   const attempt = useRef("");
   const desktop = isTauri();
   const place = office.workspace ?? "";
@@ -66,24 +69,29 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
     setNotice(null);
     setSignIn((now) => now?.failed ? null : now);
     if (flights.current.has(name)) return;
-    const flight = {};
-    flights.current.set(name, flight);
+    const turn = ++turns.current;
+    flights.current.set(name, turn);
     setReading([...flights.current.keys()]);
     let inbox: Inbox | undefined;
     let error: string | undefined;
     try {
       inbox = await githubInbox(next.section, next.closed, office.workspace || null, inboxFolders(office, offices));
     } catch (e) { error = e instanceof Error ? e.message : String(e); }
-    if (flights.current.get(name) !== flight) return;
+    if (flights.current.get(name) !== turn) return;
     flights.current.delete(name);
     setReading([...flights.current.keys()]);
+    const who = inbox ? inbox.viewer : error === "GITHUB_SIGNIN" ? null : undefined;
+    const known = owner.current;
+    const changed = who !== undefined && known !== null && known.who !== who;
+    // 持ち主が替わる前に頼んだ分が、後から届いた。使わない。
+    if (changed && turn < known.turn) return;
+    if (who !== undefined) owner.current = { who, turn: Math.max(turn, known?.turn ?? 0) };
     const at = Date.now();
     setAnswers((all) => {
-      // つながらないだけなら、前に読んだ分を残す。
       // サインインが切れた・別の人に替わったときは、ほかの種類の側にも、前の人の一覧を残さない。
-      if (!inbox) return error === "GITHUB_SIGNIN" ? { [name]: { error } } : { ...all, [name]: { ...all[name], error } };
-      const same = Object.entries(all).filter(([, a]) => !a.inbox || a.inbox.viewer === inbox.viewer);
-      return { ...Object.fromEntries(same), [name]: { inbox, at } };
+      const rest: Record<string, Answer> = changed ? {} : all;
+      // つながらないだけなら、前に読んだ分を残す。
+      return { ...rest, [name]: inbox ? { inbox, at } : { ...rest[name], error } };
     });
   }
   function show(next: View) {
@@ -114,7 +122,10 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
     window.addEventListener("focus", back);
     return () => window.removeEventListener("focus", back);
   }, [waiting]);
-  useEffect(() => () => { if (attempt.current) void githubSignInStop().catch(() => {}); }, []);
+  // 見ている一覧の答えを捨てたときは、空のままにせず読み直す。
+  const lost = view !== null && !answer && !busy;
+  useEffect(() => { if (lost) retry.current(); }, [lost]);
+  useEffect(() => () => { if (attempt.current) void githubSignInStop(attempt.current).catch(() => {}); }, []);
 
   async function startSignIn() {
     const id = attempt.current = crypto.randomUUID();
@@ -126,9 +137,9 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
       attempt.current = "";
       setSignIn(null);
       flights.current.clear();
+      owner.current = null;
       setReading([]);
       setAnswers({});
-      retry.current();
     } catch (e) {
       if (!mine()) return;
       attempt.current = "";
@@ -137,9 +148,10 @@ export function GitHubInbox({ office, offices, sections, entryRef, onDetail }: {
     }
   }
   function stopSignIn() {
+    const id = attempt.current;
     attempt.current = "";
     setSignIn(null);
-    void githubSignInStop().catch(() => {});
+    void githubSignInStop(id).catch(() => {});
   }
   async function openCode(code: string) {
     const copied = await writeClipboardText(code).catch(() => false);

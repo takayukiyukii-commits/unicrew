@@ -2194,7 +2194,7 @@
   "settingsItem.reviewColors": "Diff colors",
   "settingsItem.reviewAuto": "Open the side panel for large changes",
   "reviewSettings.hint": "Applies to changes shown beside the chat. Added and removed lines use + and − as well as color.",
-  "reviewSettings.autoHint": "While Deliveries is visible on a wide screen, open Changes if the latest delivery contains at least 3 files with uncommitted changes or 50 added and removed lines. Staged and subsequent edits count separately.",
+  "reviewSettings.autoHint": "Works when the window is wide enough to show the right panel next to the chat. Changes opens there if the latest delivery contains at least 3 files with uncommitted changes or 50 added and removed lines. If you are looking at another tab than Deliveries or the first one, it stays as it is. Staged and subsequent edits count separately.",
   "reviewSettings.unified": "Stacked",
   "reviewSettings.split": "Side by side",
   "reviewSettings.normal": "Green and red",

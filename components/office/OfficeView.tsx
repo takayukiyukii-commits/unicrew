@@ -314,7 +314,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       ...(git ?? { autoUpdateDefault: false, worktreeCleanup: undefined }) };
   }, [sharedSettings, local, shortRaw, gitRaw]);
   const [showThreads, setShowThreads] = useState(false);
-  const { root, measured, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible } =
+  const { root, measured, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible, sideRoom } =
     useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth, showThreads);
   const sideOpen = layout.overlay;
   // 設定の「対応済みの会話」から来たら、しまってある会話の一覧を出す
@@ -357,6 +357,11 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     if (sharedSettings.browserFloating === true) {
       void openFloatingPage().catch(() => showToast(commonText("web.failed"), "error"));
     } else browse({});
+  };
+  /** 資料の欄を出す。内蔵ブラウザーを隠したままだと、その「隠す」が勝って出ないので、先に戻す。 */
+  const showSide = () => {
+    if (here?.visible !== undefined) setWeb({ ...here, visible: undefined });
+    setSideOpen(true);
   };
   const sideRef = useRef<HTMLElement | null>(null);
   const sideToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -2550,9 +2555,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         showToast(t("pop.error"), "error");
       });
     }
-    if (here) setWeb({ ...here, visible: undefined });
     sideOpener.current = layout.room ? null : button;
-    setSideOpen(true);
+    showSide();
     const tab = target === "changes" ? changesTab.current : sideRef.current?.querySelector<HTMLButtonElement>('[data-side-tab="'+target+'"]');
     if (!tab || tab.closest(".hidden, [hidden]")) {
       // 資料やメモは閉じない。狭い画面では開いている資料を手前に出す。
@@ -2834,9 +2838,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
               right={!showingWeb && layout.right} toggleLeft={toggleLeft} sideRef={sideToggleRef} leftRef={leftOpener} slot={setHeaderSlot}
               toggleSide={() => {
                 sideOpener.current = null;
-                if (here?.visible !== undefined) { setWeb({ ...here, visible: undefined }); setSideOpen(true); }
-                else if (layout.right) closeSide();
-                else setSideOpen(true);
+                if (layout.right && here?.visible === undefined) closeSide();
+                else showSide();
               }} />
             {!isTauri() ? <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-[12px] font-semibold text-amber-900">{t("demo.note")}</div> : null}
             {!showingWeb && <PendingRecording />}
@@ -2922,7 +2925,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                     });
                   } : undefined,
               }}
-              resizable={layout.right && !showingWeb}
+              shown={layout.right && !showingWeb}
               direct={selectedStaff}
               onDockTerminal={onDockTerminal}
               reviewKey={reviewKey}
@@ -2941,8 +2944,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                 else delete next[reviewKey];
                 return next;
               })}
-              onAutomatic={() => { if (!layout.right) setSideOpen(true); }}
-              autoAllowed={active && !showingWeb && (layout.right || layout.room) && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
+              onAutomatic={() => { if (!layout.right) showSide(); }}
+              autoAllowed={active && !showingWeb && (layout.right || sideRoom) && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
               fill
               office={office}
               run={run}

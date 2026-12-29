@@ -45,7 +45,7 @@ MOCK = """
           return now;
         }
         case "github_sign_in": window.signId = args.id; return new Promise((yes, no) => { window.signedIn = yes; window.signFailed = no; });
-        case "github_sign_in_stop": window.signStopped = (window.signStopped ?? 0) + 1; window.signFailed?.("GITHUB_SIGNIN_STOPPED"); return null;
+        case "github_sign_in_stop": if (args.id !== window.signId) return null; window.signStopped = (window.signStopped ?? 0) + 1; window.signFailed?.("GITHUB_SIGNIN_STOPPED"); return null;
         case "plugin:shell|open": case "plugin:opener|open_url": case "open_external_url": pages.push(args); return null;
 """
 

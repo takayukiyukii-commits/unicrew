@@ -210,6 +210,61 @@ it("サインインが切れた・別の人に替わったら、ほかの種類�
   expect(rows()).toEqual([]);
 });
 
+it("サインインしていないとき、2つの種類の答えがどちらの順に届いても、することが消えない", async () => {
+  for (const first of ["pulls", "issues"]) {
+    const fail: Record<string, (e: string) => void> = {};
+    vi.mocked(githubInbox).mockImplementation((section) => new Promise((_, no) => { fail[section] = no; }));
+    await draw();
+    await open("pulls");
+    await press("[data-inbox-section=issues]");
+    const second = first === "pulls" ? "issues" : "pulls";
+    await act(async () => fail[first]("GITHUB_SIGNIN"));
+    await act(async () => fail[second]("GITHUB_SIGNIN"));
+    expect(steps(), first).toEqual(["signin"]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+  }
+});
+
+it("別の人に替わる前に頼んだ分が遅れて届いても、いまの人の一覧を消さず、前の人の一覧も出さない", async () => {
+  const late: ((value: Inbox) => void)[] = [];
+  const mine = inbox({ viewer: "new-user", rows: [row({ number: 2 })] });
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise((ok) => { late.push(ok); }));
+  await draw();
+  await open("pulls");
+  vi.mocked(githubInbox).mockResolvedValue(mine);
+  await press("[data-inbox-section=issues]");
+  expect(rows()).toEqual(["demo/trip#2"]);
+  await act(async () => late[0](inbox({ viewer: "old-user", rows: [row({ number: 1 })] })));
+  expect(rows()).toEqual(["demo/trip#2"]);
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual(["demo/trip#2"]);
+  expect(githubInbox).toHaveBeenCalledTimes(3);
+  // 見ている一覧の分が遅れて届いたときは、読み直して、いまの人の一覧を出す。
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise((ok) => { late.push(ok); }));
+  await press("[data-inbox-refresh]");
+  vi.mocked(githubInbox).mockResolvedValue(inbox({ viewer: "third-user", rows: [row({ number: 3 })] }));
+  await press("[data-inbox-section=issues]");
+  await press("[data-inbox-refresh]");
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual([]);
+  await act(async () => late[1](mine));
+  expect(rows()).toEqual(["demo/trip#3"]);
+});
+
+it("ほかの種類の答えで別の人に替わったと分かったら、見ている一覧も空のままにせず読み直す", async () => {
+  await draw();
+  await open("pulls");
+  let done!: (value: Inbox) => void;
+  vi.mocked(githubInbox).mockReturnValueOnce(new Promise((ok) => { done = ok; }));
+  await press("[data-inbox-section=issues]");
+  await press("[data-inbox-section=pulls]");
+  expect(rows()).toEqual(["demo/trip#7"]);
+  vi.mocked(githubInbox).mockResolvedValue(inbox({ viewer: "other-user", rows: [row({ number: 2 })] }));
+  await act(async () => done(inbox({ viewer: "other-user", rows: [] })));
+  expect(rows()).toEqual(["demo/trip#2"]);
+});
+
 it("サインインし直す前に頼んだ分が、後から届いても出さない", async () => {
   await draw();
   let late!: (value: Inbox) => void;
@@ -284,7 +339,7 @@ it("サインインをやめたら元の案内へ戻り、遅れて届いた番�
   await press("[data-inbox-step=signin]");
   await act(async () => code("ABCD-1234"));
   await press(".inbox-state .inbox-link");
-  expect(githubSignInStop).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(githubSignInStop).mock.calls).toEqual([[vi.mocked(githubSignIn).mock.calls[0][0]]]);
   await act(async () => { code("WXYZ-9876"); fail("GITHUB_SIGNIN_STOPPED"); });
   expect(dialog.querySelector("[data-inbox-code]")).toBeNull();
   expect(steps()).toEqual(["signin"]);
@@ -312,6 +367,13 @@ it("番号が出る前でも、サインインをやめられる。閉じたら�
   expect(githubSignInStop).toHaveBeenCalledTimes(2);
   await open();
   expect(steps()).toEqual(["signin"]);
+  // 画面ごと無くなるときも止める。止めるのは、いつも頼んだその1回だけ。
+  await press("[data-inbox-step=signin]");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const ids = (calls: unknown[][]) => calls.map(([id]) => id);
+  expect(ids(vi.mocked(githubSignInStop).mock.calls)).toEqual(ids(vi.mocked(githubSignIn).mock.calls));
+  expect(new Set(ids(vi.mocked(githubSignIn).mock.calls)).size).toBe(3);
 });
 
 it("GitHub CLI が無ければ入手先だけを出し、入れて戻ってきたら自動で続ける", async () => {

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -60,9 +61,15 @@ class Scope(unittest.TestCase):
                 release_scope.others("3.0.0")
 
     def test_real_list(self):
-        for version in release_scope.windows_only():
+        only = release_scope.windows_only()
+        for version in only:
             for suffix in (".md", ".en.md"):
                 self.assertTrue((ROOT / "public/whatsnew" / (version + suffix)).is_file(), version + suffix)
+        # README の案内と一覧の片方だけを直すと、3 OS 分を作るか、案内が違うまま出る。
+        version = json.loads((ROOT / "package.json").read_bytes())["version"]
+        told = re.findall(r"Mac と Linux は \[([0-9.]+)\]\(\S+/tag/v\1\).*?([0-9.]+) は Windows だけに出しています",
+                          (ROOT / "README.md").read_text(encoding="utf8"))
+        self.assertEqual(told, [(only[version], version)] if version in only else [])
 
 
 class Files(unittest.TestCase):

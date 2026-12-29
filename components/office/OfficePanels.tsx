@@ -1302,7 +1302,7 @@ export function OfficeSide({
   settings,
   onInquiry,
   onOpenStaff,
-  resizable = false,
+  shown = false,
   fill = false,
 }: {
   office: Office;
@@ -1310,7 +1310,8 @@ export function OfficeSide({
   theme: OfficeTheme;
   changesTab?: React.Ref<HTMLButtonElement>;
   threadNavigation: ThreadNavigation;
-  resizable?: boolean;
+  /** 右の欄が画面に出ているか */
+  shown?: boolean;
   direct: Staff | null;
   onDockTerminal?: () => void;
   reviewKey: string;
@@ -1379,11 +1380,19 @@ export function OfficeSide({
       setChoosing(false);
     }
   };
-  const automaticRef = useRef(onAutomatic);
-  useEffect(() => { automaticRef.current = onAutomatic; });
-  const allowed = autoAllowed && !choosing && settings.reviewAuto === true
-    // 右欄の順番を変えた人は、開いたときの欄（先頭）を見ている間も自動で開く（追補644）。
-    && tab !== "threads" && (tab === "deliveries" || tab === firstSideTab(settings.sideTabs)) && !review && !creating;
+  const automaticRef = useRef(() => {});
+  useEffect(() => {
+    automaticRef.current = () => {
+      if (threadNavigation.active) threadNavigation.remember(false);
+      onAutomatic?.();
+    };
+  });
+  /** 閉じるたびに増える。大きさを調べている間に閉じた人の前で、欄を開き直さない。 */
+  const closings = useRef(0);
+  useEffect(() => { if (!shown) closings.current++; }, [shown]);
+  const allowed = autoAllowed && !choosing && settings.reviewAuto === true && !review && !creating
+    // 欄を見ている間は、納品か、開いたときの欄（先頭。順番は変えられる・追補644）からだけ移る。
+    && (!shown || (tab !== "threads" && (tab === "deliveries" || tab === firstSideTab(settings.sideTabs))));
   useEffect(() => {
     // 切替前の納品や画面を閉じていた間の結果では開かない。作業中に担当から届いた分は最後にまとめる。
     const active = allowed && !!workspace && isTauri() && !document.hidden && window.matchMedia("(min-width: 64rem)").matches;
@@ -1393,14 +1402,15 @@ export function OfficeSide({
     previous.current = { key: reviewKey, ids: new Set(run.deliveries.map((d) => d.id)) };
     if (!active || !newFiles.length) return;
     let current = true;
-    const visible = () => current && !document.hidden && window.matchMedia("(min-width: 64rem)").matches;
+    const closed = closings.current;
+    const visible = () => current && closed === closings.current && !document.hidden && window.matchMedia("(min-width: 64rem)").matches;
     void (async () => {
       try {
         const status = await largeChange(workspace, branch, newFiles.map((d) => d.artifact.target));
         if (!status || !visible() || !status.paths.length || (branch && status.history?.branch !== branch)) return;
         setAutomatic({ key: reviewKey, status });
         setTab("changes");
-        automaticRef.current?.();
+        automaticRef.current();
       } catch (err) {
         if (!visible() || String(err).includes("NOT_A_REPO")) return;
         console.warn("変更の大きさを確認できませんでした", err);
@@ -1424,7 +1434,7 @@ export function OfficeSide({
   const tabs = sideTabOrder(settings.sideTabs).map((key) => tabList.find((x) => x.key === key)!);
   return (
     <section className={fill ? "flex h-full w-full min-h-0 flex-col overflow-hidden bg-white text-slate-900" : `pointer-events-auto flex max-h-full w-[300px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl ${card(theme.dark)}`}>
-      {resizable && <RightPaneDivider kind={review ? "review" : "side"} saved={settings.rightPaneWidths?.[review ? "review" : "side"]} />}
+      {shown && <RightPaneDivider kind={review ? "review" : "side"} saved={settings.rightPaneWidths?.[review ? "review" : "side"]} />}
       {review && <ReviewPane key={JSON.stringify([reviewKey,review.file,review.comparison])} memo={memo} onMemo={onMemo}
         sequence={opened?.key===reviewKey?opened.sequence:undefined}
         onMove={(index)=>{

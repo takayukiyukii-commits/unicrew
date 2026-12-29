@@ -87,5 +87,7 @@ export function useChatLayout(id: string | null, mounted: boolean, active: boole
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [leftOpen, closeLeft]);
-  return { root, measured: width > 0, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible };
+  return { root, measured: width > 0, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible,
+    /** 資料の欄を会話の横に並べられるか。layout.room は、内蔵ブラウザーや関連スレッドを並べるときの、もっと狭い幅でも真になる。 */
+    sideRoom: normal.room };
 }

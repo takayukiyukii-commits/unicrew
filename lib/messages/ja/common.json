@@ -2195,7 +2195,7 @@
   "settingsItem.reviewColors": "差分の色",
   "settingsItem.reviewAuto": "大きな変更があれば右欄を開く",
   "reviewSettings.hint": "チャットの右欄で変更を見るときの設定です。行には色と一緒に ＋ と − を付けます。",
-  "reviewSettings.autoHint": "広い画面で納品欄を表示中に、今回受け取ったファイルのうち、未コミットの変更が3ファイル以上、または追加・削除が合計50行以上なら開きます。ステージ前後を別々に数えます。",
+  "reviewSettings.autoHint": "会話の横に右欄を並べられる広い窓で働きます。今回受け取ったファイルのうち、未コミットの変更が3ファイル以上、または追加・削除が合計50行以上なら、右欄に［変更］を出します。右欄で［納品］や先頭の欄のほかを見ているときは、そのままにします。ステージ前後は別々に数えます。",
   "reviewSettings.unified": "上下に並べる",
   "reviewSettings.split": "左右に並べる",
   "reviewSettings.normal": "緑と赤",
