@@ -119,7 +119,7 @@ Tauri + Next.js / React
 
 ### 配布バイナリ
 
-Windows は[最新版](https://github.com/takayukiyukii-commits/unicrew/releases/latest)、Mac と Linux は [0.12.4](https://github.com/takayukiyukii-commits/unicrew/releases/tag/v0.12.4) のファイルをダウンロードして、インストールしてください。0.13.2 は Windows だけに出しています。
+Windows は[最新版](https://github.com/takayukiyukii-commits/unicrew/releases/latest)、Mac と Linux は [0.12.4](https://github.com/takayukiyukii-commits/unicrew/releases/tag/v0.12.4) のファイルをダウンロードして、インストールしてください。0.13.3 は Windows だけに出しています。
 
 | OS | ファイル |
 |---|---|
@@ -296,7 +296,7 @@ Codex は任意です。使う場合は設定で導入・ログインを確認�
 - 配布物に付いている **minisign 署名（`.sig`）を検証してから**適用します。署名が合わないものは適用されません
 - Windows 版は Authenticode 署名済みの実行ファイルに対して更新署名を作っているため、
   **手元で差し替えたビルドでは更新が通りません**（正規の配布物だけが更新される設計です）
-- Mac と Linux の 0.12.4 で［アップデートを確認］を押すと、「更新の確認に失敗しました（ネットワークをご確認ください）」と出ます。0.13.2 に Mac と Linux のファイルが無いためで、故障ではありません。0.12.4 をそのままお使いください。
+- Mac と Linux の 0.12.4 で［アップデートを確認］を押すと、「更新の確認に失敗しました（ネットワークをご確認ください）」と出ます。0.13.3 に Mac と Linux のファイルが無いためで、故障ではありません。0.12.4 をそのままお使いください。
 
 ## データはどこに保存されるか
 

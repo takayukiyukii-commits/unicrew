@@ -3,7 +3,7 @@
 use super::{gh, repository, start, Section, FORMAT, LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
+use std::{collections::HashSet, future::Future, path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, task::JoinSet, time::timeout};
 
 /// 調べるフォルダの数と、1つを待つ時間。遅いディスクや切れた共有フォルダで、一覧を待たせない。
@@ -178,6 +178,26 @@ fn answer(code: Option<i32>, data: Vec<u8>) -> Result<Vec<u8>, String> {
     }
 }
 
+/// gh が GitHub の鍵を持っているか。鍵は受け取らず、終わり方だけを見る。1 は、鍵が無いか、期限が切れて使えない。
+/// 確かめられなかったときは、持っていることにして、読めなかった理由をそのまま出す。
+async fn has_key() -> bool {
+    let command = || {
+        let mut command = gh(&["auth", "token", "--hostname", "github.com"].map(str::to_owned));
+        command.stdout(Stdio::null());
+        command
+    };
+    let code = async { start(command).await.ok()?.wait().await.ok()?.code() };
+    timeout(READ_WAIT, code).await.ok().flatten() != Some(1)
+}
+
+/// サインインしないまま尋ねても、GitHub は「回数の上限」と答える。返事だけでは見分けられないので、読めなかったときだけ gh に確かめる。
+async fn tell(read: Result<Inbox, String>, has_key: impl Future<Output = bool>) -> Result<Inbox, String> {
+    match read {
+        Err(code) if code == "GITHUB_QUERY" && !has_key.await => Err(SIGN_IN.into()),
+        read => read,
+    }
+}
+
 fn clean(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
@@ -257,7 +277,7 @@ pub(crate) async fn github_inbox(
     let (here, repos) = repositories(here, folders).await;
     let args = args(section, closed, &repos, here.is_some())?;
     let data = timeout(READ_WAIT, ask(args)).await.map_err(|_| "GITHUB_TIMEOUT")??;
-    parse(&data, section, &repos, here)
+    tell(parse(&data, section, &repos, here), has_key()).await
 }
 
 #[cfg(test)]
@@ -343,6 +363,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_person_who_never_signed_in_is_asked_to_sign_in() {
+        // サインインしないまま尋ねたときの、GitHub の実際の返事（2026-12-29・IP は例示用）。
+        let limit = || json!({"message":"API rate limit exceeded for 203.0.113.5. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)",
+            "documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"});
+        assert_eq!(tell(read(&limit(), &[], None), async { false }).await.unwrap_err(), SIGN_IN);
+        // 鍵のある人の上限は、少し待てば直る。
+        assert_eq!(tell(read(&limit(), &[], None), async { true }).await.unwrap_err(), "GITHUB_QUERY");
+        // 理由がほかにはっきりしているときと、読めたときは、鍵を確かめない。
+        assert_eq!(tell(Err(OFFLINE.into()), async { unreachable!() }).await.unwrap_err(), OFFLINE);
+        assert!(tell(read(&json!({"data":{"viewer":{"login":"me"}}}), &[], None), async { unreachable!() }).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn folders_without_a_github_repository_are_skipped() {
         let root = tempfile::tempdir().unwrap();
         let plain = root.path().join("plain");
@@ -366,6 +399,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "手元の GitHub CLI のサインインで、実際に1回ずつ読む（件数だけを出す）"]
     async fn reads_the_signed_in_account() {
+        assert!(has_key().await);
         for section in [Section::Pulls, Section::Issues] {
             for closed in [false, true] {
                 let start = std::time::Instant::now();
