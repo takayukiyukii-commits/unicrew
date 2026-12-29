@@ -75,11 +75,11 @@ def verify(browser, lang, width):
         page = ctx.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(URL)
-        page.locator("[data-device-login]").click()
+        # 一部の人で試している間、初回の案内と会話の見出しに入口を出さない（押しても使えないため）。
+        page.locator("[data-walkthrough]").wait_for()
+        expect(page.locator("[data-device-login], [data-owner-active]")).to_have_count(0)
         panel = page.locator("[data-device-panel]")
-        expect(panel).to_be_visible()
-        page.locator("[data-owner-close]").click()
-        assert page.evaluate("window.ownerActions") == ["info"]
+        assert page.evaluate("window.ownerActions") == []
         page.evaluate("localStorage.setItem('unicrew.walkthroughDone','v1')")
         page.reload()
         expect(page.locator("[data-boss-composer]").first).to_be_visible()

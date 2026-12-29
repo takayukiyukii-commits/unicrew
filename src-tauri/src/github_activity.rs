@@ -5,10 +5,12 @@ use std::process::Stdio;
 use tokio::io::AsyncReadExt;
 
 pub(super) mod actions;
+pub(super) mod inbox;
 pub(super) mod logs;
 pub(super) mod pull_list;
 pub(super) mod pull_status;
 pub(super) mod review;
+pub(super) mod sign_in;
 pub(super) mod topics;
 
 const LIMIT: u64 = 2 * 1024 * 1024;
@@ -94,18 +96,33 @@ async fn query(args: &[String]) -> Result<Vec<u8>, String> {
     query_limited(args, LIMIT).await
 }
 
-async fn query_limited(args: &[String], limit: u64) -> Result<Vec<u8>, String> {
+/// 頼んだ側が消えたら道具も終わる形。標準エラーは捨てる（要るところだけ付け直す）。
+fn tied(cli: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    cli.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+}
+
+/// 質問や更新の案内を挟ませずに gh を動かす形。
+fn gh(args: &[String]) -> tokio::process::Command {
     let mut cli = super::build_silent_command("gh");
-    cli.args(args)
+    tied(&mut cli)
+        .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cli.spawn().map_err(|error| match error.kind() {
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+    cli
+}
+
+/// 道具を探すところから、画面のほかの処理を止めない場所で始める。PATH に切れた共有フォルダがあると、そこで待たされる。
+async fn start(command: impl FnOnce() -> tokio::process::Command + Send + 'static) -> std::io::Result<tokio::process::Child> {
+    tokio::task::spawn_blocking(move || command().spawn()).await.map_err(std::io::Error::other)?
+}
+
+async fn query_limited(args: &[String], limit: u64) -> Result<Vec<u8>, String> {
+    let mut child = gh(args).spawn().map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => "GITHUB_MISSING",
         _ => "GITHUB_QUERY",
     })?;

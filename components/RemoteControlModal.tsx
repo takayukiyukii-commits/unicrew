@@ -19,6 +19,7 @@ import { RemoteControlOutputParser } from "@/lib/remote-control";
 import { runCodexRc, type CodexRcPair } from "@/lib/codex-remote";
 import { useTranslation } from "@/lib/i18n";
 import { showDevices } from "@/lib/office/owner-link";
+import { LINK_TRIAL } from "@/lib/office/link-trial";
 
 interface Props {
   open: boolean;
@@ -248,8 +249,8 @@ export function RemoteControlModal({ open, onClose, workspace }: Props) {
           </button>
         </div>
 
-        <button type="button" data-connect-owner="" className="mx-4 mt-3 rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm font-semibold"
-          onClick={()=>{onClose();void showDevices()}}>{t("devices.title")}</button>
+        {!LINK_TRIAL && <button type="button" data-connect-owner="" className="mx-4 mt-3 rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm font-semibold"
+          onClick={()=>{onClose();void showDevices()}}>{t("devices.title")}</button>}
         <div className="shrink-0 px-3 pt-2 flex items-center gap-1 border-b border-[var(--color-border)]">
           {tabBtn("claude", t("rc.tabClaude"))}
           {tabBtn("codex", t("rc.tabCodex"))}

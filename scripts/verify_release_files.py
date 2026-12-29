@@ -1,4 +1,4 @@
-"""Windows 上で配布先から取得し直し、3 OS の配布物と更新一覧を照合する。"""
+"""Windows 上で配布先から取得し直し、配布物と更新一覧を照合する。配る OS は release_scope.py が決める。"""
 import argparse
 import hashlib
 import json
@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from release_draft import ROOT, api, check_tag, require, target
+from release_scope import others
 
 
 def unique(pairs):
@@ -22,20 +23,31 @@ def unique(pairs):
 
 def layout(version):
     require(re.fullmatch(r"\d+\.\d+\.\d+", version), "版を確認できません")
-    app = "UNICREW_universal.app.tar.gz"
     nsis = f"UNICREW_{version}_x64-setup.exe"
     msi = f"UNICREW_{version}_x64_ja-JP.msi"
-    linux = f"UNICREW_{version}_amd64"
-    image = linux + ".AppImage"
-    platforms = {
-        "windows-x86_64": msi, "windows-x86_64-msi": msi, "windows-x86_64-nsis": nsis,
-        "linux-x86_64": image, "linux-x86_64-appimage": image, "linux-x86_64-deb": linux + ".deb",
-        "linux-x86_64-rpm": f"UNICREW-{version}-1.x86_64.rpm",
-        **{f"darwin-{arch}{suffix}": app for arch in ("x86_64", "aarch64") for suffix in ("", "-app")},
-    }
+    platforms = {"windows-x86_64": msi, "windows-x86_64-msi": msi, "windows-x86_64-nsis": nsis}
+    unsigned = {"latest.json"}
+    if others(version) is None:
+        app = "UNICREW_universal.app.tar.gz"
+        linux = f"UNICREW_{version}_amd64"
+        image = linux + ".AppImage"
+        platforms |= {
+            "linux-x86_64": image, "linux-x86_64-appimage": image, "linux-x86_64-deb": linux + ".deb",
+            "linux-x86_64-rpm": f"UNICREW-{version}-1.x86_64.rpm",
+            **{f"darwin-{arch}{suffix}": app for arch in ("x86_64", "aarch64") for suffix in ("", "-app")},
+        }
+        unsigned.add(f"UNICREW_{version}_universal.dmg")
     signed = set(platforms.values())
-    names = signed | {s + ".sig" for s in signed} | {"latest.json", f"UNICREW_{version}_universal.dmg"}
-    return platforms, names
+    return platforms, signed | {s + ".sig" for s in signed} | unsigned
+
+
+def check_others(meta, version, body):
+    """Windows だけの版のとき、Mac と Linux の人が説明の先頭から受け取りに行け、その版がいまも配られているか。"""
+    _, names = layout(version)
+    require(f"/releases/tag/v{version})" in (body or "").partition("\n## ")[0], "説明の先頭に Mac と Linux の行き先がありません")
+    require(meta["tag_name"] == "v" + version and meta["draft"] is False
+            and {n for n in names if n.endswith((".dmg", ".AppImage", ".deb", ".rpm"))} <= {a["name"] for a in meta["assets"]},
+            "Mac と Linux の人が使う版が配られていません")
 
 
 def entries(meta, version, published):
@@ -45,7 +57,7 @@ def entries(meta, version, published):
     _, names = layout(version)
     assets = meta["assets"]
     require(len(assets) == len(names) and {a["name"] for a in assets} == names,
-            "配布物・署名・更新一覧の14点がそろっていません")
+            f"配布物・署名・更新一覧の{len(names)}点がそろっていません")
     for a in assets:
         require(type(a["id"]) is int and a["id"] > 0 and a["state"] == "uploaded"
                 and 0 < a["size"] < 2 ** 31 and re.fullmatch("sha256:[a-f0-9]{64}", a["digest"]),
@@ -109,6 +121,7 @@ def main():
     version = json.loads((ROOT / "package.json").read_bytes())["version"]
     tag = "v" + version
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    keep = others(version)
 
     def current():
         if args.published:
@@ -118,6 +131,8 @@ def main():
             target(api, prefix, tag, commit, "", args.release_id)
             meta = api(prefix + "/releases/" + str(args.release_id))
         require(meta["id"] == args.release_id, "指定した配布先と違います")
+        if keep:
+            check_others(api(prefix + "/releases/tags/v" + keep), keep, meta["body"])
         return entries(meta, version, args.published)
 
     assets = current()
@@ -130,7 +145,10 @@ def main():
     config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_bytes())
     verify(directory, version, repo, assets, config["plugins"]["updater"]["pubkey"])
     require(assets == current(), "確認中に配布物が変わりました")
-    print("OK", tag, commit, "14点、更新先11件、更新用署名6件、Windowsのインストーラー2件と中の本体2件の発行元と時刻")
+    platforms, names = layout(version)
+    print("OK", tag, commit, f"Windows だけの版（Mac と Linux は {keep}）" if keep else "3 OS の版",
+          f"{len(names)}点、更新先{len(platforms)}件、更新用署名{len(set(platforms.values()))}件、"
+          "Windowsのインストーラー2件と中の本体2件の発行元と時刻")
 
 
 if __name__ == "__main__":

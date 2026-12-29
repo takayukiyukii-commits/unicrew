@@ -34,6 +34,7 @@ import {
 import { InstallFailedFallback } from "@/components/InstallFailedFallback";
 import { markWalkthroughDone } from "@/lib/walkthrough";
 import { showDevices } from "@/lib/office/owner-link";
+import { LINK_TRIAL } from "@/lib/office/link-trial";
 import { useTranslation } from "@/lib/i18n";
 
 interface Props {
@@ -217,8 +218,8 @@ export function Walkthrough({ open, onClose, onOpenOffice, onConnect, onStart, o
               </div>
             </div>
           </div>
-          <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-panel-accent)] hover:bg-[var(--color-surface)]"
-            onClick={()=>void showDevices()}>{t("devices.title")}</button>
+          {!LINK_TRIAL && <button type="button" data-device-login="" className="ml-auto max-w-36 rounded-lg px-2 py-1.5 text-xs text-[var(--color-panel-accent)] hover:bg-[var(--color-surface)]"
+            onClick={()=>void showDevices()}>{t("devices.title")}</button>}
           <button
             onClick={finish}
             className="p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-muted)]"

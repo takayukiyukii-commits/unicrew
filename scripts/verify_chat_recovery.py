@@ -1,12 +1,14 @@
 """配布用の out を Python Playwright と Chromium で検査する。通信と実アプリへの操作は行わない。"""
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, expect, sync_playwright
 
-OUT = (Path(__file__).resolve().parents[1] / "out").resolve()
+# 直す前の版でも同じ検査を回せるように、画面の置き場を UNICREW_SCREEN で替えられる。
+OUT = Path(os.environ.get("UNICREW_SCREEN") or Path(__file__).resolve().parents[1] / "out").resolve()
 VERSION = json.loads((OUT.parent / "package.json").read_text(encoding="utf8"))["version"]
 URL = "https://unicrew.local.test"
 RUN = "unicrew.projects.run.v1."
@@ -91,6 +93,35 @@ if (location.origin === "https://unicrew.local.test" && self === top) {
   };
 }
 """.replace("APP_VERSION", json.dumps(VERSION))
+
+
+def details(page):
+    """会話の右上の詳細のカード。広い画面では自分で開くので、ボタンが「閉じている」のまま落ち着いたときだけ押して出す。"""
+    toggle = page.locator("[data-toggle-details]:visible").first
+    toggle.wait_for()
+    card = page.locator("[data-thread-details-card]")
+    for _ in range(12):
+        try:
+            card.wait_for(timeout=600)
+            return card
+        except PlaywrightTimeout:
+            # 混んだ PC では開くのが遅れる。開きかけを押すと、出たカードを自分で閉じてしまう。
+            if toggle.get_attribute("aria-expanded") == "false":
+                toggle.click()
+    raise AssertionError("詳細のカードが出ない")
+
+
+# 会話のフォルダが local/demo につながっているときの一覧。github_inbox を見る検査が switch の先頭に足す。
+INBOX = 'case "github_inbox": return {viewer:"sample-user",here:"local/demo",rows:[],more:false,unread:[]};'
+
+
+def github_details(page, kind="pulls"):
+    """右上のカード → 一覧 →「くわしく見る・AI に頼む」。ブランチの検査や返信まで扱う窓を返す。"""
+    details(page).locator(f"[data-github-entry={kind}]").click()
+    page.locator("dialog[data-github-inbox][open] [data-inbox-detail]").click()
+    panel = page.locator("dialog[data-github-dialog][open]")
+    panel.wait_for()
+    return panel
 
 
 def recovery(ctx, lang, name, main):

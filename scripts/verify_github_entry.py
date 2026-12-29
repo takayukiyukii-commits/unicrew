@@ -1,13 +1,14 @@
-"""GitHubの一覧、本文と関連会話の移動。架空の応答だけを使用し、投稿操作なし。"""
+"""会話のリポジトリのくわしい画面（一覧からの入口・本文・関連会話への移動）。架空の応答だけを使用し、投稿操作なし。"""
 import json
 import sys
 from pathlib import Path
-from verify_chat_recovery import BRIDGE, URL, RUN, expect, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, INBOX, URL, RUN, details, expect, github_details, route, seed, sync_playwright
 
 MOCK = """
       window.qaGit ??= {reads:[], mutations:[]};
       if (cmd.startsWith("github_") && cmd.includes("change")) qaGit.mutations.push(cmd);
       switch(cmd) {
+        """+INBOX+"""
         case "workspace_status":
           if(window.qaMode==="repo") throw Error("NOT_A_REPO");
           return {paths:[],history:{branch:"main",commits:[{id:"a".repeat(40),title:"Example"}]}};
@@ -32,18 +33,9 @@ MOCK = """
         }
 """
 
-def verify(browser,out,lang,width,mode="normal"):
+def verify(browser,out,lang,width,hidden=False):
     data,_=seed(lang,None)
-    key="unicrew.projects.v1"
-    projects=json.loads(data[key])
-    people=projects[0]["conversations"]
-    if mode=="folder":
-        for person in people:
-            person.pop("workspace",None)
-        projects=[dict(id="unassigned:"+person["id"],workspace=None,conversations=[person]) for person in people]
-        data[key]=json.dumps(projects)
-        data["unicrew.offices.v1"]=json.dumps(people)
-    if mode=="hidden":
+    if hidden:
         data["unicrew.settings.v2"]=json.dumps(dict(authMode="subscription",chatHideIssues=True))
     existing=json.dumps(["other",1],separators=(",",":"))
     current=json.dumps(["demo",1],separators=(",",":"))
@@ -55,52 +47,31 @@ def verify(browser,out,lang,width,mode="normal"):
     with browser.new_context(locale=lang,viewport=dict(width=width,height=860),service_workers="block") as ctx:
         ctx.route("**/*",route)
         ctx.set_default_timeout(6000)
-        bridge=BRIDGE.replace("DATA",json.dumps(data)).replace("switch (cmd) {",MOCK)
-        if mode=="web":
-            bridge+="\ndelete window.__TAURI_INTERNALS__;"
-        ctx.add_init_script(bridge)
+        ctx.add_init_script(BRIDGE.replace("DATA",json.dumps(data)).replace("switch (cmd) {",MOCK))
         page=ctx.new_page()
         errors=[]
         page.on("pageerror",lambda e:errors.append(e.name))
         page.goto(URL)
         field=page.locator("[data-boss-composer]:visible").first
         field.wait_for()
-        if not page.locator("[data-github-entry]:visible").count():
-            page.keyboard.press("Control+b")
-        pulls=page.locator("[data-github-entry=pulls]:visible").first
-        issues=page.locator("[data-github-entry=issues]:visible")
-        pulls.wait_for()
-        if mode=="hidden":
-            expect(issues).to_have_count(0)
+        card=details(page)
+        if hidden:
+            expect(card.locator("[data-github-entry=issues]")).to_have_count(0)
+            card.locator("[data-github-entry=pulls]").click()
+            expect(page.locator("dialog[data-github-inbox][open] [data-inbox-section]")).to_have_count(1)
             print("UI_GITHUB hidden OK",flush=True)
             return
-        issues.first.wait_for()
-        if mode=="normal":
-            page.screenshot(path=str(out/f"entry-{lang}-{width}.png"),animations="disabled")
         popup=page.locator("dialog[data-github-dialog][open]").first
-        def open_entry(kind):
-            button=page.locator(f"[data-github-entry={kind}]:visible").first
-            button.focus()
-            page.keyboard.press("Enter")
-            popup.wait_for()
-        if mode in ("folder","web"):
-            open_entry("issues")
-            expect(popup.get_by_role("alert").first).to_be_visible()
-            expect(popup.locator("[aria-pressed]")).to_have_count(0)
-            print("UI_GITHUB",mode,"OK",flush=True)
-            return
+        def open_entry(kind): github_details(page,kind)
         for error in ["repo","origin","login"]:
             page.evaluate("m=>window.qaMode=m",error)
             open_entry("issues")
-            if error=="login": popup.locator("button[aria-pressed=true]").first.click()
             expect(popup.get_by_role("alert").first).to_be_visible()
             page.keyboard.press("Escape")
             expect(popup).to_have_count(0)
         page.evaluate("window.qaMode=null")
         for kind in ["pulls","issues"]:
             open_entry(kind)
-            if kind=="pulls": assert page.evaluate("qaGit.reads.length")==0
-            popup.locator("button[aria-pressed=true]").first.click()
             detail=popup.locator("[data-github-description]")
             detail.locator("button").first.click()
             expect(detail).to_contain_text("Review the desktop")
@@ -126,6 +97,6 @@ if __name__=="__main__":
     out=Path(sys.argv[1])
     out.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as p, p.chromium.launch() as b:
-        for mode in ["hidden","folder","web"]: verify(b,out,"ja",1360,mode)
+        verify(b,out,"ja",1360,hidden=True)
         for lang in ["ja","en"]:
             for width in [1360,390]: verify(b,out,lang,width)

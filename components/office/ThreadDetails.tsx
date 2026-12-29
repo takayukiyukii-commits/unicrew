@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ChevronRight, RefreshCw, SlidersHorizontal, SquareMenu, Monitor, FolderTree, FolderOpen, FolderPlus, SquareTerminal, Play,
   GitBranch, FileDiff, FolderGit2, GitMerge, GitPullRequest, CircleDot, Globe, ExternalLink,
   CalendarClock, MessagesSquare, PanelRight, Activity, Inbox, Gauge, MessageSquareText, Cpu, MemoryStick,
@@ -26,6 +27,8 @@ import { activity, category, storedActivity, listTitle, arrangement, listChange 
 import type { GitHubSection } from "@/lib/office/github";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
 import { placeCard } from "@/lib/office/card-place";
+import { keepDetailsCard, useDetailsCardClosed } from "@/lib/office/details-card";
+import { ago } from "@/lib/office/github-inbox";
 import { ChatButton } from "./ChatHint";
 import type { ChatNavigation } from "./ChatHeader";
 import { UsagePopup } from "./UsagePopup";
@@ -47,17 +50,26 @@ type Props = {
 };
 
 // T3 Code ThreadDetails の行構成を調整。Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
+/** 会話の欄が広く、カードを右に並べておけるか（境目は chat.css の --details-mode）。 */
+const beside = (el: Element) => getComputedStyle(el).getPropertyValue("--details-mode").trim() === "inline";
+const sidePanel = (area: Element) => area.parentElement?.querySelector<HTMLElement>(":scope > .unicrew-side");
+
 /**
  * 会話の欄が狭いときは押したボタンの下、広いときは専用の余白の中に置く。
  * 位置は画面に出た箱から決め、置いたあとに測り直す（親の作りや拡大で基準がずれても、窓の外へ出さない）。
  */
 function settle(card: HTMLElement, button: HTMLElement) {
   const { style } = card;
-  const inline = getComputedStyle(card).getPropertyValue("--details-mode").trim() === "inline";
+  const inline = beside(card);
   card.setAttribute("data-floating","");
-  const area = card.closest(".crew-main") ?? document.documentElement;
+  const area = card.closest<HTMLElement>(".crew-main") ?? document.documentElement;
   const bounds = area.getBoundingClientRect();
-  const at = placeCard(button.getBoundingClientRect(), bounds, {
+  // 資料の欄は会話の上に浮いて出る。両方を読めるように、カードはその左に並べる。
+  const side = inline ? sidePanel(area) : null;
+  const edge = side && side.dataset.overlay !== "true" && side.getClientRects().length ? side.getBoundingClientRect().left + 2 : Infinity;
+  const at = placeCard(button.getBoundingClientRect(), {
+    left: bounds.left, top: bounds.top, bottom: bounds.bottom, right: Math.min(bounds.right, edge),
+  }, {
     width: window.innerWidth, height: inline ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight,
   }, inline);
   style.width = at.width+"px";
@@ -75,7 +87,23 @@ function settle(card: HTMLElement, button: HTMLElement) {
     style.left = at.left+(at.left-seen.left)/scale+"px";
     style.top = at.top+(at.top-seen.top)/scale+"px";
   }
+  // 会話の本文は、カード（と資料の欄）の左までに収める。
+  if (inline) area.style.setProperty("--details-room", Math.ceil((bounds.right-at.left+10)/scale)+"px");
+  else area.style.removeProperty("--details-room");
 }
+
+type Status = Awaited<ReturnType<typeof workspaceStatus>>;
+/** 会話を移るたびに「確認中」へ戻さないよう、フォルダごとに最後に見た分を起動中だけ覚える。 */
+const lastSeen = new Map<string, Status>();
+function remember(folder: string, status: Status) {
+  lastSeen.delete(folder);
+  lastSeen.set(folder, status);
+  if (lastSeen.size > 30) lastSeen.delete(lastSeen.keys().next().value!);
+}
+/** 会話を次々に移る間や、仕事が終わった直後の書き込みの間は、Git を読み始めない。 */
+const READ_AFTER = 600;
+/** カードは出したままなので、PCの負荷は見えている間だけ、この間隔で測り直す。 */
+const LOAD_EVERY = 30_000;
 
 const icons = {
   environment: Monitor, open: FolderTree, scripts: Play, branch: GitBranch, changes: FileDiff,
@@ -83,13 +111,15 @@ const icons = {
   threads: MessagesSquare, tasks: Activity, usage: Gauge, context: MessageSquareText, resources: Cpu,
 } satisfies Record<DetailSection, LucideIcon>;
 
-function Row({icon: Icon, children, end, onClick, title, mark, state}: {
+function Row({icon: Icon, children, end, onClick, title, mark, state, entry}: {
   icon?: LucideIcon; children: ReactNode; end?: ReactNode; onClick?: () => void; title?: string; mark?: ReactNode; state?: string;
+  entry?: GitHubSection;
 }) {
   const body = <>{Icon ? <Icon size={16} aria-hidden /> : mark}
     <span className="details-label">{children}</span>
     <span className="details-end">{end}{onClick && end === undefined && <ChevronRight size={14} aria-hidden />}</span></>;
-  return onClick ? <button type="button" className="details-row" title={title} onClick={onClick}>{body}</button> :
+  return onClick ? <button type="button" className="details-row" title={title} data-github-entry={entry}
+    aria-haspopup={entry && "dialog"} onClick={onClick}>{body}</button> :
     <div className="details-row" data-state={state} title={title}>{body}</div>;
 }
 
@@ -126,7 +156,15 @@ function Load() {
       setBusy(false);
     });
   }
-  useEffect(() => { check(); }, []);
+  useEffect(() => {
+    check();
+    const timer = window.setInterval(check, LOAD_EVERY);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
   const meter = (icon:LucideIcon,label:string,n?:number|null) => {
     const valid = typeof n==="number" && Number.isInteger(n) && n>=0 && n<=100;
     return <Meter icon={icon} label={label} percent={valid?n:undefined} value={valid?n+"%":"—"}/>;
@@ -161,45 +199,83 @@ function Schedule({item,open}: {item: Routine; open: () => void}) {
 
 export function ThreadDetails(props: Props) {
   const { t } = useOfficeT();
-  const [opened, setOpened] = useState(false);
+  const closed = useDetailsCardClosed();
+  const [wide, setWide] = useState(false);
+  const [popped, setPopped] = useState(false);
+  // 広い画面では会話の横に出したままにする。狭い画面では会話に重なるので、押したときだけ出す。
+  const opened = wide ? !closed : popped;
+  /** 本人が押して開いたときだけ、操作の位置をカードへ移す */
+  const pressed = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const label = useId();
+  /** 狭い画面のカードを片づける。横に出したままのカードは、ボタンでだけ閉じる。 */
   function close(focus = false) {
-    setOpened(false);
+    if (wide) return;
+    setPopped(false);
     if (focus) trigger.current?.focus({ preventScroll:true });
   }
+  function toggle() {
+    pressed.current = !opened;
+    if (wide) keepDetailsCard(!opened);
+    else setPopped(!opened);
+  }
+  useLayoutEffect(() => {
+    const area = trigger.current?.closest(".crew-main");
+    if (!area) return;
+    const check = () => {
+      // 左の一覧を並べる前の広さで決めると、中くらいの窓で一瞬だけ会話に重なって出る。
+      if (area.closest("[data-measuring]")) return;
+      const next = !!trigger.current && beside(trigger.current);
+      setWide(next);
+      if (next) setPopped(false);
+    };
+    check();
+    // 幅が変わったその回の描画までに出し入れを終える。
+    const watch = new ResizeObserver(() => flushSync(check));
+    watch.observe(area);
+    return () => watch.disconnect();
+  },[]);
   useLayoutEffect(() => {
     const el = card.current, button = trigger.current;
     if (!opened || !el || !button) return;
+    const area = el.closest<HTMLElement>(".crew-main");
     const place = () => settle(el,button);
     place();
     const watch = new ResizeObserver(place);
-    for (const box of [el.closest(".crew-main"),button.parentElement?.parentElement]) if (box) watch.observe(box);
+    for (const box of [area,button.parentElement?.parentElement,area && sidePanel(area)]) if (box) watch.observe(box);
     window.addEventListener("resize",place);
-    return () => { watch.disconnect(); window.removeEventListener("resize",place); };
-  },[opened]);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("resize",place);
+      area?.style.removeProperty("--details-room");
+    };
+  },[opened,wide]);
   useEffect(() => {
     if (!opened) return;
-    card.current?.focus({ preventScroll:true });
+    if (pressed.current) card.current?.focus({ preventScroll:true });
+    pressed.current = false;
+    if (wide) return;
     const away = (e: PointerEvent) => {
       const target = e.target;
       if (!(target instanceof Element) || target.closest("dialog[open]") || card.current?.contains(target) ||
         trigger.current?.contains(target)) return;
-      if (card.current && getComputedStyle(card.current).getPropertyValue("--details-mode").trim() !== "inline") setOpened(false);
+      setPopped(false);
     };
     document.addEventListener("pointerdown",away,true);
     return () => document.removeEventListener("pointerdown",away,true);
-  },[opened]);
+  },[opened,wide]);
   return <>
     <ChatButton ref={trigger} label={t("threadInfo.title")} data-toggle-details="" aria-expanded={opened}
-      aria-controls={opened ? label : undefined} onClick={() => setOpened(v => !v)}>
+      aria-controls={opened ? label : undefined} onClick={toggle}>
       <SquareMenu size={17} aria-hidden />
     </ChatButton>
     {opened && <div id={label} data-thread-details-card="" ref={card} tabIndex={-1} role="region"
       aria-label={t("threadInfo.title")} onKeyDown={e => {
         if (e.key === "Escape" && !e.defaultPrevented && card.current?.contains(e.target as Node)) {
-          e.stopPropagation(); e.preventDefault(); close(true);
+          e.stopPropagation(); e.preventDefault();
+          if (wide) trigger.current?.focus({ preventScroll:true });
+          else close(true);
         }
       }}>
       <Contents {...props} close={close} trigger={trigger} />
@@ -217,13 +293,17 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
     changeEdit(value);
     requestAnimationFrame(()=>editor.current?.focus({preventScroll:true}));
   }
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof workspaceStatus>>>();
+  const folder = office.workspace;
+  const desktop = isTauri();
+  const [snapshot, setSnapshot] = useState(() => folder ? lastSeen.get(folder) : undefined);
+  /** checking = まだ1度も読み終えていない／plain = Git で管理していないフォルダ */
+  const [state,setState] = useState<"checking" | "read" | "plain" | "failed">("checking");
   const [busy,setBusy] = useState(false);
   const [failed,setFailed] = useState(false);
   const [revision,refresh] = useState(0);
   const pending = useRef({ version: 0 });
-  const folder = office.workspace;
-  const desktop = isTauri();
+  /** 窓をしまっている間に読まなかった分。戻ったときに1回だけ読む。 */
+  const missed = useRef(false);
   const layout = detailsLayout(settings.sideTabs?.details);
   const hidden = hiddenSideTabs(settings.sideTabs);
   const runtime = member && run.staff[member.id];
@@ -251,15 +331,20 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
   const repos = new Set([...(links.links??[]).map(l=>l.repo), ...(links.pull ? [links.pull.repo] : [])].map(repo=>repo.toLowerCase()));
   const subjects = [...repos].flatMap(repo => allLinks(office, links, repo));
   function read(manual=true) {
-    if (!folder || busy || !desktop || document.hidden) return;
+    if (!folder || (manual && busy) || !desktop) return;
+    missed.current = document.hidden;
+    if (missed.current) return;
     const request = pending.current;
     const id = ++request.version;
     setBusy(true);
     setFailed(false);
     void workspaceStatus(folder,true).then(status => {
-      if (request.version === id) setSnapshot(status);
-    }).catch(() => {
-      if (request.version === id) {setSnapshot(undefined); setFailed(manual);}
+      if (status) remember(folder,status);
+      if (request.version === id) { setSnapshot(status); setState("read"); }
+    }).catch(error => {
+      const plain = String(error).includes("NOT_A_REPO");
+      lastSeen.delete(folder);
+      if (request.version === id) { setSnapshot(undefined); setState(plain ? "plain" : "failed"); setFailed(manual && !plain); }
     }).finally(() => { if (request.version === id) setBusy(false); });
   }
   useEffect(() => {
@@ -267,18 +352,32 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
       if (event.type===RUN_SAVED && (event as CustomEvent).detail===office.id) return;
       refresh(v=>v+1);
     };
+    const back = () => { if (missed.current) read(false); };
     const request = pending.current;
     const events = [listChange, RUN_SAVED, NEW_SERVICE, ROUTINES_UPDATED, "storage"];
     events.forEach(key=>window.addEventListener(key,update));
-    // 開いた時だけ。表示の更新や並べ替えでは Git を読み直さない。
-    const timer = window.setTimeout(()=>read(false),0);
+    document.addEventListener("visibilitychange",back);
+    // 会話を開いた時と、下の「仕事が終わった時」だけ。表示の更新や並べ替えでは Git を読み直さない。
+    const timer = window.setTimeout(()=>read(false),READ_AFTER);
     return () => {
       clearTimeout(timer);
       ++request.version;
       events.forEach(key=>window.removeEventListener(key,update));
+      document.removeEventListener("visibilitychange",back);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 出したままのカードに、AI が直す前の行数を残さない。
+  const running = run.busy || working.length > 0;
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    const ended = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!ended) return;
+    const timer = window.setTimeout(()=>read(false),READ_AFTER);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running]);
   function save(key?: DetailSection, action?: 1 | -1 | "show") {
     const {sideTabs} = loadSettings();
     const current = detailsLayout(sideTabs?.details);
@@ -294,6 +393,17 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
     openGit(section);
   }
   const allowed = (id: GitHubSection) => !(id === "pulls" ? settings.chatHidePulls : settings.chatHideIssues);
+  /** 設定や右の欄の側で隠した項目。カードに出さず、項目を選ぶ所でも「出している」ように見せない。 */
+  function off(id: DetailSection) {
+    switch(id) {
+      case "scripts": case "changes": case "repositories": return hidden.has("changes");
+      case "github": return !allowed("pulls") && !allowed("issues");
+      case "threads": return hidden.has("threads");
+      case "tasks": return hidden.has("assignments") && hidden.has("inbox");
+      case "usage": case "context": return !!settings.chatHideUsage;
+    }
+    return false;
+  }
   const arrow = <ChevronRight size={14} aria-hidden/>;
   const count = (n:number,wait=false) => n ? <span className="details-badge" data-tone={wait?"wait":undefined}>{n}</span> : t("threadInfo.none");
   const compact = (n:number)=>n>=1000 ? Math.round(n/1000)+"k" : n.toLocaleString();
@@ -302,6 +412,7 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
   const lines = files?.flatMap(f=>[f.staged_lines,f.working_lines]).filter(v=>v && !v.binary);
   const scheduled = () => { close(); automation?.(); };
   function content(id: DetailSection): ReactNode {
+    if (off(id)) return null;
     switch(id) {
       case "environment": return <Row icon={Monitor} end={folder && desktop &&
         <Action icon={FolderOpen} label={t("threadInfo.showFolder")} click={()=>void revealInFileManager(folder).catch(()=>showToast(t("threadInfo.failed"),"error"))}/>}>
@@ -315,27 +426,28 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         {folder && navigation.onTerminal && (!member || member.lead) &&
           <Row icon={SquareTerminal} title={t("side.terminal")} onClick={()=>{close();if(!navigation.below) navigation.onTerminal?.();}}><span aria-hidden>{t("threadInfo.terminal")}</span><span className="sr-only">{t("side.terminal")}</span></Row>}
       </>;
-      case "scripts": return folder && desktop && !hidden.has("changes") &&
+      case "scripts": return folder && desktop &&
         <Row icon={Play} onClick={()=>go("changes","scripts")}>{t("threadInfo.scripts")}</Row>;
       case "branch": return folder && desktop && <>
         <Row icon={GitBranch} title={attached || undefined} end={<Action icon={RefreshCw} label={t("threadInfo.refresh")} click={()=>read()} busy={busy}/>}>
-          {attached ? <bdi>{attached}</bdi> : <small>{t("threadInfo.unreported")}</small>}</Row>
+          {attached ? <bdi>{attached}</bdi> :
+            <small>{t(state==="checking" ? "threadInfo.checking" : state==="plain" ? "threadInfo.noGit" : "threadInfo.unreported")}</small>}</Row>
         {failed && <p className="details-error" role="alert">{t("threadInfo.gitFailed")}</p>}</>;
-      case "changes": return folder && !hidden.has("changes") && <Row icon={FileDiff} onClick={()=>go("changes")} end={<>
+      case "changes": return folder && <Row icon={FileDiff} onClick={()=>go("changes")} end={<>
         {!!lines?.length && <span className="details-lines"><span className="add">+{lines.reduce((n,v)=>n+(v?.added??0),0)}</span>
           <span className="del">−{lines.reduce((n,v)=>n+(v?.deleted??0),0)}</span></span>}
         {files?.length===0 && t("threadInfo.none")}{arrow}</>}>
         {t("changes.title")}{!!files?.length && <small> {t(files.length===1?"threadInfo.one":"threadInfo.count",{n:files.length})}{snapshot?.truncated&&"+"}</small>}</Row>;
-      case "repositories": return folder && desktop && !hidden.has("changes") &&
+      case "repositories": return folder && desktop &&
         <Row icon={FolderGit2} onClick={()=>go("changes","repositories")} end={<>
           {registered && (registered.folders?.length??0)>1 && count(registered.folders!.length)}{arrow}</>}>{t("threadInfo.repositories")}</Row>;
-      case "github": return (allowed("pulls") || allowed("issues")) && <>
+      case "github": return <>
         {subjects.map(l => allowed(l.kind==="pull"?"pulls":"issues") &&
           <Row key={l.kind+l.repo+l.number} state={l.kind==="issue" && l.state==="closed"?"merged":l.state} title={l.repo} icon={l.kind==="issue"?CircleDot:l.state==="merged"?GitMerge:GitPullRequest}
             end={t(l.state==="closed"?"threadInfo.closed":`github.${l.state}`)}>
             #{l.number} <small>{l.repo}</small></Row>)}
-        {allowed("pulls") && <Row icon={GitPullRequest} onClick={()=>open("pulls")}>{t("github.pullsShortcut")}</Row>}
-        {allowed("issues") && <Row icon={CircleDot} onClick={()=>open("issues")}>{t("github.issuesShortcut")}</Row>}</>;
+        {allowed("pulls") && <Row icon={GitPullRequest} entry="pulls" onClick={()=>open("pulls")}>{t("github.pullsShortcut")}</Row>}
+        {allowed("issues") && <Row icon={CircleDot} entry="issues" onClick={()=>open("issues")}>{t("github.issuesShortcut")}</Row>}</>;
       case "servers": return servers.length>0 && <>
         <h3 className="details-head">{t("threadInfo.servers")}</h3>
         {servers.map(url=><button type="button" key={url} className="details-row" title={url+" · "+t("threadInfo.serverHelp")}
@@ -346,28 +458,25 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         <h3 className="details-head">{t("threadInfo.routines")}<Action icon={SlidersHorizontal} label={t("threadInfo.routines")} click={scheduled}/></h3>
         {routines.slice(0,3).map(r=><Schedule key={r.id} item={r} open={scheduled}/>)}</> :
         <Row icon={CalendarClock} onClick={scheduled}>{t("threadInfo.routines")}</Row>);
-      case "threads": return !hidden.has("threads") && (related.length>1 ? <>
+      case "threads": return related.length>1 ? <>
         <h3 className="details-head">{t("family.title")} · {related.length}
           <Action icon={PanelRight} label={t("family.title")} click={()=>go("threads")}/></h3>
         {related.slice(0,5).map(({item,state})=>{
           const provider=item.staff.find(s=>s.lead)?.provider;
           const status=state.attention??(state.unknown||!state.messageAt?"idle":"done");
           const name=listTitle(item,state)??t("project.new");
-          const minutes=Math.max(0,Math.floor((Date.now()-state.latest)/60000));
-          const age=new Intl.RelativeTimeFormat(locale,{style:"narrow",numeric:"auto"}).format(
-            -Math.floor(minutes/(minutes>=1440?1440:minutes>=60?60:1)),minutes>=1440?"day":minutes>=60?"hour":"minute");
-          return <Row key={item.id} title={name+" · "+t(`status.${status}`)} end={item===office?t("threadInfo.current"):age}
+          return <Row key={item.id} title={name+" · "+t(`status.${status}`)} end={item===office?t("threadInfo.current"):ago(state.latest,Date.now(),locale)}
             onClick={visit && item!==office ? ()=>{if(visit(item.id))close();} : undefined}
             mark={<span className="details-mark"><AgentMark provider={provider}/>
               <i data-status={status}/><span className="sr-only">{t(`status.${status}`)}</span></span>}>{name}</Row>;
-        })}</> : <Row icon={MessagesSquare} onClick={()=>go("threads")}>{t("family.title")}</Row>);
-      case "tasks": return (!hidden.has("assignments") || !hidden.has("inbox")) && <>
+        })}</> : <Row icon={MessagesSquare} onClick={()=>go("threads")}>{t("family.title")}</Row>;
+      case "tasks": return <>
         {!hidden.has("assignments") && <Row icon={Activity} onClick={()=>go("assignments")} end={<>{count(working.length)}{arrow}</>}>{t("threadInfo.active")}</Row>}
         {!hidden.has("inbox") && <Row icon={Inbox} onClick={()=>go("inbox")} end={<>{count(run.inbox.filter(q=>q.reply===null).length,true)}{arrow}</>}>{t("threadInfo.waiting")}</Row>}</>;
-      case "usage": return !settings.chatHideUsage && <UsagePopup office={office} run={run} codexInWsl={office.staff.some(s=>!!codexPlaceFor(s.provider,settings.codexWsl))}>
+      case "usage": return <UsagePopup office={office} run={run} codexInWsl={office.staff.some(s=>!!codexPlaceFor(s.provider,settings.codexWsl))}>
         <Gauge size={16} aria-hidden/><span className="details-label">{t("threadInfo.usage")}</span>
         <span className="details-end">{t("threadInfo.tokens",{n:totalTokens(run.usage).toLocaleString()})}{arrow}</span></UsagePopup>;
-      case "context": return !settings.chatHideUsage && <Meter icon={MessageSquareText} label={t("threadInfo.context")}
+      case "context": return <Meter icon={MessageSquareText} label={t("threadInfo.context")}
         percent={context?.limit?context.used/context.limit*100:undefined}
         value={context ? compact(context.used)+(context.limit?" / "+compact(context.limit):"") :
           runtime?.latestInput?t("threadInfo.scope")+" · "+compact(runtime.latestInput):t("threadInfo.unreported")}/>;
@@ -393,7 +502,8 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         const Icon = icons[key];
         if (edit) return <div className="flex items-center gap-1" key={key} data-detail-option={key}>
           <label className="flex min-w-0 flex-1 items-center gap-2">
-            <input type="checkbox" checked={visible} onChange={()=>save(key,"show")} disabled={visible && layout.hidden.length===layout.order.length-1} className="detail-toggle"/><Icon size={15} aria-hidden/>{title}
+            <input type="checkbox" checked={visible && !off(key)} onChange={()=>save(key,"show")} disabled={off(key) || visible && layout.hidden.length===layout.order.length-1} className="detail-toggle"/><Icon size={15} aria-hidden/>{title}
+            {off(key) && <small>{t("threadInfo.off")}</small>}
           </label>
           <button type="button" aria-label={t("threadInfo.up",{name:title})} disabled={!i} onClick={()=>save(key,-1)}><ArrowUp size={14}/></button>
           <button type="button" aria-label={t("threadInfo.down",{name:title})} disabled={i===layout.order.length-1} onClick={()=>save(key,1)}><ArrowDown size={14}/></button>

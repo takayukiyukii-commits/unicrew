@@ -108,6 +108,8 @@ export function ConversationSettings({ settings, change }: {
           }} />
         {t("sort." + id)}
       </SettingRow>)}
+    </SettingGroup>
+    <SettingGroup item="sideTabs" role="group" aria-labelledby="chat-card" heading={<h4 id="chat-card">{t("sort.card")}</h4>}>
       {(["chatHidePulls", "chatHideIssues", "chatHideUsage"] as const).map((id) => (
         <SettingRow item={id} key={id}>
           <input type="checkbox" role="switch" data-testid={`setting-${id}`} checked={settings[id] === true}

@@ -700,6 +700,27 @@ export async function githubPullList(source: GitHubSource, project: GitHubProjec
   return invoke<import("./office/pull-list").PullPage>("github_pull_list", { ...source, project, after });
 }
 
+/** 会話のフォルダと登録したプロジェクトの場所を渡し、本人に関わる物とまとめて1回で読む。 */
+export async function githubInbox(section: import("./office/github").GitHubSection, closed: boolean, here: string | null, folders: string[]) {
+  const invoke = await loadInvoke();
+  return invoke<import("./office/github-inbox").Inbox>("github_inbox", { section, closed, here, folders });
+}
+
+/** gh のサインインを始め、終わるまで待つ。鍵は gh が保管し、ここには1回限りの番号だけが届く。 */
+export async function githubSignIn(id: string, onCode: (code: string) => void) {
+  const [invoke, ev] = await Promise.all([loadInvoke(), loadEvent()]);
+  const stop = await ev.listen<{ id: string; code: string }>("github_sign_in:code", ({ payload }) => {
+    if (payload.id === id) onCode(payload.code);
+  });
+  try { await invoke<void>("github_sign_in", { id }); }
+  finally { stop(); }
+}
+/** まだ始まっていない分をやめたときも、後から始まることはない。 */
+export async function githubSignInStop(id: string) {
+  const invoke = await loadInvoke();
+  await invoke<void>("github_sign_in_stop", { id });
+}
+
 export async function githubPullStatus(source: GitHubSource, project: GitHubProject, number: number) {
   const invoke = await loadInvoke();
   return invoke<import("./office/chat-pull").PullStatus>("github_pull_status", { ...source, project, number });

@@ -2821,6 +2821,8 @@ fn resolve_known_install_location(name: &str) -> Option<std::path::PathBuf> {
         (local_appdata.as_ref(), "Programs/OpenCode"),
         // npm / node 本体（npm.cmd を spawn できないと install 自体が始まらない）
         (program_files.as_ref(), "nodejs"),
+        // GitHub CLI の公式インストーラ。入れた直後でも、UNICREW を開き直さずに使えるようにする。
+        (program_files.as_ref(), "GitHub CLI"),
         // winget 本体（App Execution Alias）と PowerShell。PATH から漏れている PC で
         // 「インストーラを起動すらできない」を防ぐ。
         (local_appdata.as_ref(), "Microsoft/WindowsApps"),
@@ -2896,6 +2898,7 @@ fn augment_cli_path() {
         }
         if let Some(pf) = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from) {
             known.push(pf.join("nodejs"));
+            known.push(pf.join("GitHub CLI"));
             known.push(pf.join("PowerShell").join("7"));
         }
         if let Some(sysroot) = std::env::var_os("SystemRoot").map(std::path::PathBuf::from) {
@@ -7089,6 +7092,9 @@ pub fn run() {
             github_activity::github_project,
             github_activity::github_activity,
             github_activity::pull_list::github_pull_list,
+            github_activity::inbox::github_inbox,
+            github_activity::sign_in::github_sign_in,
+            github_activity::sign_in::github_sign_in_stop,
             github_activity::review::github_review,
             github_activity::topics::github_topic,
             github_activity::topics::github_topic_log,
@@ -7332,6 +7338,7 @@ pub fn run() {
             // それでも保存できなかった会話は記録して、次の起動で知らせる
             if let tauri::RunEvent::Exit = event {
                 owned_link::exit(app);
+                github_activity::sign_in::leave();
                 providers::end_all();
                 thread_store::flush_on_exit(app, std::time::Duration::from_secs(5));
                 keep_awake::release_on_exit();

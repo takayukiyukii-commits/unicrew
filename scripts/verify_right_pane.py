@@ -183,6 +183,7 @@ def browser(page, lang, folder):
 
 def files(page, lang, folder):
     pane = page.locator(".unicrew-side")
+    page.locator("[data-toggle-side]:visible").first.click()
     resize(page, "side", pane, -170)
     side = width(pane)
     page.locator(".crew-side-tabs").get_by_role("tab", name="変更" if lang == "ja" else "Changes", exact=True).click()
@@ -200,6 +201,7 @@ def files(page, lang, folder):
     expect(bar(page, "review")).to_have_attribute("aria-valuenow", str(kept))
     assert width(pane) == kept
     page.reload()
+    page.locator("[data-toggle-side]:visible").first.click()
     bar(page, "side").wait_for()
     assert width(pane) == side
     page.locator("[data-dock-terminal]:visible").first.click()

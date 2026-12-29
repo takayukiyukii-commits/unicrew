@@ -30,6 +30,7 @@ import { openOverlay } from "@/lib/office/composer-shortcut";
 import { WindowHost, useConversationWindows } from "./ConversationWindows";
 import { resolveConversationWindow } from "@/lib/office/conversation-window";
 import { GitHubPanel } from "./GitHubPanel";
+import { GitHubInbox } from "./GitHubInbox";
 import { ThreadDetails } from "./ThreadDetails";
 import { ChatHeader, HeaderSlot, type ChatNavigation } from "./ChatHeader";
 import { WorktreeSetupDialog } from "../ProjectActions";
@@ -300,8 +301,20 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const supported = useBrowserSupport();
   const [web, setWeb] = useState<{ officeId: string; visit: WebVisit; visible?: boolean }>();
   const here = web && web.officeId === activeId ? web : undefined;
+  const office = useMemo(() => offices.find((o) => o.id === activeId) ?? null, [offices, activeId]);
+  const preferenceId = preferenceKey(projectRoot(office));
+  const local = useSyncExternalStore(subscribePreferences, () => readProjectRaw(preferenceId), () => null);
+  const shortKey = writerKey(projectRoot(office));
+  const shortRaw = useSyncExternalStore(subscribePreferences, () => readProjectRaw(shortKey), () => null);
+  const gitKey = worktreeKey(projectRoot(office));
+  const gitRaw = useSyncExternalStore(subscribePreferences, () => readProjectRaw(gitKey), () => null);
+  const settings = useMemo(() => {
+    const git = resolveWorktreeSettings(sharedSettings, parseWorktreeChanges(gitRaw));
+    return { ...sharedSettings, ...projectPatch(parseProjectChanges(local)), ...writerPatch(parseWriterChanges(shortRaw)),
+      ...(git ?? { autoUpdateDefault: false, worktreeCleanup: undefined }) };
+  }, [sharedSettings, local, shortRaw, gitRaw]);
   const [showThreads, setShowThreads] = useState(false);
-  const { root, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible } =
+  const { root, measured, layout, leftOpener, leftOpen, toggleLeft, closeLeft, setSideOpen, prepareSide, keepSideVisible, sideRoom } =
     useChatLayout(activeId, hydrated, active, !!terminalBeside, navigation?.sidebar, onHideSideTerminal, here?.visible, sharedSettings.chatWidth, showThreads);
   const sideOpen = layout.overlay;
   // 設定の「対応済みの会話」から来たら、しまってある会話の一覧を出す
@@ -345,11 +358,17 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       void openFloatingPage().catch(() => showToast(commonText("web.failed"), "error"));
     } else browse({});
   };
+  /** 資料の欄を出す。内蔵ブラウザーを隠したままだと、その「隠す」が勝って出ないので、先に戻す。 */
+  const showSide = () => {
+    if (here?.visible !== undefined) setWeb({ ...here, visible: undefined });
+    setSideOpen(true);
+  };
   const sideRef = useRef<HTMLElement | null>(null);
   const sideToggleRef = useRef<HTMLButtonElement | null>(null);
   const [branchSource, setBranchSource] = useState<Office | null>(null);
   const changesTab = useRef<HTMLButtonElement | null>(null);
   const githubEntry = useRef<((section: import("@/lib/office/github").GitHubSection) => void) | null>(null);
+  const inboxEntry = useRef<((section: import("@/lib/office/github").GitHubSection) => void) | null>(null);
   const sideOpener = useRef<HTMLButtonElement | null>(null);
   /** 右欄を閉じて、開いたボタンへ操作の位置を戻す */
   const closeSide = useCallback(() => {
@@ -372,18 +391,6 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   const [conflicts, setConflicts] = useState<Office[]>([]);
   const [brokenKeys, setBrokenKeys] = useState<string[]>([]);
 
-  const office = useMemo(() => offices.find((o) => o.id === activeId) ?? null, [offices, activeId]);
-  const preferenceId = preferenceKey(projectRoot(office));
-  const local = useSyncExternalStore(subscribePreferences, () => readProjectRaw(preferenceId), () => null);
-  const shortKey = writerKey(projectRoot(office));
-  const shortRaw = useSyncExternalStore(subscribePreferences, () => readProjectRaw(shortKey), () => null);
-  const gitKey = worktreeKey(projectRoot(office));
-  const gitRaw = useSyncExternalStore(subscribePreferences, () => readProjectRaw(gitKey), () => null);
-  const settings = useMemo(() => {
-    const git = resolveWorktreeSettings(sharedSettings, parseWorktreeChanges(gitRaw));
-    return { ...sharedSettings, ...projectPatch(parseProjectChanges(local)), ...writerPatch(parseWriterChanges(shortRaw)),
-      ...(git ?? { autoUpdateDefault: false, worktreeCleanup: undefined }) };
-  }, [sharedSettings, local, shortRaw, gitRaw]);
   const draftModelsRef = useRef(draftModels);
   draftModelsRef.current = draftModels;
   const draftsRef = useRef(directDrafts);
@@ -2425,6 +2432,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   if (!hydrated) return <div className="absolute inset-0 bg-white" />;
 
   const reviewKey = office ? reviewPlace(office) : "";
+  const gitSections = { pulls: sharedSettings.chatHidePulls !== true, issues: sharedSettings.chatHideIssues !== true };
   const rewind = office && run ? rewindActions({
     office, run, locale, enabled: navigationEnabled,
     current: () => ({
@@ -2547,9 +2555,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         showToast(t("pop.error"), "error");
       });
     }
-    if (here) setWeb({ ...here, visible: undefined });
     sideOpener.current = layout.room ? null : button;
-    setSideOpen(true);
+    showSide();
     const tab = target === "changes" ? changesTab.current : sideRef.current?.querySelector<HTMLButtonElement>('[data-side-tab="'+target+'"]');
     if (!tab || tab.closest(".hidden, [hidden]")) {
       // 資料やメモは閉じない。狭い画面では開いている資料を手前に出す。
@@ -2747,7 +2754,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         <button type="button" className="shrink-0 font-bold underline" onClick={() => visitOffice(background.id)}>{t("background.open")}</button>
         <button type="button" className="shrink-0 underline" onClick={() => workerRef.current?.stop()}>{t("background.stop")}</button>
       </div>}
-    <div ref={root} className="crew-shell relative flex min-h-0 w-full flex-1 overflow-hidden" data-companies={offices.length > 1}
+    <div ref={root} className="crew-shell relative flex min-h-0 w-full flex-1 overflow-hidden" data-measuring={measured ? undefined : ""} data-companies={offices.length > 1}
       data-chat-width={chatWidth(sharedSettings.chatWidth)}
       data-crew-default={standard} data-high-contrast={a?.contrast === "high"} data-left={layout.left} data-left-floats={layout.leftFloats}>
       {office && run ? (
@@ -2762,11 +2769,6 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
             projectActions={projectActions}
             spent={settings.usageSpent}
             listSettings={sharedSettings}
-            gitHub={sharedSettings.chatHidePulls !== true || sharedSettings.chatHideIssues !== true ?
-              <GitHubPanel key={reviewKey} office={office} styleSettings={settings} onDraft={appendGitHubDraft} entryRef={githubEntry}
-                onVisit={id => canBrowse && officeRef.current === office && visitOffice(id)}
-                writing={settings.prWriting === true} guide={settings.reviewGuide === true}
-                shortcuts={{ pulls: sharedSettings.chatHidePulls !== true, issues: sharedSettings.chatHideIssues !== true }} /> : null}
             directIdleDays={settings.chatIdleDays}
             key={office.id}
             office={office}
@@ -2821,17 +2823,23 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                 <PanelLeftOpen size={16} aria-hidden />
               </ChatButton>}/>
           </main> : <>
+          {(gitSections.pulls || gitSections.issues) && <>
+            <GitHubInbox office={office} offices={offices} sections={gitSections} entryRef={inboxEntry}
+              onDetail={section => githubEntry.current?.(section)} />
+            <GitHubPanel key={reviewKey} office={office} styleSettings={settings} onDraft={appendGitHubDraft} entryRef={githubEntry}
+              onVisit={id => canBrowse && officeRef.current === office && visitOffice(id)}
+              writing={settings.prWriting === true} guide={settings.reviewGuide === true} sections={gitSections} />
+          </>}
           <main data-key-region="office" className="crew-main flex min-w-0 flex-1 flex-col" inert={leftOpen || sideOpen}>
             <ChatHeader onPopOut={isTauri() ? popouts.open : undefined} browser={supported ? { showing: showingWeb, toggle: toggleWeb } : undefined} office={office} recipient={recipient} run={run} navigation={navigation} left={layout.left}
               details={<ThreadDetails visit={canBrowse ? visitOffice : undefined} key={reviewKey} office={office} offices={offices} run={run} member={recipient}
                 settings={settings} navigation={navigation} automation={navigation?.onRoutines}
-                openGit={section => githubEntry.current?.(section)} openTab={openWorkspace} />}
+                openGit={section => inboxEntry.current?.(section)} openTab={openWorkspace} />}
               right={!showingWeb && layout.right} toggleLeft={toggleLeft} sideRef={sideToggleRef} leftRef={leftOpener} slot={setHeaderSlot}
               toggleSide={() => {
                 sideOpener.current = null;
-                if (here?.visible !== undefined) { setWeb({ ...here, visible: undefined }); setSideOpen(true); }
-                else if (layout.right) closeSide();
-                else setSideOpen(true);
+                if (layout.right && here?.visible === undefined) closeSide();
+                else showSide();
               }} />
             {!isTauri() ? <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-[12px] font-semibold text-amber-900">{t("demo.note")}</div> : null}
             {!showingWeb && <PendingRecording />}
@@ -2917,7 +2925,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                     });
                   } : undefined,
               }}
-              resizable={layout.right && !showingWeb}
+              shown={layout.right && !showingWeb}
               direct={selectedStaff}
               onDockTerminal={onDockTerminal}
               reviewKey={reviewKey}
@@ -2936,7 +2944,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
                 else delete next[reviewKey];
                 return next;
               })}
-              autoAllowed={active && !showingWeb && layout.right && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
+              onAutomatic={() => { if (!layout.right) showSide(); }}
+              autoAllowed={active && !showingWeb && (layout.right || sideRoom) && !terminalBeside && !shortcutsBlocked && !leftOpen && panel === "none" && !editId && !unsaved}
               fill
               office={office}
               run={run}

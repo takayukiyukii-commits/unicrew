@@ -1,6 +1,6 @@
 # Release ワークフロー セットアップ
 
-`tag v*` を push すると、Windows / macOS (universal) / Linux の3プラットフォーム向けに自動ビルドして GitHub Release のドラフトを作る、というフロー。
+`tag v*` を push すると、Windows / macOS (universal) / Linux の3プラットフォーム向けに自動ビルドして GitHub Release のドラフトを作る、というフロー。Windows だけの版も出せます（下の「Windows だけの版」）。
 
 ## 必要な GitHub Secrets
 
@@ -34,6 +34,7 @@ Windows のコード署名は `AZURE_TENANT_ID`・`AZURE_CLIENT_ID`・`AZURE_CLI
    ```bash
    python3 scripts/verify_version_sync.py
    python3 scripts/verify_public_repo.py
+   python3 scripts/test_release_files.py
    ```
    main に push すると `check` が、画面側の検査に加えて Windows・macOS・Linux の Rust のコンパイルも確かめます。
 
@@ -54,13 +55,25 @@ Windows のコード署名は `AZURE_TENANT_ID`・`AZURE_CLIENT_ID`・`AZURE_CLI
 
    タグの版・対象が一致しない場合、同じタグで公開済みの場合、下書きの重複や別のコミットが見つかった場合は停止します。下書きの末尾にある対象の印は残してください。
 
-4. GitHub Actions が走り出すのを待つ。3プラットフォーム並列で 10〜20 分。
-   - 手動実行の `windows_only` は、急ぎの直しを Windows 版だけ出すためのものです。`latest.json` に macOS・Linux が載らず、その版では自動更新が届きません。
+4. GitHub Actions の終了を待つ。OS ごとに順番に作ります。
 
-5. 通常配布では `verify` が下書きから14点を取得し直し、更新先11件、署名6件と Windows の発行元・時刻を調べます。Windows で `python -X utf8 scripts/verify_release_files.py <下書きのID> <新しいフォルダ>` を実行し、対象コミット、検査結果と実機での起動・更新、公開する案内を再確認してから公開してください。確認できない項目がある場合は下書きで止めます。
+5. `verify` が下書きから配布物を取得し直し、更新先、署名、Windows の発行元と時刻を調べます。3 OS の版は14点・更新先11件・署名6件、Windows だけの版は5点・更新先3件・署名2件で、多くても少なくても止まります。Windows で `python -X utf8 scripts/verify_release_files.py <下書きのID> <新しいフォルダ>` を実行し、対象コミット、検査結果と実機での起動・更新、公開する案内を再確認してから公開してください。確認できない項目がある場合は下書きで止めます。
 
 6. 公開後は同じ検査に `--published` を付けて別の新しいフォルダで実行し、一般に届く最新版を確かめます。既存の利用者には、次回起動時などに更新を案内します。インストールするかは本人が選びます。
    - 🚨 ただし更新の確認は画面の JS が動いてから走る。**JS が動かない版を入れている利用者には自動更新が届かない**（2026-10-13：古い Safari の Mac で v0.6.2 以前がこの状態だった）。そういう修正を出すときは、リリース本文に「dmg から入れ直してください」と書く
+
+## Windows だけの版
+
+急ぎの直しを Windows だけに出すときは、版を上げるコミットで `.github/release-scope.json` に、その版と、Mac・Linux の人が使い続ける版を書きます。
+
+```json
+{ "windows_only": { "0.13.2": "0.12.4" } }
+```
+
+- タグでも手動実行でも、Windows の分だけを作ります。書いていない版は 3 OS です。
+- 説明は `.github/release-body-windows.md` から作り、先頭に Mac・Linux の行き先を置きます。下書きを作り直さずに使い回した場合、説明は前のままです。`verify` が行き先の有無と、その版が公開中であることを確かめます。
+- `latest.json` に macOS・Linux が載りません。0.12.4 では、起動時の確認は何も表示しません。［アップデートを確認］を押すと「更新の確認に失敗しました（ネットワークをご確認ください）」と出ます。
+- 次に 3 OS を出すときは、その版を書かないでください。前の行は残します。
 
 ## macOS の注意
 

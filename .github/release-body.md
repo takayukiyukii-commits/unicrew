@@ -16,7 +16,7 @@
 - `UNICREW_x.y.z_amd64.deb`
 - `UNICREW-x.y.z-1.x86_64.rpm`
 - Ubuntu 22.04 上で作成します。お使いの環境での起動や更新は、導入前にお確かめください。
-- サインインを残すには、鍵を保管する部品 `libsecret-tools` と、GNOME キーリングなどの保管サービスが必要です。Ubuntu では `sudo apt install libsecret-tools` を実行してください。入れなくても使えますが、初めて使う PC では、開くたびにサインインが必要です。
+- サインインを残すには、鍵を保管する部品 `libsecret-tools` と、GNOME キーリングなどの保管サービスが必要です。Ubuntu では `sudo apt install libsecret-tools` を実行してください。
 
 ---
 

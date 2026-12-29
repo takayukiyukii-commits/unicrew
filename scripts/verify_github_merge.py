@@ -1,10 +1,11 @@
 """本人の操作で取り込む前の確認・中止・古い状態の遮断を調べる。外部には送らない。"""
 import json
-from verify_chat_recovery import BRIDGE, RUN, URL, expect, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, INBOX, RUN, URL, expect, github_details, route, seed, sync_playwright
 
 COMMANDS="""
         const verifyMerge=window.verifyMerge??={viewer:"tester",mode:"cancel",state:"passed",changes:[],lookups:0};
         switch(cmd){
+          """+INBOX+"""
           case "workspace_status":
             return {paths:[],history:{branch:"main",commits:[{id:"a".repeat(40),title:"Sample"}]}};
           case "github_project":return {repo:"local/demo",searchBranch:"main"};
@@ -49,9 +50,7 @@ def verify(browser,lang,width):
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.goto(URL)
         page.locator("[data-boss-composer]:visible").first.wait_for()
-        if not page.locator("[data-github-entry]:visible").count():
-            page.keyboard.press("Control+b")
-        page.locator("[data-github-entry=pulls]:visible").first.click()
+        github_details(page)
         panel=page.locator("dialog[open] [data-merge-panel]")
         method=panel.locator("[data-merge-method]")
         check=panel.locator("[data-merge-read]")

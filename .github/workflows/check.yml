@@ -51,7 +51,7 @@ jobs:
       - name: version sync (必須)
         run: python3 scripts/verify_version_sync.py --selftest && python3 scripts/verify_version_sync.py
       - name: release destination (必須)
-        run: python3 scripts/release_draft.py --selftest
+        run: python3 scripts/release_draft.py --selftest && python3 scripts/test_release_files.py
       # 配布境界（2026-09-04 ダブル監査・観点13）: 公開リポジトリに社内の絶対パス・個人名・
       # 社内限定の符丁・鍵・他社のロゴ画像が混ざっていないか。過去に2回、同じ型の混入事故がある
       - name: public repo boundary (必須)

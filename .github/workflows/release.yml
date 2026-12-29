@@ -10,6 +10,7 @@ name: release
 #   - Windows : .msi / -setup.exe + 各 .sig + latest.json
 #   - macOS   : universal .dmg + .app.tar.gz とその .sig （Apple Silicon / Intel 両対応 universal バイナリ）
 #   - Linux   : .AppImage / .deb / .rpm と各 .sig
+#   Windows だけの版（急ぎの直し）は .github/release-scope.json に書く。タグでも手動でも Windows の分だけを作る。
 #
 # 必要な GitHub Secrets:
 #   - TAURI_SIGNING_PRIVATE_KEY            ... minisign 秘密鍵の本文
@@ -25,11 +26,6 @@ on:
       version_tag:
         description: "既存のタグ（例 v0.10.1）を指定。タグから実行した場合だけ省略可"
         required: false
-      windows_only:
-        description: "Windows だけビルドする（急ぎの直しを Windows 版だけ出すとき）"
-        type: boolean
-        required: false
-        default: false
 
 # 同じタグの多重実行をブロック
 concurrency:
@@ -55,6 +51,7 @@ jobs:
       release_id: ${{ steps.draft.outputs.release_id }}
       tag: ${{ steps.draft.outputs.tag }}
       commit: ${{ steps.draft.outputs.commit }}
+      windows_only: ${{ steps.draft.outputs.windows_only }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -82,9 +79,10 @@ jobs:
       # （v0.10.1 の run 50470942779 で macOS が落ち、latest.json は Linux だけになった）。1本ずつ順に添付する。
       max-parallel: 1
       matrix:
-        # 手動実行で windows_only を選んだときは Windows だけ。タグの配布では3 OSすべての成功が必要。
-        # 🚨 Windows だけで出すと latest.json に macOS・Linux が載らない＝その版ではそれらの自動更新は来ない。
-        include: ${{ fromJSON(inputs.windows_only && '[{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"}]' || '[{"platform":"macos-latest","args":"--target universal-apple-darwin","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin","label":"macOS (universal)"},{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"},{"platform":"ubuntu-22.04","args":"","rust-targets":"","label":"Linux"}]') }}
+        # どの OS を作るかは、コミットの中の .github/release-scope.json だけで決まる（書いていない版は 3 OS）。
+        # 実行のしかたで変えられるようにすると、同じ下書きに Windows だけの分と 3 OS の分が混ざる（latest.json は前の分を引き継ぐ）。
+        # 🚨 Windows だけの版は latest.json に macOS・Linux が載らない＝その版ではそれらの自動更新は来ない。
+        include: ${{ fromJSON(needs.create-release.outputs.windows_only == 'true' && '[{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"}]' || '[{"platform":"macos-latest","args":"--target universal-apple-darwin","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin","label":"macOS (universal)"},{"platform":"windows-latest","args":"","rust-targets":"","label":"Windows"},{"platform":"ubuntu-22.04","args":"","rust-targets":"","label":"Linux"}]') }}
     runs-on: ${{ matrix.platform }}
 
     steps:
@@ -231,10 +229,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 3 OS の添付が終わってから、実際に利用者に届く状態で確かめる。公開は別の手順。
+  # 全部の添付が終わってから、実際に利用者に届く状態で確かめる。Windows だけの版も同じ。公開は別の手順。
   verify:
     needs: [create-release, build]
-    if: ${{ !inputs.windows_only }}
     runs-on: windows-latest
     permissions:
       # 下書きを一覧で読めるのは push 権限がある場合だけ。ここでは取得だけを行う。

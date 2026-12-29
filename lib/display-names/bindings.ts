@@ -143,7 +143,7 @@ label("workspace", "sort.folder");
 phrase("handled", "対応済み", "Handled", "settingsItem.chatIdleDays");
 phrase("later", "あとで", "", "settingsItem.chatReminders", "sort.pending");
 phrase("pinned", "ピン留め", "pinned", "sort.attention");
-phrase("sidebar", "左の一覧", "sidebar", "settingsItem.chatHideUsage", "settingsItem.chatHidePulls", "settingsItem.chatHideIssues");
+phrase("sidebar", "左の一覧", "sidebar", "settingsItem.chatHideUsage");
 phrase("usage", "使用量", "usage", "settingsItem.chatHideUsage");
 label("chatList", "crew.listTitle");
 label("newChat", "project.new", "menu.file.new", "palette.thread.new");
