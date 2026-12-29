@@ -2564,3 +2564,145 @@ async fn a_revocation_that_already_arrived_is_applied_before_the_window_check() 
         }
     }
 }
+
+// ───────────── つなぎ直し・途中参加は、小さいほう（続きか、まとめ）で追いつく ─────────────
+
+/// 番号 `n` の出来事（約 3KB）と、その時点の表示全体（約 9KB）。返事が伸びている間の実際の形に近い大きさ
+fn long_view(n: u64) -> (Value, Value) {
+    (json!({ "n": n, "text": "x".repeat(3000) }), json!({ "at": n, "text": "y".repeat(9000) }))
+}
+
+/// 返す内容に欠けが無いこと：端末の番号 `last`（まとめがあればその番号）から、いまの番号までが1つずつ続く
+fn covers(plan: &ResumePlan, last: Option<u64>, head: u64) -> bool {
+    let (from, events) = match plan {
+        ResumePlan::Delta { events, .. } => (last.unwrap_or(0), events),
+        ResumePlan::Snapshot { seq, snapshot, events } if snapshot.is_null() || snapshot["at"] == json!(seq) => (*seq, events),
+        _ => return false,
+    };
+    events.iter().map(|e| e.0).eq(from + 1..=head)
+}
+
+#[test]
+fn resume_sends_the_snapshot_only_when_it_is_smaller_than_the_missed_events() {
+    let c1 = conv("conv-1");
+    let mut h = History::new(200);
+    for n in 1..=10 {
+        let (data, full) = long_view(n);
+        h.push(&c1, data, Some(full));
+    }
+    let snap = |events: Vec<(u64, Value)>| ResumePlan::Snapshot { seq: 10, snapshot: long_view(10).1, events };
+    // 抜けた分が大きい：いちばん新しいまとめだけ。抜けた分が小さい：今までどおり続き
+    assert_eq!(h.resume(&c1, Some(2)), snap(vec![]));
+    assert_eq!(h.resume(&c1, None), snap(vec![]));
+    assert_eq!(h.resume(&c1, Some(8)), ResumePlan::Delta { events: vec![(9, long_view(9).0), (10, long_view(10).0)], head: 10 });
+    assert_eq!(h.resume(&c1, Some(10)), ResumePlan::Delta { events: vec![], head: 10 });
+    // まとめの無い出来事が続いた：まとめのあとの続きも必ず付ける。まとめより先にいる端末は、前のまとめへ戻さない
+    for n in 11..=15 {
+        h.push(&c1, long_view(n).0, None);
+    }
+    let rest: Vec<(u64, Value)> = (11..=15).map(|n| (n, long_view(n).0)).collect();
+    assert_eq!(h.resume(&c1, Some(2)), snap(rest.clone()));
+    assert_eq!(h.resume(&c1, Some(10)), ResumePlan::Delta { events: rest.clone(), head: 15 });
+    assert_eq!(h.resume(&c1, Some(11)), ResumePlan::Delta { events: rest[1..].to_vec(), head: 15 });
+    // どの番号から戻っても、欠けない
+    for last in (0..=15).map(Some).chain([None]) {
+        assert!(covers(&h.resume(&c1, last), last, 15), "{last:?}");
+    }
+    // 確かめ方の毒味：1 件欠けた続き・古いまとめに新しい番号を付けたものは、欠けと数える
+    assert!(!covers(&snap(rest[1..].to_vec()), Some(2), 15));
+    assert!(!covers(&ResumePlan::Snapshot { seq: 15, snapshot: long_view(10).1, events: vec![] }, Some(2), 15));
+
+    // 小さな出来事だけなら、件数があってもそのまま続きを送る
+    let c2 = conv("conv-2");
+    for n in 1..=30u64 {
+        h.push(&c2, json!(n), Some(json!({ "at": n })));
+    }
+    assert!(matches!(h.resume(&c2, Some(1)), ResumePlan::Delta { events, .. } if events.len() == 29));
+}
+
+/// 線の処理を通した形：抜けた分が大きい端末は、いちばん新しい表示 1 つで追いつき、次の出来事はその続きの番号で届く。
+/// 見るだけの端末にも同じ物だけが届き、共有を終えたあとは、まとめも届かない。
+#[tokio::test]
+async fn a_returning_device_gets_the_latest_view_once_and_then_the_next_event() {
+    use super::line::{Ctl, Driver, LineConfig, LineStatus};
+    use super::pc::DeviceAccess;
+    use super::ws::{self, tests::read_client_frame, WsMsg};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    let mut w = world2();
+    let (mut v, mut d) = (Dev::new(), Dev::new());
+    w.pc.register_device_as(&v.public, DeviceAccess::View).unwrap();
+    w.pc.register_device_as(&d.public, DeviceAccess::Control).unwrap();
+    let (cv, cd) = (conn("c-v"), conn("c-d"));
+    connect(&mut w, &mut v, &cv).unwrap();
+    connect(&mut w, &mut d, &cd).unwrap();
+    let (port, server) = ws::tests::fake_server().await;
+    let (_unused, mut writer) = ws::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), "/pc").await.unwrap();
+    let mut relay = server.await.unwrap();
+    let (_tx, mut reader) = tokio::sync::mpsc::channel::<std::io::Result<WsMsg>>(8);
+    let cfg = LineConfig::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), zeroize::Zeroizing::new(String::new()));
+    let mut line = Driver::new(cfg, w.pc, std::sync::Arc::new(LineStatus::default()));
+    // 120 件：前の形では、まとめは 1・51・101 件目だけだった
+    for n in 1..=120 {
+        let (data, full) = long_view(n);
+        assert!(line.on_ctl(Some(Ctl::Emit { conv: conv("conv-1"), data, full }), &mut reader, &mut writer).await.is_ok());
+    }
+    let ask = |line: &mut Driver<ManualClock, MockSink>, dev: &mut Dev, c: &ConnId, last: Option<u64>| {
+        let ct = dev_seal(dev, &Frame::Resume { conv: conv("conv-1"), last_seq: last });
+        let (out, _) = line.on_relay_text(&json!({ "t": "data", "conn": c.as_str(), "d": URL_SAFE_NO_PAD.encode(ct) }).to_string());
+        collect(dev, c, out).frames
+    };
+    let latest = vec![Frame::Snapshot { conv: conv("conv-1"), seq: 120, snapshot: long_view(120).1 }];
+    // 30 件抜けた端末と、途中から見始めた端末（見るだけの端末も同じ）
+    assert_eq!(ask(&mut line, &mut d, &cd, Some(90)), latest);
+    assert_eq!(ask(&mut line, &mut v, &cv, None), latest);
+    assert_eq!(ask(&mut line, &mut v, &cv, Some(90)), latest);
+    // 次の出来事は、まとめの次の番号で、1 件だけ届く
+    let (data, full) = long_view(121);
+    assert!(line.on_ctl(Some(Ctl::Emit { conv: conv("conv-1"), data: data.clone(), full }), &mut reader, &mut writer).await.is_ok());
+    for _ in 0..2 {
+        let (_, raw) = read_client_frame(&mut relay).await;
+        let m: Value = serde_json::from_slice(&raw).unwrap();
+        let ct = URL_SAFE_NO_PAD.decode(m["d"].as_str().unwrap()).unwrap();
+        let dev = if m["conn"] == json!("c-d") { &mut d } else { &mut v };
+        assert_eq!(dev.open(&ct), Ok(Frame::Event { conv: conv("conv-1"), seq: 121, data: data.clone() }));
+    }
+    // 共有していない会話の表示は、まとめでも出さない
+    line.pc_mut().sink_mut().end_share("conv-1");
+    for (dev, c) in [(&mut d, &cd), (&mut v, &cv)] {
+        assert!(matches!(ask(&mut line, dev, c, Some(90)).as_slice(), [Frame::Error { code: ErrorCode::NotBound, .. }]));
+    }
+}
+
+/// 表示全体が 1 枠に収まらないあいだも、出来事は落とさない（まとめを毎回持つことで、出来事を足せない場合を増やさない）。
+#[tokio::test]
+async fn a_view_too_big_for_one_frame_does_not_drop_events_before_the_snapshot_is_due() {
+    use super::line::{Ctl, Driver, LineConfig, LineStatus};
+    use super::ws::{self, WsMsg};
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::sync::atomic::Ordering;
+    let w = world2();
+    let (port, server) = ws::tests::fake_server().await;
+    let (_unused, mut writer) = ws::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), "/pc").await.unwrap();
+    let _relay = server.await.unwrap();
+    let (_tx, mut reader) = tokio::sync::mpsc::channel::<std::io::Result<WsMsg>>(8);
+    let cfg = LineConfig::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), zeroize::Zeroizing::new(String::new()));
+    let every = cfg.snapshot_every as u64;
+    let status = std::sync::Arc::new(LineStatus::default());
+    let mut line = Driver::new(cfg, w.pc, status.clone());
+    let count = || (status.emitted.load(Ordering::Relaxed), status.emit_failed.load(Ordering::Relaxed));
+    let huge = json!({ "at": 0, "text": "y".repeat(MAX_FRAME_BYTES) });
+    for n in 1..=every {
+        let (data, full) = long_view(n);
+        let full = if n == 1 { full } else { huge.clone() };
+        assert!(line.on_ctl(Some(Ctl::Emit { conv: conv("conv-1"), data, full }), &mut reader, &mut writer).await.is_ok());
+    }
+    assert_eq!(count(), (every, 0));
+    // 渡す番が来ても収まらない：今までどおり、その出来事は足さない。収まれば、また足す
+    let (data, full) = long_view(every + 1);
+    assert!(line.on_ctl(Some(Ctl::Emit { conv: conv("conv-1"), data: data.clone(), full: huge }), &mut reader, &mut writer).await.is_ok());
+    assert_eq!(count(), (every, 1));
+    assert!(line.on_ctl(Some(Ctl::Emit { conv: conv("conv-1"), data, full }), &mut reader, &mut writer).await.is_ok());
+    assert_eq!(count(), (every + 1, 1));
+}

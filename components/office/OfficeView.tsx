@@ -114,7 +114,7 @@ import { canCopyInstruction, canFork, forkConversation, sideConversation, shortC
 import { chatChoices, type ChatJump } from "@/lib/office/chat-choices";
 import { canSeparate, folderProject, isolatedConversation, needsFileCheck } from "@/lib/office/projects";
 import { getLocale, t as commonText } from "@/lib/i18n";
-import { arrangement, currentJobTitle, joinTopic, keepReceipt, markRead, revise, storedActivity } from "@/lib/office/conversation-list";
+import { arrangement, currentJobTitle, forgetReadings, joinTopic, keepReceipt, markRead, revise, storedActivity } from "@/lib/office/conversation-list";
 import { officeT, useOfficeT } from "@/lib/office/i18n";
 import { currentStops, forceStop, hasPendingStop, watchStops } from "@/lib/office/session-stop";
 import { LiveConversations } from "@/lib/office/live-conversations";
@@ -392,6 +392,8 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   officeRef.current = office;
   const officesRef = useRef(offices);
   officesRef.current = offices;
+  // 消した会話の記録を、一覧の読み直しを省くための控えに残さない
+  useEffect(() => forgetReadings(offices), [offices]);
   const runRef = useRef(run);
   runRef.current = run;
   const settingsRef = useRef(settings);

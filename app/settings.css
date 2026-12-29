@@ -126,12 +126,13 @@
 .settings-page [data-ai-group] > summary { grid-template-columns:34px minmax(0,1fr) auto 14px; }
 .settings-page [data-ai-group] > summary::after { grid-column:4; }
 .settings-page [data-ai-group] .agent-mark { width:34px; height:34px; font-size:14px; border-radius:10px; }
-/* 行・開く項目・移動の行のどれかが入る枠は上下の余白を持たない。文や欄が端に来るときだけ、ここで空ける。 */
-.settings-page :is(section,.set-box):has(>.set-row,>details>summary,>.set-link) > :first-child:not(.set-row,.set-link,.set-agents,fieldset,details,:has(>.set-row:first-child)) { margin-top:12px; }
-.settings-page :is(section,.set-box):has(>.set-row,>details>summary,>.set-link) > :last-child:not(.set-row,.set-link,p,details,:has(>.set-row,>[data-testid=setting-displayNames])) { margin-bottom:12px; }
+/* 行・開く項目・移動の行のどれかが入る枠は上下の余白を持たない。文や欄が端に来るときだけ、ここで空ける。
+   「親:has(…) > 何でも」と書くと、設定を開いていなくても1文字ごとに画面全体の様式が計算し直される。きょうだいで書く。 */
+.settings-page :is(section,.set-box) > :first-child:not(.set-row,.set-link,.set-agents,fieldset,details,:has(>.set-row:first-child)):has(~.set-row,~details>summary,~.set-link) { margin-top:12px; }
+.settings-page :is(section,.set-box) > :is(.set-row,.set-link,details) ~ :last-child:not(.set-row,.set-link,p,details,:has(>.set-row,>[data-testid=setting-displayNames])) { margin-bottom:12px; }
 .settings-page :is(section,.set-box):has(>div:last-child>.set-row,>div:last-child>details:last-child>summary>.set-tile,>ul:last-child>li:last-child>details) { padding-bottom:0; }
 /* 最後に空の知らせ欄が控えている枠で、見えている最後の行の下だけ空きすぎるのを防ぐ。 */
-.settings-page .set-box:not(:has(>.set-row,>details>summary,>.set-link)) > :has(+ :is(p,span,div,output):is(:empty,.sr-only,[hidden]):last-child) { margin-bottom:0; }
+.settings-page .set-box > :not(.set-row,.set-link,details,:is(.set-row,.set-link,details) ~ *):has(+ :is(p,span,div,output):where(:not(.set-row,.set-link)):is(:empty,.sr-only,[hidden]):last-child) { margin-bottom:0; }
 .settings-page :is(section,.set-box):has(>.set-row,>details>summary,>.set-link) > :not(.set-row,p) + p:last-child { margin-bottom:12px; }
 .settings-page :is(section,.set-box) > p:not(.set-row + p):has(+ :is(.set-row,.set-link,details)) { margin-bottom:12px; }
 .settings-page :is(section,.set-box) > :is(.set-link,div:has(>.set-row)) { margin-block:0; }

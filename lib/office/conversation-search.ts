@@ -19,8 +19,7 @@ export interface BodyResult { hits: Map<string, BodyHit>; unreadable: number }
 
 /** 1文字では当たりが多すぎるので、本文は探さない。 */
 export const MIN_BODY_QUERY = 2;
-const BATCH = 10;
-/** 大きい会話が続いても、打つ手が引っかからないよう、この時間を超えたら一度手を離す。 */
+/** 打つ手が引っかからないよう、この時間を超えたら一度手を離す。件数では区切らない（手を離すたびに数 ms 待つので、会話が多いほど遅くなる）。 */
 const SLICE_MS = 12;
 
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
@@ -85,18 +84,16 @@ export async function searchBodies({ targets, needle, cache, signal, progress, r
   progress?: (result: BodyResult) => void; read?: typeof savedConversation; pause?: () => Promise<void>;
 }): Promise<BodyResult | null> {
   const hits = new Map<string, BodyHit>();
-  let unreadable = 0, batch = 0, since = performance.now();
+  let unreadable = 0, since = performance.now();
   const ids = new Set(targets.map(({ office }) => office.id));
   for (const id of Array.from(cache.keys())) if (!ids.has(id)) cache.delete(id);
   for (const { office, stamp } of targets) {
-    if (batch === BATCH || performance.now() - since > SLICE_MS) {
+    if (performance.now() - since > SLICE_MS) {
       progress?.({ hits: new Map(hits), unreadable });
       await pause();
       if (signal.aborted) return null;
-      batch = 0;
       since = performance.now();
     }
-    batch++;
     let known = cache.get(office.id);
     if (known?.stamp !== stamp) {
       known = { stamp, lines: bodyLines(read(office), office.id) };

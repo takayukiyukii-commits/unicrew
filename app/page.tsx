@@ -254,6 +254,8 @@ function Application({appUpdate}: {appUpdate: UnicrewUpdate}) {
     setDockTarget(null);
     if (docked) setMainView("terminal");
   }, [docked, member, dockKey, dockTarget]);
+  // 描くたびに作り直さない。会話の画面の useCallback が前の描画を持ち合い、切り替えた会話の記録が解放されなくなる。
+  const hideSideTerminal = useCallback(() => setDockTarget(null), []);
   const hideTerminal = () => {
     setDockTarget(null);
     setMainView("office");
@@ -1100,7 +1102,7 @@ function Application({appUpdate}: {appUpdate: UnicrewUpdate}) {
               pickFolder: () => { setExplorerOpen(true); void handlePickExplorerFolder(); },
               onRoutines: () => setRoutinesOpen(true),
             } : undefined}
-            onAutomationChange={setAutomation} onOpenAutomation={() => setSettingsView("automation")} quoteTerminal={quoteTerminal} addFileToChat={addFileToChat} onTerminalMember={setMember} openMemberTerminal={hasTerminal ? () => openTerminal("bottom") : undefined} onTerminalTarget={setTerminalTarget} terminalBeside={docked && !below} onHideSideTerminal={() => setDockTarget(null)} onDockTerminal={canDock ? () => openTerminal("side") : undefined} createChat={createChat} addSession={addSession} regenerateTitle={regenerateTitle} restartAgent={restartAgent} onReloadTarget={setReloadTarget} onShortcutProjectChange={setShortcutProject} stopWorkflow={stopWorkflow} routineWorkspace={routineWorkspace} onConversationChange={setConversationId} active={mainView === "office"} settings={settings} onWorkspaceChange={handleOfficeWorkspaceChange}
+            onAutomationChange={setAutomation} onOpenAutomation={() => setSettingsView("automation")} quoteTerminal={quoteTerminal} addFileToChat={addFileToChat} onTerminalMember={setMember} openMemberTerminal={hasTerminal ? () => openTerminal("bottom") : undefined} onTerminalTarget={setTerminalTarget} terminalBeside={docked && !below} onHideSideTerminal={hideSideTerminal} onDockTerminal={canDock ? () => openTerminal("side") : undefined} createChat={createChat} addSession={addSession} regenerateTitle={regenerateTitle} restartAgent={restartAgent} onReloadTarget={setReloadTarget} onShortcutProjectChange={setShortcutProject} stopWorkflow={stopWorkflow} routineWorkspace={routineWorkspace} onConversationChange={setConversationId} active={mainView === "office"} settings={settings} onWorkspaceChange={handleOfficeWorkspaceChange}
             shortcutsBlocked={shortcutOverlay || paletteOpen || filesOverlay}
             onPrepareAi={(id) => openSetup("setup", id && PROVIDER_CATEGORY[id])} onFreeAi={() => startFreeMode()} />
         </div>

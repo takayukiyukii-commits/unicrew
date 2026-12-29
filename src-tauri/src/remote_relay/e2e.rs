@@ -1529,6 +1529,40 @@ async fn e2e_the_page_side_device_code_follows_resumes_and_commands() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "node と node_modules（ws）、端末のページの組み立て（UC_DEVICE_OUT）が要る"]
+async fn e2e_the_page_side_device_code_returns_with_one_snapshot_after_missing_a_lot() {
+    if remote_cannot("偽の管理の HTTP の口（端末のページ側の道具が、札を取りに行く口）") {
+        return;
+    }
+    let Some(out) = JsDevice::out_dir() else { return unverified("UC_DEVICE_OUT（端末のページの組み立て先）が無い") };
+    let key = js_key_file("snapshot");
+    let (public, _) = JsDevice::keys(&out, &key);
+    let mut relay = Relay::start_with(&[("UC_HUB_HTTP", "1"), ("UC_HUB_TOKEN", JS_TOKEN)]);
+    let mut pc = Pc::start(&mut relay, vec![(public, DeviceAccess::Control)]);
+    pc.wait_lines(1).await;
+    pc.bind(&[(SHARE, &[STAMP], true)]);
+    pc.emit_line(1);
+    pc.wait_emitted(1).await;
+    let mut d = JsDevice::run(&out, &key, relay.port, &pc.pc_pub);
+    d.wait("head", "1");
+    // 切れているあいだに、大きな表示が何度も変わり、最後に確認が出る
+    assert_eq!(d.ask("drop")["ok"], true);
+    for n in 2..=60 {
+        pc.emit_view(n, json!({ "stamp": STAMP, "canSend": false, "running": true, "lines": [{ "name": "AI", "text": format!("行 {n}{}", "あ".repeat(2000)) }] }));
+    }
+    pc.emit_view(61, json!({ "stamp": STAMP, "canSend": true, "running": true, "question": { "id": "q-61", "text": "進めてよいですか", "canAnswer": true },
+        "lines": [{ "name": "AI", "text": "行 61" }] }));
+    pc.wait_emitted(61).await;
+    let s = d.wait("head", "61");
+    assert_eq!((s["last"].as_str(), s["question"].as_str(), s["notice"].as_str(), s["opens"].as_u64()), (Some("行 61"), Some("q-61"), Some("none"), Some(2)), "{s}");
+    assert_eq!(s["heads"], json!([0, 1, 61]), "抜けた分を 1 件ずつ受けず、いちばん新しい表示で追いつく：{s}");
+    // まとめの次の差分が、そのまま当てはまる（読み直しにならない）
+    pc.emit_delta(62);
+    let s = d.wait("head", "62");
+    assert_eq!((s["lines"].as_u64(), s["last"].as_str(), s["heads"].clone()), (Some(2), Some("行 62"), json!([0, 1, 61, 62])), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "node と node_modules（ws）、端末のページの組み立て（UC_DEVICE_OUT）が要る"]
 async fn e2e_the_page_side_device_code_waits_for_the_pc_and_respects_view_only() {
     if remote_cannot("偽の管理の HTTP の口（端末のページ側の道具が、札を取りに行く口）") {
         return;

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nameSearchKey } from "../display-names/store";
 import { bodyLines, findBody, searchBodies, type BodyCache, type SearchTarget } from "./conversation-search";
 import { emptyRun } from "./engine";
@@ -14,6 +14,7 @@ const raw = (lines: object[], patch: object = {}) => JSON.stringify({ officeId: 
 const find = (text: string, query: string) => findBody(bodyLines(raw(log({ text })), "o")!, nameSearchKey(query));
 const open = () => new AbortController().signal;
 beforeEach(() => localStorage.clear());
+afterEach(() => vi.restoreAllMocks());
 
 it("依頼・返事・質問・AI と直接話した分だけを、新しい順に取り出す", () => {
   const value = raw(log({ kind: "boss", text: "依頼" }, { text: "返事" }, { kind: "question", text: "質問" }, { kind: "system", text: "道具の知らせ" },
@@ -55,9 +56,11 @@ it("壊れた記録は数えて、ほかの会話は出す。保存には書か�
   expect(JSON.stringify(localStorage)).toBe(before);
 });
 
-it("10件ずつ読み、打ち直したらやめる。更新の時刻が同じ間は読み直さず、変わった会話だけ読む", async () => {
+it("少しずつ読み、打ち直したらやめる。更新の時刻が同じ間は読み直さず、変わった会話だけ読む", async () => {
   const reads: string[] = [];
-  const read: typeof savedConversation = (o) => { reads.push(o.id); return JSON.stringify({ officeId: o.id, log: log({ text: "見本" }) }); };
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const read: typeof savedConversation = (o) => { reads.push(o.id); clock += 2; return JSON.stringify({ officeId: o.id, log: log({ text: "見本" }) }); };
   const ids = Array.from({ length: 25 }, (_, i) => "o" + i);
   const cache: BodyCache = new Map();
   const stop = new AbortController();
@@ -74,6 +77,25 @@ it("10件ずつ読み、打ち直したらやめる。更新の時刻が同じ�
   expect(reads).toEqual(["o3"]);
   await searchBodies({ targets: [target("o1")], needle: "見本", cache, signal: open(), read });
   expect([...cache.keys()]).toEqual(["o1"]);
+});
+
+it("手を離すのは時間だけで決める。軽い会話が何件あっても待たず、重い会話では1件ごとに離して途中を知らせる", async () => {
+  let clock = 0, since = 0, pauses = 0, longest = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const search = async (count: number, cost: (i: number) => number) => {
+    clock = since = pauses = longest = 0;
+    const parts: number[] = [];
+    const found = await searchBodies({ targets: Array.from({ length: count }, (_, i) => target("o" + i)), needle: "見本", cache: new Map(), signal: open(),
+      read: (o) => { clock += cost(Number(o.id.slice(1))); return JSON.stringify({ officeId: o.id, log: log({ text: "見本" }) }); },
+      progress: ({ hits }) => parts.push(hits.size),
+      pause: async () => { pauses++; longest = Math.max(longest, clock - since); clock += 5; since = clock; } });
+    expect(found!.hits.size).toBe(count);
+    return { pauses, longest, parts };
+  };
+  expect(await search(1000, () => 0)).toEqual({ pauses: 0, longest: 0, parts: [] });
+  // 12ms を超えたら離す。続けて読む長さは、12ms と最後の1件分まで。
+  expect(await search(40, () => 1)).toEqual({ pauses: 3, longest: 13, parts: [13, 26, 39] });
+  expect(await search(4, () => 50)).toEqual({ pauses: 3, longest: 50, parts: [1, 2, 3] });
 });
 
 it("100会話でも、続けて手をふさぐ時間は短い", async () => {

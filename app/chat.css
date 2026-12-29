@@ -172,7 +172,7 @@
   display: flex; border-radius: 6px; background: var(--crew-rail); opacity: 0; pointer-events: none;
 }
 .crew-list-item:is(:hover, :focus-within) .crew-quick { opacity: 1; pointer-events: auto; }
-.crew-list-item:has(> [aria-current=page]) .crew-quick { background: var(--crew-selected); }
+.crew-list-item > [aria-current=page] ~ .crew-quick { background: var(--crew-selected); }
 .crew-bulk {
   display: flex; flex-wrap: wrap; position: sticky; top: 0; z-index: 2;
   padding: 4px 6px; border-radius: 8px; background: var(--crew-panel); font-size: .75rem;
@@ -810,7 +810,7 @@ button.details-row:hover, .details-row:has(> .details-main:hover) { background: 
 .agent-mark[data-family=claude_family] { background:#a4421b; }
 .agent-mark[data-family=openai_family] { background:#11674d; }
 .agent-mark[data-family=google_family] { background:#2858a5; }
-.details-row:where(:has(.lucide-activity)) > svg { color:var(--d-run); }
+.details-row > svg:where(.lucide-activity) { color:var(--d-run); }
 .details-row[data-state=open] > :is(svg,.details-end) { color:var(--d-ok); }
 .details-row[data-state=merged] > :is(svg,.details-end) { color:var(--d-merged); }
 .details-main, .details-sub { display:block; text-align:start; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
@@ -832,7 +832,8 @@ button.details-row:hover, .details-row:has(> .details-main:hover) { background: 
 }
 @container crew-main (min-width: 1100px) {
   [data-thread-details-card] { --details-mode:inline; box-shadow: none; }
-  .crew-main:has([data-thread-details-card]) > :not(.crew-header) { margin-right:326px; }
+  /* 入力のたびに会話全体の様式を計算し直さないよう、親ではなく見出しの行に :has を付ける（カードは見出しの行の中に出る） */
+  .crew-header:has([data-thread-details-card]) ~ :not(.crew-header) { margin-right:326px; }
 }
 @container crew-main (width < 490px) {
   [data-thread-details-card] { top:74px; max-height:calc(100% - 86px); }

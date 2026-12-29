@@ -22,7 +22,9 @@ vi.mock("@/components/PushToTalk", () => ({ PushToTalk: () => <div data-testid="
 vi.mock("@/components/AiGuardModal", () => ({ AiGuardModal: () => null }));
 vi.mock("@/components/TerminalPanes", () => ({ TerminalPanes: () => <div data-testid="terminal" /> }));
 vi.mock("@/components/RunnerView", () => ({ default: () => <div data-testid="runner" /> }));
-vi.mock("@/components/office/OfficeView", () => ({ default: () => <div data-testid="office" /> }));
+type OfficeProps = { onHideSideTerminal: () => void; onConversationChange: (id: string | null) => void };
+const office = vi.hoisted(() => ({ draw: vi.fn<(props: OfficeProps) => void>() }));
+vi.mock("@/components/office/OfficeView", () => ({ default: (props: OfficeProps) => { office.draw(props); return <div data-testid="office" />; } }));
 vi.mock("@/lib/telemetry", () => ({ sendLaunchPing: vi.fn() }));
 vi.mock("@/lib/app-version", () => ({ useAppVersion: () => "test" }));
 vi.mock("@/lib/walkthrough", () => ({ isWalkthroughDone: () => true, resetWalkthrough: vi.fn() }));
@@ -129,6 +131,17 @@ describe("起動は中心の画面。前のチャットは無い", () => {
     expect(visible("terminal")).toBe(true);
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true })));
     expect(visible("settings")).toBe(true);
+  });
+  // 毎回新しい関数を渡すと、会話の画面の useCallback が前の描画を次々に持ち続け、切り替えのたびに会話の記録が残る。
+  it("会話を切り替えて描き直しても、右のターミナルを隠す関数は同じ物を渡す", async () => {
+    await mount();
+    const hide = office.draw.mock.lastCall![0].onHideSideTerminal;
+    for (const id of ["first", "second", "first"]) {
+      const drawn = office.draw.mock.calls.length;
+      await act(async () => office.draw.mock.lastCall![0].onConversationChange(id));
+      expect(office.draw.mock.calls.length).toBeGreaterThan(drawn);
+      expect(office.draw.mock.lastCall![0].onHideSideTerminal).toBe(hide);
+    }
   });
 });
 

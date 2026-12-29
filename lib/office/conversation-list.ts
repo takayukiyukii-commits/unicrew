@@ -231,17 +231,37 @@ export function activity(office: Office, run: OfficeRun | null): Activity {
     ...(job ? { job } : {}), ...(crew.length ? { crew } : {}) };
 }
 
+function readActivity(office: Office, raw: string): Activity {
+  try {
+    const run = repairRun(JSON.parse(raw), office);
+    if (run) return activity(office, run);
+  } catch { /* 状態を判定できない会話は一覧に残す。 */ }
+  return { ...activity(office, null), unknown: true };
+}
+
+// 前に読んだ結果。保存の文字列と会話の情報（名簿・時刻を含む全部）が1字も変わっていないときだけ使う。
+// 結果は時刻・表示言語・設定に左右されない（左右される物を repairRun や activity に足すなら、ここの照合にも足す）。
+const readings = new Map<string, { raw: string; office: string; value: Activity }>();
+/** 一覧から消えた会話の分を忘れる。消した会話の本文をメモリに残さない（持つのは一覧にある会話の1件ずつだけ）。 */
+export function forgetReadings(offices: Office[]) {
+  const ids = new Set(offices.map((o) => o.id));
+  for (const id of Array.from(readings.keys())) if (!ids.has(id)) readings.delete(id);
+}
+
 // 表示だけのために他の会話を再開したり、編集中の会話の保存基準を変えたりしない。
+/** 同じ記録なら前と同じ物を返す。受け取った側で書き換えない。 */
 export function storedActivity(office: Office): Activity {
   const raw = savedConversation(office);
-  if (raw === null) return activity(office, null);
-  if (raw) {
-    try {
-      const run = repairRun(JSON.parse(raw), office);
-      if (run) return activity(office, run);
-    } catch { /* 状態を判定できない会話は一覧に残す。 */ }
+  if (!raw) {
+    readings.delete(office.id);
+    return raw === null ? activity(office, null) : { ...activity(office, null), unknown: true };
   }
-  return { ...activity(office, null), unknown: true };
+  const about = JSON.stringify(office);
+  const before = readings.get(office.id);
+  if (before && before.raw === raw && before.office === about) return before.value;
+  const value = readActivity(office, raw);
+  readings.set(office.id, { raw, office: about, value });
+  return value;
 }
 
 export function positionFor(choice: Choice | "stored", now: number, settings: ListSettings): Position {
