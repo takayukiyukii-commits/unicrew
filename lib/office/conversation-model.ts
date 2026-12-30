@@ -7,12 +7,14 @@ import { turnChoice, withTurnModel } from "./turn-model";
 import type { Office, OfficeRun } from "./types";
 
 // 「この1回」の選択ではここを通らない。予定に記録した名簿や、動作中の接続も書き換えない。
-export function saveConversationModel(office: Office, run: OfficeRun, list: Office[], settings: AppSettings, model: ModelId | ModelChoice, staffId?: string) {
+// current は、run を読んだ後に別の窓が会話を進めていないか。画面に出していない会話では、読んだ側が照合する。
+export function saveConversationModel(office: Office, run: OfficeRun, list: Office[], settings: AppSettings, model: ModelId | ModelChoice, staffId?: string,
+  current: (id: string) => boolean = isRunCurrent) {
   const now = Date.now();
   const recipients = office.staff.filter((s) => staffId === undefined ? s.lead : s.id === staffId);
   const recipient = recipients[0];
   const selection = typeof model === "string" ? { model } : model;
-  if (recipients.length !== 1 || !recipient || !isModelChoice(selection, recipient.provider) || selection.ultrathink || !isRunCurrent(office.id) || list.find((o) => o.id === office.id) !== office ||
+  if (recipients.length !== 1 || !recipient || !isModelChoice(selection, recipient.provider) || selection.ultrathink || !current(office.id) || list.find((o) => o.id === office.id) !== office ||
       office.staff.filter((s) => s.lead).length !== 1) return null;
   for (const active of [settings, loadSettings()]) {
     const choice = turnChoice(office, run, active, now, recipient.id);

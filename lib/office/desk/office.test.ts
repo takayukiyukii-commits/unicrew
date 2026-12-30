@@ -345,3 +345,45 @@ it("停止中の会話の行は使い回し、別の窓の保存・再開・破�
   localStorage.setItem(PROJECT_RUN + other.id, "{");
   expect(row().state).toBe("problem");
 });
+
+it("取りまとめ役の AI を、出している候補の中から選んだ物に替える", () => {
+  const closed = makeOffice("closed");
+  const { office, desk, assign, state } = deskFixture([closed]);
+  expect(head(desk).dos).toContain("chat.agent");
+  for (const id of [office.id, closed.id]) expect(chat(desk, id).head.can).toContain("chat.agent");
+  const swap = (id: string, agent: object, windows?: string[]) => desk.act(COMMAND, { op: "chat.agent", args: { id, agent } } as DoCall, windows);
+  expect(swap(office.id, { provider: "claude", model: "opus" }, ["open"])).toBeUndefined();
+  expect(assign).toHaveBeenLastCalledWith(office, null, { provider: "claude", choice: { model: "opus" } }, ["open"]);
+  expect(swap(closed.id, { provider: "claude", model: "haiku" }, ["open"])).toBeUndefined();
+  expect(assign).toHaveBeenLastCalledWith(closed, null, { provider: "claude", choice: { model: "haiku" } }, ["open"]);
+  assign.mockClear();
+  // いまと同じ物なら、何も書かずに済ませる
+  expect(swap(office.id, chat(desk, office.id).head.agent)).toBeUndefined();
+  expect(swap(office.id, { provider: "claude", model: "no-such-model" })).toBe("changed");
+  expect(swap(office.id, { provider: "claude", account: "other" })).toBe("bad");
+  expect(swap(office.id, { provider: "codex" })).toBe("not_ready");
+  expect(desk.act(COMMAND, { op: "chat.agent", args: { id: office.id } } as unknown as DoCall)).toBe("bad");
+  expect(swap("none", { provider: "claude", model: "opus" })).toBe("gone");
+  state.control = false;
+  expect(swap(office.id, { provider: "claude", model: "opus" })).toBe("view_only");
+  expect(chat(desk, office.id).head.can).toEqual([]);
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it.each(["作業中", "質問", "許可", "預かった指示", "上限の待ち", "名簿の変更"])("%sの間は、取りまとめ役の AI を替えない", (when) => {
+  const { office, desk, run, lead, assign } = deskFixture();
+  if (when === "名簿の変更") {
+    chat(desk, office.id);
+    lead.manual = "作業変更";
+  } else {
+    if (when === "作業中") run.busy = true;
+    if (when === "質問") question(run, office);
+    if (when === "許可") run.permissions = [permission(office)];
+    if (when === "預かった指示") run.pending = [BOSS_PREFIX + "次はこれ"];
+    if (when === "上限の待ち") run.limitWait = { until: 1, source: "claude" } as unknown as OfficeRun["limitWait"];
+    expect(chat(desk, office.id).head.can).not.toContain("chat.agent");
+  }
+  expect(desk.act(COMMAND, { op: "chat.agent", args: { id: office.id, agent: { provider: "claude", model: "opus" } } }))
+    .toBe(when === "質問" || when === "許可" ? "asking" : "changed");
+  expect(assign).not.toHaveBeenCalled();
+});

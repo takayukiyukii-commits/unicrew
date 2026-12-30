@@ -24,6 +24,7 @@ export function deskFixture(others: Office[] = []) {
   const live = new Map<string, OfficeRun>([[office.id, run]]);
   const start = vi.fn<DeskSource["start"]>(() => undefined);
   const resume = vi.fn<DeskSource["resume"]>(() => undefined);
+  const assign = vi.fn<DeskSource["assign"]>(() => undefined);
   const dispatch = vi.fn<(input: OfficeInput) => boolean>(() => true);
   const answer = vi.fn<(text: string, askId: string) => boolean>(() => true);
   const state = { ready: true, settled: true, control: true, askOnly: false };
@@ -33,10 +34,10 @@ export function deskFixture(others: Office[] = []) {
       const current = live.get(item.id);
       return current ? { office: item, run: current, ready: () => state.ready, dispatch, answer } : undefined;
     },
-    start, resume,
+    start, resume, assign,
   };
   const desk = new OfficeDesk(() => source, () => state.control, () => state.askOnly);
   const lead = leadOf(office)!, member = office.staff.find((staff) => !staff.lead)!;
   const save = (item: Office, next: OfficeRun) => localStorage.setItem(PROJECT_RUN + item.id, JSON.stringify(next));
-  return { office, run, offices, live, start, resume, dispatch, answer, state, source, desk, lead, member, save };
+  return { office, run, offices, live, start, resume, assign, dispatch, answer, state, source, desk, lead, member, save };
 }

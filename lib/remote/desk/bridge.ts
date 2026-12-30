@@ -1,6 +1,7 @@
 import { OfficeDesk, type DeskRead } from "../../office/desk/office";
 import { forgetClosed } from "../../office/desk/rows";
 import type { DeskSource } from "../../office/desk/source";
+import { withRoutineTurn } from "../../routine-delivery";
 import { MAX_DOWN_BYTES, MAX_READS, MAX_WATCH, PART_BYTES, type AnyTable, type DoCall, type Watch, type Why } from "./contract";
 
 type Native=(command:string,args:Record<string,unknown>)=>Promise<unknown>;
@@ -141,10 +142,12 @@ export class DeskBridge {
           if(usable()){
             why="failed";
             // 確かめ（札）から会話へ入れるまでは、待ちを挟まない。
-            if(await this.invoke("remote_relay_check",{ticket})===true&&usable()){
-              try {why=sender.desk.act(request.id,request.call)}
-              catch(error){console.warn("端末からの操作を会話に入れられませんでした",error instanceof Error?error.name:"desk")}
-            }
+            const act=async(windows?:readonly string[]):Promise<Why|undefined>=>{
+              if(await this.invoke("remote_relay_check",{ticket})!==true||!usable())return "failed";
+              try {return sender.desk.act(request.id,request.call,windows)}
+              catch(error){console.warn("端末からの操作を会話に入れられませんでした",error instanceof Error?error.name:"desk");return "failed"}
+            };
+            why=await(sender.desk.alone(request.call)?withRoutineTurn(act):act());
           }
         }
         // 断った理由は、成否より先に送る。成否を返す仕組み（Rust）は理由を運ばない。

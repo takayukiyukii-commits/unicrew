@@ -1,14 +1,17 @@
+import { getLocale } from "../../i18n";
 import type { Why } from "../../remote/desk/contract";
 import { loadSettings } from "../../storage";
 import type { AppSettings } from "../../types";
 import { sameConversations } from "../../worktree-cleanup";
 import { removingWorktree } from "../../worktree-window";
 import type { LiveConversations } from "../live-conversations";
+import type { StartAgent } from "../new-chat";
 import type { OwnerInput } from "../owner-ready";
 import type { OfficeRunner } from "../runner";
 import { hasPendingStop } from "../session-stop";
 import { isRunCurrent, loadOffices, needsRecoverySave, saveOffices, savedConversation } from "../store";
 import type { Office, OfficeInput, OfficeRun } from "../types";
+import { assignClosed } from "./assign";
 
 /** 端末から読む・続ける会話のうち、PC の画面で開いている物か、裏で動いている物。 */
 export interface DeskChat {
@@ -39,6 +42,8 @@ export interface DeskSource {
   settled(): boolean;
   start(next: Office, text: string): Why | undefined;
   resume(office: Office, saved: string | null, input: OwnerInput): Why | undefined;
+  /** 取りまとめ役の AI・モデル・強さを替える。windows は、いまどこかの窓で開いている会話の番号（調べられなければ undefined）。 */
+  assign(office: Office, saved: string | null, agent: StartAgent, windows?: readonly string[]): Why | undefined;
 }
 
 /** 画面（OfficeView）が持っている物。どれも呼んだ時点の最新を返す。 */
@@ -61,6 +66,8 @@ export interface DeskHost {
   publish(list: Office[], added?: Office): void;
   /** 画面に出していない会話へ一通を渡し、裏で動かす。 */
   begin(office: Office, saved: string | null, input: OwnerInput): boolean;
+  /** 開いている会話の、取りまとめ役の AI を替える。 */
+  assign(office: Office, run: OfficeRun, agent: StartAgent): boolean;
 }
 
 export function deskSource(host: DeskHost): DeskSource {
@@ -84,12 +91,9 @@ export function deskSource(host: DeskHost): DeskSource {
       answer: (text, askId) => ready() && host.runner()!.sendAnswer(text, askId),
     };
   };
-  // 一覧に足す・画面に出していない会話を動かす前の、共通の確かめ
-  const blocked = (): Why | undefined => {
-    if (!settled() || !subscribed()) return "pc_only";
-    if (host.failed().offices) return "failed";
-    return host.live()!.hasRoom(1) ? undefined : "full";
-  };
+  // 一覧を書き換える前と、画面に出していない会話を動かす前の、共通の確かめ
+  const locked = (): Why | undefined => !settled() || !subscribed() ? "pc_only" : host.failed().offices ? "failed" : undefined;
+  const blocked = (): Why | undefined => locked() ?? (host.live()!.hasRoom(1) ? undefined : "full");
   return {
     list: host.offices,
     open: host.office,
@@ -121,6 +125,17 @@ export function deskSource(host: DeskHost): DeskSource {
         console.warn("端末からの指示で会話を続けられませんでした", error instanceof Error ? error.name : "resume");
         return "failed";
       }
+    },
+    assign(office, saved, agent, windows) {
+      const reason = locked();
+      if (reason) return reason;
+      const run = host.office()?.id === office.id ? host.run() : null;
+      // ほかの窓でも開いている会話・定期実行が使っている会話は、その窓の表示と食い違うので替えない
+      if (host.routine(office.id) || windows?.filter((id) => id === office.id).length !== (run ? 1 : 0)) return "pc_only";
+      if (run) return opened(office)?.ready() && host.assign(office, run, agent) ? undefined : "failed";
+      const list = assignClosed(office, saved, host.offices(), host.settings(), agent, getLocale());
+      if (!list) return "failed";
+      host.publish(list);
     },
   };
 }

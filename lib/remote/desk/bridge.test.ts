@@ -157,3 +157,28 @@ it("大きい日本語の会話は枠ごとに分割する",()=>{
   expect(parts.length).toBeGreaterThan(1);
   for(const part of parts)expect(JSON.stringify(part).length).toBeLessThan(16000);
 });
+
+it("名簿を書き換える操作は、ほかの窓・定期実行と順番を取ってから、許可を確かめて入れる",async()=>{
+  const {source,office,assign}=deskFixture();
+  const line=wire(()=>source),steps:string[]=[];
+  let turn=()=>{};
+  const waiting=new Promise<void>(done=>{turn=done});
+  vi.stubGlobal("navigator",{locks:{query:async()=>({held:[{name:"unicrew.open-conversation."+office.id},{name:"unicrew.routines"}]}),
+    request:async(name:string,run:()=>unknown)=>{steps.push(name);await waiting;return run()}}});
+  try{
+    line.bridge.enroll(peer.device,true);
+    await line.watch([{sub:"1",ch:"chat",id:office.id,limit:10}]);
+    line.calls.length=0;
+    const call={op:"chat.agent",args:{id:office.id,agent:{provider:"claude",model:"opus"}}};
+    const sent=line.act(call);
+    await vi.waitFor(()=>expect(steps).toEqual(["unicrew.routines"]));
+    // 順番を待っている間は、まだ確かめない
+    expect(line.calls.some(([cmd])=>cmd==="remote_relay_check")).toBe(false);
+    turn();await sent;
+    expect(assign).toHaveBeenCalledWith(office,null,{provider:"claude",choice:{model:"opus"}},[office.id]);
+    // 待っている間に許可を取り消した端末の操作は、入れない
+    const late=line.act(call);line.bridge.forget(peer.device);await late;
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(line.results()).toEqual([true,false]);
+  }finally{vi.unstubAllGlobals()}
+});

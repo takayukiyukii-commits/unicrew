@@ -5,7 +5,7 @@ import { agentName, numberAgents } from "../agents";
 import { currentJobTitle, positionFor, reviseAll, type Arrangement, type Revision } from "../conversation-list";
 import { autoLevelOf, BOSS_PREFIX, canDirect, canTakeInstruction, leadOf } from "../engine";
 import { officeT } from "../i18n";
-import { setStaffChoice } from "../model-options";
+import { sameModel, setStaffChoice } from "../model-options";
 import { soloOffice, type StartAgent } from "../new-chat";
 import { askedId, ownerReady } from "../owner-ready";
 import { ownerAccess, ownerTarget } from "../owner-view";
@@ -15,6 +15,7 @@ import { buildOffice, OFFICE_TEMPLATES } from "../templates";
 import type { Office, OfficeRun } from "../types";
 import { agentOf, agentOffers, checkAgents, choiceOf, defaultAgent, pickAgent, teamAgents } from "./agents";
 import { deskAsks, type DeskAskItem } from "./asks";
+import { canAssign } from "./assign";
 import { findChats } from "./find";
 import { listPlaces, placeOf } from "./places";
 import { chatRows, closedRun, listChats, listTable, titleOf, workLines } from "./rows";
@@ -127,7 +128,7 @@ export class OfficeDesk {
     return {
       name: "UNICREW", app: UNICREW_VERSION, lang: getLocale() === "en" ? "en" : "ja", control,
       projects: places.map(({ id, name, folder }) => ({ id, name, ...(folder ? { folder } : {}) })),
-      dos: control ? ["chat.start", "chat.send", "chat.stop", "chat.answer", "chat.place", "queue.drop", "member.tell"] : [],
+      dos: control ? ["chat.start", "chat.send", "chat.stop", "chat.answer", "chat.place", "chat.agent", "queue.drop", "member.tell"] : [],
       reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member"],
       agents: agentOffers(source), start: { project: place?.id ?? null, agent: agentOf(defaultAgent(source, place?.root ?? null)), level: "ask", team: "auto" },
       most: "ask", sure: {}, running: { now: source.running(), max: MAX_CHATS },
@@ -153,6 +154,7 @@ export class OfficeDesk {
     if (asks.some((ask) => ask.can)) can.add("chat.answer");
     if (writable && live && run.busy) can.add("chat.stop");
     if (writable && live && queue.length) can.add("queue.drop");
+    if (writable && !items.length && canAssign(run)) can.add("chat.agent");
     if (this.canControl()) can.add("chat.place");
     const team = office.staff.flatMap((staff): Member[] => {
       if (staff.lead) return [];
@@ -233,15 +235,19 @@ export class OfficeDesk {
     return found.chat.live ? !found.chat.live.ready() : !source.settled();
   }
 
+  /** 名簿を書き換える操作か。呼ぶ側は、ほかの窓・定期実行と順番を取ってから act に渡す。 */
+  alone(call: DoCall) { return call?.op === "chat.agent"; }
+
   // ここから PC の入力口まで同期で通す。失効・別の会話への切り替えの隙に、別の仕事を動かさない。
-  act(command: string, call: DoCall): Why | undefined {
+  // windows は、順番を取ったときに、どこかの窓で開いていた会話の番号。
+  act(command: string, call: DoCall, windows?: readonly string[]): Why | undefined {
     const source = this.current();
     if (!this.canControl()) return "view_only";
     if (!source) return "pc_only";
     if (!call?.args || typeof call.args !== "object") return "bad";
     if (call.op === "chat.start") return this.start(source, command, call.args);
     if (call.op === "chat.place") return this.place(source, call.args);
-    if (!["chat.send", "chat.stop", "chat.answer", "queue.drop", "member.tell"].includes(call.op) || !("id" in call.args)) return "old";
+    if (!["chat.send", "chat.stop", "chat.answer", "chat.agent", "queue.drop", "member.tell"].includes(call.op) || !("id" in call.args)) return "old";
     const chat = this.find(source, call.args.id)?.chat;
     if (!chat) return "gone";
     const { office, run, live } = chat, scope = this.scope(office), shown = this.shown.get(office.id), at = Date.now();
@@ -274,6 +280,16 @@ export class OfficeDesk {
         if (!input) return "bad";
         if (live) return done(live.dispatch(input));
         return input.t === "approve" && input.approvalId ? source.resume(office, chat.saved, { ...input, approvalId: input.approvalId }) : "pc_only";
+      }
+      case "chat.agent": {
+        const { agent } = call.args as Dos["chat.agent"]["args"], now = choiceOf(leadOf(office)!);
+        if (!agent) return "bad";
+        if (deskAsks(office, run).length || askedId(office, run)) return "asking";
+        // 動いている間は替えない。替えたつもりの一通が、前の AI に渡ってしまう
+        if (!canAssign(run)) return "changed";
+        const next = pickAgent(source, agent, now);
+        if (typeof next === "string") return next;
+        return next.provider === now.provider && sameModel(next.choice, now.choice) ? undefined : source.assign(office, chat.saved, next, windows);
       }
       case "queue.drop": {
         const item = live && this.queue(chat).find((value) => value.id === (call.args as Dos["queue.drop"]["args"]).item);

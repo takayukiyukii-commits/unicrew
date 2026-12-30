@@ -13,14 +13,15 @@ function setup() {
   let run: OfficeRun = loadRun(offices[0]);
   const state = { editing: false, moving: false, routine: "", room: true, live: true, failed: { run: false, offices: false }, takes: true };
   const begin = vi.fn<DeskHost["begin"]>(() => true), publish = vi.fn((list: Office[]) => { offices = list; });
+  const assign = vi.fn<DeskHost["assign"]>(() => true);
   const dispatch = vi.fn((input: OfficeInput) => { if (state.takes) run = { ...run, log: [...run.log, { id: "n", kind: "boss", staffId: null, text: "text" in input ? String(input.text) : "", at: 1 }] }; });
   const host: DeskHost = {
     offices: () => offices, office: () => offices[0], run: () => run, runner: () => ({ dispatch, sendAnswer: () => true }),
     live: () => state.live ? { deskChat: () => undefined, hasRoom: () => state.room, size: 2 } : null,
     settings: loadSettings, routine: (id) => id === state.routine, editing: () => state.editing, moving: () => state.moving,
-    failed: () => state.failed, publish, begin,
+    failed: () => state.failed, publish, begin, assign,
   };
-  return { source: deskSource(host), state, begin, publish, dispatch, offices: () => offices, run: () => run };
+  return { source: deskSource(host), state, begin, publish, assign, dispatch, offices: () => offices, run: () => run };
 }
 beforeEach(() => {
   localStorage.clear();
@@ -96,4 +97,31 @@ it("場所の無い会話・分けた作業場所・自動で進める会話は�
   for (const patch of [{ workspace: null }, { autoLevel: "full" as const }, { worktree: { root: "D:/wt", source: "D:/sample", branch: "x" } as never }])
     expect(source.start(makeOffice("new", patch), "調べて")).toBe("bad");
   expect(begin).not.toHaveBeenCalled();
+});
+
+const opus = { provider: "claude", choice: { model: "opus" } } as const;
+
+it("開いている会話の AI は画面が替え、開いていない会話の AI は一覧を保存して画面に出す", () => {
+  const { source, assign, publish, offices, run } = setup();
+  expect(source.assign(offices()[0], null, opus, ["a"])).toBeUndefined();
+  expect(assign).toHaveBeenCalledWith(offices()[0], run(), opus);
+  expect(publish).not.toHaveBeenCalled();
+  assign.mockReturnValueOnce(false);
+  expect(source.assign(offices()[0], null, opus, ["a"])).toBe("failed");
+  expect(source.assign(offices()[1], null, opus, ["a"])).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+  for (const list of [offices(), loadOffices()]) expect(list.map((office) => office.staff.find((staff) => staff.lead)!.model)).toEqual(["sonnet", "opus"]);
+});
+
+it("別の窓で開いている会話・定期実行の途中・一覧を書けない間は、AI を替えない", () => {
+  const { source, state, assign, publish, offices } = setup();
+  const swap = (index: number, windows?: string[]) => source.assign(offices()[index], null, opus, windows);
+  // どの窓で開いているかを調べられないときも替えない
+  expect([swap(0), swap(0, []), swap(0, ["a", "a"]), swap(1), swap(1, ["a", "b"])]).toEqual(Array(5).fill("pc_only"));
+  state.routine = "b"; expect(swap(1, ["a"])).toBe("pc_only"); state.routine = "";
+  state.moving = true; expect(swap(0, ["a"])).toBe("pc_only"); state.moving = false;
+  state.editing = true; expect(swap(0, ["a"])).toBe("failed"); state.editing = false;
+  state.failed = { run: false, offices: true }; expect(swap(1, ["a"])).toBe("failed");
+  expect(assign).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
 });

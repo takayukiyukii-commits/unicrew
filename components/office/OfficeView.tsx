@@ -2431,6 +2431,23 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       return !!host && !!liveRef.current?.startForOwner(target, saved, input, host, () => new OfficeRunner(host),
         () => showToast(commonText("toolReview.settled", { title: target.name })));
     },
+    assign: (target, current, { provider, choice }) => {
+      const lead = target.staff.find((s) => s.lead);
+      if (!lead || conflicts.length || removingWorktree()) return false;
+      if (provider === lead.provider) {
+        const saved = choice && saveConversationModel(target, current, officesRef.current, settingsRef.current, choice, lead.id);
+        if (!saved) return false;
+        officesRef.current = lastSaved.current = alreadySaved.current = saved.revised;
+        officeRef.current = saved.next;
+        setOffices(saved.revised);
+        return true;
+      }
+      const result = switchProvider(target, lead, provider, undefined, settingsRef.current, choice && { choice, keep: true });
+      if (!result || !updateOffice(result.next, target)) return false;
+      runnerRef.current?.restartStaff(target.id, lead.id);
+      setDraftModels((prev) => ({ ...prev, [modelKey(target, lead)]: null, [result.key]: result.picked }));
+      return true;
+    },
   }) : undefined));
   if (!hydrated) return <div className="absolute inset-0 bg-white" />;
 

@@ -33,6 +33,10 @@ vi.mock("@/lib/office/runner", async (original) => {
   } };
 });
 vi.mock("@/lib/toast", () => ({ showToast: vi.fn() }));
+vi.mock("@/lib/provider-probe", async (original) => ({
+  ...await original<typeof import("@/lib/provider-probe")>(),
+  probeForChat: async (id: string) => ["claude", "codex"].includes(id) ? "ready" : "not_installed",
+}));
 import OfficeView from "@/components/office/OfficeView";
 import { showToast } from "@/lib/toast";
 
@@ -41,6 +45,17 @@ const make = (id: string): Office =>
 const phone = { device: "A".repeat(43), conn: "line", opened: 1, control: true };
 const profile = { phase: "paired", host: "pc", kept: true, grants: [], limits: { remote: "control", askOnly: false, outside: true } };
 let calls: { cmd: string; args: Record<string, unknown> }[];
+/** どこかの窓で開いている会話の印（Web Locks）。 */
+let held: { name: string }[];
+const locks = {
+  query: async () => ({ held: [...held] }),
+  request: async (name: string, options: unknown, run?: (lock: object) => unknown) => {
+    const lock = { name };
+    held.push(lock);
+    try { return await (run ?? options as (lock: object) => unknown)(lock); }
+    finally { held = held.filter((item) => item !== lock); }
+  },
+};
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
@@ -87,6 +102,8 @@ beforeEach(async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
   calls = [];
+  held = [];
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
   seen.host = null;
   localStorage.clear();
   __resetStoreForTest();
@@ -108,6 +125,7 @@ afterEach(async () => {
   await act(async () => { await disconnect(true); root.unmount(); });
   host.remove();
   delete (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__;
+  delete (navigator as unknown as { locks?: unknown }).locks;
   vi.unstubAllGlobals();
 });
 
@@ -151,4 +169,56 @@ it("受けられないときは、理由を成否より先に返す", async () =
   const order = calls.filter(({ cmd, args }) => cmd === "remote_relay_reply" || (args.msg as { id?: string } | undefined)?.id === id).map(({ cmd }) => cmd);
   expect(order).toEqual(["remote_relay_desk_send", "remote_relay_reply"]);
   expect(loadOffices()).toHaveLength(1);
+});
+
+const lead = (id: string) => loadOffices().find((office) => office.id === id)!.staff.find((staff) => staff.lead)!;
+const started = () => calls.filter(({ cmd }) => cmd === "agent_start").map(({ args }) => args.req as { provider: string });
+/** 端末が会話を見ているあいだに、この PC で使える AI の確かめが済むのを待つ。 */
+async function watchChat(id: string) {
+  await receive({ msg: { t: "watch", on: [{ sub: "1", ch: "desk" }, { sub: "2", ch: "chat", id, limit: 40 }] } });
+  await vi.waitFor(async () => {
+    await emit("remote-relay://pulse", ownerStatus().share!.id);
+    expect(JSON.stringify(sent())).toContain('"provider":"codex","name":"Codex","ready":true');
+  }, { timeout: 5000 });
+}
+
+it("開いている会話の取りまとめ役を端末から替えると、次の指示は新しい AI に届く", async () => {
+  await watchChat("a");
+  seen.desk!.setText("書きかけ");
+  expect(await act1({ op: "chat.agent", args: { id: "a", agent: { provider: "claude", model: "opus" } } })).toMatchObject({ ok: true, why: undefined });
+  expect(lead("a")).toMatchObject({ provider: "claude", model: "opus" });
+  expect(await act1({ op: "chat.agent", args: { id: "a", agent: { provider: "codex" } } })).toMatchObject({ ok: true, why: undefined });
+  expect(lead("a").provider).toBe("codex");
+  // PC の画面も同じ会話のまま、同じ AI を指す
+  expect(seen.host!.getOffice()!.staff.find((staff) => staff.lead)!.provider).toBe("codex");
+  expect(opened()).toBe("a");
+  expect(seen.desk?.text).toBe("書きかけ");
+  // 端末には、替えた後の AI がすぐ届く
+  expect(JSON.stringify(sent().filter((msg) => msg.t === "push" && msg.sub === "2").at(-1))).toContain('"agent":{"provider":"codex"');
+  expect(await act1({ op: "chat.send", args: { id: "a", text: "続きをお願い" } })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(started().at(-1)).toMatchObject({ provider: "codex" }));
+  // 動き始めたら替えられない
+  expect(await act1({ op: "chat.agent", args: { id: "a", agent: { provider: "claude", model: "opus" } } })).toMatchObject({ ok: false, why: "changed" });
+});
+
+it("開いていない会話の取りまとめ役も替えられる。別の窓で開いている会話は替えない", async () => {
+  await act(async () => { root.unmount(); });
+  __resetStoreForTest();
+  expect(saveOffices([make("a"), make("b")])).toBe(true);
+  saveActiveOfficeId("a");
+  seen.host = null;
+  root = createRoot(host);
+  await draw();
+  await watchChat("b");
+  const codex = { op: "chat.agent", args: { id: "b", agent: { provider: "codex" } } } as const;
+  const other = { name: "unicrew.open-conversation.b" };
+  held.push(other);
+  expect(await act1(codex)).toMatchObject({ ok: false, why: "pc_only" });
+  expect(lead("b").provider).toBe("claude");
+  held = held.filter((item) => item !== other);
+  expect(await act1(codex)).toMatchObject({ ok: true, why: undefined });
+  expect([lead("a").provider, lead("b").provider]).toEqual(["claude", "codex"]);
+  expect(opened()).toBe("a");
+  expect(await act1({ op: "chat.send", args: { id: "b", text: "続きをお願い" } })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(started().at(-1)).toMatchObject({ provider: "codex" }));
 });
