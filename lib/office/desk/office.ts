@@ -21,6 +21,7 @@ import { listPlaces, placeOf } from "./places";
 import { chatRows, closedRun, listChats, listTable, titleOf, workLines } from "./rows";
 import type { DeskChat, DeskSource } from "./source";
 import { clean, count, head, hidden, idOf, visible, words } from "./text";
+import { readUsage } from "./usage";
 
 /** live は画面で開いている会話か、裏で動いている会話。それ以外は saved（読んだ時点の保存の文字列）から続ける。 */
 interface Chat { office: Office; run: OfficeRun; live?: DeskChat; saved: string | null }
@@ -129,7 +130,7 @@ export class OfficeDesk {
       name: "UNICREW", app: UNICREW_VERSION, lang: getLocale() === "en" ? "en" : "ja", control,
       projects: places.map(({ id, name, folder }) => ({ id, name, ...(folder ? { folder } : {}) })),
       dos: control ? ["chat.start", "chat.send", "chat.stop", "chat.answer", "chat.place", "chat.agent", "queue.drop", "member.tell"] : [],
-      reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member"],
+      reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member", "usage.read"],
       agents: agentOffers(source), start: { project: place?.id ?? null, agent: agentOf(defaultAgent(source, place?.root ?? null)), level: "ask", team: "auto" },
       most: "ask", sure: {}, running: { now: source.running(), max: MAX_CHATS },
     };
@@ -194,6 +195,7 @@ export class OfficeDesk {
     const source = this.current();
     if (!source) return { why: "pc_only" };
     if (op === "list.find") return findChats(source, args, still).then((data) => ({ data }));
+    if (op === "usage.read") return readUsage(source).then((data) => ({ data }));
     if (!["chat.older", "chat.text", "chat.work", "chat.member"].includes(op)) return { why: "old" };
     const chat = this.find(source, args.id)?.chat;
     if (!chat) return { why: "gone" };

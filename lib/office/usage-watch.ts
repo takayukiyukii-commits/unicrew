@@ -1,0 +1,184 @@
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { probeForChat } from "../provider-probe";
+import { loadSettings } from "../storage";
+import { accountUsage, cliProfiles, isTauri, type CliEntry } from "../tauri";
+import type { Provider } from "../types";
+import { QUOTA_PROVIDERS, quotaProvider, readQuota } from "./account-usage";
+import { availableCliEntries } from "./cli-profile";
+import { usageTargets, type Connections, type Report, type UsageTarget } from "./usage-panel";
+
+/**
+ * 契約の残りを、使用量の画面を開いている間だけ自動で聞き直す。
+ * どの画面から開いても値は1つで、同じ接続に重ねて聞かない。会話や作業ファイルは渡さない。
+ */
+
+/** 聞き直す間隔。枠が次の期間に移ったら、それより早く聞く。 */
+const EVERY_MS = 5 * 60_000;
+const SOON_MS = 60_000;
+const TICK_MS = 15_000;
+
+export type Checked = { busy?: true; report?: Report; problem?: "failed" | "none" };
+export interface UsageState {
+  /** 登録した接続。読み終わるまで undefined */
+  profiles?: CliEntry[];
+  /** 登録した接続を読めなかった */
+  missing?: true;
+  states: Connections;
+  checked: Record<string, Checked>;
+  /** 登録した接続と、どの AI がつながっているかを調べ終わった */
+  ready?: true;
+  now: number;
+}
+interface View { staff: Provider[]; wsl: boolean }
+
+const empty: UsageState = { states: {}, checked: {}, now: 0 };
+let state = empty;
+const listeners = new Set<() => void>();
+const views = new Set<View>();
+const plans = new Map<string, { next: number; fails: number; asking?: Promise<void> }>();
+/** ログインが替わるたびに進める。前のログインの答えは使わない。 */
+let era = 0;
+let preparing: Promise<void> | undefined;
+let preparedAt = -Infinity;
+let ticker: ReturnType<typeof setInterval> | undefined;
+
+function change(patch: Partial<UsageState>) {
+  state = { ...state, ...patch };
+  for (const tell of listeners) tell();
+}
+const subscribe = (tell: () => void) => {
+  listeners.add(tell);
+  return () => { listeners.delete(tell); };
+};
+
+/** 登録した接続と、どの AI がつながっているかを読む。 */
+function prepare(): Promise<void> {
+  if (preparing) return preparing;
+  const mine = era;
+  const put = (patch: Partial<UsageState>) => { if (mine === era) { change(patch); askViews(); } };
+  const work = Promise.all([
+    cliProfiles({ action: "list" }).then(availableCliEntries).then(
+      (profiles) => put({ profiles, missing: undefined }), () => put({ profiles: state.profiles ?? [], missing: true })),
+    ...QUOTA_PROVIDERS.map(async (provider) => {
+      const found = provider === "claude" && loadSettings().authMode === "apikey" ? "key" as const
+        : await probeForChat(provider).catch(() => "unknown" as const);
+      // 今回だけ調べられなかった AI は、前に分かった結果を残す
+      if (found !== "unknown" || !state.states[provider]) put({ states: { ...state.states, [provider]: found } });
+    }),
+  ]).then(() => {
+    if (mine !== era) return;
+    preparedAt = Date.now();
+    change({ ready: true });
+  }).finally(() => {
+    if (preparing === work) preparing = undefined;
+  });
+  return preparing = work;
+}
+
+function ask(target: UsageTarget): Promise<void> {
+  const { key, provider, profile } = target;
+  const plan = plans.get(key) ?? { next: 0, fails: 0 };
+  if (plan.asking || !quotaProvider(provider)) return plan.asking ?? Promise.resolve();
+  plans.set(key, plan);
+  const mine = era;
+  const put = (value: Checked) => { if (mine === era) change({ now: Date.now(), checked: { ...state.checked, [key]: value } }); };
+  put({ ...state.checked[key], busy: true });
+  return plan.asking = (async () => {
+    try {
+      const raw = await accountUsage(provider, profile), at = Date.now(), rows = readQuota(raw, at);
+      const reset = Math.min(...rows.map((row) => row.resetsAt ?? Infinity));
+      plan.fails = 0;
+      plan.next = Math.min(at + EVERY_MS, Math.max(at + SOON_MS, reset + 5_000));
+      put({ report: { at, rows } });
+    } catch (error) {
+      const none = (error instanceof Error ? error.message : error) === "QUOTA_NONE";
+      plan.next = Date.now() + (none ? EVERY_MS : Math.min(EVERY_MS, SOON_MS * 2 ** plan.fails++));
+      put(none ? { problem: "none" } : { report: state.checked[key]?.report, problem: "failed" });
+    } finally {
+      plan.asking = undefined;
+    }
+  })();
+}
+
+const targetsOf = ({ staff, wsl }: View, { profiles, states } = state) => usageTargets(profiles ?? [], staff, wsl, states);
+/** 聞く時刻になった接続に聞く。いま聞いている分も含めて、答えを待てる形で返す。 */
+function askDue(list: View[]) {
+  const due = new Map(list.flatMap((view) => targetsOf(view)).map((target) => [target.key, target]));
+  return [...due.values()].flatMap((target) => {
+    const plan = plans.get(target.key);
+    return target.method === "ask" && (!plan || plan.asking || plan.next <= Date.now()) ? [ask(target)] : [];
+  });
+}
+/** 画面に見えている間だけ聞く。 */
+function askViews() {
+  if (!document.hidden) askDue([...views]);
+}
+function tick() {
+  if (document.hidden) return;
+  change({ now: Date.now() });
+  if (Date.now() - preparedAt >= EVERY_MS) void prepare();
+  askViews();
+}
+/** 前に読めなかった所は、次に開いたときに待たずに聞く。 */
+function retryAll() {
+  for (const [key, plan] of plans) if (!plan.asking && state.checked[key]?.problem) { plan.next = 0; plan.fails = 0; }
+}
+
+function watchUsage(view: View) {
+  change({ now: Date.now() });
+  if (!isTauri()) return () => {};
+  views.add(view);
+  retryAll();
+  void prepare();
+  askViews();
+  if (!ticker) {
+    ticker = setInterval(tick, TICK_MS);
+    document.addEventListener("visibilitychange", tick);
+  }
+  return () => {
+    views.delete(view);
+    if (views.size) return;
+    clearInterval(ticker);
+    ticker = undefined;
+    document.removeEventListener("visibilitychange", tick);
+  };
+}
+
+/** 使用量の画面が使う。on の間、staff の AI と、この PC につないである AI の残りを自動で聞き直す。 */
+export function useUsage(staff: Provider[], wsl: boolean, on: boolean) {
+  const now = useSyncExternalStore(subscribe, () => state, () => empty);
+  const names = [...new Set(staff)].sort().join();
+  const view = useMemo((): View => ({ staff: names ? names.split(",") as Provider[] : [], wsl }), [names, wsl]);
+  useEffect(() => on ? watchUsage(view) : undefined, [on, view]);
+  return { ...now, targets: useMemo(() => targetsOf(view, now), [view, now]) };
+}
+
+/**
+ * スマホに返す分。新しい値があればすぐ、無ければ聞いて、limit までに届いた分を返す。
+ * more＝まだ答えを待っている接続がある（少し後に呼び直すと届く）。PC の画面は開いていなくてよい。
+ */
+export async function usageNow(staff: Provider[], wsl: boolean, limit = 2_000) {
+  const view = { staff, wsl };
+  let timer: ReturnType<typeof setTimeout> | undefined, more = true;
+  await Promise.race([
+    new Promise<void>((done) => { timer = setTimeout(done, limit); }),
+    (async () => {
+      const first = askDue([view]);
+      if (!state.profiles || Date.now() - preparedAt >= EVERY_MS) await prepare();
+      await Promise.all([...first, ...askDue([view])]);
+      more = false;
+    })(),
+  ]);
+  clearTimeout(timer);
+  return { targets: targetsOf(view), checked: state.checked, more };
+}
+
+/** ログインやログアウトの後に呼ぶ。前のログインの残りは出さない。 */
+export function forgetUsage() {
+  era++;
+  preparing = undefined;
+  preparedAt = -Infinity;
+  plans.clear();
+  change({ profiles: undefined, missing: undefined, ready: undefined, states: {}, checked: {} });
+  if (views.size) void prepare();
+}

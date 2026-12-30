@@ -1,29 +1,31 @@
-//! 設定画面で本人が選んだ契約だけを、公式 CLI のログインで一度照会する。
-//! 会話には書き込まず、自動の再開にも使わない。画面に返すのは残量と時刻だけ。
+//! つないである AI の契約の枠と残りを、公式 CLI のログインで照会する。使用量の画面を開いている間に、自動で取り直す。
+//! 会話や作業ファイルは渡さず、会話の自動の再開にも使わない。画面に返すのは、枠の名前・残量・時刻だけ。
 use crate::{
     cli_profile,
     process_group::ProcessGroup,
-    providers::{antigravity, codex},
-    ui_lang::tr,
+    providers::{antigravity, claude_models, codex},
 };
 use serde::Serialize;
 use serde_json::Value;
 use std::{path::Path, process::Stdio, time::Duration};
 use tauri::WebviewWindow;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::{
     io::{AsyncReadExt, BufReader},
     process::Command,
-    sync::Mutex,
+    sync::Semaphore,
     time::timeout,
 };
 
 const ERROR: &str = "QUOTA_UNAVAILABLE";
-const CANCEL: &str = "QUOTA_CANCELLED";
+/// 聞けたが、枠のある契約ではない（API キーで使っているなど）。
+const NONE: &str = "QUOTA_NONE";
 const MAX_ROWS: usize = 48;
-static BUSY: Mutex<()> = Mutex::const_new(());
+const SESSION: i64 = 5 * 60;
+const WEEK: i64 = 7 * 24 * 60;
+/// 一度に起動する CLI の数。
+static TURNS: Semaphore = Semaphore::const_new(3);
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Quota {
     remaining: f64,
@@ -31,6 +33,27 @@ pub(crate) struct Quota {
     minutes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resets_at: Option<i64>,
+    /// 一部のモデルだけの枠に、会社が付けた名前（「Opus」「Gemini」など）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// 契約の枠を使い切った後に、追加で払う分の上限。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    extra: bool,
+}
+
+/// 会社が付けた枠の名前だけを通す。長い文や、メールアドレスのような物は出さない。
+fn label(value: &Value) -> Option<String> {
+    let name = value.as_str()?.trim();
+    let fits = !name.is_empty()
+        && name.chars().count() <= 40
+        && !name.contains('@')
+        && !name.chars().any(char::is_control);
+    fits.then(|| name.to_owned())
+}
+
+fn when(value: &Value) -> Option<i64> {
+    let time = chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(time.timestamp())
 }
 
 fn valid_time(seconds: i64, now: i64, minutes: Option<i64>) -> Option<i64> {
@@ -67,9 +90,56 @@ fn codex_rows(response: &Value, now: i64) -> Option<Vec<Quota>> {
             remaining: 100.0 - used,
             minutes,
             resets_at,
+            ..Quota::default()
+        });
+    }
+    let own = &limits["individualLimit"];
+    if let Some(left) = own["remainingPercent"].as_f64() {
+        rows.push(Quota {
+            remaining: left.clamp(0.0, 100.0),
+            resets_at: own["resetsAt"].as_i64().and_then(|t| valid_time(t, now, None)),
+            extra: true,
+            ..Quota::default()
         });
     }
     (!rows.is_empty()).then_some(rows)
+}
+
+/// 使った割合（0〜100）で届く。まだ分からない枠（null）は出さない。
+fn claude_rows(response: &Value, now: i64) -> Option<Vec<Quota>> {
+    let limits = response["rate_limits"].as_object()?;
+    let row = |window: &Value, minutes: Option<i64>, name: Option<String>, extra: bool| {
+        // 小数までの値は表示用。使い切ったかどうかは utilization が正しい。
+        let used = window["utilization"].as_f64()?;
+        let shown = window["utilization_precise"].as_f64().filter(|_| used < 100.0);
+        Some(Quota {
+            remaining: 100.0 - shown.unwrap_or(used).clamp(0.0, 100.0),
+            minutes,
+            resets_at: when(&window["resets_at"]).and_then(|t| valid_time(t, now, minutes)),
+            name,
+            extra,
+        })
+    };
+    let get = |key: &str| limits.get(key).unwrap_or(&Value::Null);
+    let mut rows = vec![];
+    rows.extend(row(get("five_hour"), Some(SESSION), None, false));
+    rows.extend(row(get("seven_day"), Some(WEEK), None, false));
+    match get("model_scoped").as_array() {
+        Some(models) => rows.extend(models.iter().take(MAX_ROWS).filter_map(|model| {
+            row(model, Some(WEEK), Some(label(&model["display_name"])?), false)
+        })),
+        // 前の版の CLI は、モデルごとの枠を決まった名前で返す。
+        None => {
+            for (key, name) in [("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet")] {
+                rows.extend(row(get(key), Some(WEEK), Some(name.into()), false));
+            }
+        }
+    }
+    let extra = get("extra_usage");
+    if extra["is_enabled"] == true {
+        rows.extend(row(extra, None, None, true));
+    }
+    Some(rows)
 }
 
 fn google_rows(response: &Value, now: i64) -> Option<Vec<Quota>> {
@@ -89,15 +159,17 @@ fn google_rows(response: &Value, now: i64) -> Option<Vec<Quota>> {
             let left = item["remaining_fraction"]
                 .as_f64()
                 .filter(|v| (0.0..=1.0).contains(v))?;
-            // 時刻の形式が分からないときは推測しない。
-            let resets_at = item["reset_time"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .and_then(|t| valid_time(t.timestamp(), now, None));
             rows.push(Quota {
                 remaining: left * 100.0,
-                minutes: None,
-                resets_at,
+                minutes: match item["window"].as_str() {
+                    Some("5h") => Some(SESSION),
+                    Some("weekly") => Some(WEEK),
+                    _ => None,
+                },
+                // 時刻の形式が分からないときは推測しない。まだ使っていない枠は 1970年で届く。
+                resets_at: when(&item["reset_time"]).and_then(|t| valid_time(t, now, None)),
+                name: label(&group["name"]),
+                extra: false,
             });
         }
     }
@@ -178,6 +250,14 @@ async fn query(mut cmd: Command, codex: bool) -> Result<Vec<Quota>, &'static str
 }
 
 async fn read(provider: &str) -> Result<Vec<Quota>, &'static str> {
+    if provider == "claude" {
+        let answer = claude_models::usage().await.map_err(|_| ERROR)?;
+        if answer["rate_limits_available"] == false {
+            return Err(NONE);
+        }
+        let rows = claude_rows(&answer, chrono::Utc::now().timestamp()).ok_or(ERROR)?;
+        return if rows.is_empty() { Err(NONE) } else { Ok(rows) };
+    }
     let folder = tempfile::tempdir().map_err(|_| ERROR)?;
     let codex = match provider {
         "codex" => {
@@ -199,30 +279,6 @@ async fn read(provider: &str) -> Result<Vec<Quota>, &'static str> {
     result
 }
 
-async fn confirm(window: &WebviewWindow, name: String) -> Result<(), &'static str> {
-    let body=tr("公式CLIがこの接続で利用枠を1回問い合わせます。会話や作業ファイルは送らず、残量と時刻はこの画面を閉じるまで表示します。",
-                "The CLI will check usage limits for this connection once. No chat or work files will be sent. Amounts and times are shown until you close this view.");
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    window
-        .dialog()
-        .message(format!("{name}\n\n{body}"))
-        .parent(window)
-        .title(tr("利用枠の確認", "Check usage limits"))
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            tr("問い合わせる", "Check limits"),
-            tr("キャンセル", "Cancel"),
-        ))
-        .show(move |v| {
-            let _ = tx.send(v);
-        });
-    if rx.await.map_err(|_| ERROR)? {
-        Ok(())
-    } else {
-        Err(CANCEL)
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn account_usage(
     window: WebviewWindow,
@@ -232,27 +288,14 @@ pub(crate) async fn account_usage(
     if window.label() != "main" {
         return Err(ERROR.into());
     }
-    let product = match provider.as_str() {
-        "codex" => "Codex (ChatGPT)",
-        "antigravity" if id.is_none() => "Antigravity (Google)",
+    match provider.as_str() {
+        "claude" | "codex" => {}
+        "antigravity" if id.is_none() => {}
         _ => return Err(ERROR.into()),
-    };
-    let _permit = BUSY.try_lock().map_err(|_| ERROR)?;
-    let selected = cli_profile::resolve(&window, &provider, id.as_deref()).map_err(|_| ERROR)?;
-    let name = selected
-        .as_ref()
-        .map(|p| p.display_name().to_owned())
-        .unwrap_or_else(|| {
-            tr(
-                "このパソコンのいつもの接続",
-                "Default connection on this computer",
-            )
-        });
-    confirm(&window, format!("{product} · {name}")).await?;
-    let _gate = crate::cli_maintenance::start(&provider).map_err(|_| ERROR)?;
-    if cli_profile::resolve(&window, &provider, id.as_deref()).map_err(|_| ERROR)? != selected {
-        return Err(ERROR.into());
     }
+    let _turn = TURNS.acquire().await.map_err(|_| ERROR)?;
+    let selected = cli_profile::resolve(&window, &provider, id.as_deref()).map_err(|_| ERROR)?;
+    let _gate = crate::cli_maintenance::start(&provider).map_err(|_| ERROR)?;
     let rows = cli_profile::scope(selected.clone(), read(&provider))
         .await
         .map_err(|e| e.to_owned())?;

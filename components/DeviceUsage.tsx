@@ -4,9 +4,8 @@ import { SettingTile } from "@/components/SettingsLayout";
 import { UsageOptionsPanel, UsageByModel } from "./UsageOptions";
 import { usageView, defaultUsage } from "@/lib/office/usage-options";
 import { useUsageOptions } from "@/lib/office/use-usage-options";
-import { AccountUsage } from "./AccountUsage";
 import { useClock } from "@/components/TimeFormat";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useOfficeT } from "@/lib/office/i18n";
 import { showUsd, usageSummary } from "@/lib/office/pricing";
@@ -28,11 +27,20 @@ export function DeviceUsage() {
   );
 }
 
-// 集計を開いたときと更新時だけ保存先を読む。閉じたら明細を手放す。
+/** 開いている間に数え直す間隔。会話の記録をまとめて読むので、短くしすぎない。 */
+const EVERY_MS = 60_000;
+
+// 開いている間だけ保存先を読み、自動で数え直す。閉じたら明細を手放す。
 function UsageReport() {
   const { t } = useOfficeT();
   const clock = useClock();
   const [snapshot, setSnapshot] = useState(readDeviceUsage);
+  useEffect(() => {
+    const read = () => { if (!document.hidden) setSnapshot((shown) => readDeviceUsage() ?? shown); };
+    const timer = setInterval(read, EVERY_MS);
+    document.addEventListener("visibilitychange", read);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", read); };
+  }, []);
   const [days, setDays] = useState(7);
   const [provider, setProvider] = useState("");
   const prices = usePrices();
@@ -43,15 +51,7 @@ function UsageReport() {
   const total = summary?.total;
   return (
     <div className="space-y-2">
-      <AccountUsage />
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className="rounded-md border bg-[var(--color-surface)] px-2 py-1" onClick={() => setSnapshot(readDeviceUsage())}>
-          {t("usage.refresh")}
-        </button>
-        {snapshot && <span className="text-xs text-[var(--color-secondary-text)]">
-          {t("usage.deviceRead", { at: clock.date(snapshot.at) })}
-        </span>}
-      </div>
+      {snapshot && <p className="text-xs text-[var(--color-secondary-text)]">{t("usage.deviceRead", { at: clock.date(snapshot.at) })}</p>}
       {!summary || !snapshot ? <p role="alert">{t("usage.unavailable")}</p> : <>
         {invalid ? <p role="alert">{t("usageView.error")}</p> :
           <UsageOptionsPanel previous={raw} options={options} rows={snapshot.rows} />}

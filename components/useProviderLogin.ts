@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { forgetUsage } from "@/lib/office/usage-watch";
 import { closeSignedOut } from "@/lib/sign-out";
 import type { LoginProgressHandlers } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
@@ -27,6 +28,7 @@ export function useProviderLogin({ provider, open, listen, launch, status, refre
   // 1回の完了で1度だけ。別のアカウントに替えても、つながったままの AI は前のログインで答え続けるので、手の空いた接続を止める。
   const signedIn = useRef(() => {});
   signedIn.current = () => {
+    forgetUsage();
     void closeSignedOut(provider).then((closed) => { if (!closed && again) showToast(t("settings.loginAgain.stillOpen"), "error"); });
   };
   const finish = useCallback((id: string, ok: boolean) => {

@@ -373,7 +373,7 @@ export type Reads = {
   "repo.list": { args: { kind: "pr" | "issue"; project?: string; state: "open" | "closed" | "all"; q?: string; cursor?: string }; data: { rows: RepoRow[]; cursor?: string; needs?: Needs } };
   "repo.read": { args: { item: string }; data: { row: RepoRow; body: string; files: (FileRef & { plus: number; minus: number })[] } };
   "repo.diff": { args: { item: string; file: string }; data: { lines: DiffLine[]; cut?: true } };
-  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; tokens: { provider: string; model?: string; input: number; output: number; /** 全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; at: number } };
+  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; /** 残りを出せない接続と、その理由 */ notes?: { provider: string; name: string; text: string }[]; /** まだ答えを待っている接続がある。少し後に読み直すと届く */ more?: true; /** 直近7日間 */ tokens: { provider: string; model?: string; input: number; output: number; /** 入力と出力に分けられない分 */ unsplit?: number; /** 費用の全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; at: number } };
   "prefs.read": { args: Record<string, never>; data: { items: { id: string; group: string; label: string; value: string | boolean | number | null }[] } };
   "routine.list": { args: { id?: string }; data: { rows: { id: string; chat: string; title: string; next?: number; last?: { at: number; ok: boolean }; on: boolean }[] } };
 };

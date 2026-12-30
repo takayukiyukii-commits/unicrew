@@ -1,32 +1,38 @@
-import type { CliEntry } from "../tauri";
+/** 契約の残りを、公式 CLI に聞ける AI。 */
+export const QUOTA_PROVIDERS = ["claude", "codex", "antigravity"] as const;
+export type QuotaProvider = typeof QUOTA_PROVIDERS[number];
+export const quotaProvider = (provider: unknown): provider is QuotaProvider =>
+  QUOTA_PROVIDERS.some((id) => id === provider);
 
-export type QuotaSource = { provider:"codex"|"antigravity"; id?:string; name?:string };
-export type Reading = { remaining:number; minutes?:number; resetsAt?:number };
+/** 1つの枠の残り（0〜100）。name＝一部のモデルだけの枠に会社が付けた名前、extra＝枠を使い切った後に追加で払う分の上限。 */
+export type Reading = { remaining: number; minutes?: number; resetsAt?: number; name?: string; extra?: true };
 
-export function quotaSources(profiles:CliEntry[]):QuotaSource[] {
-  const saved = profiles.filter(p => p.provider === "codex").map(p => ({
-    provider:"codex" as const, id:p.id, name:p.name,
-  }));
-  return [{provider:"codex"}, ...saved, {provider:"antigravity"}];
-}
+const YEAR = 527_040;
+const text = (value: unknown) => typeof value === "string" && !!value.trim() && value.length <= 80;
 
-// 取り置いた残量で別の予約や会話を再開しない。日時と量が明らかな欄だけを表示する。
-export function readQuota(input:unknown, provider:QuotaSource["provider"], now:number):Reading[] {
-  if (!Array.isArray(input) || input.length===0 || input.length>(provider==="codex" ? 2 : 48)) throw Error("QUOTA_UNAVAILABLE");
-  return input.map(item => {
+/** CLI の答えを確かめて読む。日時か量のおかしい物が混ざっていたら、全部を残量として出さない。 */
+export function readQuota(input: unknown, now: number): Reading[] {
+  if (!Array.isArray(input) || input.length > 48) throw Error("QUOTA_UNAVAILABLE");
+  const rows = input.flatMap((item): Reading[] => {
     if (!item || typeof item !== "object") throw Error("QUOTA_UNAVAILABLE");
-    const {remaining,minutes,resetsAt}=item;
-    if (!Number.isFinite(remaining) || remaining<0 || remaining>100 ||
-        (minutes!==undefined && (provider!=="codex" || !Number.isSafeInteger(minutes) || minutes<1 || minutes>527040)) ||
-        (resetsAt!==undefined && (!Number.isSafeInteger(resetsAt) || resetsAt<=now || resetsAt>now+((minutes??527040)+1)*60000))) {
+    const { remaining, minutes, resetsAt, name, extra } = item;
+    if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100 ||
+        (minutes !== undefined && (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > YEAR)) ||
+        (resetsAt !== undefined && (!Number.isSafeInteger(resetsAt) || resetsAt > now + ((minutes ?? YEAR) + 1) * 60_000)) ||
+        (name !== undefined && !text(name)) || (extra !== undefined && extra !== true)) {
       throw Error("QUOTA_UNAVAILABLE");
     }
-    return {remaining,minutes,resetsAt};
+    // 聞いている間に次の期間へ移った枠は、前の期間の残りなので出さない
+    if (resetsAt !== undefined && resetsAt <= now) return [];
+    return [{ remaining, ...(minutes && { minutes }), ...(resetsAt && { resetsAt }), ...(name && { name }), ...(extra && { extra }) }];
   });
+  if (!rows.length) throw Error("QUOTA_UNAVAILABLE");
+  return rows;
 }
 
-export function quotaProgress(row:Reading, at:number) {
-  if (!row.minutes || !row.resetsAt || row.resetsAt<=at) return;
-  const elapsed=Math.max(0,1-(row.resetsAt-at)/(row.minutes*60000));
-  return Math.round(100-row.remaining-elapsed*100);
+/** 期間の進み方に比べて、使い方が何ポイント速いか（遅ければ負）。 */
+export function quotaProgress(row: Reading, at: number) {
+  if (!row.minutes || !row.resetsAt || row.resetsAt <= at) return;
+  const elapsed = Math.max(0, 1 - (row.resetsAt - at) / (row.minutes * 60_000));
+  return Math.round(100 - row.remaining - elapsed * 100);
 }

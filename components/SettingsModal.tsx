@@ -119,6 +119,7 @@ import { PreviewWidthSetting } from "./PreviewWidth";
 import { fileOpenMode } from "@/lib/document-open";
 import { PreferredEditorSetting } from "./PreferredEditorSetting";
 import { ReviewSettings } from "./ReviewSettings";
+import { AccountUsage } from "./AccountUsage";
 import { DeviceUsage } from "./DeviceUsage";
 import { PriceSettings } from "./PriceSettings";
 import { CompactSettings } from "./CompactSettings";
@@ -2280,6 +2281,7 @@ export function SettingsModal({
           </SettingGroup>
           </div>
           <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="settings-page">
+          <AccountUsage on={activeSec === "usage"} spent={settings.usageSpent === true} />
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <SettingRow item="usageSpent">
               <input type="checkbox" role="switch" data-testid="setting-usageSpent" checked={settings.usageSpent === true}

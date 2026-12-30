@@ -1703,7 +1703,8 @@ export type GoogleConnection = {kind:"gemini"} | {kind:"platform";project:string
 export type CliEntry = {id:string;name:string;provider:CliProvider;custom:boolean;billing?:GoogleConnection["kind"];startup?:import("./office/cli-startup").StartupOption[]};
 export type CliChange = {action:"list"} | ({action:"add";google?:GoogleConnection} & Omit<CliEntry,"id"|"billing">)
   | ({action:"check"|"forget"|"login"} & Pick<CliEntry,"id"|"provider">);
-export async function accountUsage(provider:"codex"|"antigravity",id?:string):Promise<unknown> {
+/** 契約の残りを、公式 CLI に聞く。会話や作業ファイルは送らない。 */
+export async function accountUsage(provider:CliProvider,id?:string):Promise<unknown> {
   if (!isTauri()) throw new Error("UNSUPPORTED");
   return (await loadInvoke())<unknown>("account_usage",{provider,id});
 }

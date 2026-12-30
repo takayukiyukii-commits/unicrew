@@ -5,6 +5,7 @@ import { LogOut } from "lucide-react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
 import { agentTitle } from "@/lib/office/agents";
+import { forgetUsage } from "@/lib/office/usage-watch";
 import { ALL_PROVIDERS } from "@/lib/provider-registry";
 import { closeSignedOut, workingInTerminal } from "@/lib/sign-out";
 import { providerKeyPresent, providerLogout } from "@/lib/tauri";
@@ -34,6 +35,7 @@ export function ProviderLogout({ provider, refresh }: { provider: string; refres
         showToast(t(String(error).includes("BUSY") ? "settings.logout.busy" : "settings.logout.failed"), "error");
       }
       // 時間切れでも、実際にはログアウトが済んでいることがある。
+      forgetUsage();
       await refresh();
     } finally {
       setBusy(false);
