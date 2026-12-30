@@ -53,6 +53,8 @@ import { sameConversations } from "../worktree-cleanup";
 import { findHiddenChars } from "../hidden-chars";
 import { commandInput } from "./composer-command";
 import { ordinaryQuestion } from "./ordinary-question";
+import { shownQuestionId } from "./ask-ui";
+import type { OwnerInput } from "./owner-ready";
 import { continuationFor, mayContinue, type Continuation } from "./continue-after-close";
 import { goalTeam, withinGoalLimit, type GoalAction } from "./local-goal";
 import { mayResumeRequest, requestTarget, type PausedRequest } from "./paused-requests";
@@ -82,6 +84,7 @@ import { acknowledgeReport, TaskWaits, waitedResult, type WaitingTask } from "./
 import { projectRoot } from "../project-preferences";
 import { sharedPaths } from "../project-repositories";
 import { agentEnvironment, restartMessage, safeBranch } from "./turn-context";
+import { paperFolder } from "./desk/papers";
 
 /** 別の会話を開いている間に届いた停止の確かめを、覚えておく会話の数。 */
 const MAX_LATE_OFFICES = 20;
@@ -252,6 +255,8 @@ export class OfficeRunner {
   private waitingDelivery?: {id:string; target:string; delivery:AttachmentDelivery; wire:string};
   private backgroundReady?: Promise<void>;
   private reviewedBackground = false;
+  /** 本人が自分の端末から送った一通で始めた番。 */
+  private ownerTurn = false;
   private checkedFolders?: string;
   // 仕事を受けた時点の方式を、別の会話に移っても集計や委任が終わるまで使う。鍵は保持しない。
   private jobAuth?: { office: string; mode: AppSettings["authMode"] };
@@ -982,8 +987,40 @@ export class OfficeRunner {
     this.reviewedBackground = true;
     this.backgroundReady ??= Promise.resolve();
     const label = delivery ? "\n" + officeT("attach.count", this.host.getLocale(), { n: files.length }) : "";
-    return this.advance(office, run, { t: "boss", text: text.trim() + label, at: Date.now(), attached: !!delivery },
+    // 仕事に番号のある会話では、番号の無い文は新しい依頼になる。表示中の質問への答えには、その番号を添える
+    const askId = question && shownQuestionId(run) === question ? { askId: question } : {};
+    return this.advance(office, run, { t: "boss", text: text.trim() + label, at: Date.now(), attached: !!delivery, ...askId },
       true, delivery, false, true);
+  }
+
+  /**
+   * 本人が、PC で許可した自分の端末から送った一通（指示・表示中の質問への答え・確認への返事）。画面に出していない会話に渡す。
+   * 受け付け方は画面の入力欄と同じ。受け付けたことを保存できてから AI を動かし、受け付けなければ何も変えない。
+   */
+  sendFromOwner(input: OwnerInput): boolean {
+    const office = this.host.getOffice(), run = this.host.getRun();
+    if (!office || !run || run.officeId !== office.id || !this.host.background || !this.backgroundReady || !isTauri() ||
+        this.disposed || this.demo || this.host.getSettings().authMode !== "subscription" || loadSettings().authMode !== "subscription" ||
+        !this.deliveryCurrent(office.id) || (input.t === "boss" &&
+          (!input.text.trim() || !!findHiddenChars(input.text).length || !!commandInput(input.text)))) return false;
+    this.reviewedBackground = this.ownerTurn = true;
+    return this.advance(office, run, input.t === "boss" ? this.ownerWords(run, input) : input, true, undefined, false, false, true);
+  }
+
+  /** 画面に出している会話・裏で動いている会話の、表示中の質問（askId）への、本人の端末からの答え。渡せなければ何も変えない。 */
+  answerFromOwner(text: string, askId: string): boolean {
+    const office = this.host.getOffice(), run = this.host.getRun();
+    if (!office || !run || run.officeId !== office.id || this.disposed || !text.trim() || !askId) return false;
+    const input = this.ownerWords(run, { t: "boss", text, at: Date.now(), askId }), fate = answerFate(run, input);
+    return (!fate || fate.kind === "answer") && this.advance(office, run, input, false) && this.host.getRun() !== run;
+  }
+
+  /** 担当が動いている途中で UNICREW が閉じ、質問した仕事がもう無いとき：何への答えかを添えて、続きの指示にする。 */
+  private ownerWords(run: OfficeRun, input: Extract<OwnerInput, { t: "boss" }>): Extract<OfficeInput, { t: "boss" }> {
+    const fate = answerFate(run, input);
+    if (fate?.kind !== "gone") return input;
+    const asked = Array.from(fate.ask.text.trim()).slice(0, 300).join(""), en = this.host.getLocale() === "en";
+    return { t: "boss", at: input.at, quoted: fate.ask.id, text: (en ? `Answer to "${asked}":\n` : `「${asked}」への答えです。\n`) + input.text.trim() };
   }
 
   private goalKeys = new Map<string,string>();
@@ -1134,7 +1171,7 @@ export class OfficeRunner {
       this.advance(office, run, { t: action, taskId, by: "user", at: Date.now() }, false);
   }
 
-  private advance(office: Office, run: OfficeRun, input: OfficeInput, fixedSubscription: boolean, delivery?: AttachmentDelivery, ultrathink = false, reviewed = false) {
+  private advance(office: Office, run: OfficeRun, input: OfficeInput, fixedSubscription: boolean, delivery?: AttachmentDelivery, ultrathink = false, reviewed = false, owner = false) {
     if (run.deviceMove && input.t !== "suspend") return false;
     if ((input.t === "boss" || input.t === "direct" || input.t === "delegate" || input.t === "task_resume") && hasPendingStop(office.id)) return false;
     if (interruptsJob(input, run)) {
@@ -1220,7 +1257,10 @@ export class OfficeRunner {
     if (input.t === "boss" && input.planning && (this.host.background || this.backgroundReady ||
         !r.effects.some(e => e.t === "send" && r.run.staff[e.staffId]?.planning) || !isRunCurrent(office.id) || !saveRun(r.run))) return false;
     if (ultrathink && ((input.t !== "boss" && input.t !== "direct") || r.effects.filter((e) => e.t === "send").length !== 1)) return false;
-    if (reviewed) {
+    if (owner) {
+      // 渡せない答え（質問がもう無い・仕事が止まった）や、何も変わらない返事は受け付けない。端末には、もう一度確かめてもらう
+      if (kept || r.run === run || !this.host.savePublication?.(r.run)) return false;
+    } else if (reviewed) {
       const sent = r.effects.filter((effect) => effect.t === "send");
       if (input.t !== "boss" || sent.length !== 1 || sent[0].staffId !== office.staff.find((s) => s.lead)?.id ||
           sent[0].text !== BOSS_PREFIX + input.text || (delivery && !this.attachmentCurrent(office.id, delivery)) ||
@@ -1259,13 +1299,14 @@ export class OfficeRunner {
     // 答えを渡す送信は、渡したこと（渡している途中の記録）を保存してから送る（保存できずに閉じたあと、同じ答えを二重に渡さない）。
     // 保存できなければ：利用者の答え・OK の入力はなかったことにして入力欄に残す。それ以外の更新では、答えを送らずに
     // 「届いたか分からない」として残し、自動では送り直さない（ほかの変更は画面に出し、あとの保存で残す）。
-    // 裏で動かす会話（host.background）は、この保存の手順を通らないので答えを渡さない（裏で動かすのは「毎回聞く」会話だけで、
-    // 通知のボタンも受け付けないため、ふだんは答えを運ぶ送信が起きない。起きたら同じく送らずに残す）
+    // 裏で動かす会話（host.background）は、その会話の保存先（savePublication）へ書けたときだけ渡す。保存先を持たない定期実行では、
+    // 答えを渡さずに残す。確かめてから送った一通（reviewed・owner）は、上で保存を済ませている
     // 利用者の答え・OK を受け付けた更新は、その場で渡さない（同じ仕事のほかの答えを待つ・止めた指示に残す）ときも、
     // 保存できてから受け付けたことにする（保存できないまま true を返すと、開き直したときに答えが消える）
     const answering = r.effects.filter((e): e is Extract<OfficeEffect, { t: "send" }> => e.t === "send" && !!e.answers?.length);
     const answered = r.run !== run && (input.t === "approve" || !!fate);
-    if ((answering.length || answered) && (this.host.background || !saveRun(r.run))) {
+    if ((answering.length || answered) && !reviewed && !owner &&
+        !(this.host.background ? this.host.savePublication?.(r.run) : saveRun(r.run))) {
       if (input.t === "boss" || input.t === "approve") return false;
       for (const e of answering) {
         r.run = step(r.run, office, { t: "send_withdrawn", staffId: e.staffId, asks: e.answers!, reason: "unsaved", at: Date.now() }, this.host.getLocale()).run;
@@ -1309,7 +1350,7 @@ export class OfficeRunner {
     this.watchIdle(office, r.run);
     if (this.backgroundReady && (canSeparate(r.run) || input.t === "suspend" || input.t === "stop")) {
       this.backgroundReady = undefined;
-      this.reviewedBackground = false;
+      this.reviewedBackground = this.ownerTurn = false;
       this.checkedFolders = undefined;
     }
     if (deliverNext) this.releaseFiles(office,r.run);
@@ -1840,6 +1881,9 @@ export class OfficeRunner {
         if (cancelled()) return;
         verifyAgents();
       }
+      const papers = await paperFolder(office.id);
+      if (cancelled()) return;
+      verifyAgents();
       const folderContext = () => manual && attended && staff.lead && !codexPlace ? sharedPaths(projectRoot(office)) : undefined;
       const paths = folderContext();
       const links = staff.lead ? arrangement(office).value : undefined;
@@ -1847,7 +1891,7 @@ export class OfficeRunner {
       const level = requireApproval ? "ask" : autoLevelOf(office);
       const environment = agentEnvironment(office, staff, {
         level, planning, branch, inWsl:!!codexPlace, scheduled:!!scheduled,
-        background:!!this.backgroundReady || !!this.host.background, linked:links?.pull, paths,
+        background:!!this.backgroundReady || !!this.host.background, linked:links?.pull, paths, papers,
         topics:manual && groups.includes("github") ? links?.links : undefined,
       });
       const rules = (staff.lead ? leadSystemPrompt(office, staff) : memberSystemPrompt(office, staff, lead)) + toolGuide(conversationTools, !!settingsTools)
@@ -2023,7 +2067,8 @@ export class OfficeRunner {
       if (this.rulesOwed.has(sid)) body = `【この会話での決まり（必ず守ってください）】\n${systemPrompt}\n\n――――\n\n${text}`;
       const wire = this.wires.get(sid);
       if (wire && !cancelled()) {
-        const interruption = manual && attended && staff.lead ? this.host.getRun()?.interruption : undefined;
+        // 前の仕事が途中で止まった会話では、本人が話しかけたときに、それを AI にも伝える（PC の前でも、自分の端末からでも同じ）
+        const interruption = manual && (attended || this.ownerTurn) && staff.lead ? this.host.getRun()?.interruption : undefined;
         if (interruption) body += restartMessage(interruption);
         const connection = this.running.get(sid);
         if (connection) {

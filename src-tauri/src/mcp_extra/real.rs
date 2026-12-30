@@ -46,7 +46,7 @@ async fn call_local_sample() {
         system_prompt: "Isolated test. Only use the uc-all-proof server's read_sample tool once. No shell, file access, links or other servers.".into(),
         model: if id=="codex" { "gpt-6.3-astra" } else { "sonnet" }.into(),
         effort: (id=="codex").then(|| "low".to_string()), service_tier: None,
-        auto_compact_window: None, wsl_distro: None, claude_connection: if bridge { Connection::Sdk } else { Connection::Cli }, apps: None,
+        auto_compact_window: None, wsl_distro: None, claude_connection: if bridge { Connection::Sdk } else { Connection::Cli }, apps: None, papers: None,
         prompt_suggestions: false, tool_switches: switches, claude_details: None,
         auth_mode: AuthMode::Subscription, api_key: None, resume_cli_session_id: None,
         resume_on_this_pc: false, history_on_this_pc: false, permission_mode: PermissionMode::Ask,

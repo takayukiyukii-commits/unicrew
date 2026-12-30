@@ -72,7 +72,8 @@ import { usageView, defaultUsage } from "@/lib/office/usage-options";
 import { useUsageOptions } from "@/lib/office/use-usage-options";
 import { usePrices } from "@/lib/office/use-prices";
 import { showUsd, usageDays } from "@/lib/office/pricing";
-import { limitView } from "@/lib/office/limit-wait";
+import { useUsage } from "@/lib/office/usage-watch";
+import { UsageLimits } from "./UsageLimits";
 import { TokenAmounts } from "./TokenAmounts";
 import { totalTokens } from "@/lib/office/token-budget";
 import { recentUsage } from "@/lib/office/usage";
@@ -121,13 +122,9 @@ function DailyUsage({ rows, days, now }: { rows: OfficeRun["history"]; days: num
   );
 }
 
-/** この仕事で使った量と、選択中の会話の履歴。 */
-function UsageLine({ office, run, spent, hide, codexInWsl }: { office: Office; run: OfficeRun; spent?: boolean; hide?: boolean; codexInWsl?: boolean }) {
+/** この仕事で使った量と、選択中の会話の履歴。on＝一覧が画面に出ている */
+function UsageLine({ office, run, spent, hide, on, codexInWsl }: { office: Office; run: OfficeRun; spent?: boolean; hide?: boolean; on: boolean; codexInWsl: boolean }) {
   const { t, locale } = useOfficeT();
-  const clock = useClock();
-  const [days, setDays] = useState(7);
-  const [showDays, setShowDays] = useState(false);
-  const remaining = spent !== true;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     setNow(Date.now());
@@ -150,56 +147,9 @@ function UsageLine({ office, run, spent, hide, codexInWsl }: { office: Office; r
       </div>
     </div>
   );
-  const {options,invalid} = useUsageOptions();
-  const usageRows = useMemo(() => defaultUsage(options) ? run.history : usageView(run.history ?? [],now,options),
-    [run.history,now,options]);
-  const total = recentUsage(usageRows, now, days);
-  const limits = (run.limits ?? []).flatMap((limit) => {
-    const view = limit.source === "codex" && codexInWsl ? null : limitView(limit, now);
-    if (!view) return [];
-    const provider = limit.source ?? "claude";
-    const members = office.staff.filter(s => s.provider === provider && s.cliProfile === limit.cliProfile);
-    if (limit.cliProfile && !members.length) return [];
-    const label = limit.cliProfile ? members.map(s => agentName(office,s)).join(", ") :
-      office.staff.some(s=>s.provider===provider && s.cliProfile) ? t("usage.defaultConnection") : "";
-    return [{ ...limit, ...view, label }];
-  });
-  const when = (at: number) => clock.date(at, "short");
   return (
     <div className="px-3 py-2 text-[11.5px] leading-relaxed text-slate-500" title={t("top.tokensHint")}>
-      {!hide && <details className="mb-2 max-h-[40vh] overflow-y-auto text-slate-700">
-        <summary className="cursor-pointer py-1 text-[13px] font-bold text-indigo-700">{t("usage.title")}</summary>
-        {!used && currentJob}
-        {invalid?<p role="alert">{t("usageView.error")}</p>:!defaultUsage(options)&&<p>{t("usageView.adjusted")}</p>}
-        <select className="my-1 w-full rounded border bg-white p-1" value={days} aria-label={t("usage.period")} onChange={(e) => setDays(Number(e.target.value))}>
-          {[1, 7, 30, 90].map((n) => <option key={n} value={n}>{n === 1 ? t("usage.hours") : t("usage.days", { n })}</option>)}
-        </select>
-        <TokenAmounts counts={total} />
-        <p>{t("usage.cost")} {total.usd === null ? t("usage.none") : showUsd(total.usd)}</p>
-        <details className="mt-2" onToggle={(e) => setShowDays(e.currentTarget.open)}>
-          <summary className="cursor-pointer font-semibold text-indigo-700">{t("usage.daily")}</summary>
-          {showDays && <DailyUsage rows={usageRows} days={days} now={now} />}
-        </details>
-        <p className="mt-1 text-slate-500">{t("usage.note")}</p>
-        <h4 className="mt-2 font-bold">{t("usage.limits")}</h4>
-        {codexInWsl && <p>{t("codexPlace.limits")}</p>}
-        {!limits.length ? !codexInWsl && t("usage.noData") : <label><input type="checkbox" checked={remaining} onChange={(e) => {
-          if (!updateSettings({ usageSpent: e.target.checked ? undefined : true }).ok) showToast(t("usage.saveFailed"), "error");
-        }} /> {t("usage.left")}</label>}
-        {limits.map((l) => {
-          const value = Math.round((remaining ? 1 - l.utilization : l.utilization) * 1000) / 10;
-          const period = t(l.source === "codex" ? `usage.codex.${l.window}` : `usage.${l.window}`);
-          const label = l.label ? l.label + " · " + period : period;
-          return <div key={[l.source,l.window,l.cliProfile].join(".")} data-limit-row="" className="mt-2">
-            <div><AgentIcon provider={l.source ?? "claude"} />{label} · {t(remaining ? "usage.remaining" : "usage.spent")} {value}%</div>
-            <progress className="block w-full accent-indigo-600" aria-label={label} max={100} value={value} />
-            <div>{t("usage.reset", { time: when(l.resetsAt) })}</div>
-            <div>{t("limit.countdown", { hours: l.hours, minutes: l.minutes })}</div>
-            <div>{t(l.gap > 0 ? "limit.fast" : l.gap < 0 ? "limit.slow" : "limit.even", { gap: Math.abs(l.gap) })}</div>
-            <div>{t("usage.at", { time: when(l.at) })}</div>
-          </div>;
-        })}
-      </details>}
+      {!hide && <ChatUsage office={office} run={run} spent={spent} on={on} codexInWsl={codexInWsl} now={now}>{!used && currentJob}</ChatUsage>}
       {!!run.usage.tokenBudget && <div className={run.usage.budgetStopped ? "font-bold text-[var(--crew-ink)]" : ""}>
         {t(run.usage.budgetStopped ? "budget.halted" : "budget.active", {
           total: run.usage.tokenBudget.toLocaleString(), left: Math.max(0, run.usage.tokenBudget - tokens).toLocaleString(),
@@ -210,8 +160,48 @@ function UsageLine({ office, run, spent, hide, codexInWsl }: { office: Office; r
   );
 }
 
+/** 「この会話の使用量」。契約の残りは、一覧が見えていて、広げている間だけ自動で聞き直す。設定で隠すと、閉じた状態に戻る。 */
+function ChatUsage({ office, run, spent, on, codexInWsl, now, children }: {
+  office: Office; run: OfficeRun; spent?: boolean; on: boolean; codexInWsl: boolean; now: number; children: React.ReactNode;
+}) {
+  const { t } = useOfficeT();
+  const [days, setDays] = useState(7);
+  const [open, setOpen] = useState(false);
+  const [showDays, setShowDays] = useState(false);
+  const {options,invalid} = useUsageOptions();
+  const usageRows = useMemo(() => defaultUsage(options) ? run.history : usageView(run.history ?? [],now,options),
+    [run.history,now,options]);
+  const total = recentUsage(usageRows, now, days);
+  const usage = useUsage(office.staff.map((s) => s.provider), codexInWsl, open && on);
+  // この会話の担当が使っている接続だけ
+  const mine = usage.targets.filter((target) =>
+    office.staff.some((s) => s.provider === target.provider && s.cliProfile === target.profile));
+  return (
+    <details className="mb-2 max-h-[40vh] overflow-y-auto text-slate-700" data-chat-usage="" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer py-1 text-[13px] font-bold text-indigo-700">{t("usage.title")}</summary>
+      {children}
+      {invalid?<p role="alert">{t("usageView.error")}</p>:!defaultUsage(options)&&<p>{t("usageView.adjusted")}</p>}
+      <select className="my-1 w-full rounded border bg-white p-1" value={days} aria-label={t("usage.period")} onChange={(e) => setDays(Number(e.target.value))}>
+        {[1, 7, 30, 90].map((n) => <option key={n} value={n}>{n === 1 ? t("usage.hours") : t("usage.days", { n })}</option>)}
+      </select>
+      <TokenAmounts counts={total} />
+      <p>{t("usage.cost")} {total.usd === null ? t("usage.none") : showUsd(total.usd)}</p>
+      <details className="mt-2" onToggle={(e) => setShowDays(e.currentTarget.open)}>
+        <summary className="cursor-pointer font-semibold text-indigo-700">{t("usage.daily")}</summary>
+        {showDays && <DailyUsage rows={usageRows} days={days} now={now} />}
+      </details>
+      <p className="mt-1 text-slate-500">{t("usage.note")}</p>
+      <h4 className="mt-2 font-bold">{t("quota.title")}</h4>
+      <label><input type="checkbox" checked={!spent} onChange={(e) => {
+        if (!updateSettings({ usageSpent: e.target.checked ? undefined : true }).ok) showToast(t("usage.saveFailed"), "error");
+      }} /> {t("usage.left")}</label>
+      {open && <UsageLimits usage={usage} targets={mine} limits={run.limits} spent={spent} heading="h5" />}
+    </details>
+  );
+}
+
 export function CrewList({
-  navigation, visible, inactive, onCollapse, onNew, projectActions,
+  navigation, visible, onScreen = visible, inactive, onCollapse, onNew, projectActions,
   spent,
   listSettings = {},
   directIdleDays = listSettings.chatIdleDays,
@@ -237,6 +227,8 @@ export function CrewList({
 }: {
   navigation?: ChatNavigation;
   visible: boolean;
+  /** 一覧が本当に画面に出ているか（ターミナルなど、別の画面に切り替えている間は false） */
+  onScreen?: boolean;
   inactive: boolean;
   onCollapse: () => void;
   onNew?: (folder?: string, topic?: string, fresh?: boolean) => unknown;
@@ -497,8 +489,8 @@ export function CrewList({
             <UserPlus size={15} className="shrink-0" aria-hidden /> <span className="[overflow-wrap:anywhere]">{t("crew.addStaff")}</span>
           </button>
         </div>
-        <UsageLine office={office} run={run} spent={spent} hide={listSettings.chatHideUsage === true}
-          codexInWsl={office.staff.some((s) => !!codexPlaceFor(s.provider, listSettings.codexWsl))} />
+        <UsageLine office={office} run={run} spent={spent} hide={listSettings.chatHideUsage === true} on={onScreen}
+          codexInWsl={!!codexPlaceFor("codex", listSettings.codexWsl)} />
       {runGoals > 0 ? (
         <button type="button" onClick={onOpenRun} title={t("run.openHint")} className="m-2 rounded-lg bg-emerald-50 px-3 py-2 text-left text-[12px] font-bold text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100">
           {t("run.chip", { n: runGoals })}

@@ -135,6 +135,19 @@ it("前に開いて閉じた後も、関連スレッドを見て閉じた後も�
   expect(remember).toHaveBeenLastCalledWith(false);
 });
 
+it("自動で開いた［変更］を、欄を替えずにそのまま閉じても、次の大きな変更でまた開く", async () => {
+  vi.mocked(largeChange).mockResolvedValue(big);
+  await draw(files("old"));
+  await draw(files("old", "one"));
+  await draw(files("old", "one"), { shown: true });
+  await draw(files("old", "one"));
+  expect(tab()).toBe("changes");
+  await draw(files("old", "one", "two"));
+  expect(largeChange).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(tab()).toBe("changes");
+});
+
 it("大きな変更のときだけ開く。小さい変更、設定なし、開く前からある納品では開かない", async () => {
   vi.mocked(largeChange).mockResolvedValue(null);
   await draw(files("old"));

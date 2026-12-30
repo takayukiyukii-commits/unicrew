@@ -13,7 +13,8 @@ import { confirmDelete, movePrompt } from "@/lib/office/close-confirm";
 import { askUser } from "@/lib/ask-user";
 import { isStandardChat } from "@/lib/appearance";
 import { askStopJob, canStopDirect } from "@/lib/office/stop-job";
-import { bindOwner } from "@/lib/office/owner-link";
+import { bindDesk, bindOwner } from "@/lib/office/owner-link";
+import { deskSource } from "@/lib/office/desk/source";
 import { MovedConversation } from "../DeviceWork";
 import { mayTransfer, noRelatedJobs, receivedOffice, applyTransferredChanges, type MoveControl } from "@/lib/office/device-move";
 import { lastDelegation } from "@/lib/office/delegated-task";
@@ -2400,28 +2401,6 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       },
     };
     return { office, run: current, move,
-      desk: {
-        list: () => officesRef.current,
-        observe: target => liveRef.current?.deskContext(target),
-        running: () => liveRef.current?.size ?? 0,
-        resume: (target,expected,text) => {
-          const host=hostRef.current;
-          return !!host && safe() && !removingWorktree() && sameConversations(loadOffices(),officesRef.current) &&
-            !!liveRef.current?.start(target,expected,text,[],host,()=>new OfficeRunner(host));
-        },
-        create: (owner,next,text) => {
-          const live=liveRef.current;
-          if(owner!==office||!live?.hasRoom(1)||!safe()||!intact()||unsaved||conflicts.length||queuedMove||
-             !officesRef.current.some(o=>!o.worktree&&o.workspace===next.workspace)||
-             next.worktree||next.autoLevel!=="ask"||officesRef.current.some(o=>o.id===next.id)||
-             savedConversation(next)!==null)return false;
-          const list=[...officesRef.current,next];
-          if(!saveOffices(list))return false;
-          lastSaved.current=alreadySaved.current=officesRef.current=list;
-          setOffices(list);
-          return startReviewed({office:next,text,notify:true});
-        },
-      },
       launch: (owner, jobs) => safe() ? launchRef.current?.create(owner,jobs) : undefined,
       get available() { return safe(); }, get reachable() { return reachable(); }, dispatch(input) {
       if (!reachable()) return false;
@@ -2429,6 +2408,47 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       return true;
     }};
   }));
+  // RUNner から見る・送る会話。どの画面・どの窓を開いていても、ここから読んで、そのまま受け取る。
+  // PC の入力欄の書きかけと、いま見ている会話は動かさない。
+  useLayoutEffect(() => bindDesk(() => hydrated && settingsRef.current.authMode === "subscription" ? deskSource({
+    offices: () => officesRef.current,
+    office: () => officeRef.current,
+    run: () => runRef.current,
+    runner: () => runnerRef.current,
+    live: () => liveRef.current,
+    settings: () => sharedSettings,
+    routine: (id) => workerRef.current?.id === id,
+    editing: () => panel === "company" || !!editId || !!unsaved || creating || transferring || recovering,
+    moving: () => handing.current || preparing.current || creating || transferring,
+    failed: () => saveFailed,
+    publish: (list, added) => {
+      lastSaved.current = alreadySaved.current = officesRef.current = list;
+      setOffices(list);
+      if (added) revealProject(projectRoot(added));
+    },
+    begin: (target, saved, input) => {
+      const host = hostRef.current;
+      return !!host && !!liveRef.current?.startForOwner(target, saved, input, host, () => new OfficeRunner(host),
+        () => showToast(commonText("toolReview.settled", { title: target.name })));
+    },
+    assign: (target, current, { provider, choice }) => {
+      const lead = target.staff.find((s) => s.lead);
+      if (!lead || conflicts.length || removingWorktree()) return false;
+      if (provider === lead.provider) {
+        const saved = choice && saveConversationModel(target, current, officesRef.current, settingsRef.current, choice, lead.id);
+        if (!saved) return false;
+        officesRef.current = lastSaved.current = alreadySaved.current = saved.revised;
+        officeRef.current = saved.next;
+        setOffices(saved.revised);
+        return true;
+      }
+      const result = switchProvider(target, lead, provider, undefined, settingsRef.current, choice && { choice, keep: true });
+      if (!result || !updateOffice(result.next, target)) return false;
+      runnerRef.current?.restartStaff(target.id, lead.id);
+      setDraftModels((prev) => ({ ...prev, [modelKey(target, lead)]: null, [result.key]: result.picked }));
+      return true;
+    },
+  }) : undefined));
   if (!hydrated) return <div className="absolute inset-0 bg-white" />;
 
   const reviewKey = office ? reviewPlace(office) : "";
@@ -2763,6 +2783,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
           <CrewList
             navigation={navigation}
             visible={layout.left}
+            onScreen={active && layout.left}
             inactive={sideOpen}
             onCollapse={toggleLeft}
             onNew={canBrowse ? startChat : undefined}

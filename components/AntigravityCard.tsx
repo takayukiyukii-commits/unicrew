@@ -3,7 +3,7 @@
 import { AlertCircle, CheckCircle2, ExternalLink, Loader2, LogIn } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import type { AntigravityStatus } from "@/lib/tauri";
-import { AgentIcon } from "./office/AgentIcon";
+import { OfficialMark } from "./office/AgentIcon";
 import { ProviderLogout } from "./ProviderLogout";
 import type { useProviderLogin } from "./useProviderLogin";
 
@@ -19,7 +19,7 @@ export function AntigravityCard({ status, refreshing, login, refresh }: {
   return (
     <div data-ai-row="antigravity" tabIndex={-1} className="mb-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
       <div className="mb-1 flex flex-wrap items-center gap-2">
-        <span className="text-[12.5px] font-semibold"><AgentIcon provider="antigravity" />{t("settings.antigravity.title")}</span>
+        <span className="text-[12.5px] font-semibold"><OfficialMark inline provider="antigravity" />{t("settings.antigravity.title")}</span>
         {!status ? (
           <span className="text-[10.5px] text-[var(--color-muted)]">{t(refreshing ? "common.checking" : "providerOverview.state.unknown")}</span>
         ) : status.installed ? (

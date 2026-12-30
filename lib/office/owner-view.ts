@@ -22,7 +22,6 @@ import { remember, viewReply, type Sent } from "./view-delta";
 import type { Office, OfficeInput, OfficeRun } from "./types";
 
 export interface OwnerContext {
-  desk?: import("./desk/office").DeskSource;
   office: Office;
   run: OfficeRun;
   /** 手元の画面で確かめてから入れる操作を受けられるか（上に窓を開いているあいだは受けない） */
@@ -112,7 +111,7 @@ async function changes(office:Office,path:string,visible:Visible) {
     return t("devices.noDiff");
   }
 }
-function toolName(value:string,visible:Visible){
+export function toolName(value:string,visible:Visible){
   // 一部のAIは表示名の後ろに実行するコマンドや検索語を付けて返す。
   const name=value.split(/[\s:({]/,1)[0];
   return /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(name)&&visible(name)?name:t("devices.hidden");

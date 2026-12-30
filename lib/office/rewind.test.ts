@@ -212,11 +212,13 @@ it("やり直しで消す欄は、ここに並べた物だけ", () => {
     deferredAsks: [{ job: "job-2", staff: ["x"], kind: "question", text: "報告を待つ間に書いた質問", at: 33 }],
     // 戻す前の確認・質問は、戻した先の会話の仕事ではないので持ち込まない
     asks: [{ id: "a-1", kind: "question", route: "job", job: "job-2", rev: 1, staffId: "x", text: "戻す前の質問", state: "shown", at: 34 }], askPause: true,
+    // 順番待ちから取り消した数は、戻す前の発言の並びに合わせた数なので持ち込まない
+    withdrawn: 1,
     // 確認待ち・利用枠待ち・送信待ち・別のPCへの移動中や移動後は、やり直しを押せない
     reviewRoster: undefined as never, limitWait: undefined as never, deviceMove: undefined as never };
   const next = rewindRun(office, full, "2", 45, "ja");
   const gone = (Object.keys(full) as (keyof OfficeRun)[]).filter((key) => next[key] === undefined);
-  expect(gone.sort()).toEqual(["askPause", "asks", "autoAnswering", "busyNote", "checkingRecipient", "continuation", "ctx", "deferredAsks", "deviceMove", "heldDispatch", "holdDelivery", "interruption", "jobAt", "jobId", "jobNote", "jobRev", "jobs", "leadTurn", "limitWait", "localGoal", "parallel", "pending", "pendingTarget", "pendingTriage", "questionId", "questionJob", "questionNote", "reviewRoster", "stopping", "turnPlan", "unsentAsked", "unsentNote"]);
+  expect(gone.sort()).toEqual(["askPause", "asks", "autoAnswering", "busyNote", "checkingRecipient", "continuation", "ctx", "deferredAsks", "deviceMove", "heldDispatch", "holdDelivery", "interruption", "jobAt", "jobId", "jobNote", "jobRev", "jobs", "leadTurn", "limitWait", "localGoal", "parallel", "pending", "pendingTarget", "pendingTriage", "questionId", "questionJob", "questionNote", "reviewRoster", "stopping", "turnPlan", "unsentAsked", "unsentNote", "withdrawn"]);
   expect(next.pausedRequests).toEqual(full.pausedRequests);
   expect(next.waitingFiles).toEqual(full.waitingFiles);
   expect(()=>rewindRun(office,{...run,deviceMove:{state:"received",at:44,receipt:crypto.randomUUID(),peer:"PC"}},"2",46,"ja")).toThrow("CHECKPOINT_BUSY");

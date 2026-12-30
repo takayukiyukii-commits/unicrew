@@ -9,6 +9,7 @@ import { ApiRegistration } from "./VoiceDestinations";
 import { startupDescriptions, startupOptions, type StartupOption } from "@/lib/office/cli-startup";
 import { availableCliEntries, validGoogleProject, profileProvider } from "@/lib/office/cli-profile";
 import { agentTitle } from "@/lib/office/agents";
+import { forgetUsage } from "@/lib/office/usage-watch";
 
 const success = { list:"", check:"signedIn", add:"saved", forget:"forgot", login:"started" };
 const errors: Record<string,string> = {
@@ -51,6 +52,7 @@ export function CliProfiles() {
       if (request.action !== "list") {
         const key = request.provider === "antigravity" && request.action === "check" ? "cloudReady" : success[request.action];
         setNotice(prefix + t("cliProfiles." + key));
+        forgetUsage();
         window.dispatchEvent(new Event("unicrew:cli-profiles-changed"));
       }
     } catch (err) {

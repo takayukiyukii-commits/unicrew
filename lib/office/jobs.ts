@@ -275,6 +275,9 @@ export function haltJobs(run: OfficeRun, at: number, newId: () => string, uncert
     // 止めた仕事は預かりの対象ではない（会話の預かりと一緒に、仕事ごとの預かりの印も外す。報告は残す）
     const { held: _held, ...rest } = job;
     void _held;
+    // 開き直し：本人の答えだけを待っていた仕事には、止まった担当も失う報告も無い。答えたらその仕事の続きになるよう、開いたまま置く
+    if (uncertain && !job.staff.length && !run.reports.some((r) => r.job === job.id) &&
+        run.asks?.some((a) => (a.state === "shown" || a.state === "held") && a.route === "job" && a.job === job.id)) return rest;
     return { ...rest, staff: [], state: "stopped", rev: (job.rev ?? 0) + 1,
       ...(halted.length ? { halted } : {}), ...(uncertain && halted.length ? { uncertain: true as const } : {}) };
   });

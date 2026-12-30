@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import { askUser } from "@/lib/ask-user";
 import { useTranslation } from "@/lib/i18n";
 import { claudeVersions, extraId, isAlias, modelTitle, type ExtraModel } from "@/lib/office/model-options";
-import { loadModelCatalog } from "./office/useModelCatalog";
+import { loadModelCatalog } from "@/lib/office/model-catalog";
 
 type Props = {
   extra?: ExtraModel;

@@ -191,7 +191,8 @@ describe("設定を探す", () => {
   it("金額と残りを別々の行へ案内する", () => {
     expect(searchSettings("端末の集計", labels)[0].def.id).toBe("deviceUsage");
     expect(searchSettings("お金", labels)[0].def.id).toBe("prices");
-    expect(searchSettings("残り", labels)[0].def.id).toBe("usageSpent");
+    for (const word of ["残り", "週間の枠", "5時間", "週間", "quota", "weekly"]) expect(searchSettings(word, labels)[0].def.id, word).toBe("planLimits");
+    expect(searchSettings("消費", labels)[0].def.id).toBe("usageSpent");
   });
 
   it("名前の完全一致が言い換えより先", () => {
@@ -279,7 +280,7 @@ it("利用枠の表示と代わりのモデルを確認し、手入力の単価�
 });
 
 it("全項目と各節に表示できる絵がある", () => {
-  expect(SETTINGS).toHaveLength(194);
+  expect(SETTINGS).toHaveLength(195);
   expect(SETTINGS_SECTIONS).toHaveLength(24);
   for (const row of [...SETTINGS, ...SETTINGS_SECTIONS]) {
     expect(settingIcons[row.icon], row.id).toBeDefined();

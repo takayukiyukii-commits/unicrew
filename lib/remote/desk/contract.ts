@@ -24,6 +24,7 @@
  * 4. 「する」は、窓が会話へ入れる直前に、いまの状態と印をもう一度確かめる。違えば何もせず changed を返す。
  *    確かめてから入れるまでの間に await を挟まない。
  * 5. PC が reads・dos・can に載せていない物を、画面は出さない（まだ作っていない物・いまはできない物が、押せる形で出ない）。
+ * 6. 資料は、頼む前に file.put で PC へ送っておき、頼むときは番号だけを渡す。PC の中だけに置き、中継と UNIHUB のサーバーには残さない。
  */
 
 /** hello の caps に入れる能力の名前。これが無い PC には「PC の UNICREW を新しくすると使えます」を出す */
@@ -35,10 +36,13 @@ export const DESK_CAP = "desk.v1";
 export const FRAME_BYTES = 16 * 1024;
 /** 分けて運ぶときの、1片の中身（分ける前の UTF-8 のバイト数）。base64 と外側を足しても1枠に収まる */
 export const PART_BYTES = 11_000;
-/** 端末 → PC の1件（文と画像をまとめて。分ける前の UTF-8 の JSON の長さ） */
-export const MAX_UP_BYTES = 3 * 1024 * 1024;
-/** PC → 端末の1件（同じ数え方） */
+/** PC → 端末の1件（分ける前の UTF-8 の JSON の長さ）。端末 → PC の1件は、いつも1枠に収める */
 export const MAX_DOWN_BYTES = 4 * 1024 * 1024;
+/** 資料を送るとき、端末が返事を待たずに出してよい片の数と、1秒に出してよい数。中継は、1本の線で1秒に50枠を超えると線を切る */
+export const PUTS = 4;
+export const PUTS_PER_SEC = 30;
+/** 資料の名前の上限（字） */
+export const FILE_NAME = 120;
 /** 分けた物がそろうのを待つ時間。過ぎたら捨てる（線は切らない） */
 export const PART_WAIT_MS = 60_000;
 /** 分けて運ぶ物を、1本の線・片方の向きで同時に持てる数 */
@@ -79,8 +83,7 @@ export type ToPc =
    *  番号の二重防止・取り消し・見るだけの断り・直前の確かめ（札）は、いまの仕組みをそのまま通る。 */
   | { t: "command"; commandId: Uuid; conv: Uuid; kind: "do"; payload: DoCall }
   /** 番号の結果を聞く（いまの物と同じ） */
-  | { t: "query"; commandId: Uuid }
-  | Part;
+  | { t: "query"; commandId: Uuid };
 
 /** PC → 端末 */
 export type ToDevice =
@@ -104,7 +107,7 @@ export type ToDevice =
 export type CommandState = "done" | "rejected" | "unknown" | "none" | "offline" | "revoked" | "failed";
 
 /**
- * 1枠に入らない1件を分けて運ぶ。端末 → PC と PC → 端末で同じ。
+ * 1枠に入らない1件を分けて運ぶ（PC → 端末だけ）。
  * - 分ける前＝1件の JSON を UTF-8 にしたバイト列。前から PART_BYTES ずつ切り、base64（普通の表・改行なし）にして d に入れる
  * - i は 0 から順番どおり。of は全部で同じ。違う id の片は混ざってよい（ほかの枠が間に入ってもよい）
  * - 順番の飛び・重なり・of の食い違い・上限越え・分けた中にさらに part・知らない形＝受け取った側が線を切る（相手の作りの誤りか、書き換え）
@@ -124,6 +127,7 @@ export type Why =
   | "view_only"   // 見るだけの許可
   | "secret"      // 鍵やパスワードに見える文が入っている
   | "too_big"
+  | "files"       // 付けた資料が、PC に残っていない（送り直してから、もう一度頼む）
   | "bad"         // 形が違う
   | "old"         // この PC の UNICREW では、まだできない
   | "failed";     // PC の中で失敗した（保存できなかった など）
@@ -196,10 +200,11 @@ export type AgentOffer = {
   ready: boolean | null;
   models: { id: string; name: string; efforts?: string[] }[];
   accounts?: { id: string; name: string }[];
-  /** 付けられる物。null＝付けられない */
+  /** 付けられる資料。null＝付けられない */
   files: FileRule | null;
 };
-export type FileRule = { images: number; imageBytes: number; textBytes: number };
+/** count＝1回に付けられる数、bytes＝1つの大きさ。種類は問わない */
+export type FileRule = { count: number; bytes: number };
 /** ask＝毎回聞く／tools＝ほぼ全自動／full＝完全自動 */
 export type Level = "ask" | "tools" | "full";
 /** auto＝取りまとめ役と担当2人（使えるほかの AI から先に。足りない分は取りまとめ役と同じ AI）／one＝1人だけ */
@@ -264,7 +269,7 @@ export type ChatHead = {
   turn?: string;
   /** いまこの会話でできる物。ここに無いボタンは出さない */
   can: DoOp[];
-  /** 付けられる物（いまの AI とモデルで） */
+  /** 付けられる資料（いまの AI で） */
   files: FileRule | null;
   /** 預かっている指示（まだ取りまとめ役に渡していない）。id は印 */
   queue?: { id: string; text: string }[];
@@ -272,6 +277,8 @@ export type ChatHead = {
   team: Member[];
   /** 返事を待っている問い。先頭から順に答える */
   asks: Ask[];
+  /** ふだんの文で答える質問（AI が会話の中で聞いた物）の印。null＝出ていない。省かれていれば、まだ付けない版の PC */
+  asked?: string | null;
   /** できた物（新しい順） */
   made?: FileRef[];
   goal?: { text: string; state: string };
@@ -373,7 +380,13 @@ export type Reads = {
   "repo.list": { args: { kind: "pr" | "issue"; project?: string; state: "open" | "closed" | "all"; q?: string; cursor?: string }; data: { rows: RepoRow[]; cursor?: string; needs?: Needs } };
   "repo.read": { args: { item: string }; data: { row: RepoRow; body: string; files: (FileRef & { plus: number; minus: number })[] } };
   "repo.diff": { args: { item: string; file: string }; data: { lines: DiffLine[]; cut?: true } };
-  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; tokens: { provider: string; model?: string; input: number; output: number; /** 全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; at: number } };
+  /**
+   * 資料を頭から順に、1片（PART_BYTES まで。d は base64）ずつ PC へ送る。会話には何も足さない。まだ頼んでいない資料の置き場に入るだけ。
+   * id は端末が資料ごとに作る番号。got＝PC が頭から続けて受け取った長さ。size と同じになったら送り終わり。
+   * 同じ片を2回送ってもよい。got が手元より短ければ、そこから送り直す（PC を開き直したあとは 0）
+   */
+  "file.put": { args: { id: Uuid; name: string; size: number; at: number; d: string }; data: { got: number } };
+  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; /** 残りを出せない接続と、その理由 */ notes?: { provider: string; name: string; text: string }[]; /** まだ答えを待っている接続がある。少し後に読み直すと届く */ more?: true; /** 直近7日間 */ tokens: { provider: string; model?: string; input: number; output: number; /** 入力と出力に分けられない分 */ unsplit?: number; /** 費用の全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; /** 出している残りのうち、いちばん古い物を確かめた時刻 */ at: number } };
   "prefs.read": { args: Record<string, never>; data: { items: { id: string; group: string; label: string; value: string | boolean | number | null }[] } };
   "routine.list": { args: { id?: string }; data: { rows: { id: string; chat: string; title: string; next?: number; last?: { at: number; ok: boolean }; on: boolean }[] } };
 };
@@ -387,15 +400,13 @@ export type RepoRow = { item: string; kind: "pr" | "issue"; repo: string; number
 
 // ───────────── する ─────────────
 
-/** 画像か文字のファイル。data は base64。画像は端末で長い辺 1600px・JPEG にしてから入れる */
-export type Attached = { name: string; type: "text/plain" | "image/png" | "image/jpeg"; data: string };
-
 /** level が ask でないときは sure: true が要る（端末で DeskHead.sure の文を見せて、本人が押したとき） */
 export type StartArgs = {
   /** null＝PC が決めた初めの場所 */
   project: string | null;
   text: string;
-  files?: Attached[];
+  /** file.put で送り終えた資料の番号 */
+  files?: Uuid[];
   agent?: Agent;
   level?: Level;
   sure?: true;
@@ -408,7 +419,9 @@ export type Dos = {
   /** 新しい会話を作って頼む。会話の番号は chatIdOf(commandId)（端末でも同じ番号を先に作れる） */
   "chat.start": { args: StartArgs; result: { id: string } };
   /** 続きを頼む。質問が出ているときは受けない（asking）。how＝実際にどう入ったか（sorting＝どの仕事への指示かを取りまとめ役が見分けている） */
-  "chat.send": { args: { id: string; text: string; files?: Attached[]; plan?: true }; result: { how: "started" | "queued" | "sorting" } };
+  "chat.send": { args: { id: string; text: string;
+    /** 本人が押した時に出ていた質問の印（ChatHead.asked のまま）。いまと違えば入れない＝前に書いた文を、あとから出た質問への答えにしない */ asked?: string | null;
+    /** file.put で送り終えた資料の番号 */ files?: Uuid[]; plan?: true }; result: { how: "started" | "queued" | "sorting" } };
   "chat.answer": { args: { id: string; ask: string; answer: Answer }; result: Record<string, never> };
   /** 会話の仕事を止める（担当も止まる）。turn が違えば changed */
   "chat.stop": { args: { id: string; turn: string }; result: Record<string, never> };
@@ -526,7 +539,7 @@ export type LineState =
 export type Pc = { pc: string; name: string; app?: string; online: boolean; allowed: boolean; state: "ok" | "asleep" | "off" | "old" | "limit"; seen?: number };
 
 /** 送る前に預かっている指示（文だけ）。つながったら、同じ番号で1回だけ送る */
-export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string } });
+export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string; asked?: string | null } });
 
 export type DoAnswer<K extends DoOp> =
   | { state: "done"; result: Dos[K]["result"] }

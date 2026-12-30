@@ -403,6 +403,8 @@ export interface OfficeRun {
   busy: boolean;
   /** 取りまとめ役の手が空くのを待っている指示（作業中・確認待ちの間に届いたもの） */
   pending?: string[];
+  /** 渡さないまま列から取り消した指示の数。会話の記録には残るので、渡し終えた一通を数えるときに引く。UNICREW を開き直すと 0 から数える */
+  withdrawn?: number;
   /** 停止・再起動で止めた本人の文。自動で送る列・添付・許可とは分ける。 */
   pausedRequests?: import("./paused-requests").PausedRequest[];
   /** 添付の実体はこの窓の送信担当だけが持つ。保存からは選び直しに限って戻す。 */
@@ -498,6 +500,8 @@ export interface OfficeAsk {
   auto?: true;
   /** 番号の無い仕事（返事待ちの受け付けを使っていない会話）が完了・停止で閉じた（その仕事への「届いたか分からない」答えは、もう宛先が無い）。 */
   ended?: true;
+  /** 出している間に、本人がこの仕事を止めた・取り消した回数（質問だけ）。札は残るが、最後に止める前に書いた答えでは仕事を再開しない（owner-ready.ts の askedMark） */
+  stopped?: number;
   at: number;
 }
 
@@ -566,7 +570,8 @@ export type OfficeInput =
   | { t: "direct"; staffId: string; text: string; at: number; attached?: boolean }
   | { t: "boss"; text: string; at: number; continueWork?: import("./continue-after-close").Continuation; planning?: true; attached?: boolean; filePoint?: import("./rewind").FilePoint; routine?: import("./routine-history").RoutineStart; resume?: import("./paused-requests").PausedRequest;
       /** 返事待ちの間も新しい仕事として受け付ける（設定） */ parallel?: boolean;
-      /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string }
+      /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string;
+      /** 文の中に引いた、仕事が止まった質問の番号。答えはこの文で渡るので、渡さないという知らせを出さずに閉じる */ quoted?: string }
   | { t: "discard_request"; item: import("./paused-requests").PausedRequest; at: number }
   | { t: "steer"; text: string; at: number }
   | { t: "steer_result"; id: string; sent: boolean; timing?: "now" | "next" }

@@ -2,17 +2,17 @@
 import json
 import sys
 from pathlib import Path
-from verify_chat_recovery import BRIDGE, URL, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, URL, expect, route, seed, sync_playwright
 
 MEASURE=r"""e=>{
                 const b=e.closest('.settings-body');
                 const visible=x=>x.getClientRects().length && getComputedStyle(x).visibility!=="hidden";
-                const rows=[...e.querySelectorAll('.set-row, summary, [data-testid=setting-devicesOpen], [data-testid=setting-archiveOpen], [data-testid=setting-displayNames], [data-testid=setting-routines], [data-testid=setting-microphone], .set-heading, .set-agents li, .set-link, .set-field, [data-side-tabs] li, [data-testid=setting-userAccent], [data-settings-sec=shortcuts] ul>li')].filter(visible);
+                const rows=[...e.querySelectorAll('.set-row, summary, [data-testid=setting-devicesOpen], [data-testid=setting-archiveOpen], [data-testid=setting-displayNames], [data-testid=setting-routines], [data-testid=setting-microphone], .set-heading, .usage-name, .set-agents li, .set-link, .set-field, [data-side-tabs] li, [data-testid=setting-userAccent], [data-settings-sec=shortcuts] ul>li')].filter(visible);
                 const missing=rows.filter(x=>![...x.querySelectorAll(".set-tile svg,img,.agent-mark")].some(visible)).map(x=>x.textContent.slice(0,32));
                 const boxes=[...e.querySelectorAll(':scope > *, .set-box')].filter(x=>visible(x)&&parseFloat(getComputedStyle(x).borderTopWidth)>0);
                 const right=e.getBoundingClientRect().right;
                 const spill=Math.max(0,...rows.map(row=>Math.floor(row.getBoundingClientRect().right-right)));
-                const headings=[...e.querySelectorAll("h3,h4,h5,legend")].filter(x=>visible(x)&&!x.closest(".set-heading"))
+                const headings=[...e.querySelectorAll("h3,h4,h5,legend")].filter(x=>visible(x)&&!x.closest(".set-heading,.usage-name"))
                     .map(x=>x.innerText.slice(0,40));
                 // 透明な枠や重なった背景も、画面に出る色に合成して比較する。
                 const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
@@ -54,6 +54,13 @@ MEASURE=r"""e=>{
                     if(ratio<(button?1.6:3)) weak.push([el.dataset.testid||el.getAttribute("aria-label")||el.innerText.slice(0,22)||el.type,+ratio.toFixed(2)]);
                 }
                 return [b.scrollWidth-b.clientWidth,Math.max(spill,e.scrollWidth-e.clientWidth),boxes.length,missing,rows.length,headings,weak,checked];
+            }"""
+
+# 大きさだけ決まっていて、絵が読めていない画像
+UNREAD=r"""async e=>{
+                const shown=[...e.querySelectorAll("img")].filter(x=>x.getClientRects().length);
+                await Promise.all(shown.map(x=>x.decode().catch(()=>{})));
+                return shown.filter(x=>!x.naturalWidth).map(x=>x.src.slice(0,40));
             }"""
 
 def verify(browser, out, before, lang, width, dark, scale):
@@ -103,7 +110,7 @@ def verify(browser, out, before, lang, width, dark, scale):
             page.evaluate("document.querySelector('.settings-body').scrollTop=0")
             page.evaluate("()=>document.fonts.ready")
             if not before and section=="general" and lang=="ja" and width==1360 and not dark:
-                # 複製した行で絵・幅・見出し・枠を壊し、4種類の不具合をすべて拾えるか確かめる。
+                # 複製した行で絵・幅・見出し・枠を壊し、読めない絵も足して、5種類の不具合をすべて拾えるか確かめる。
                 sec.evaluate("""e=>{
                     const original=e.querySelector('.set-row');
                     const row=original.cloneNode(true);
@@ -117,13 +124,17 @@ def verify(browser, out, before, lang, width, dark, scale):
                     row.style.setProperty('min-width','2000px','important');
                     row.style.transition='none';
                     row.style.transform='translateX(2200px)';
-                    window.restoreRow=()=>row.remove();
+                    // 行の外に置く（行の中の絵は、行のアイコンに数える）
+                    const picture=Object.assign(new Image(20,20),{src:"data:image/png;base64,AAAA"});
+                    e.append(picture);
+                    window.restoreRow=()=>{row.remove();picture.remove();};
                 }""")
                 broken=sec.evaluate(MEASURE)
                 assert max(broken[:2])>0 and len(broken[3])==1,(broken,sec.locator(".set-row").first.bounding_box(),sec.bounding_box())
                 assert len(broken[5])==1 and ["text",1] in broken[6],broken
+                assert len(sec.evaluate(UNREAD))==1
                 page.evaluate("restoreRow()")
-                print("UI_POISON icon, overflow, heading and invisible control detected",flush=True)
+                print("UI_POISON icon, overflow, heading, invisible control and unread picture detected",flush=True)
             if width==1360 or section in {"general","chat","ai","appearance","permissions","tools","organization","usage"}:
                 page.screenshot(path=str(out/f"{label}-{section}.png"),animations="disabled")
             if before:
@@ -131,6 +142,13 @@ def verify(browser, out, before, lang, width, dark, scale):
             # 折りたたみの値が矢印に押されて絵の幅で縦書きになる場合も検出する。
             assert sec.evaluate("""e=>[...e.querySelectorAll("summary>.set-value")].every(x=>
                 !x.getClientRects().length || x.getBoundingClientRect().width>60)"""),(label,section,"summary")
+            if section=="usage":
+                # つながっている2つの AI が、会社の印つきで並ぶ
+                expect(sec.locator("[data-quota-provider]")).to_have_count(2)
+                for provider in ("claude","codex"):
+                    row=sec.locator(f"[data-quota-provider={provider}]")
+                    expect(row).to_be_visible()
+                    expect(row.locator(f"[data-official-mark={provider}] img:visible")).to_have_count(1)
             if section=="organization":
                 assert sec.evaluate("""e=>{
                     const tabs=e.querySelectorAll("[data-side-tabs] li");
@@ -157,6 +175,8 @@ def verify(browser, out, before, lang, width, dark, scale):
                 page.wait_for_timeout(100)
             else:
                 raise AssertionError((label,section,"details"))
+            unread=sec.evaluate(UNREAD)
+            assert not unread,(label,section,"picture",unread)
             info=sec.evaluate(MEASURE)
             row_count+=info[4]
             control_count+=info[7]

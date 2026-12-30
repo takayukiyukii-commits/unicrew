@@ -12,7 +12,7 @@ import {
 } from "@/lib/office/model-preferences";
 import { ExtraModelSettings } from "./ExtraModelSettings";
 import { ChatButton } from "./office/ChatHint";
-import { AgentIcon } from "./office/AgentIcon";
+import { OfficialMark } from "./office/AgentIcon";
 import { useModelCatalog } from "./office/useModelCatalog";
 import { WslCatalogNote } from "./WslCatalogNote";
 
@@ -136,9 +136,9 @@ export function ModelListSettings() {
     {open && <>
       <p className="text-xs">{t("models.hint")}</p>
       <div role="group" aria-label={t("models.pick")} className="flex flex-wrap items-center gap-1">
-        {(["claude", "codex"] as const).map((id) => <button type="button" className={button + " inline-flex items-center gap-1"}
+        {(["claude", "codex"] as const).map((id) => <button type="button" className={button + " inline-flex items-center gap-2"}
           key={id} data-list-agent={id} aria-pressed={id === provider} onClick={() => setProvider(id)}>
-          <AgentIcon provider={id} />{agentTitle(id)}
+          <OfficialMark provider={id} />{agentTitle(id)}
         </button>)}
       </div>
       <Models provider={provider} key={provider} />

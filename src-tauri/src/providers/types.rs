@@ -28,6 +28,8 @@ pub struct SpawnOpts {
     pub claude_connection: crate::providers::claude_sdk::Connection,
     /// MCP の道具が返す画面の受け渡し（追補636）。Claude を SDK で動かすときだけ使う。
     pub(crate) apps: Option<std::sync::Arc<crate::mcp_apps::Bridge>>,
+    /// この会話にスマホから届いた資料の置き場。Claude が確認なしで読めるようにする。Codex は作業フォルダの外も読める。
+    pub(crate) papers: Option<std::path::PathBuf>,
     pub(crate) tool_switches: crate::tool_switches::Switches,
     /// 本人が次の一言の提案を有効にした、定額での手動依頼だけ。
     pub(crate) prompt_suggestions: bool,

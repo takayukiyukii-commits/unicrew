@@ -20,6 +20,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { chatPreferenceHead } from "../project-preferences";
 import { forgetScreens } from "../mcp-apps/screen";
+import { dropPapers } from "./desk/papers";
 import { readWorkDetails } from "./work-details";
 import { removingWorktree } from "../worktree-window";
 import { readResults } from "./routine-history";
@@ -834,6 +835,25 @@ export function openReviewedRun(office: Office, expected: string | null, locale:
   }
 }
 
+/**
+ * 本人の端末から届いた一通を入れるために、画面に出していない会話を開く。今見ている会話の保存基準は変えない。
+ * 前に途中で止まった会話・渡していない報告が残る会話・前の版の会話も、画面で開いたときと同じように整えて続ける。
+ */
+export function openOwnerRun(office: Office, expected: string | null, locale: Locale, ready: (run: OfficeRun) => boolean) {
+  const key = PROJECT_RUN + office.id;
+  if (guarded.has(key) || broken.includes(key + ".broken") || savedConversation(office) !== expected) return null;
+  try {
+    const prior = expected === null ? emptyRun(office) : repairRun(JSON.parse(expected), office);
+    if (!prior || !ready(prior)) return null;
+    const run = reconcileRun(prior, office, { afterRestart: true, locale, keep: usageRetention() });
+    // 前の版の会話の記録は別の場所にある。書くのは新しい場所だけなので、そこに誰も書いていないことを照合する
+    return ready(run) ? { run, ...backgroundRecord(office, localStorage.getItem(key), true) } : null;
+  } catch (error) {
+    console.warn("端末から送る先の会話を開けませんでした", error instanceof Error ? error.name : "open");
+    return null;
+  }
+}
+
 /** 画面を離れる直前に保存した時点から、その会話の変更だけを照合する。 */
 export function detachRun(office: Office, run: OfficeRun) {
   if (run.officeId !== office.id || !lastLocalRun || !isRunCurrent(office.id) ||
@@ -930,8 +950,9 @@ export function savedResults(officeId: string) {
   return readResults(data.routineResults).map((row) => ({ ...row, text: row.messageId ? messages.get(row.messageId) : undefined }));
 }
 
-/** 会話の記録と、その会話だけが使う道具の画面を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
+/** 会話の記録と、その会話だけが使う道具の画面・スマホから届いた資料を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
 export function deleteRun(officeId: string, before?: string | null): void {
+  void dropPapers(officeId);
   try {
     const saved = before ?? window.localStorage.getItem(PROJECT_RUN + officeId);
     window.localStorage.removeItem(PROJECT_RUN + officeId);

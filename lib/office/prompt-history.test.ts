@@ -37,6 +37,8 @@ it("続けて同じ文は1つにし、戻せない文は除き、添付の件数
   expect(texts(asked("A", "A", "B", "A"))).toEqual(["A", "B", "A"]);
   expect(texts(asked("あ".repeat(4000), "い".repeat(4001), "見え\u200bない", "  "))).toEqual(["あ".repeat(4000)]);
   expect(texts(asked("これを見て\n（添付 2 件）", "See this\n(1 files attached)", "（添付 2 件）の数え方"))).toEqual(["これを見て", "See this", "（添付 2 件）の数え方"]);
+  // スマホから付けた資料の名前
+  expect(texts(asked("比べて\n\n（添付：a.pdf、b.png）", "Compare these\n\n(Attached: a.pdf)"))).toEqual(["比べて", "Compare these"]);
   // 札を外して空になった物と、外すと前と同じになる物
   expect(texts(asked("見て", "見て\n（添付 1 件）", "\n（添付 1 件）"))).toEqual(["見て"]);
 });

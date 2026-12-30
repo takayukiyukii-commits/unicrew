@@ -1,4 +1,4 @@
-"""実画面で残量の向き、接続、失敗、閉じた後の応答を確認。提供元には接続しない。"""
+"""使用量の窓は開くだけで残りを出し、開いている間は自動で聞き直す。提供元には接続しない。"""
 import json
 import sys
 import time
@@ -8,92 +8,106 @@ from verify_chat_recovery import BRIDGE, URL, RUN, details, expect, route, seed,
 MOCK = """
       window.usageCalls ??= [];
       switch(cmd) {
+        case "claude_status": return {installed:true,logged_in:true,version:"2.1.252"};
+        case "codex_status": return {installed:true,logged_in:true,version:"0.178.0"};
+        case "antigravity_status": return {installed:true,logged_in:true,version:"1.4.2"};
         case "cli_profiles": return [
           {id:"a".repeat(64),name:"Office",provider:"codex",custom:false},
           {id:"b".repeat(64),name:"Office",provider:"codex",custom:false},
         ];
         case "account_usage":
           usageCalls.push(args);
-          if (window.holdUsage) await new Promise(resolve=>window.resumeUsage=resolve);
           if (window.errorUsage) throw "PRIVATE_FAKE";
-          if (args.provider==="antigravity") return [{remaining:92,resetsAt:Date.now()+493210000}];
+          if (args.provider==="antigravity") return [{remaining:92,resetsAt:Date.now()+493210000,account:"PRIVATE_FAKE"}];
+          if (args.provider==="claude") return [
+            {remaining:window.later ? 60 : 76, minutes:300, resetsAt:Date.now()+3950000},
+            {remaining:61, minutes:10080, resetsAt:Date.now()+198050000}, {remaining:100, minutes:10080, name:"Opus"}];
           return [{remaining:args.id ? 48 : 68, minutes:10080, resetsAt:Date.now()+522030000}];
 """
+
 
 def verify(browser, out, lang, width):
     data, run = seed(lang, None)
     now = int(time.time()*1000)
-    run["limits"] = [dict(source="claude",window=period,at=now-1000,utilization=used,resetsAt=now+ms)
-                     for period,used,ms in [("five_hour",.24,3950000),("seven_day",.39,198050000)]]
+    # 会話の返答で届いた残り。聞いた値の方が新しいので、画面には聞いた値が出る
+    run["limits"] = [dict(source="claude", window="five_hour", at=now-60000, utilization=.5, resetsAt=now+3950000)]
     data[RUN+"demo"] = json.dumps(run)
-    data["unicrew.settings.v2"] = json.dumps(dict(authMode="subscription",appearance=dict(
-        preset="dark" if lang=="en" else "default",motion="reduce")))
-    with browser.new_context(locale=lang,viewport=dict(width=width,height=870),timezone_id="Asia/Tokyo",
+    data["unicrew.settings.v2"] = json.dumps(dict(authMode="subscription", appearance=dict(
+        preset="dark" if lang == "en" else "default", motion="reduce")))
+    with browser.new_context(locale=lang, viewport=dict(width=width, height=870), timezone_id="Asia/Tokyo",
                              service_workers="block") as ctx:
-        ctx.route("**/*",route)
-        ctx.add_init_script(BRIDGE.replace("DATA",json.dumps(data)).replace("switch (cmd) {",MOCK))
+        ctx.route("**/*", route)
+        ctx.add_init_script(BRIDGE.replace("DATA", json.dumps(data)).replace("switch (cmd) {", MOCK))
         ctx.set_default_timeout(5000)
-        page=ctx.new_page()
-        errors=[]
-        page.on("pageerror",lambda err:errors.append(err.name))
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda err: errors.append(err.name))
+        page.clock.install()
         page.goto(URL)
-        page.locator("[data-boss-composer]:visible").first.wait_for()
-        trigger=details(page).locator("button[data-usage-open]")
+        # 開いた直後は、画面が入力欄へ焦点を移す。それより先に動かすと、押したキーが入力欄に入ってしまう
+        expect(page.locator("[data-boss-composer]:visible").first).to_be_focused()
+        trigger = details(page).locator("button[data-usage-open]")
+        assert not page.evaluate("window.usageCalls?.length")
         trigger.focus()
         page.keyboard.press("Enter")
-        panel=page.locator("dialog[data-usage-panel][open]")
+        panel = page.locator("dialog[data-usage-panel][open]")
         panel.wait_for()
-        codex=panel.locator("[data-quota-provider=codex]")
+
+        # 押さなくても、つながっている AI と登録した接続の残りが、枠ごとに出る
+        claude, codex = (panel.locator(f"[data-quota-provider={name}]") for name in ("claude", "codex"))
+        expect(claude.locator("[role=meter]")).to_have_count(3)
         expect(codex).to_have_count(3)
-        expect(panel.locator("[data-quota-provider=claude] [role=meter]")).to_have_count(2)
-        assert "76%" in panel.inner_text() and "61%" in panel.inner_text()
-        assert not page.evaluate("usageCalls.length")
-        expect(panel.locator("[data-quota-provider=grok] button")).to_have_count(0)
-        codex.first.locator("button").click()
-        expect(codex.first.locator("[role=meter]")).to_have_attribute("aria-valuenow","68")
-        panel.locator("[data-quota-provider=antigravity] button").click()
-        expect(panel.locator("[role=meter]")).to_have_count(4)
+        expect(panel.locator("[role=meter]")).to_have_count(7)
+        names = ["5時間の枠", "週間の枠", "週間の枠 · Opus"] if lang == "ja" else ["5-hour limit", "Weekly limit", "Weekly limit · Opus"]
+        assert claude.locator(".usage-label > span").all_inner_texts() == names
+        assert [m.get_attribute("aria-valuenow") for m in claude.locator("[role=meter]").all()] == ["76", "61", "100"]
+        assert codex.locator("bdi").all_inner_texts() == ["Office (1)", "Office (2)"]
+        assert ("6日1時間" if lang == "ja" else "6d 1h") in codex.first.inner_text()
+        assert page.evaluate("usageCalls.length") == 5
+        # 窓を閉じるボタンのほかに、押す所は無い
+        expect(panel.locator("button")).to_have_count(1)
         assert panel.evaluate("node=>[node,...node.querySelectorAll('section,.usage-window')].every(x=>x.scrollWidth<=x.clientWidth+2)")
-        assert ("6日1時間" if lang=="ja" else "6d 1h") in panel.inner_text()
-        env,provider=panel.locator("select").all()
+        page.screenshot(path=str(out/f"usage-{lang}-{width}.png"), animations="disabled")
+
+        # 5分たつと、自動で新しい値に替わる
+        page.evaluate("window.later=true")
+        page.clock.fast_forward(330_000)
+        expect(claude.locator("[role=meter]").first).to_have_attribute("aria-valuenow", "60")
+        assert page.evaluate("usageCalls.length") == 10
+        # 聞けなかったときは、前の値を残して知らせる
+        page.evaluate("window.errorUsage=true")
+        page.clock.fast_forward(330_000)
+        expect(claude.get_by_role("status")).to_be_visible()
+        expect(claude.locator("[role=meter]").first).to_have_attribute("aria-valuenow", "60")
+        assert "PRIVATE_FAKE" not in panel.inner_text()
+
+        env, provider = panel.locator("select").all()
         env.select_option("local")
         expect(codex).to_have_count(1)
-        page.screenshot(path=str(out/f"usage-{lang}-{width}.png"),animations="disabled")
         env.select_option(index=2)
+        expect(panel.locator("section")).to_have_count(1)
         provider.select_option("claude")
         expect(panel.locator("section")).to_have_count(0)
-        provider.select_option("codex")
-        expect(codex.locator("[role=meter]")).to_have_count(0)
-        page.evaluate("window.holdUsage=true")
-        codex.locator("button").click()
-        expect(codex.locator("button")).to_be_disabled()
-        env.select_option(index=3)
-        expect(codex.locator("button")).to_be_disabled()
-        page.evaluate("window.resumeUsage()")
-        expect(codex.locator("button")).to_be_enabled()
-        expect(codex.locator("[role=meter]")).to_have_count(0)
-        env.select_option(index=2)
-        expect(codex.locator("[role=meter]")).to_have_attribute("aria-valuenow","48")
-        page.evaluate("window.holdUsage=false;window.errorUsage=true")
-        codex.locator("button").click()
-        expect(codex.locator("[role=alert]")).to_be_visible()
-        assert "PRIVATE_FAKE" not in panel.inner_text() and "48%" in panel.inner_text()
-        page.evaluate("window.holdUsage=true;window.errorUsage=false")
-        codex.locator("button").click()
+
+        # 閉じたら聞かない
         page.keyboard.press("Escape")
         expect(panel).to_have_count(0)
         expect(trigger).to_be_focused()
-        page.evaluate("window.resumeUsage()")
-        trigger.click()
-        expect(panel.locator("[data-quota-provider=codex] [role=meter]")).to_have_count(0)
-        assert page.evaluate("usageCalls.length") == 5 and not page.evaluate("sent.length")
-        assert not errors,errors
-        print("UI_USAGE",lang,width,"filters scope retry close isolation OK",flush=True)
+        calls = page.evaluate("usageCalls.length")
+        page.clock.fast_forward(6*60000)
+        page.clock.fast_forward(6*60000)
+        assert page.evaluate("usageCalls.length") == calls and not page.evaluate("sent.length")
+        assert "PRIVATE_FAKE" not in page.evaluate("JSON.stringify(localStorage)")
+        assert not errors, errors
+        print("UI_USAGE", lang, width, "OK", flush=True)
 
-if __name__=="__main__":
-    out=Path(sys.argv[1])
-    out.mkdir(parents=True,exist_ok=True)
-    with sync_playwright() as p, p.chromium.launch() as b:
-        for lang in ["ja","en"]:
-            for width in [1440,390]:
-                verify(b,out,lang,width)
+
+if __name__ == "__main__":
+    folder = Path(sys.argv[1])
+    folder.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        for kind in ("chromium", "webkit"):
+            with getattr(p, kind).launch() as b:
+                for language in ("ja", "en"):
+                    for w in (1440, 390):
+                        verify(b, folder, language, w)

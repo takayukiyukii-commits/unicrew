@@ -39,7 +39,7 @@ app/page.tsx
 - 公式CLI・OSSエージェントをsubprocessとして起動する。例外は Claude の会話で、既定は Agent SDK のつなぎ役（本人が入れた claude を起動）、設定1つで CLI に戻せる。ほかの商用AI SDKはimportしない
 - 商用サービスのOAuthトークンを読み取り・保管・中継しない。ログインはCLIの機能を呼ぶ
 - 会話の API キーは必要な CLI にだけ渡す。音声処理や短文の直接接続は `reviewed_api.rs` で利用者が見た依頼を1回だけ送る。SDK でもログインは本人の claude の機能を使い、OAuth のトークンは扱わない
-- 公式ロゴ画像を同梱しない。識別はカテゴリ色・lucideアイコン・テキストを使う。例外はモデル選択の左の一覧だけで、`brand-marks/` の原本を、控え（`brand-marks/sources.json`）の大きさと余白でそのまま出す（色・形・縦横比を変えない。名前は印の欄の外に置く）
+- 公式ロゴ画像を同梱しない。識別はカテゴリ色・lucideアイコン・テキストを使う。例外は、AI とモデルを選ぶ所、設定の「AI の接続とモデル」、契約の残りを並べる使用量の一覧だけで、`brand-marks/` の原本を、控え（`brand-marks/sources.json`）の大きさと余白でそのまま出す（色・形・縦横比を変えない。名前は印の欄の外に置く）
 - 「Official Claude app」「Powered by Anthropic」など提携を示唆する表現は禁止。Aboutには各社と無関係の独立アプリである旨を表示する
 - 利用案内は「公式CLIのログイン状態を使う」と記述する
 - OSSライセンス・NOTICEを同梱し、Aboutで表示する

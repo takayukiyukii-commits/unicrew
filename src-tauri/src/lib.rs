@@ -47,6 +47,7 @@ pub mod egress;
 pub mod vm;
 mod wsl;
 mod mcp_apps;
+mod phone_files;
 mod remote_relay;
 
 use providers::types::{AuthMode, NormalizedEvent, PermissionMode, SpawnOpts};
@@ -4738,6 +4739,7 @@ async fn start_on_connection(
         wsl_distro: req.wsl_distro,
         claude_connection: req.claude_connection,
         apps: apps.clone(),
+        papers: phone_files::chat_of(&req.session_id).and_then(|chat| phone_files::folder(&phone_files::root(&app)?, chat)),
         prompt_suggestions: req.prompt_suggestions,
         claude_details: req.claude_details,
         tool_switches: req.tool_switches,
@@ -6969,6 +6971,7 @@ pub fn run() {
         .manage(local_tools::outside::State::default())
         .manage(project_search::SearchState::default())
         .manage(cli_command::PendingOpen::default())
+        .manage(std::sync::Arc::new(phone_files::PhoneFiles::default()))
         // 通知領域のアイコン（作業完了の印・開く・終了）。失敗しても本体は動かす
         .setup(|app| {
             if let Ok(dir) = app.path().resource_dir() {
@@ -7006,6 +7009,7 @@ pub fn run() {
                 return Ok(());
             }
             attention::mark_own_screen(app.handle());
+            phone_files::keep_tidy(app.handle());
             owned_link::OwnerState::restore(app.handle().clone());
             if let Err(e) = attention::setup_tray(app.handle()) {
                 eprintln!("[unicrew/tray] 通知領域のアイコンを作れませんでした: {e}");
@@ -7044,6 +7048,10 @@ pub fn run() {
             mcp_apps::mcp_app_forget,
             mcp_apps::mcp_app_call,
             mcp_apps::mcp_app_cancel,
+            phone_files::phone_file_put,
+            phone_files::phone_files_place,
+            phone_files::phone_files_folder,
+            phone_files::phone_files_drop,
             #[cfg(desktop)]
             conversation_window::conversation_view,
             #[cfg(desktop)]

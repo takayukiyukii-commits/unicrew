@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PROVIDER_MARK } from "@/lib/provider-registry";
 import { SELECTABLE_PROVIDERS, type Provider } from "@/lib/types";
+import type { ModelRow } from "@/lib/office/model-options";
 
-// モデル選択の左の一覧に出す他社の印（brand-marks/）。控え（sources.json）と置いてある原本が合っているか、
-// 画面が原本をそのままの中身・控えた大きさで出すか、控えの無い会社が代わりの印のままかを確かめる。
+// AI とモデルを選ぶ所と、設定の「AI の接続とモデル」に出す他社の印（brand-marks/）。控え（sources.json）と置いてある原本が
+// 合っているか、画面が原本をそのままの中身・控えた割合の大きさで出すか、控えの無い会社が代わりの印のままかを確かめる。
 type FileSpec = { file: string; sha256: string };
-type Spec = FileSpec & { dark?: FileSpec; box?: [number, number]; owner: string; source: string; terms: string; checked: string;
+type Spec = FileSpec & { dark?: FileSpec; box?: [number, number]; least?: true; owner: string; source: string; terms: string; checked: string;
   permission: string; conditions: string[] };
 const root = join(process.cwd(), "brand-marks");
 const manifest: { marks: Record<string, Spec>; none: Record<string, string> } = JSON.parse(readFileSync(join(root, "sources.json"), "utf8"));
@@ -52,8 +53,25 @@ it("控えには、どの印にも持ち主・出典・利用条件の場所・�
   for (const id of decided) expect(Object.keys(PROVIDER_MARK), id).toContain(id);
 });
 
-// 組み込む値（next.config.ts が作る形）を差し替えて、左の一覧だけを描く。画面の部品は読み込み時に値を読むので、毎回読み込み直す
-async function rail(marks: unknown, providers: readonly Provider[], selected: string) {
+/** next.config.ts が組み込む形 */
+const built = Object.fromEntries(Object.entries(manifest.marks).map(([id, spec]) => [id, { light: original(spec),
+  ...(spec.dark ? { dark: original(spec.dark) } : {}), box: spec.box ?? [20, 20], ...(spec.least ? { least: true } : {}) }]));
+/** 印の欄の中の画像が、原本のまま・指定の大きさで出ているか */
+function shows(area: Element | null, provider: string, slot: number, width: number, height: number) {
+  expect(area!.getAttribute("data-official-mark")).toBe(provider);
+  expect([(area as HTMLElement).style.width, (area as HTMLElement).style.height], provider).toEqual([`${slot}px`, `${slot}px`]);
+  const images = Array.from(area!.querySelectorAll("img"));
+  const { dark } = manifest.marks[provider];
+  expect(images.map(image => image.getAttribute("data-mark-side"))).toEqual(dark ? ["light", "dark"] : ["both"]);
+  expect(images.map(image => image.getAttribute("src"))).toEqual([built[provider].light, ...(dark ? [built[provider].dark] : [])]);
+  for (const image of images) {
+    expect([image.style.width, image.style.height], provider).toEqual([`${width}px`, `${height}px`]);
+    expect(image.getAttribute("alt")).toBe("");
+  }
+}
+
+// 組み込む値（next.config.ts が作る形）を差し替えて、選ぶ窓を描く。画面の部品は読み込み時に値を読むので、毎回読み込み直す
+async function rail(marks: unknown, providers: readonly Provider[], selected: string, rows = false) {
   vi.stubEnv("NEXT_PUBLIC_UNICREW_OFFICIAL_MARKS", JSON.stringify(marks));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   Element.prototype.scrollIntoView = () => {};
@@ -70,15 +88,14 @@ async function rail(marks: unknown, providers: readonly Provider[], selected: st
     current: provider === "claude", disabled: provider === "gemini", normal: null }));
   const nothing = () => {};
   const props = { connections, selected, heading: "", choose: nothing, search: React.createRef<HTMLInputElement>(), query: "",
-    filter: nothing, items: [], edited: false, pick: nothing, star: nothing, close: nothing, busy: false, children: null };
+    filter: nothing, items: rows ? connections.map(connection => ({ key: "row-" + connection.key, connection,
+      title: connection.label, row: { id: connection.provider as ModelRow["id"], efforts: [] } })) : [], edited: false, pick: nothing, star: nothing, close: nothing, busy: false, children: null };
   await React.act(async () => view.render(React.createElement(ModelBrowser, props)));
   return { box, agentTitle, close: () => React.act(async () => view.unmount()) };
 }
 
 it("左の一覧は、控えた原本をそのままの中身・控えた大きさで出し、名前は印の欄の外に残す。控えの無い会社は代わりの印のまま", async () => {
-  const marks = Object.fromEntries(Object.entries(manifest.marks).map(([id, spec]) =>
-    [id, { light: original(spec), ...(spec.dark ? { dark: original(spec.dark) } : {}), box: spec.box ?? [20, 20] }]));
-  const { box, agentTitle, close } = await rail(marks, SELECTABLE_PROVIDERS, "codex");
+  const { box, agentTitle, close } = await rail(built, SELECTABLE_PROVIDERS, "codex");
   try {
     for (const provider of SELECTABLE_PROVIDERS) {
       const button = box.querySelector<HTMLButtonElement>(`[data-provider-id="${provider}"]`)!;
@@ -93,18 +110,11 @@ it("左の一覧は、控えた原本をそのままの中身・控えた大き�
         continue;
       }
       // 印の欄は名前の前にあり、名前は欄の外（button の直下の別の要素）
-      expect(area!.getAttribute("data-official-mark")).toBe(provider);
       expect(area!.parentElement).toBe(button);
       expect(area!.nextElementSibling!.textContent).toBe(agentTitle(provider));
       expect(area!.querySelector("svg"), provider).toBeNull();
-      const images = Array.from(area!.querySelectorAll("img"));
       const [width, height] = spec.box ?? [20, 20];
-      expect(images.map(image => image.getAttribute("data-mark-side"))).toEqual(spec.dark ? ["light", "dark"] : ["both"]);
-      expect(images.map(image => image.getAttribute("src"))).toEqual([marks[provider].light, ...(spec.dark ? [marks[provider].dark] : [])]);
-      for (const image of images) {
-        expect([image.style.width, image.style.height], provider).toEqual([`${width}px`, `${height}px`]);
-        expect(image.getAttribute("alt")).toBe("");
-      }
+      shows(area, provider, 36, width, height);
     }
     // 選んだ行の印の位置：お気に入りの下の区切りを挟み、1行は 3.25rem
     const index = 1 + SELECTABLE_PROVIDERS.indexOf("codex");
@@ -113,6 +123,48 @@ it("左の一覧は、控えた原本をそのままの中身・控えた大き�
     expect(top.replace(/^calc\(|\)$/g, "").split(" + ").sort()).toEqual(["5px", `${index * 3.25}rem`].sort());
   } finally {
     await close();
+  }
+});
+
+it("モデルの行も、名前の前に原本を出す。16px の欄でも割合を保ち、小さくしない決まりのある印は小さくしない", async () => {
+  const { box, agentTitle, close } = await rail(built, SELECTABLE_PROVIDERS, "codex", true);
+  const size: Record<string, [number, number]> = { codex: [28, 28], opencode: [16, 20] };
+  try {
+    for (const provider of SELECTABLE_PROVIDERS) {
+      const row = box.querySelector(`[role="option"][data-model-id="${provider}"]`)!;
+      const mark = row.firstElementChild!;
+      expect(mark.nextElementSibling!.textContent).toBe(agentTitle(provider));
+      if (manifest.marks[provider]) shows(mark, provider, 16, ...(size[provider] ?? [16, 16]));
+      else expect(mark.tagName, provider).toBe("svg");
+    }
+  } finally {
+    await close();
+  }
+});
+
+it("設定の「AI の接続とモデル」の一覧も、34px の欄に原本を出す。控えの無い会社は2文字の印のまま", async () => {
+  await rail(built, [], "favorites").then(view => view.close());
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ProviderSummary } = await import("@/components/ProviderOverview");
+  const box = document.body.appendChild(document.createElement("div"));
+  const view = createRoot(box);
+  const asked: string[] = [];
+  const list = (["claude", "codex", "opencode", "cursor", "grok"] as const).map(id => ({ id, state: "ready" as const, version: null }));
+  await React.act(async () => view.render(React.createElement(ProviderSummary, { list, checkedAt: new Date(), busy: false,
+    refresh: async () => {}, onChoose: name => asked.push(name) })));
+  try {
+    const buttons = Array.from(box.querySelectorAll<HTMLButtonElement>("li button"));
+    expect(buttons.map(button => button.textContent!.trim())).toEqual(["Claude", "Codex", "OpenCode", "Cursor Agent", "Gr Grok CLI"]);
+    const area = (n: number) => buttons[n].querySelector("[data-official-mark]");
+    shows(area(0), "claude", 34, 22, 22);
+    shows(area(1), "codex", 34, 40, 40);
+    shows(area(2), "opencode", 34, 18, 22);
+    shows(area(3), "cursor", 34, 22, 22);
+    expect(area(4)).toBeNull();
+    expect(buttons[4].querySelector(".agent-mark")!.textContent).toBe("Gr");
+  } finally {
+    await React.act(async () => view.unmount());
   }
 });
 

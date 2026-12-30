@@ -35,8 +35,9 @@ import { asksToLeave, leaveText, markText } from "../agent-marks";
 import { askDetail } from "./ask-text";
 import { collectArtifacts } from "../turn-artifacts";
 import { cleanJobName } from "./job-name";
+import { withoutPapers } from "./paper-names";
 import { busyStaff, cancelJob, closeJobs, confirmStopped, dropHeld, stopUnconfirmed, currentAwaiting, currentHasWork, currentReports, ensureJobId, haltJobs, isActive, jobChoices, jobOf, jobReady, MAX_OPEN_JOBS, openJobCount, parkCurrent, parkedStaff, pendingStaff, pruneJobs, stampTasks, stopPending, syncJobs, turnMatches, unpark } from "./jobs";
-import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
+import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, markStopped, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
 import type { ToolUseBlock } from "../types";
 import {
   delegationMessage,
@@ -120,9 +121,11 @@ function aiJobTitle(title: string | undefined, direct?: boolean): string {
   return shareable(title) ? clip(title, 40) : "（題は伏せています）";
 }
 
+/** 題にする文。スマホから付けた資料の名前は、本人の文ではないので入れない。 */
+const titleWords = (text: string) => withoutPapers(text).replace(/\s+/g, " ").trim();
 /** 新しい指示から付ける題（受け付けたときの判定を残す）。 */
 function titleOf(text: string): { title?: string; titlePrivate?: boolean } {
-  const said = (text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text).replace(/\s+/g, " ").trim();
+  const said = titleWords(text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text);
   return said ? { title: said.slice(0, TITLE_MAX), titlePrivate: !shareable(said) } : {};
 }
 
@@ -769,7 +772,7 @@ function cancelAndStop(run: OfficeRun, office: Office, id: string, at: number, e
     effects.push({ t: "stop", staffId: leadStop.id });
     asked.push(leadStop.id);
   }
-  run = markStopping(run, asked);
+  run = markStopped(markStopping(run, asked), id);
   // 取り消した仕事の確認・まだ出していない質問・自動の答えは取り下げる（答え・OK をほかの仕事に渡さない）。
   // 提示中の質問は開いたまま残す：番号つきで届いた答えは、どの AI にも渡さず元の仕事の番号を付けて止めた指示に残す（answerFate の gone）。
   // 利用者が書いた答え（まだ渡していないもの）は presentAsks が止めた指示に残す。届いたか分からない記録は残す。
@@ -1393,7 +1396,7 @@ function markDirectTitles(run: OfficeRun): OfficeRun {
 }
 
 function titleJob(run: OfficeRun, text: string): OfficeRun {
-  const said = text.replace(/\s+/g, " ").trim();
+  const said = titleWords(text);
   const title = said.slice(0, TITLE_MAX);
   if (run.usage.title || !title) return run;
   // 切る前の全体で確かめた結果を残す（預かった指示は、終わるときに会話の記録から拾えないため）
@@ -2166,6 +2169,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         pending[index] = BOSS_PREFIX + body;
       } else if (change === "remove") {
         pending.splice(index, 1);
+        run = { ...run, withdrawn: (run.withdrawn ?? 0) + 1 };
         if (ahead !== undefined && index < ahead && run.waitingFiles)
           run = {...run,waitingFiles:{...run.waitingFiles,before:ahead-1}};
       } else {
@@ -2216,8 +2220,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       // 閉じた質問は宛先（仕事の番号・版）と本文を記録に残す（closed。あとでその番号の答えが届いたら、元の仕事の番号を付けて止めた指示に残す）
       const dead = !fate && !input.routine ? shownAsk(run) : undefined;
       if (dead && dead.route === "job" && !askLive(run, dead)) {
-        run = trimAskRecords(updateAsk(run, dead.id, { state: "closed" }));
-        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.questionClosed", locale, { title: jobLabel(dead.text, locale) }) });
+        run = input.quoted === dead.id ? removeAsks(run, new Set([dead.id])) : pushLog(trimAskRecords(updateAsk(run, dead.id, { state: "closed" })),
+          { kind: "system", staffId: null, at: input.at, text: jobT(dead.kind === "approval" ? "jobs.approvalClosed" : "jobs.questionClosed", locale, { title: jobLabel(dead.text, locale) }) });
       }
       // 取りまとめ役の番の失敗で預かっていた報告は、利用者が話しかけたら渡せる（定期実行では解かない）
       const released = (!!run.holdDelivery || !!run.jobs?.some((j) => j.held)) && !input.routine;
@@ -2277,10 +2281,13 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       run = { ...run, unsentAsked: undefined };
       if (run.askPause) { run = { ...run }; delete run.askPause; }
       if (!askLive(run, ap)) {
-        // 確認した仕事が止まった・取り消された：OK も差し戻しも、どの AI にも渡さない
+        // 確認した仕事が止まった・取り消された：OK も差し戻しも、どの AI にも渡さない。書いた直しの文は「止めた指示」に残す
         run = removeAsks(run, new Set([ap.id]));
         if (run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id)) run = setStaff(run, lead.id, leadRest(run, locale));
-        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.approvalGone", locale, { title: jobLabel(ap.text, locale) }) });
+        const note = input.comment.trim(), kept = resumableText(note) && (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) < MAX_PENDING;
+        if (note) run = pushLog(run, { kind: "boss", staffId: null, text: note, at: input.at, instruction: false });
+        if (kept) run = { ...run, pausedRequests: [...(run.pausedRequests ?? []), { text: note, at: input.at, target: requestTarget(office), ...(ap.job ? { job: ap.job } : {}) }] };
+        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT(kept ? "jobs.approvalGoneKept" : "jobs.approvalGone", locale, { title: jobLabel(ap.text, locale) }) });
         return { run: settle(run, input.at), effects };
       }
       run = { ...run, cheerAt: input.ok ? input.at : run.cheerAt };
@@ -2416,7 +2423,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         }
       }
       // 止めた仕事の「送っていない依頼」を次の別の指示へ持ち越さない（止めた仕事を再開させない）
-      const cleared = { ...returnTurnNote(run), permissions: [], unsentNote: undefined, unsentAsked: undefined };
+      const cleared = { ...markStopped(returnTurnNote(run)), permissions: [], unsentNote: undefined, unsentAsked: undefined };
       run = keepsJobs(run)
         ? haltAll(cleared, input.at, locale, effects.flatMap((e) => (e.t === "stop" && e.staffId !== lead.id ? [e.staffId] : [])))
         : closeJobs(dropTurn({ ...cleared, awaiting: [], reports: [] }));

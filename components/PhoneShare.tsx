@@ -5,7 +5,7 @@ import { Bell, ChevronDown, CirclePause, Copy, LoaderCircle, MonitorCheck, QrCod
 import { ApprovedDevices, type RelayOwnerView } from "./DeviceRelayOwner";
 import QRCode from "qrcode";
 import { useTranslation } from "@/lib/i18n";
-import { disconnect, onOwnerChange, ownerStatus, shareAwake, shareNotifications } from "@/lib/office/owner-link";
+import { onOwnerChange, ownerStatus, shareAwake, shareNotifications, stopSharing } from "@/lib/office/owner-link";
 
 export function phoneStatusKey(state:ReturnType<typeof ownerStatus>){
   return state.relayClosed?"devices.phoneClosed":state.retrying?"devices.phoneRetrying":state.relayReady?"devices.phoneSharing":"devices.phoneStarting";
@@ -67,7 +67,7 @@ export function PhoneShare({view,ready,reload}:{view?:RelayOwnerView;ready:boole
         <h3 data-phone-state="">{t(phoneStatusKey(state))}</h3>
         {relayClosed&&<p>{t("devices.phoneResume")}</p>}
       </div>
-      <button type="button" data-device-stop="" className="phone-button" onClick={()=>void disconnect(false)}>
+      <button type="button" data-device-stop="" className="phone-button" onClick={()=>void stopSharing()}>
         <Square size={13} aria-hidden/>{t("devices.stop")}
       </button>
     </div>

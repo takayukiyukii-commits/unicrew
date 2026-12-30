@@ -456,7 +456,7 @@ mod tests {
         // 印が抜けると、PC の中の AI と交わした話を、外の AI につながった OpenCode に文で渡してしまう（止めるのは acp_transport の stays_here）
         let opts = |history: bool| SpawnOpts {
             session_id: "s".into(), workspace: None, system_prompt: String::new(), model: String::new(), effort: None, service_tier: None,
-            auto_compact_window: None, wsl_distro: None, claude_connection: Default::default(), apps: None, prompt_suggestions: false,
+            auto_compact_window: None, wsl_distro: None, claude_connection: Default::default(), apps: None, papers: None, prompt_suggestions: false,
             tool_switches: Default::default(), claude_details: None, auth_mode: crate::providers::types::AuthMode::Subscription, api_key: None,
             resume_cli_session_id: Some("ses_1".into()), resume_on_this_pc: false, history_on_this_pc: history,
             permission_mode: crate::providers::types::PermissionMode::Plan,

@@ -1,4 +1,6 @@
 import { DeskBridge, type DeskAsk } from "../remote/desk/bridge";
+import type { DeskSource } from "./desk/source";
+import { showToast } from "../toast";
 import { isTauri } from "../tauri";
 import { autoLevelOf } from "./engine";
 import { openExternal } from "../preview-window";
@@ -21,6 +23,8 @@ type Status={
   info?:Info; peers?:LinkedPC[]; pendingPeer?:{host:string;id:string;code:string;expires:string};
   /** title＝別の PC へ渡すときの題。label＝この PC の一覧と見出しに出ている題（画面に出すのはこちら） */
   source?:{title:string;label:string;target:string;ready:boolean};
+  /** 本人が「RUNnerでも同じ会話を使う」をオンにした。切れている間も、自分でつなぎ直す */
+  deskKept?:boolean;
 };
 export type ContentMove={action:"transfer";receipt:string;title:string;summary:string;history:string;repository:string;base:string;patch:string};
 export type MoveRequest=ContentMove|{action:"receipt";receipt:string};
@@ -42,6 +46,8 @@ const site="https://hub.uni-core.jp/connect/unicrew";
 const initial:Status={open:false};
 let ui=initial;
 let source:(()=>OwnerContext|undefined)|undefined;
+/** 端末に見せる会話の読み口。source と違い、PC でどの画面・どの窓を開いているかに左右されない。 */
+let conversations:(()=>DeskSource|undefined)|undefined;
 let handoff:Incoming|undefined;
 let handlePage:PageHandler|undefined;
 let handleTopic:TopicHandler|undefined;
@@ -59,11 +65,72 @@ const views=new Map<string,RemoteView>();
 let relay:{stop:()=>void}|undefined;
 let deskBridge:DeskBridge|undefined;
 export function forgetDesk(device:string){deskBridge?.forget(device)}
-export function allowDesk(scope:string,device:string,control:boolean){
-  if(ui.share?.desk&&ui.share.id===scope)deskBridge?.enroll(device,control);
+/** last＝ほかに許可を待っている端末が無い。用が済んだので窓を閉じる。 */
+export function allowDesk(scope:string,device:string,control:boolean,last:boolean){
+  if(!ui.share?.desk||ui.share.id!==scope)return;
+  deskBridge?.enroll(device,control);
+  if(last&&ui.open)deskAllowed();
+}
+function deskAllowed(){
+  hideDevices();
+  showToast(getLocale()==="en"?"Connected to RUNner":"RUNnerとつながりました");
 }
 let relayRevision:number|undefined;
 let relayStart=0;
+
+/** オンにしたときの PC の登録番号。サインインし直して番号が変わったら、もう一度オンにするまでつながない。 */
+const DESK_KEEP="unicrew.desk.keep.v1";
+/** 断られ続けたときに空ける時間。UNIHUB への問い合わせは、回数に応じて費用がかかる。 */
+const DESK_WAITS=[10_000,30_000,60_000,300_000,600_000];
+/** これだけ続けてつながったら、落ち着いたとみなす。電波が戻った合図で待ち時間を飛ばすのも、この間に1回まで。 */
+const STEADY=60_000;
+/** 切れてから、戻るのを PC を起こしたまま待つ時間。 */
+const AWAKE_WAIT=30*60_000;
+/** since＝いま続いているつながりの始まり。linked＝つながっているのを最後に見た時刻。hurried＝待ち時間を最後に飛ばした時刻 */
+const again={tries:0,at:0,since:0,linked:0,hurried:0,looked:false};
+function keptDesk(){
+  try{return localStorage.getItem(DESK_KEEP)||undefined}
+  catch{return undefined}
+}
+function keepDesk(host?:string){
+  again.tries=again.at=0;
+  if(!host)again.linked=0;
+  try{if(host)localStorage.setItem(DESK_KEEP,host);else localStorage.removeItem(DESK_KEEP)}
+  catch{console.warn("RUNner とのつながりの設定を保存できませんでした")}
+  set({deskKept:!!host});
+}
+function waitDesk(){again.at=Date.now()+DESK_WAITS[Math.min(again.tries++,DESK_WAITS.length-1)]}
+/** 会話の一覧を読める間だけ動く。PC でどの画面を開いているかには左右されない。 */
+async function resumeDesk(){
+  const host=keptDesk();
+  if(!host||ui.share||ui.busy||refreshing||!conversations?.()||Date.now()<again.at)return;
+  if(!ui.profile){
+    // 起動のあと、まだサインインを読み戻していない。1回だけ読む
+    if(again.looked||ui.removed)return;
+    again.looked=true;
+    await prepareLogin();
+  }
+  if(!ui.profile||ui.share||ui.busy)return;
+  if(ui.profile.host!==host){keepDesk();return}
+  if(ui.profile.phase!=="paired"||ui.profile.closing)return;
+  waitDesk();
+  // 圏外で起動したときは、直前に確かめていても、制限をまだ受け取れていない
+  if(ui.profile.limits&&!ui.keptOffline)await verifyLimits();
+  else await refreshOwner(true);
+  // いま確かめられなかったら、前に受け取った制限のままでは始めない。確かめている間に本人が止めたときも、始めない
+  if(ui.keptOffline||keptDesk()!==host)return;
+  if(ui.profile?.limits&&ui.profile.limits.remote!=="off"&&!ui.share)await shareDesk();
+}
+/** 待ち時間を飛ばして、いま試す。 */
+export function retryDesk(){
+  again.tries=again.at=0;
+  return resumeDesk();
+}
+/** 本人が止めた。起動し直しても、つなぎ直さない。 */
+export function stopSharing(){
+  keepDesk();
+  return disconnect(false);
+}
 
 type RelayStatus={active?:boolean;connected?:boolean;scope?:string;revision?:number;issue?:string;control?:boolean};
 export function syncRelayStatus(status:RelayStatus){
@@ -71,6 +138,13 @@ export function syncRelayStatus(status:RelayStatus){
   if(status.active&&relay&&relayRevision!==status.revision)void startRelay(ui.share,epoch);
 }
 export const SHARE_AWAKE_KEY="unicrew.shareAwake";
+/**
+ * 共有のために PC を起こしておくか。つながっている間と、切れてから30分まで。
+ * まだ1度もつながっていない間は、ふだんどおり眠らせる（起動するたびに自分でつなぎに行くので、つながらない場所でも起こし続けないように）。
+ */
+export function keepsAwake(){
+  return !!ui.awake&&!!(ui.share?.relay||ui.deskKept)&&again.linked>0&&Math.abs(Date.now()-again.linked)<AWAKE_WAIT;
+}
 export function shareAwake(on:boolean){
   try {localStorage.setItem(SHARE_AWAKE_KEY,on?"1":"0")}catch{console.warn("共有中のスリープ設定を保存できませんでした")}
   set({awake:on});
@@ -147,6 +221,10 @@ export function sendJob(id:string,request:JobRequest){
   return native<JobReply>("peer",{id,request});
 }
 export function bindHandoff(fn:Incoming){handoff=fn;return ()=>{if(handoff===fn)handoff=undefined}}
+export function bindDesk(read:()=>DeskSource|undefined){
+  conversations=read;
+  return ()=>{if(conversations===read)conversations=undefined};
+}
 export function bindOwner(read:()=>OwnerContext|undefined){
   source=read;
   const context=read();
@@ -170,13 +248,15 @@ function closeConnection() {
 export function ownerSignedOut(){
   if(ui.removed)return;
   deskBridge?.forget();
+  keepDesk();
   const temporary=ui.info?.noVault||(ui.profile?.phase==="paired"&&!ui.profile.kept);
   closeConnection();
   set({removed:true,share:undefined,profile:undefined,number:undefined,peers:undefined,
     pendingPeer:undefined,retrying:false,keptOffline:false,error:undefined,notice:temporary?t("devices.expired"):undefined});
 }
 export async function disconnect(signout:boolean,note?:string) {
-  if(signout)deskBridge?.forget();
+  if(signout){deskBridge?.forget();keepDesk()}
+  again.linked=0;
   closeConnection();
   const profile=ui.profile;
   set({share:undefined,profile:signout||!profile?undefined:{...profile,phase:"paired",grants:[]},
@@ -201,7 +281,11 @@ async function startRelay(started:Sharing,now:number){
   const end=(error:string)=>{
     if(!current())return;
     closeConnection();
-    set({share:undefined,retrying:false,relayReady:false,notice:connectionError(error)});
+    // 自分でつなぎ直す間は、「終わりました」と出さない。組織の設定で終わったときだけは、理由を出す
+    const resume=started.desk&&!!keptDesk();
+    // すぐ切れたときの待ち時間は、始めたときに1段進めてある
+    if(resume&&error==="CONNECTION_POLICY"&&!again.at)waitDesk();
+    set({share:undefined,retrying:false,relayReady:false,notice:resume&&error!=="CONNECTION_POLICY"?undefined:connectionError(error)});
   };
   try{
     const {invoke}=await import("@tauri-apps/api/core");
@@ -211,11 +295,23 @@ async function startRelay(started:Sharing,now:number){
     if(!current())return;
     if(!first?.active||first.scope!==started.id){end("CONNECTION_ENDED");return}
     let control=first.control;
+    // 許可を求めるために、こちらから開いた窓か。答えが出たら閉じる（本人が開いていた窓は、断ったときは残す）。
+    let opened=false;
     const desk=started.desk&&ui.profile?.host?new DeskBridge(started.id,ui.profile.host,
-      (cmd,args)=>invoke(cmd,args),()=>source?.(),
+      (cmd,args)=>invoke(cmd,args),()=>conversations?.(),
       ()=>({active:current()&&!!ui.profile?.limits&&ui.profile.limits.remote!=="off"&&!ui.relayClosed&&!ui.retrying,
         control:control===true&&ui.profile?.limits?.remote==="control",askOnly:ui.profile?.limits?.askOnly===true}),
-      deskAsk=>{if(current()||!deskAsk)set({deskAsk,...(deskAsk?{open:true}:{})})}):undefined;
+      (deskAsk,result)=>{
+        if(deskAsk){
+          if(!current())return;
+          opened=!ui.open;
+          set({deskAsk,open:true});
+        }else if(ui.deskAsk){
+          set({deskAsk:undefined,...(opened?{open:false}:{})});
+          opened=false;
+          if(result==="allowed")deskAllowed();
+        }
+      }):undefined;
     if(started.desk&&!desk)throw new Error("CONNECTION_REFUSED");
     deskBridge=desk;
     const share=desk??new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>{
@@ -237,6 +333,12 @@ async function startRelay(started:Sharing,now:number){
         // 受付が止まると、スマホの札の更新も断られる。PC の線が残っている間（最長5分）も「使えます」とは出さない
         const relayClosed=next.issue==="disabled";
         const ready=!!next.connected&&!relayClosed;
+        if(ready){
+          again.linked=Date.now();
+          again.since||=again.linked;
+          // 落ち着いたら、次に切れたときは初めの段から試す
+          if(again.linked-again.since>=STEADY)again.tries=again.at=0;
+        }else again.since=0;
         const retrying=!ready&&(!!next.issue||!!ui.relayReady||!!ui.retrying);
         if(ready!==ui.relayReady||retrying!==ui.retrying||relayClosed!==!!ui.relayClosed)set({relayReady:ready,retrying,relayClosed});
         await share.tick();
@@ -494,35 +596,47 @@ export async function readTailAddress(){
   if(!value||typeof value!=="string")return no();
   return value;
 }
-export async function startSharing(target:string,terminal:boolean,file?:string,notify=false,tail?:string,direct=false,desk=false){
+export async function startSharing(target:string,terminal:boolean,file?:string,notify=false,tail?:string,direct=false){
   return attempt("share",async()=>{
     const context=source?.();
     const access=context&&ownerAccess(context.office);
-    if(!target||!access||ui.profile?.phase!=="paired"||ui.profile.closing||!context||ownerTarget(context.office)!==target)no();
-    if(!context||ui.profile?.limits?.remote==="off"||(direct&&!ui.profile?.direct)||
-        (tail!==undefined&&(!tail||!ui.profile?.limits?.outside)))return no();
+    if(!target||!access||!context||ownerTarget(context.office)!==target)return no();
     const ask=autoLevelOf(context.office)==="ask";
     if(ui.profile?.limits?.askOnly&&!ask)return no();
-    const now=++epoch;
-    const id=crypto.randomUUID();
-    const {listen}=await import("@tauri-apps/api/event");
-    const remove=await listen<Message>("owner-link://request",e=>{if(now===epoch)void receive(e.payload)});
-    try{
-      if(epoch!==now) {remove();return}
-      release=remove;
-      const useRelay=!tail&&!direct;
-      if(desk&&!useRelay)no();
-      let awake=true;
-      try{awake=localStorage.getItem(SHARE_AWAKE_KEY)!=="0"}catch{console.warn("スリープ設定を読み込めませんでした")}
-      set({share:{id,target,terminal,file,notify,access,tail,relay:useRelay,...(desk?{desk:true}:{})},notice:undefined,retrying:false,relayReady:false,relayClosed:false,notify,awake});
-      await native("share",{scope:id,notify,ask,tail,...(direct?{direct:true}:{})});
-      if(epoch!==now)return;
-      const latest=source?.();
-      if(!latest||ownerTarget(latest.office)!==target||ownerAccess(latest.office)!==access){await disconnect(false,t("devices.moved"));return}
-      if(ui.share?.relay)await startRelay(ui.share,now);
-      else await refreshOwner(true);
-    }catch(e){remove();if(epoch===now){closeConnection();set({share:undefined})}throw e}
+    await share({target,terminal,file,notify,access,tail,relay:!tail&&!direct},ask,direct);
   });
+}
+/** この PC の会話を、RUNner でも使えるようにする。開いている会話には左右されない（会話ごとの制限は OfficeDesk が見る）。 */
+export function shareDesk(){
+  return attempt("share",async()=>{
+    if(!conversations?.())return no();
+    await share({target:"",terminal:false,notify:false,relay:true,desk:true},true);
+    const host=ui.share?.desk&&ui.profile?.host;
+    if(host&&keptDesk()!==host)keepDesk(host);
+  });
+}
+async function share({desk,...fields}:Omit<Sharing,"id">,ask:boolean,direct=false){
+  const {target,access,tail,notify=false}=fields;
+  if(ui.profile?.phase!=="paired"||ui.profile.closing||ui.profile.limits?.remote==="off"||(direct&&!ui.profile.direct)||
+      (tail!==undefined&&(!tail||!ui.profile.limits?.outside)))return no();
+  const now=++epoch;
+  const id=crypto.randomUUID();
+  const {listen}=await import("@tauri-apps/api/event");
+  const remove=await listen<Message>("owner-link://request",e=>{if(now===epoch)void receive(e.payload)});
+  try{
+    if(epoch!==now) {remove();return}
+    release=remove;
+    let awake=true;
+    try{awake=localStorage.getItem(SHARE_AWAKE_KEY)!=="0"}catch{console.warn("スリープ設定を読み込めませんでした")}
+    again.since=0;
+    set({share:{id,...fields,...(desk?{desk}:{})},notice:undefined,retrying:false,keptOffline:false,relayReady:false,relayClosed:false,notify,awake});
+    await native("share",{scope:id,notify,ask,tail,...(direct?{direct:true}:{})});
+    if(epoch!==now)return;
+    const latest=source?.();
+    if(!desk&&(!latest||ownerTarget(latest.office)!==target||ownerAccess(latest.office)!==access)){await disconnect(false,t("devices.moved"));return}
+    if(ui.share?.relay)await startRelay(ui.share,now);
+    else await refreshOwner(true);
+  }catch(e){remove();if(epoch===now){closeConnection();set({share:undefined})}throw e}
 }
 export async function reviewGrant(grant:Grant,allow:boolean) {
   return attempt("allow",async()=>{
@@ -538,6 +652,7 @@ export async function reviewGrant(grant:Grant,allow:boolean) {
 export async function removeAll(){
   return attempt("revokeAll",async()=>{
     views.clear();
+    keepDesk();
     if(ui.share?.relay){closeConnection();set({share:undefined,retrying:false})}
     await native("revokeAll");
     set({pendingPeer:undefined,peers:undefined});
@@ -577,7 +692,9 @@ export async function sendMove(id:string,request:MoveRequest){
   return native<{status:"pending"|"received"|"refused"|"missing"}>("peer",{id,request});
 }
 export function maintainOwner() {
+  set({deskKept:!!keptDesk()});
   const interval=window.setInterval(()=>{
+    void resumeDesk();
     if(!ui.profile)return;
     const context=source?.();
     if(ui.share&&!ui.share.desk&&(!context||ui.share.access!==ownerAccess(context.office))) {void disconnect(false,t("devices.moved"));return;}
@@ -587,11 +704,19 @@ export function maintainOwner() {
   },4000);
   // 窓を切り替えるたびには聞かない。しばらく離れていたときだけ確かめる。
   const resume=()=>{if(document.visibilityState==="visible"&&Math.abs(Date.now()-checkedAt)>=(ui.share?10_000:120_000))void refreshOwner()};
+  // 電波が戻ったら、待ち時間を飛ばしてつなぎ直す。切れたり戻ったりが続く間は、待ち時間どおりに試す
+  const online=()=>{
+    if(Math.abs(Date.now()-again.hurried)<STEADY)return;
+    again.hurried=Date.now();
+    void retryDesk();
+  };
   document.addEventListener("visibilitychange",resume);
   window.addEventListener("focus",resume);
+  window.addEventListener("online",online);
   return ()=>{
     window.clearInterval(interval);
     document.removeEventListener("visibilitychange",resume);
     window.removeEventListener("focus",resume);
+    window.removeEventListener("online",online);
   };
 }

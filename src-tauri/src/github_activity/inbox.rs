@@ -1,10 +1,10 @@
 //! フォルダを選ばなくても見える一覧。本人に関わる物と、登録したプロジェクトの物を1回の問い合わせで集める。
 //! 本人が押したときに読むだけで、保存も書き込みもしない。渡されたフォルダは origin だけを調べ、中を探し回らない。
-use super::{gh, repository, start, Section, FORMAT, LIMIT};
+use super::{gh, repository, run, start, Section, FORMAT, LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, future::Future, path::Path, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, task::JoinSet, time::timeout};
+use tokio::{task::JoinSet, time::timeout};
 
 /// 調べるフォルダの数と、1つを待つ時間。遅いディスクや切れた共有フォルダで、一覧を待たせない。
 const FOLDERS: usize = 24;
@@ -148,24 +148,8 @@ fn args(section: Section, closed: bool, repos: &[String], here: bool) -> Result<
 
 /// 読めないリポジトリが1つ混ざると gh は失敗で終わるが、ほかの分は返っている。本文があれば読む。
 async fn ask(args: Vec<String>) -> Result<Vec<u8>, String> {
-    let mut child = start(move || gh(&args)).await.map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => "GITHUB_MISSING",
-        _ => "GITHUB_QUERY",
-    })?;
-    let mut data = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or("GITHUB_QUERY")?
-        .take(LIMIT + 1)
-        .read_to_end(&mut data)
-        .await
-        .map_err(|_| "GITHUB_QUERY")?;
-    if data.len() as u64 > LIMIT {
-        return Err("GITHUB_LARGE".into());
-    }
-    let status = child.wait().await.map_err(|_| "GITHUB_QUERY")?;
-    answer(status.code(), data)
+    let (code, data) = run(move || gh(&args), LIMIT).await?;
+    answer(code, data)
 }
 
 /// gh の終わり方。4 はサインインしていない、本文なしの失敗は GitHub まで届いていない。
@@ -186,13 +170,19 @@ async fn has_key() -> bool {
         command.stdout(Stdio::null());
         command
     };
-    let code = async { start(command).await.ok()?.wait().await.ok()?.code() };
-    timeout(READ_WAIT, code).await.ok().flatten() != Some(1)
+    !matches!(timeout(READ_WAIT, run(command, LIMIT)).await, Ok(Ok((Some(1), _))))
 }
 
-/// サインインしないまま尋ねても、GitHub は「回数の上限」と答える。返事だけでは見分けられないので、読めなかったときだけ gh に確かめる。
-async fn tell(read: Result<Inbox, String>, has_key: impl Future<Output = bool>) -> Result<Inbox, String> {
-    match read {
+async fn list(
+    section: Section,
+    here: Option<String>,
+    repos: &[String],
+    ask: impl Future<Output = Result<Vec<u8>, String>>,
+    has_key: impl Future<Output = bool>,
+) -> Result<Inbox, String> {
+    let data = timeout(READ_WAIT, ask).await.map_err(|_| "GITHUB_TIMEOUT")??;
+    match parse(&data, section, repos, here) {
+        // サインインしないまま尋ねても、GitHub は「回数の上限」と答える。返事だけでは見分けられないので、読めなかったときだけ gh に確かめる。
         Err(code) if code == "GITHUB_QUERY" && !has_key.await => Err(SIGN_IN.into()),
         read => read,
     }
@@ -276,8 +266,7 @@ pub(crate) async fn github_inbox(
 ) -> Result<Inbox, String> {
     let (here, repos) = repositories(here, folders).await;
     let args = args(section, closed, &repos, here.is_some())?;
-    let data = timeout(READ_WAIT, ask(args)).await.map_err(|_| "GITHUB_TIMEOUT")??;
-    tell(parse(&data, section, &repos, here), has_key()).await
+    list(section, here, &repos, ask(args), has_key()).await
 }
 
 #[cfg(test)]
@@ -365,14 +354,18 @@ mod tests {
     #[tokio::test]
     async fn a_person_who_never_signed_in_is_asked_to_sign_in() {
         // サインインしないまま尋ねたときの、GitHub の実際の返事（2026-12-29・IP は例示用）。
-        let limit = || json!({"message":"API rate limit exceeded for 203.0.113.5. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)",
+        let limit = json!({"message":"API rate limit exceeded for 203.0.113.5. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)",
             "documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"});
-        assert_eq!(tell(read(&limit(), &[], None), async { false }).await.unwrap_err(), SIGN_IN);
+        let shown = |answer: Result<Value, &str>, key: Option<bool>| {
+            let answer = answer.map(|body| body.to_string().into_bytes()).map_err(str::to_owned);
+            list(Section::Pulls, None, &[], async { answer }, async move { key.expect("鍵を確かめなくてよい") })
+        };
+        assert_eq!(shown(Ok(limit.clone()), Some(false)).await.unwrap_err(), SIGN_IN);
         // 鍵のある人の上限は、少し待てば直る。
-        assert_eq!(tell(read(&limit(), &[], None), async { true }).await.unwrap_err(), "GITHUB_QUERY");
+        assert_eq!(shown(Ok(limit), Some(true)).await.unwrap_err(), "GITHUB_QUERY");
         // 理由がほかにはっきりしているときと、読めたときは、鍵を確かめない。
-        assert_eq!(tell(Err(OFFLINE.into()), async { unreachable!() }).await.unwrap_err(), OFFLINE);
-        assert!(tell(read(&json!({"data":{"viewer":{"login":"me"}}}), &[], None), async { unreachable!() }).await.is_ok());
+        assert_eq!(shown(Err(OFFLINE), None).await.unwrap_err(), OFFLINE);
+        assert!(shown(Ok(json!({"data":{"viewer":{"login":"me"}}})), None).await.is_ok());
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ import { useClock } from "@/components/TimeFormat";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, AlertTriangle, CircleDashed, RefreshCw } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { AgentIcon, AgentMark } from "./office/AgentIcon";
+import { AgentIcon, AgentMark, OfficialMark } from "./office/AgentIcon";
 import { agentTitle } from "@/lib/office/agents";
 import type { statusReader } from "@/lib/provider-refresh";
 import { assessProvider, frontProviders, needsAttention, providerInfo, usableCount, type ProviderAssessment } from "@/lib/provider-registry";
@@ -106,7 +106,7 @@ export function ProviderSummary({ list, checkedAt, busy, refresh, compact = fals
                   {onChoose ? (
                     <button type="button" className="font-medium underline underline-offset-2"
                       aria-label={t("providerOverview.openSettings", { name: label })}
-                      onClick={() => onChoose(info.name)}><AgentMark provider={a.id} /> {label}</button>
+                      onClick={() => onChoose(info.name)}><OfficialMark provider={a.id} size={22} slot={34} fallback={<AgentMark provider={a.id} />} /> {label}</button>
                   ) : <span className="font-medium"><AgentIcon provider={a.id} />{label}</span>}
                   {a.version && <span className="text-[11px] font-mono text-[var(--color-muted)]">{a.version}</span>}
                   <span className="text-[11.5px] text-[var(--color-muted)]">{onChoose && <Icon size={14} aria-hidden/>}{t(`providerOverview.state.${a.state}`)}</span>

@@ -72,7 +72,7 @@ import { InstallFailedFallback } from "@/components/InstallFailedFallback";
 import clsx from "clsx";
 import { sendMode, sendModifier } from "@/lib/office/composer-enter";
 import { agentTitle } from "@/lib/office/agents";
-import { AgentIcon, AgentMark } from "./office/AgentIcon";
+import { AgentIcon, AgentMark, OfficialMark } from "./office/AgentIcon";
 import { announcementLevel } from "@/lib/office/chat-announcements";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { VoiceSettings } from "./VoiceSettings";
@@ -119,6 +119,7 @@ import { PreviewWidthSetting } from "./PreviewWidth";
 import { fileOpenMode } from "@/lib/document-open";
 import { PreferredEditorSetting } from "./PreferredEditorSetting";
 import { ReviewSettings } from "./ReviewSettings";
+import { AccountUsage } from "./AccountUsage";
 import { DeviceUsage } from "./DeviceUsage";
 import { PriceSettings } from "./PriceSettings";
 import { CompactSettings } from "./CompactSettings";
@@ -1508,7 +1509,7 @@ export function SettingsModal({
               forceOpenSignal={forceOpenCategory === "claude_family" ? forceOpenAccordionKey ?? 0 : undefined}
             >
               <div className="flex items-center justify-between mb-2">
-                <strong className="font-semibold text-[12.5px]"><AgentIcon provider="claude" />{tr("settings.claude.title")}</strong>
+                <strong className="font-semibold text-[12.5px]"><OfficialMark inline provider="claude" />{tr("settings.claude.title")}</strong>
                 <button
                   onClick={refreshStatus}
                   disabled={refreshing}
@@ -1682,7 +1683,7 @@ export function SettingsModal({
             forceOpenSignal={forceOpenCategory === "openai_family" ? forceOpenAccordionKey ?? 0 : undefined}
           >
             <div className="flex items-center justify-between mb-2">
-              <strong className="font-semibold text-[12.5px]"><AgentIcon provider="codex" />{tr("settings.codex.title")}</strong>
+              <strong className="font-semibold text-[12.5px]"><OfficialMark inline provider="codex" />{tr("settings.codex.title")}</strong>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -1846,7 +1847,7 @@ export function SettingsModal({
           >
             {showAntigravity && <AntigravityCard status={agStatus} refreshing={refreshing} login={antigravityLogin} refresh={checks.afterLogin} />}
             <div className="flex items-center justify-between mb-2">
-              <strong className="font-semibold text-[12.5px]"><AgentIcon provider="gemini" />{tr("settings.gemini.title")}</strong>
+              <strong className="font-semibold text-[12.5px]"><OfficialMark inline provider="gemini" />{tr("settings.gemini.title")}</strong>
               <button
                 onClick={refreshStatus}
                 disabled={refreshing}
@@ -2056,9 +2057,8 @@ export function SettingsModal({
                   className="border border-[var(--color-border)] rounded-xl p-3 bg-[var(--color-surface)]"
                 >
                   <div className="flex items-center gap-2 mb-1">
-                    <CategoryDot category="open_local" size={8} />
                     <span className="font-semibold text-[12.5px]">
-                      <AgentIcon provider={r.provider} />{agentTitle(r.provider, r.label)}
+                      <OfficialMark inline provider={r.provider} fallback={<CategoryDot category="open_local" size={8} className="mr-2" />} />{agentTitle(r.provider, r.label)}
                     </span>
                     {installed ? (
                       <span className="inline-flex items-center gap-1 text-[10.5px] text-emerald-600">
@@ -2281,6 +2281,7 @@ export function SettingsModal({
           </SettingGroup>
           </div>
           <div id="settings-sec-usage" data-settings-sec="usage" hidden={activeSec !== "usage"} className="settings-page">
+          <AccountUsage on={activeSec === "usage"} spent={settings.usageSpent === true} />
           <section className="space-y-3 rounded-xl border border-[var(--color-border)] p-4 text-[13px]">
             <SettingRow item="usageSpent">
               <input type="checkbox" role="switch" data-testid="setting-usageSpent" checked={settings.usageSpent === true}
@@ -2775,6 +2776,7 @@ function CategoryAccordion({
   children: React.ReactNode;
 }) {
   const { t: tr, locale } = useTranslation();
+  const maker = category === "claude_family" ? "claude" : category === "openai_family" ? "codex" : "gemini";
   const allConnected = totalCount > 0 && connectedCount === totalCount;
   const partial = connectedCount > 0 && connectedCount < totalCount;
   const empty = totalCount === 0;
@@ -2789,7 +2791,7 @@ function CategoryAccordion({
     <details ref={group} data-ai-group={category}>
       <summary>
         {category === "open_local" ? <SettingTile item={{icon:"Server"}} /> :
-          <AgentMark provider={category === "claude_family" ? "claude" : category === "openai_family" ? "codex" : "gemini"} />}
+          <OfficialMark provider={maker} size={22} slot={34} fallback={<AgentMark provider={maker} />} />}
         <span className="font-semibold text-[13px] text-[var(--color-text)]">
           {categoryLabel(category, locale)}
         </span>

@@ -23,6 +23,10 @@ describe("Claude の引数を SDK の設定に直す", () => {
       .toEqual({ ask: false, append: "- 箇条書きの決まり\n- 2つ目", extraArgs: {} });
   });
 
+  it("スマホから届いた資料の置き場は、空白や日本語があっても1つの値のまま渡す", () => {
+    expect(translate(["--add-dir=C:\\data\\資料 置き場\\chat", "--model", "x"])).toEqual({ ask: false, extraArgs: { "add-dir": "C:\\data\\資料 置き場\\chat", model: "x" } });
+  });
+
   it("値の無い旗は null。許可を画面に回さない起動では ask を立てない", () => {
     expect(translate(["--strict-mcp-config", "--model", "x"])).toEqual({ ask: false, extraArgs: { "strict-mcp-config": null, model: "x" } });
   });

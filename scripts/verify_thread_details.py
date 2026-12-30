@@ -17,7 +17,11 @@ MOCK="""
           history:{branch:"feature/layout",commits:[{id:"a".repeat(40)}]}};
         case "github_project":return {repo:"local/demo",searchBranch:"feature/layout"};
         case "github_activity":window.githubReads=(window.githubReads??0)+1;throw "GITHUB_OFFLINE";
-        case "account_usage":case "project_action_start":
+        case "claude_status": return {installed:true,logged_in:true,version:"2.1.252"};
+        case "codex_status": return {installed:true,logged_in:true,version:"0.178.0"};
+        case "account_usage":
+          window.quotaReads=(window.quotaReads??0)+1;return [{remaining:59,minutes:300,resetsAt:Date.now()+3600000}];
+        case "project_action_start":
           window.external=(window.external??0)+1;throw "PROHIBITED";
 """
 def verify(browser,out,lang,width):
@@ -70,14 +74,18 @@ def verify(browser,out,lang,width):
         card.locator("[data-detail-option=context] input").uncheck()
         card.locator("[data-details-customize]").click()
         expect(card.locator("[data-thread-detail=context]")).to_have_count(0)
+        expect(card.locator("[data-details-customize]")).to_be_focused()
         page.keyboard.press("Escape")
         expect(toggle).to_be_focused()
         # 会話に重なる狭い画面では閉じる。横に並べている間は、Esc では消さない。
         expect(card).to_have_count(1 if wide else 0)
         if not wide: toggle.click()
         expect(card.locator("section").first).to_have_attribute("data-thread-detail","open")
+        # 使用量の一覧は、開いた時だけ自動で読む。カードを出しているだけでは聞かない。
+        assert not page.evaluate("window.quotaReads")
         card.locator("button[data-usage-open]").click()
         expect(page.locator("dialog[data-usage-panel]")).to_be_visible()
+        expect(page.locator("dialog[data-usage-panel] [role=meter]").first).to_be_visible()
         page.keyboard.press("Escape")
         expect(card).to_be_visible()
         # GitHub の中身は、一覧から「くわしく見る」を選ぶまで読まない。

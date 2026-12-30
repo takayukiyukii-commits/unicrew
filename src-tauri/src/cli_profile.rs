@@ -126,7 +126,6 @@ fn identity(path: &Path, program: bool) -> Result<String, String> {
 }
 
 impl Profile {
-    pub(crate) fn display_name(&self) -> &str { &self.name }
     fn shape(&self) -> bool {
         google::eligible(&self.provider, self.google.as_ref(), self.program.is_some())
             && startup::valid(&self.provider, &self.startup)

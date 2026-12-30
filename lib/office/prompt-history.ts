@@ -2,6 +2,7 @@
 // 材料を会話の記録に合わせた。Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import { canCopyInstruction } from "./conversation-fork";
 import { officeT } from "./i18n";
+import { withoutPapers } from "./paper-names";
 import type { OfficeRun } from "./types";
 
 export type SentPrompt = { id: string; text: string };
@@ -18,7 +19,7 @@ export function sentPrompts(run: OfficeRun, staffId?: string): SentPrompt[] {
   const prompts: SentPrompt[] = [];
   for (const { id, text: body } of lines) {
     const note = attachedNotes.find((end) => body.endsWith(end));
-    const text = note ? body.slice(0, -note.length) : body;
+    const text = withoutPapers(note ? body.slice(0, -note.length) : body);
     if (!text.trim() || !canCopyInstruction(text)) continue;
     if (prompts.at(-1)?.text === text) prompts.pop();
     prompts.push({ id, text });
