@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
 import { FILE_NAME, FRAME_BYTES, PART_BYTES } from "../../remote/desk/contract";
+import { withoutPapers } from "../paper-names";
 import { deleteRun } from "../store";
-import { dropPapers, PAPER_BYTES, PAPER_COUNT, paperFolder, paperNote, placePapers, putPaper, withoutPapers } from "./papers";
+import { dropPapers, PAPER_BYTES, PAPER_COUNT, paperFolder, paperNote, placePapers, putPaper } from "./papers";
 
 const rust = vi.hoisted(() => ({ put: vi.fn(), place: vi.fn(), folder: vi.fn(), drop: vi.fn() }));
 vi.mock("../../tauri", async (original) => ({ ...(await original<typeof import("../../tauri")>()),

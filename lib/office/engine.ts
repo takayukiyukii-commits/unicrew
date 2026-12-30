@@ -35,6 +35,7 @@ import { asksToLeave, leaveText, markText } from "../agent-marks";
 import { askDetail } from "./ask-text";
 import { collectArtifacts } from "../turn-artifacts";
 import { cleanJobName } from "./job-name";
+import { withoutPapers } from "./paper-names";
 import { busyStaff, cancelJob, closeJobs, confirmStopped, dropHeld, stopUnconfirmed, currentAwaiting, currentHasWork, currentReports, ensureJobId, haltJobs, isActive, jobChoices, jobOf, jobReady, MAX_OPEN_JOBS, openJobCount, parkCurrent, parkedStaff, pendingStaff, pruneJobs, stampTasks, stopPending, syncJobs, turnMatches, unpark } from "./jobs";
 import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
 import type { ToolUseBlock } from "../types";
@@ -120,9 +121,11 @@ function aiJobTitle(title: string | undefined, direct?: boolean): string {
   return shareable(title) ? clip(title, 40) : "（題は伏せています）";
 }
 
+/** 題にする文。スマホから付けた資料の名前は、本人の文ではないので入れない。 */
+const titleWords = (text: string) => withoutPapers(text).replace(/\s+/g, " ").trim();
 /** 新しい指示から付ける題（受け付けたときの判定を残す）。 */
 function titleOf(text: string): { title?: string; titlePrivate?: boolean } {
-  const said = (text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text).replace(/\s+/g, " ").trim();
+  const said = titleWords(text.startsWith(BOSS_PREFIX) ? text.slice(BOSS_PREFIX.length) : text);
   return said ? { title: said.slice(0, TITLE_MAX), titlePrivate: !shareable(said) } : {};
 }
 
@@ -1393,7 +1396,7 @@ function markDirectTitles(run: OfficeRun): OfficeRun {
 }
 
 function titleJob(run: OfficeRun, text: string): OfficeRun {
-  const said = text.replace(/\s+/g, " ").trim();
+  const said = titleWords(text);
   const title = said.slice(0, TITLE_MAX);
   if (run.usage.title || !title) return run;
   // 切る前の全体で確かめた結果を残す（預かった指示は、終わるときに会話の記録から拾えないため）

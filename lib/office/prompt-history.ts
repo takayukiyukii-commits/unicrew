@@ -1,8 +1,8 @@
 // T3 Code 64fe9a63 apps/web/src/components/chat/composerPromptHistory.ts の前後の移動を移植し、
 // 材料を会話の記録に合わせた。Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
 import { canCopyInstruction } from "./conversation-fork";
-import { withoutPapers } from "./desk/papers";
 import { officeT } from "./i18n";
+import { withoutPapers } from "./paper-names";
 import type { OfficeRun } from "./types";
 
 export type SentPrompt = { id: string; text: string };

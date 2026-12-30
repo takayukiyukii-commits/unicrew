@@ -56,6 +56,13 @@ it.each(["claude", "codex"] as const)("%s：資料が届いたら、置き場を
   expect((await ask("これも\n\n（添付：図面.png）")).starts).toBe(2);
 });
 
+it("会話の題には、付けた資料の名前を入れない", async () => {
+  await launch("claude");
+  await ask("合計を確かめて\n\n（添付：見積書.pdf）");
+  expect(run.log.find((line) => line.kind === "boss")!.text).toBe("合計を確かめて\n\n（添付：見積書.pdf）");
+  expect(run.usage.title).toBe("合計を確かめて");
+});
+
 it("アプリを開き直したあとも、前に届いた資料の置き場を伝える", async () => {
   const made = "C:/data/phone-files/earlier";
   await launch("claude");

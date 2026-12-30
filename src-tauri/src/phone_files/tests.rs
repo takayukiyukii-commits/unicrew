@@ -56,10 +56,26 @@ fn refuses_what_does_not_fit() {
     for (chat, list) in [("../x", ids(&[A])), ("", ids(&[A])), (DRAFTS, ids(&[A])), ("chat", vec![]), ("chat", nine), ("chat", ids(&[A, A]))] {
         assert_eq!(files.place(dir.path(), chat, &list), Err("bad"));
     }
-    for i in 1..MAX_DRAFTS {
-        assert_eq!(put(&format!("0a1b2c3d-0000-4000-8000-{i:012}"), "a.txt", 2, 0, b"a"), Ok(1));
+}
+
+/// 1日に何十件送っても止まらない。付けたまま頼まれなかった物がたまったときは、いちばん古い物から手放す。
+#[test]
+fn many_in_a_day() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let id = |i: usize| format!("0a1b2c3d-0000-4000-8000-{i:012}");
+    let put = |i: usize, size| files.put(dir.path(), &id(i), "a.txt", size, 0, b"a");
+    for i in 0..MAX_DRAFTS * 2 {
+        assert_eq!(put(i, 1), Ok(1));
+        files.place(dir.path(), "chat", &[id(i)]).unwrap();
     }
-    assert_eq!(put(B, "a.txt", 2, 0, b"a"), Err("full"));
+    for i in 1000..1000 + MAX_DRAFTS {
+        assert_eq!(put(i, 2), Ok(1));
+    }
+    files.0.lock().unwrap().get_mut(&id(1005)).unwrap().at -= Duration::from_secs(60);
+    assert_eq!(put(2000, 2), Ok(1));
+    assert_eq!(files.put(dir.path(), &id(1005), "a.txt", 2, 1, b"b"), Ok(0), "いちばん古い物は、初めから送り直す");
+    assert!(!dir.path().join(DRAFTS).join(id(1005)).exists());
+    assert_eq!(files.put(dir.path(), &id(1006), "a.txt", 2, 1, b"b"), Ok(2));
 }
 
 /// iPhone の写真はどれも image.jpg で届く。前の物を上書きしない。

@@ -17,7 +17,7 @@ const MAX_PIECE: usize = 12 * 1024;
 const MAX_COUNT: usize = 8;
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const KEEP_BYTES: u64 = 500 * 1024 * 1024;
-/// 送りかけのままの物を片付けるまでの時間と、同時に覚えておく数。
+/// まだ会話へ渡していない物を片付けるまでの時間と、同時に持つ数。
 const DRAFT_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_DRAFTS: usize = 64;
 const DRAFTS: &str = "_new";
@@ -108,10 +108,15 @@ impl PhoneFiles {
             }
             let now = SystemTime::now();
             drafts.retain(|_, draft| now.duration_since(draft.at).is_ok_and(|age| age < DRAFT_KEEP));
-            if drafts.len() >= MAX_DRAFTS {
-                return Err("full");
-            }
             let folder = root.join(DRAFTS);
+            // 付けたまま頼まれなかった物がたまったら、いちばん古い物を手放す。会話へ渡した物は数えない
+            let mut waiting: Vec<_> = drafts.iter().filter(|(_, draft)| draft.place.is_none()).map(|(id, draft)| (draft.at, id.clone())).collect();
+            if waiting.len() >= MAX_DRAFTS {
+                waiting.sort();
+                let (_, oldest) = waiting.swap_remove(0);
+                drafts.remove(&oldest);
+                let _ = fs::remove_file(folder.join(oldest));
+            }
             fs::create_dir_all(&folder).map_err(|_| "failed")?;
             let file = OpenOptions::new().write(true).create(true).truncate(true).open(folder.join(id)).map_err(|_| "failed")?;
             drafts.insert(id.to_owned(), Draft { name: name.to_owned(), size, got: 0, file: Some(file), place: None, at: now });
