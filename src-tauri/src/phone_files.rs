@@ -1,5 +1,6 @@
 //! スマホの RUNner から届いた資料の置き場。この PC の中だけに置き、会話ごとに分ける。
-//! 中継と UNIHUB のサーバーには残らない。30日たった物と、合計の上限を超えた分は、古い物から消す。
+//! 中継と UNIHUB のサーバーには残らない。30日たった物と、合計の上限を超えた分は、古い物から中身を消す。
+//! 名前は、中身の無いファイルとして残す。同じ名前の新しい資料が、前の依頼の「（添付：名前）」を指してしまわないように。
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -21,6 +22,8 @@ const KEEP_BYTES: u64 = 500 * 1024 * 1024;
 const DRAFT_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_DRAFTS: usize = 64;
 const DRAFTS: &str = "_new";
+/// 起動している間に、期限の過ぎた物を見直す間隔。
+const TIDY_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 送っている途中か、会話へ渡した資料。
 struct Draft {
@@ -31,6 +34,18 @@ struct Draft {
     /// 会話の置き場へ移したあとの場所。
     place: Option<PathBuf>,
     at: SystemTime,
+}
+
+impl Draft {
+    /// いま中身のある場所。
+    fn path(&self, root: &Path, id: &str) -> PathBuf {
+        self.place.clone().unwrap_or_else(|| root.join(DRAFTS).join(id))
+    }
+}
+
+/// 中身が残っているか。空のファイルは、片付けた資料の名前だけを残した物。
+fn held(path: &Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
 #[derive(Default)]
@@ -79,7 +94,7 @@ fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
     }))
 }
 
-/// 同じ名前があれば「名前 (2)」のように数を付ける。iPhone の写真は、どれも同じ名前で届く。
+/// 同じ名前があれば「名前 (2)」のように数を付ける。iPhone の写真は、どれも同じ名前で届く。片付けた資料の名前も使い直さない。
 fn free_place(folder: &Path, name: &str) -> PathBuf {
     let name = safe_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
@@ -136,6 +151,8 @@ impl PhoneFiles {
             draft.got += data.len() as u64;
             if draft.got == size {
                 draft.file = None;
+                sweep(&mut drafts, root, SystemTime::now(), &[]);
+                return Ok(size);
             }
         }
         Ok(draft.got)
@@ -149,8 +166,8 @@ impl PhoneFiles {
             return Err("bad");
         }
         let mut drafts = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let here = |id: &String| root.join(DRAFTS).join(id);
-        if !ids.iter().all(|id| drafts.get(id).is_some_and(|draft| draft.got == draft.size && draft.place.clone().unwrap_or_else(|| here(id)).is_file())) {
+        forget_lost(&mut drafts, root);
+        if !ids.iter().all(|id| drafts.get(id).is_some_and(|draft| draft.got == draft.size)) {
             return Err("files");
         }
         let folder = root.join(chat);
@@ -158,7 +175,7 @@ impl PhoneFiles {
         let mut kept = Vec::new();
         for id in ids {
             let draft = drafts.get_mut(id).ok_or("files")?;
-            let from = draft.place.clone().unwrap_or_else(|| here(id));
+            let from = draft.path(root, id);
             let to = if from.parent() == Some(folder.as_path()) { from } else {
                 let to = free_place(&folder, &draft.name);
                 carry(&from, &to).map_err(|_| "failed")?;
@@ -168,9 +185,19 @@ impl PhoneFiles {
             draft.place = Some(to.clone());
             kept.push(to);
         }
-        tidy(root, SystemTime::now(), &kept);
+        sweep(&mut drafts, root, SystemTime::now(), &kept);
         Ok(kept.iter().filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned())).collect())
     }
+}
+
+/// 中身の無くなった控えを外す。残すと、端末には「届いている」と答えるのに、会話へは渡せないままになる。
+fn forget_lost(drafts: &mut HashMap<String, Draft>, root: &Path) {
+    drafts.retain(|id, draft| held(&draft.path(root, id)));
+}
+
+fn sweep(drafts: &mut HashMap<String, Draft>, root: &Path, now: SystemTime, kept: &[PathBuf]) {
+    tidy(root, now, kept);
+    forget_lost(drafts, root);
 }
 
 /// `office.<会話>.<社員>.<接続ごとの番号>` の、会話の番号。
@@ -181,19 +208,21 @@ pub fn chat_of(session: &str) -> Option<&str> {
 /// この会話に届いた資料があれば、その置き場。
 pub fn folder(root: &Path, chat: &str) -> Option<PathBuf> {
     let folder = Some(root.join(chat)).filter(|_| valid_chat(chat))?;
-    fs::read_dir(&folder).ok()?.flatten().any(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).then_some(folder)
+    fs::read_dir(&folder).ok()?.flatten().any(|entry| held(&entry.path())).then_some(folder)
 }
 
-/// 期限と合計の上限を超えた物を、古い順に消す。kept は、いま会話へ渡した物（上限を超えても消さない）。
+/// 期限と合計の上限を超えた物の中身を、古い順に消す。kept は、いま会話へ渡した物（上限を超えても消さない）。
 fn tidy(root: &Path, now: SystemTime, kept: &[PathBuf]) {
+    let drafts = root.join(DRAFTS);
+    let clear = |path: &Path| if path.starts_with(&drafts) { fs::remove_file(path) } else { File::create(path).map(drop) };
     let mut files = Vec::new();
     let Ok(folders) = fs::read_dir(root) else { return };
     for folder in folders.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
-        let limit = if folder.file_name() == DRAFTS { DRAFT_KEEP } else { KEEP };
+        let limit = if folder.path() == drafts { DRAFT_KEEP } else { KEEP };
         for file in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
-            let Some((size, at)) = file.metadata().ok().filter(|meta| meta.is_file()).and_then(|meta| Some((meta.len(), meta.modified().ok()?))) else { continue };
+            let Some((size, at)) = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() > 0).and_then(|meta| Some((meta.len(), meta.modified().ok()?))) else { continue };
             if now.duration_since(at).is_ok_and(|age| age >= limit) && !kept.contains(&file.path()) {
-                let _ = fs::remove_file(file.path());
+                let _ = clear(&file.path());
             } else {
                 files.push((at, size, file.path()));
             }
@@ -205,7 +234,7 @@ fn tidy(root: &Path, now: SystemTime, kept: &[PathBuf]) {
         if total <= KEEP_BYTES {
             break;
         }
-        if !kept.contains(&path) && fs::remove_file(path).is_ok() {
+        if !kept.contains(&path) && clear(&path).is_ok() {
             total -= size;
         }
     }
@@ -218,11 +247,13 @@ pub fn root(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_local_data_dir().ok().map(|dir| dir.join("phone-files"))
 }
 
-/// 起動のときに、期限の過ぎた物を片付ける。
-pub fn tidy_on_start(app: &tauri::AppHandle) {
-    if let Some(root) = root(app) {
-        std::thread::spawn(move || tidy(&root, SystemTime::now(), &[]));
-    }
+/// 起動のときと、起動したままの間は数時間ごとに、期限の過ぎた物を片付ける。
+pub fn keep_tidy(app: &tauri::AppHandle) {
+    let (Some(root), files) = (root(app), app.state::<Arc<PhoneFiles>>().inner().clone()) else { return };
+    std::thread::spawn(move || loop {
+        sweep(&mut files.0.lock().unwrap_or_else(|e| e.into_inner()), &root, SystemTime::now(), &[]);
+        std::thread::sleep(TIDY_EVERY);
+    });
 }
 
 /// 端末との線を持つ窓だけが使える。

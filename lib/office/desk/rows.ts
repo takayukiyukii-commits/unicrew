@@ -5,6 +5,7 @@ import { agentName, stampedName } from "../agents";
 import { activity, arrangement, listTitle, orderChats, storedActivity, type Activity, type ConversationRow } from "../conversation-list";
 import { emptyRun, leadOf, waitingForBoss } from "../engine";
 import { officeT } from "../i18n";
+import { approvalId } from "../owner-ready";
 import { repairRun, savedConversation } from "../store";
 import type { BossMessage, Office, OfficeRun, ThreadLine } from "../types";
 import { placeOf } from "./places";
@@ -194,7 +195,15 @@ export function chatRows(office: Office, run: OfficeRun): [string, ChatRow][] {
   if (part.trim() && clean(office, draft)) add("open:" + lead.id, { kind: "say", by: agentName(office, lead), text: head(part, ROW_TEXT), at: last, open: true });
   if (run.limitWait && !run.limitWait.claimedAt) add("note:limit", { kind: "note", at: last,
     text: words("AIの使用量が上限に達したため、使えるようになるのを待っています。", "Waiting until the AI's usage limit resets.") });
-  if (!run.busy && run.interruption) add("note:stopped", { kind: "note", at: last, problem: true, next: "resume",
+  const lost = approvalId(run) ? undefined : run.approval;
+  if (lost) {
+    // 仕事が止まり、もう返事を渡せない確認。中身は読めるように残し、続きは入力欄から頼んでもらう
+    add(lost.id, { kind: "say", by: agentName(office, office.staff.find((staff) => staff.id === lost.staffId)), at: lost.at,
+      text: head(visible(office, [lost.title, lost.body].filter(Boolean).join("\n\n")), ROW_TEXT) });
+    add("note:approval", { kind: "note", at: last, problem: true, next: "resume",
+      text: words(`PCのUNICREWが閉じて仕事が止まったため、「${label(office, lost.title)}」への返事は渡せません。進めてよいときも、直してほしいときも、続きをもう一度頼んでください。`,
+        `This work stopped when UNICREW closed on your PC, so a reply to "${label(office, lost.title)}" can no longer be delivered. Ask again to continue, whether you approve it or want changes.`) });
+  } else if (!run.busy && run.interruption) add("note:stopped", { kind: "note", at: last, problem: true, next: "resume",
     text: words("PCのUNICREWが閉じたため、前の作業は途中で止まっています。続きを頼むと、いまの状態を確かめてから進めます。",
       "Your earlier task stopped when UNICREW closed on your PC. Ask to continue and the AI will check the current state first.") });
   return rows.map((row, i) => ({ row, i })).sort((a, b) => a.row[1].at - b.row[1].at || a.i - b.i).map(({ row }) => row);

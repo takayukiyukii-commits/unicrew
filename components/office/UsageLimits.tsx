@@ -33,7 +33,7 @@ export function UsageLimits({ usage, targets = usage.targets, limits, spent = fa
     {usage.missing && <p role="alert">{t("quota.missing")}</p>}
     {targets.map((target) => {
       const checked = usage.checked[target.key];
-      const rows = panelRows(target, limits, checked?.report, now);
+      const rows = panelRows(target, limits, checked, now, usage.since);
       const at = Math.max(...rows.map((row) => row.at));
       const name = agentTitle(target.provider), place = connectionName(target, usage.targets);
       const why = isTauri() ? usageNote(target, checked?.problem, rows.length > 0) : "usagePanel.desktop";

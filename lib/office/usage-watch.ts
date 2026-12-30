@@ -5,7 +5,7 @@ import { accountUsage, cliProfiles, isTauri, type CliEntry } from "../tauri";
 import type { Provider } from "../types";
 import { QUOTA_PROVIDERS, quotaProvider, readQuota } from "./account-usage";
 import { availableCliEntries } from "./cli-profile";
-import { usageTargets, type Connections, type Report, type UsageTarget } from "./usage-panel";
+import { usageTargets, type Checked, type Connections, type Problem, type UsageTarget } from "./usage-panel";
 
 /**
  * 契約の残りを、使用量の画面を開いている間だけ自動で聞き直す。
@@ -16,8 +16,9 @@ import { usageTargets, type Connections, type Report, type UsageTarget } from ".
 const EVERY_MS = 5 * 60_000;
 const SOON_MS = 60_000;
 const TICK_MS = 15_000;
+/** 最後にログインが替わった時刻。会話の記録は残るので、アプリを開き直しても覚えておく。 */
+const SINCE = "unicrew.usage.since.v1";
 
-export type Checked = { busy?: true; report?: Report; problem?: "failed" | "none" };
 export interface UsageState {
   /** 登録した接続。読み終わるまで undefined */
   profiles?: CliEntry[];
@@ -27,6 +28,8 @@ export interface UsageState {
   checked: Record<string, Checked>;
   /** 登録した接続と、どの AI がつながっているかを調べ終わった */
   ready?: true;
+  /** これより前に会話で届いた残りは、前のログインの物なので出さない */
+  since?: number;
   now: number;
 }
 interface View { staff: Provider[]; wsl: boolean }
@@ -35,6 +38,8 @@ const empty: UsageState = { states: {}, checked: {}, now: 0 };
 let state = empty;
 const listeners = new Set<() => void>();
 const views = new Set<View>();
+/** つながっている AI を調べている間の、スマホからの読み取り。この PC の窓が隠れていても聞く。 */
+const calls = new Set<View>();
 const plans = new Map<string, { next: number; fails: number; asking?: Promise<void> }>();
 /** ログインが替わるたびに進める。前のログインの答えは使わない。 */
 let era = 0;
@@ -91,9 +96,11 @@ function ask(target: UsageTarget): Promise<void> {
       plan.next = Math.min(at + EVERY_MS, Math.max(at + SOON_MS, reset + 5_000));
       put({ report: { at, rows } });
     } catch (error) {
-      const none = (error instanceof Error ? error.message : error) === "QUOTA_NONE";
-      plan.next = Date.now() + (none ? EVERY_MS : Math.min(EVERY_MS, SOON_MS * 2 ** plan.fails++));
-      put(none ? { problem: "none" } : { report: state.checked[key]?.report, problem: "failed" });
+      const why = error instanceof Error ? error.message : error;
+      const problem: Problem = why === "QUOTA_NONE" ? "none" : why === "QUOTA_LOGIN" ? "login" : "failed";
+      // 早めに聞き直すのは、一時的に聞けなかったときだけ
+      plan.next = Date.now() + (problem === "failed" ? Math.min(EVERY_MS, SOON_MS * 2 ** plan.fails++) : EVERY_MS);
+      put(problem === "failed" ? { report: state.checked[key]?.report, problem } : { problem });
     } finally {
       plan.asking = undefined;
     }
@@ -109,9 +116,9 @@ function askDue(list: View[]) {
     return target.method === "ask" && (!plan || plan.asking || plan.next <= Date.now()) ? [ask(target)] : [];
   });
 }
-/** 画面に見えている間だけ聞く。 */
+/** 画面に見えている間と、スマホが待っている間だけ聞く。 */
 function askViews() {
-  if (!document.hidden) askDue([...views]);
+  askDue([...(document.hidden ? [] : views), ...calls]);
 }
 function tick() {
   if (document.hidden) return;
@@ -150,7 +157,7 @@ export function useUsage(staff: Provider[], wsl: boolean, on: boolean) {
   const names = [...new Set(staff)].sort().join();
   const view = useMemo((): View => ({ staff: names ? names.split(",") as Provider[] : [], wsl }), [names, wsl]);
   useEffect(() => on ? watchUsage(view) : undefined, [on, view]);
-  return { ...now, targets: useMemo(() => targetsOf(view, now), [view, now]) };
+  return { ...now, since: signedAt(), targets: useMemo(() => targetsOf(view, now), [view, now]) };
 }
 
 /**
@@ -160,25 +167,35 @@ export function useUsage(staff: Provider[], wsl: boolean, on: boolean) {
 export async function usageNow(staff: Provider[], wsl: boolean, limit = 2_000) {
   const view = { staff, wsl };
   let timer: ReturnType<typeof setTimeout> | undefined, more = true;
-  await Promise.race([
-    new Promise<void>((done) => { timer = setTimeout(done, limit); }),
-    (async () => {
-      const first = askDue([view]);
-      if (!state.profiles || Date.now() - preparedAt >= EVERY_MS) await prepare();
-      await Promise.all([...first, ...askDue([view])]);
-      more = false;
-    })(),
-  ]);
+  const work = (async () => {
+    const first = askDue([view]);
+    if (!state.ready || Date.now() - preparedAt >= EVERY_MS) {
+      // 1つの AI の調べ物が長引いても、つながっていると分かった AI から先に聞く（askViews）
+      calls.add(view);
+      try { await prepare(); } finally { calls.delete(view); }
+    }
+    await Promise.all([...first, ...askDue([view])]);
+    more = !state.ready;
+  })();
+  await Promise.race([new Promise<void>((done) => { timer = setTimeout(done, limit); }), work]);
   clearTimeout(timer);
-  return { targets: targetsOf(view), checked: state.checked, more };
+  return { targets: targetsOf(view), checked: state.checked, since: signedAt(), more };
+}
+
+function signedAt(): number {
+  try {
+    const at = Number(localStorage.getItem(SINCE));
+    return at <= Date.now() ? at : 0;
+  } catch { return 0; }
 }
 
 /** ログインやログアウトの後に呼ぶ。前のログインの残りは出さない。 */
 export function forgetUsage() {
+  try { localStorage.setItem(SINCE, String(Date.now())); } catch { /* 保存できなくても、聞いた値が届けば入れ替わる */ }
   era++;
   preparing = undefined;
   preparedAt = -Infinity;
   plans.clear();
   change({ profiles: undefined, missing: undefined, ready: undefined, states: {}, checked: {} });
-  if (views.size) void prepare();
+  if (views.size || calls.size) void prepare();
 }

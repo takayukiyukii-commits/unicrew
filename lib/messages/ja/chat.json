@@ -70,6 +70,7 @@
   "usagePanel.extra": "追加の利用（月の上限）",
   "usagePanel.resets": "あと{time}で回復",
   "usagePanel.login": "ログインすると、ここに残りが出ます。設定の「AI の接続とモデル」からログインできます。",
+  "usagePanel.missing": "このAIは、まだこのPCに入っていません。",
   "usagePanel.none": "この使い方には、契約の利用枠がありません（APIキーで使っているときなど）。",
   "usagePanel.stale": "いまは確認できないので、前回の記録を出しています。自動でもう一度確認します。",
   "usagePanel.empty": "使える AI が、まだありません。設定の「AI の接続とモデル」でつなぐと、ここに残りが出ます。",

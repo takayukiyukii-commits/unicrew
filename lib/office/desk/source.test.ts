@@ -16,7 +16,7 @@ function setup() {
   const assign = vi.fn<DeskHost["assign"]>(() => true);
   const dispatch = vi.fn((input: OfficeInput) => { if (state.takes) run = { ...run, log: [...run.log, { id: "n", kind: "boss", staffId: null, text: "text" in input ? String(input.text) : "", at: 1 }] }; });
   const host: DeskHost = {
-    offices: () => offices, office: () => offices[0], run: () => run, runner: () => ({ dispatch, sendAnswer: () => true }),
+    offices: () => offices, office: () => offices[0], run: () => run, runner: () => ({ dispatch, answerFromOwner: () => true }),
     live: () => state.live ? { deskChat: () => undefined, hasRoom: () => state.room, size: 2 } : null,
     settings: loadSettings, routine: (id) => id === state.routine, editing: () => state.editing, moving: () => state.moving,
     failed: () => state.failed, publish, begin, assign,
@@ -79,11 +79,14 @@ it("閉じた会話を動かせないときは、理由を返して何も変え�
   begin.mockReturnValueOnce(false);
   expect(go()).toBe("changed");
   begin.mockClear();
-  state.room = false; expect(go()).toBe("full"); state.room = true;
-  state.moving = true; expect(go()).toBe("pc_only"); expect(source.settled()).toBe(false); state.moving = false;
-  state.live = false; expect(go()).toBe("pc_only"); state.live = true;
-  state.routine = "b"; expect(go()).toBe("pc_only"); state.routine = "";
-  state.failed = { run: false, offices: true }; expect(go()).toBe("failed"); state.failed = { run: false, offices: false };
+  // 渡す前に聞いても同じ理由が返る。付けた資料を移すのは、理由が無いときだけ
+  const why = () => { const reason = go(); expect(source.blocked(offices()[1])).toBe(reason); return reason; };
+  state.room = false; expect(why()).toBe("full"); expect(source.blocked()).toBe("full"); state.room = true;
+  state.moving = true; expect(why()).toBe("pc_only"); expect(source.settled()).toBe(false); state.moving = false;
+  state.live = false; expect(why()).toBe("pc_only"); state.live = true;
+  state.routine = "b"; expect(why()).toBe("pc_only"); expect(source.blocked()).toBeUndefined(); state.routine = "";
+  state.failed = { run: false, offices: true }; expect(why()).toBe("failed"); state.failed = { run: false, offices: false };
+  expect(source.blocked(offices()[1])).toBeUndefined();
   // 別の窓が一覧を書き換えた直後は、読み直すまで受けない
   localStorage.setItem(PROJECT_RUN + "a", JSON.stringify(emptyRun(offices()[0])));
   expect(saveOffices([offices()[0]])).toBe(true);

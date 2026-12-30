@@ -1,4 +1,5 @@
-import { shownApprovalId, shownQuestionId } from "./ask-ui";
+import { shownQuestionId } from "./ask-ui";
+import { askLive, shownAsk } from "./asks";
 import { canTakeInstruction } from "./engine";
 import { ordinaryQuestion } from "./ordinary-question";
 import { needsFileCheck, working } from "./projects";
@@ -15,8 +16,11 @@ export type OwnerInput =
 /** いま本人の返事を待っている質問の番号。仕事に番号の無い会話では、最後に残った質問の行の番号。 */
 export const askedId = (office: Office, run: OfficeRun) => shownQuestionId(run) ?? ordinaryQuestion(office, run)?.id;
 
-/** 本人の返事を待っている確認の番号。 */
-export const approvalId = (run: OfficeRun) => shownApprovalId(run) ?? run.approval?.id;
+/** 本人の返事を待っている確認の番号。確かめてほしい仕事が止まっていれば、返事を渡す先が無いので、待っていない。 */
+export function approvalId(run: OfficeRun) {
+  const shown = shownAsk(run);
+  return shown?.kind === "approval" && !askLive(run, shown) ? undefined : run.approval?.id;
+}
 
 /**
  * 画面にも裏にも出ていない会話が、この一通を受け取れるか。

@@ -40,6 +40,8 @@ export interface DeskSource {
   running(): number;
   /** 一覧に書き足せる状態か（会話の切り替え・受け渡し・別の窓の保存の途中は false）。 */
   settled(): boolean;
+  /** 画面に出していない会話（省けば新しい会話）を、いま動かせない理由。 */
+  blocked(office?: Office): Why | undefined;
   start(next: Office, text: string): Why | undefined;
   resume(office: Office, saved: string | null, input: OwnerInput): Why | undefined;
   /** 取りまとめ役の AI・モデル・強さを替える。windows は、いまどこかの窓で開いている会話の番号（調べられなければ undefined）。 */
@@ -51,7 +53,7 @@ export interface DeskHost {
   offices(): Office[];
   office(): Office | null;
   run(): OfficeRun | null;
-  runner(): Pick<OfficeRunner, "dispatch" | "sendAnswer"> | null;
+  runner(): Pick<OfficeRunner, "dispatch" | "answerFromOwner"> | null;
   live(): Pick<LiveConversations, "deskChat" | "hasRoom" | "size"> | null;
   settings(): AppSettings;
   /** 定期実行が、いまこの会話を動かしている。 */
@@ -88,12 +90,12 @@ export function deskSource(host: DeskHost): DeskSource {
         host.runner()!.dispatch(input);
         return host.run() !== run;
       },
-      answer: (text, askId) => ready() && host.runner()!.sendAnswer(text, askId),
+      answer: (text, askId) => ready() && host.runner()!.answerFromOwner(text, askId),
     };
   };
   // 一覧を書き換える前と、画面に出していない会話を動かす前の、共通の確かめ
   const locked = (): Why | undefined => !settled() || !subscribed() ? "pc_only" : host.failed().offices ? "failed" : undefined;
-  const blocked = (): Why | undefined => locked() ?? (host.live()!.hasRoom(1) ? undefined : "full");
+  const blocked = (office?: Office): Why | undefined => locked() ?? (!host.live()!.hasRoom(1) ? "full" : office && host.routine(office.id) ? "pc_only" : undefined);
   return {
     list: host.offices,
     open: host.office,
@@ -101,6 +103,7 @@ export function deskSource(host: DeskHost): DeskSource {
     chat: (office) => office.id === host.office()?.id ? opened(office) : host.live()?.deskChat(office),
     running: () => host.live()?.size ?? 0,
     settled,
+    blocked,
     start(next, text) {
       const reason = blocked();
       if (reason) return reason;
@@ -117,9 +120,8 @@ export function deskSource(host: DeskHost): DeskSource {
       return "failed";
     },
     resume(office, saved, input) {
-      const reason = blocked();
+      const reason = blocked(office);
       if (reason) return reason;
-      if (host.routine(office.id)) return "pc_only";
       try { return host.begin(office, saved, input) ? undefined : "changed"; }
       catch (error) {
         console.warn("端末からの指示で会話を続けられませんでした", error instanceof Error ? error.name : "resume");

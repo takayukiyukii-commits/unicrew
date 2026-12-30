@@ -143,6 +143,40 @@ it("API キーで使っている Claude と、ログインしていない AI に
   expect(asked()).toBe(0);
 });
 
+it("担当の AI でも、つながっていると分かるまで聞かない。入っていない AI には、その後も聞かない", async () => {
+  let found = (_state: string) => {};
+  fake.probe.mockImplementation((provider: Provider) => provider === "claude" ? new Promise((done) => { found = done; }) : Promise.resolve("not_installed"));
+  await draw(<View staff={["claude", "codex"]} />);
+  expect(shown.targets.map((target) => target.method)).toEqual(["wait", "missing"]);
+  await wait(MINUTE);
+  expect(asked()).toBe(0);
+  await act(async () => found("ready"));
+  expect([asked("claude"), left("claude/default")]).toEqual([1, [70]]);
+  await wait(12 * MINUTE);
+  expect(asked("codex")).toBe(0);
+});
+
+it("登録した接続がまだログインしていなければ、理由を出し、早めの聞き直しはしない。ログインが終わったら、すぐ聞く", async () => {
+  fake.profiles.mockResolvedValue([profile]);
+  fake.probe.mockResolvedValue("not_installed");
+  fake.usage.mockRejectedValue("QUOTA_LOGIN");
+  let tell = (_ok: boolean, _id: string) => {};
+  const listen = async (handlers: { onDone?: (ok: boolean, id: string) => void }) => { tell = (ok, id) => handlers.onDone?.(ok, id); return () => {}; };
+  const none = async () => ({ logged_in: null }), quiet = async () => {};
+  function Settings() { useProviderLogin({ provider: "codex-acp", open: false, status: none, refresh: quiet, listen, launch: quiet }); return null; }
+  await draw(<><View /><Settings /></>);
+  const key = "codex/" + profile.id;
+  expect(shown.checked[key]).toEqual({ problem: "login" });
+  await wait(12 * MINUTE);
+  // 開いたとき・5分後・10分後
+  expect(asked("codex")).toBe(3);
+  // 設定の窓を閉じた後にブラウザーで終わっても、届く
+  fake.usage.mockImplementation(async () => five(64));
+  await act(async () => tell(true, "profile-" + profile.id));
+  expect([asked("codex"), left(key)]).toEqual([4, [64]]);
+  expect(shown.since).toBe(Date.now());
+});
+
 it("ログインが替わったら、前のログインの残りは消して聞き直す。遅れて届いた前の答えも使わない", async () => {
   await draw(<View />);
   let answer = (_rows: unknown) => {};
@@ -209,6 +243,34 @@ it("つながりを調べられなかったときは、前に分かった結果�
   expect(shown.states).toMatchObject({ claude: "ready", codex: "ready" });
   expect(shown.missing).toBe(true);
   expect(shown.targets).toHaveLength(2);
+});
+
+it("ログインが替わった時刻は、アプリを開き直しても覚えている。時計が戻っていたら使わない", async () => {
+  await wait(MINUTE);
+  forgetUsage();
+  vi.resetModules();
+  const { usageNow: again } = await import("@/lib/office/usage-watch");
+  await wait(MINUTE);
+  expect((await again([], false)).since).toBe(start + MINUTE);
+  vi.setSystemTime(start);
+  expect((await again([], false)).since).toBe(0);
+});
+
+it("スマホへの最初の返事には、1つの AI の調べ物が長引いても、ほかの AI の残りが入る。PC の窓が隠れていても同じ", async () => {
+  hidden = true;
+  let found = (_state: string) => {};
+  fake.probe.mockImplementation((provider: Provider) => provider === "claude" ? new Promise((done) => { found = done; }) : Promise.resolve(provider === "codex" ? "ready" : "not_installed"));
+  const first = usageNow([], false);
+  await wait(2_000);
+  const { checked, more } = await first;
+  expect([checked["codex/default"].report?.rows[0].remaining, asked("claude"), more]).toEqual([40, 0, true]);
+  // 返事を切り上げた後に分かった AI にも、聞いておく
+  await act(async () => found("ready"));
+  expect(asked("claude")).toBe(1);
+  await wait(20 * MINUTE);
+  expect(asked()).toBe(2);
+  fake.probe.mockResolvedValue("ready");
+  expect((await usageNow([], false)).more).toBe(false);
 });
 
 it("スマホから聞かれたら、PC の画面を開いていなくても聞いて返す。新しい値があれば聞き直さない", async () => {

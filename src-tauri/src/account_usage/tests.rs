@@ -88,6 +88,14 @@ fn claude_shows_every_window_the_company_reports() {
     assert_eq!(claude_rows(&json!({"rate_limits":{}}), now), Some(vec![]));
 }
 
+#[test]
+fn a_claude_without_limits_is_either_signed_out_or_without_a_plan() {
+    assert_eq!(no_plan(br#"{"loggedIn": false, "authMethod": "none"}"#), LOGIN);
+    for other in [&br#"{"loggedIn": true, "authMethod": "api_key"}"#[..], b"{}", b"unknown command", b""] {
+        assert_eq!(no_plan(other), NONE);
+    }
+}
+
 fn buckets(rows: Value) -> Value {
     json!({"command":{"data":{"groups":[{"name":"Gemini","buckets":rows}],"account":"hidden"}}})
 }
@@ -158,9 +166,19 @@ fn commands_never_request_account_history_or_a_model() {
 }
 
 #[tokio::test]
-#[ignore = "手元の公式CLIで、ログイン済みの ChatGPT 契約の利用枠だけを確認する"]
-async fn live_codex_quota() {
-    let rows = read("codex").await.expect("利用枠を取得できなかった");
-    assert!((1..=2).contains(&rows.len()));
-    assert!(rows.iter().all(|r| (0.0..=100.0).contains(&r.remaining)));
+#[ignore = "手元の公式 CLI で、ログイン済みの契約の枠だけを読む（AI へは何も送らない）"]
+async fn live_quota() {
+    for provider in ["claude", "codex"] {
+        let rows = read(provider).await.expect(provider);
+        println!("{provider} {rows:#?}");
+        assert!(!rows.is_empty() && rows.iter().all(|r| (0.0..=100.0).contains(&r.remaining)));
+    }
+}
+
+#[tokio::test]
+#[ignore = "手元の公式 CLI を、ログインの入っていない空の設定フォルダ（CLAUDE_CONFIG_DIR・CODEX_HOME）で動かす"]
+async fn live_signed_out() {
+    for provider in ["claude", "codex"] {
+        assert_eq!(read(provider).await, Err(LOGIN), "{provider}");
+    }
 }

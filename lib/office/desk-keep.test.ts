@@ -135,9 +135,9 @@ it("線が切れたら、終わったとは出さずにつなぎ直す。すぐ�
   // つながって数秒で切れた
   await later(3000);
   end("CONNECTION_ENDED");
-  await later(25_000);
+  await later(4000);
   expect(link.ownerStatus().share).toBeUndefined();
-  await later(10_000);
+  await later(8000);
   expect(link.ownerStatus().share?.desk).toBe(true);
   await later(120_000);
   pc.remote = "off";
@@ -149,6 +149,118 @@ it("線が切れたら、終わったとは出さずにつなぎ直す。すぐ�
   pc.remote = "control";
   await later(1_300_000);
   expect(link.ownerStatus().share?.desk).toBe(true);
+});
+
+it("つながってもすぐ切れるのが続いたら、断られ続けたときと同じ段で空ける。落ち着いたら、初めの段に戻す", async () => {
+  await turnOn();
+  const starts: number[] = [];
+  const drop = async (held: number) => {
+    await later(held);
+    end("CONNECTION_ENDED");
+    for (let i = 0; i < 700 && !link.ownerStatus().share; i++) await later(1000);
+    starts.push(Date.now());
+  };
+  for (let i = 0; i < 6; i++) await drop(1000);
+  const gaps = starts.slice(1).map((time, i) => Math.round((time - starts[i]) / 1000));
+  // 4秒ごとの点検に合わせて動くので、その分だけ延びる
+  [10, 30, 60, 300, 600].forEach((wait, i) => expect(gaps[i] - wait, gaps.join()).toSatisfy((late: number) => late >= 0 && late <= 5));
+  starts.length = 0;
+  await drop(120_000);
+  await drop(1000);
+  expect((starts[1] - starts[0]) / 1000).toBeLessThanOrEqual(15);
+});
+
+it("電波が切れたり戻ったりを繰り返しても、そのたびには聞かない。長く切れていたあとに戻ったら、10秒の段から試す", async () => {
+  await turnOn();
+  pc.refuse = "CONNECTION_DISABLED";
+  await restart();
+  await later(5000);
+  for (let i = 0; i < 6; i++) {
+    await later(3000);
+    window.dispatchEvent(new Event("online"));
+    await later(2000);
+  }
+  expect(count("share")).toBeLessThanOrEqual(3);
+  // 段が進みきったあとでも、戻った合図の直後と、その10秒ほど後に試す
+  await later(1_500_000);
+  pc.asked = [];
+  window.dispatchEvent(new Event("online"));
+  await later(100);
+  expect(count("share")).toBe(1);
+  await later(15_000);
+  expect(count("share")).toBe(2);
+});
+
+it("つなぎ直しの確かめの間に本人が止めたら、つながない", async () => {
+  await turnOn();
+  await later(120_000);
+  end("CONNECTION_ENDED");
+  const real = fake.invoke.getMockImplementation()!;
+  let finish: (() => void) | undefined;
+  fake.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === "owner_link" && args.request.action === "poll") await new Promise<void>((done) => { finish = done; });
+    return real(cmd, args);
+  });
+  await later(4000);
+  expect(finish).toBeTypeOf("function");
+  await link.stopSharing();
+  pc.asked = [];
+  finish!();
+  await later(30_000);
+  expect(count("share")).toBe(0);
+  expect(link.ownerStatus()).toMatchObject({ deskKept: false });
+  expect(link.ownerStatus().share).toBeUndefined();
+});
+
+it("UNIHUB に確かめられなかったら、前に受け取った制限のままでは始めない。確かめられたら始め、圏外の印も消える", async () => {
+  await turnOn();
+  await later(120_000);
+  const real = fake.invoke.getMockImplementation()!;
+  let away = true;
+  fake.invoke.mockImplementation(async (cmd, args) => {
+    if (away && cmd === "owner_link" && args.request.action === "poll") throw new Error("CONNECTION_OFFLINE");
+    return real(cmd, args);
+  });
+  pc.asked = [];
+  end("CONNECTION_ENDED");
+  await later(5000);
+  expect(count("share")).toBe(0);
+  expect(link.ownerStatus()).toMatchObject({ deskKept: true, keptOffline: true });
+  away = false;
+  await later(15_000);
+  expect(link.ownerStatus()).toMatchObject({ share: { desk: true }, relayReady: true, keptOffline: false });
+});
+
+it("PC を起こしておくのは、つながっている間と、切れてから30分まで。つながらないままなら起こさない", async () => {
+  await turnOn();
+  await later(3000);
+  expect(link.keepsAwake()).toBe(true);
+  link.shareAwake(false);
+  expect(link.keepsAwake()).toBe(false);
+  link.shareAwake(true);
+  // 切れて、つなぎ直せない
+  pc.refuse = "CONNECTION_OFFLINE";
+  end("CONNECTION_ENDED");
+  await later(29 * 60_000);
+  expect(link.keepsAwake()).toBe(true);
+  await later(2 * 60_000);
+  expect(link.keepsAwake()).toBe(false);
+  // 起動し直しても、つながるまでは起こさない
+  await restart();
+  let tried = 0;
+  for (let i = 0; i < 100; i++) {
+    await later(1000);
+    if (link.ownerStatus().share) tried++;
+    expect(link.keepsAwake()).toBe(false);
+  }
+  expect(count("share") + tried).toBeGreaterThan(1);
+  pc.refuse = undefined;
+  await later(700_000);
+  expect(link.ownerStatus().relayReady).toBe(true);
+  expect(link.keepsAwake()).toBe(true);
+  // 本人が止めたら、すぐやめる
+  await link.stopSharing();
+  expect(link.keepsAwake()).toBe(false);
 });
 
 it("圏外で起動したら、電波が戻るまで待って、自分でつなぎ直す", async () => {

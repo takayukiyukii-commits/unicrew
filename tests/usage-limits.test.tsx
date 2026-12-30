@@ -5,17 +5,22 @@ import type { CliEntry } from "@/lib/tauri";
 
 const fake = vi.hoisted(() => ({ usage: vi.fn(), profiles: vi.fn(), probe: vi.fn(), tauri: true }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()),
-  accountUsage: fake.usage, cliProfiles: fake.profiles, isTauri: () => fake.tauri }));
+  accountUsage: fake.usage, cliProfiles: fake.profiles, isTauri: () => fake.tauri,
+  workspaceStatus: async () => null, resourceSnapshot: async () => null }));
 vi.mock("@/lib/provider-probe", async (original) => ({ ...(await original<typeof import("@/lib/provider-probe")>()), probeForChat: fake.probe }));
 
 import { AccountUsage } from "@/components/AccountUsage";
+import { CrewList } from "@/components/office/CrewChat";
+import { ThreadDetails } from "@/components/office/ThreadDetails";
 import { UsageLimits } from "@/components/office/UsageLimits";
 import { UsagePopup } from "@/components/office/UsagePopup";
 import { setLocale } from "@/lib/i18n";
 import { emptyRun } from "@/lib/office/engine";
+import { emptyTrail } from "@/lib/office/navigation";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
-import { usageTargets, type Connections } from "@/lib/office/usage-panel";
-import { forgetUsage, type Checked } from "@/lib/office/usage-watch";
+import { usageTargets, type Checked, type Connections } from "@/lib/office/usage-panel";
+import { forgetUsage } from "@/lib/office/usage-watch";
+import type { AppSettings } from "@/lib/types";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const now = new Date(2026, 11, 30, 9).getTime();
@@ -30,6 +35,9 @@ const texts = (selector: string, at: ParentNode = document) => [...at.querySelec
 const section = (provider: string) => document.querySelector<HTMLElement>(`[data-quota-provider="${provider}"]`)!;
 const usage = (checked: Record<string, Checked>, states = ready, profiles: CliEntry[] = []) =>
   ({ states, checked, now, targets: usageTargets(profiles, [], false, states) });
+const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/test", provider: "claude", now }), run = emptyRun(office);
+const asked = (provider: string) => fake.usage.mock.calls.filter(([id]) => id === provider).length;
+const later = (ms = HOUR / 4) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -91,6 +99,7 @@ it("出せないときは、理由を1つだけ書く。待つだけのときと
   expect(await why({ busy: true })).toEqual(["確認中…", null]);
   expect(await why({ problem: "failed" })).toEqual(["残りを確認できませんでした", "status"]);
   expect(await why({ problem: "none" })).toEqual([key, "status"]);
+  expect(await why({ problem: "login" })).toEqual(["ログインすると、ここに残りが出ます", "status"]);
   expect(await why(undefined, { claude: "key" })).toEqual([key, null]);
   expect(await why(undefined, { claude: "needs_login" })).toEqual(["ログインすると、ここに残りが出ます", null]);
   expect(await why({ busy: true, report: { at: now, rows: [week] } })).toBeUndefined();
@@ -109,7 +118,6 @@ it("登録した接続には、その名前を付けて分ける", async () => {
 });
 
 it("使用量の窓は、開くだけで残りが出る。更新のボタンは無い。閉じたら聞かない", async () => {
-  const office = buildOffice({ template: OFFICE_TEMPLATES[0], name: "試験", workspace: "D:/test", provider: "claude", now }), run = emptyRun(office);
   await draw(<UsagePopup office={office} run={run} />);
   expect(fake.usage).not.toHaveBeenCalled();
   await act(async () => document.querySelector<HTMLButtonElement>("[data-usage-open]")!.click());
@@ -140,4 +148,58 @@ it("設定のページは、開いている間だけ聞く。つながってい�
   await act(async () => forgetUsage());
   expect(document.querySelectorAll("[data-quota-provider]")).toHaveLength(0);
   expect(host.textContent).toContain("使える AI が、まだありません。設定の「AI の接続とモデル」でつなぐと、ここに残りが出ます。");
+});
+
+const noop = () => {};
+const list = (props: Partial<Parameters<typeof CrewList>[0]> = {}) => draw(<CrewList visible inactive={false} onCollapse={noop} office={office} offices={[office]} run={run}
+  selected={null} runGoals={0} activities={[]} onSelect={noop} onSwitchOffice={noop} trail={emptyTrail} onEditCompany={noop} onEditStaff={noop} onAddStaff={noop} onOpenRun={noop} {...props} />);
+const line = () => host.querySelector<HTMLDetailsElement>("[data-chat-usage]");
+const unfold = () => act(async () => { line()!.open = true; line()!.dispatchEvent(new Event("toggle")); });
+
+it("左の一覧の使用量は、広げていて、一覧が画面に見えている間だけ聞く", async () => {
+  await list();
+  await later();
+  expect(asked("claude")).toBe(0);
+  await unfold();
+  expect(texts(".usage-label")).toEqual(["週間の枠残り 57%"]);
+  await later();
+  const seen = asked("claude");
+  expect(seen).toBeGreaterThan(2);
+  // 一覧をしまう・ターミナルなど別の画面に替える
+  for (const away of [{ visible: false }, { onScreen: false }]) {
+    await list(away);
+    const before = asked("claude");
+    await later();
+    expect(asked("claude")).toBe(before);
+    await list();
+    expect(asked("claude")).toBe(before + 1);
+  }
+});
+
+it("設定で使用量を隠したら聞くのをやめ、戻したときは閉じた状態から始める", async () => {
+  await list();
+  await unfold();
+  await list({ listSettings: { chatHideUsage: true } });
+  expect(line()).toBeNull();
+  const before = asked("claude");
+  await later();
+  await list();
+  expect(line()!.open).toBe(false);
+  await later();
+  expect(asked("claude")).toBe(before);
+});
+
+it("Codex を WSL で動かす設定なら、Claude だけの会話から開いても、この PC の Codex には聞かない", async () => {
+  await list({ listSettings: { codexWsl: "Ubuntu" } });
+  await unfold();
+  await later();
+  expect([asked("codex"), asked("claude") > 0]).toEqual([0, true]);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  await draw(<div className="crew-main"><ThreadDetails office={office} offices={[office]} run={run}
+    settings={{ codexWsl: "Ubuntu" } as AppSettings} openGit={noop} openTab={noop} /></div>);
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-toggle-details]")!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>("[data-usage-open]")!.click());
+  await later();
+  expect(asked("codex")).toBe(0);
+  expect(section("codex").textContent).toContain("WSL で動かしている間は表示できません");
 });

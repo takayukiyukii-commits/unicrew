@@ -7009,7 +7009,7 @@ pub fn run() {
                 return Ok(());
             }
             attention::mark_own_screen(app.handle());
-            phone_files::tidy_on_start(app.handle());
+            phone_files::keep_tidy(app.handle());
             owned_link::OwnerState::restore(app.handle().clone());
             if let Err(e) = attention::setup_tray(app.handle()) {
                 eprintln!("[unicrew/tray] 通知領域のアイコンを作れませんでした: {e}");

@@ -2783,6 +2783,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
           <CrewList
             navigation={navigation}
             visible={layout.left}
+            onScreen={active && layout.left}
             inactive={sideOpen}
             onCollapse={toggleLeft}
             onNew={canBrowse ? startChat : undefined}

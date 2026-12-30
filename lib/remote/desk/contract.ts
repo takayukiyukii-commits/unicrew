@@ -277,6 +277,8 @@ export type ChatHead = {
   team: Member[];
   /** 返事を待っている問い。先頭から順に答える */
   asks: Ask[];
+  /** ふだんの文で答える質問（AI が会話の中で聞いた物）の印。null＝出ていない。省かれていれば、まだ付けない版の PC */
+  asked?: string | null;
   /** できた物（新しい順） */
   made?: FileRef[];
   goal?: { text: string; state: string };
@@ -384,7 +386,7 @@ export type Reads = {
    * 同じ片を2回送ってもよい。got が手元より短ければ、そこから送り直す（PC を開き直したあとは 0）
    */
   "file.put": { args: { id: Uuid; name: string; size: number; at: number; d: string }; data: { got: number } };
-  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; /** 残りを出せない接続と、その理由 */ notes?: { provider: string; name: string; text: string }[]; /** まだ答えを待っている接続がある。少し後に読み直すと届く */ more?: true; /** 直近7日間 */ tokens: { provider: string; model?: string; input: number; output: number; /** 入力と出力に分けられない分 */ unsplit?: number; /** 費用の全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; at: number } };
+  "usage.read": { args: Record<string, never>; data: { limits: { provider: string; name: string; /** 残り（0〜1） */ left: number; resets?: number; period: string }[]; /** 残りを出せない接続と、その理由 */ notes?: { provider: string; name: string; text: string }[]; /** まだ答えを待っている接続がある。少し後に読み直すと届く */ more?: true; /** 直近7日間 */ tokens: { provider: string; model?: string; input: number; output: number; /** 入力と出力に分けられない分 */ unsplit?: number; /** 費用の全体に占める割合（0〜1）。金額は送らない */ share?: number }[]; /** 出している残りのうち、いちばん古い物を確かめた時刻 */ at: number } };
   "prefs.read": { args: Record<string, never>; data: { items: { id: string; group: string; label: string; value: string | boolean | number | null }[] } };
   "routine.list": { args: { id?: string }; data: { rows: { id: string; chat: string; title: string; next?: number; last?: { at: number; ok: boolean }; on: boolean }[] } };
 };
@@ -417,7 +419,9 @@ export type Dos = {
   /** 新しい会話を作って頼む。会話の番号は chatIdOf(commandId)（端末でも同じ番号を先に作れる） */
   "chat.start": { args: StartArgs; result: { id: string } };
   /** 続きを頼む。質問が出ているときは受けない（asking）。how＝実際にどう入ったか（sorting＝どの仕事への指示かを取りまとめ役が見分けている） */
-  "chat.send": { args: { id: string; text: string; /** file.put で送り終えた資料の番号 */ files?: Uuid[]; plan?: true }; result: { how: "started" | "queued" | "sorting" } };
+  "chat.send": { args: { id: string; text: string;
+    /** 本人が押した時に出ていた質問の印（ChatHead.asked のまま）。いまと違えば入れない＝前に書いた文を、あとから出た質問への答えにしない */ asked?: string | null;
+    /** file.put で送り終えた資料の番号 */ files?: Uuid[]; plan?: true }; result: { how: "started" | "queued" | "sorting" } };
   "chat.answer": { args: { id: string; ask: string; answer: Answer }; result: Record<string, never> };
   /** 会話の仕事を止める（担当も止まる）。turn が違えば changed */
   "chat.stop": { args: { id: string; turn: string }; result: Record<string, never> };
@@ -535,7 +539,7 @@ export type LineState =
 export type Pc = { pc: string; name: string; app?: string; online: boolean; allowed: boolean; state: "ok" | "asleep" | "off" | "old" | "limit"; seen?: number };
 
 /** 送る前に預かっている指示（文だけ）。つながったら、同じ番号で1回だけ送る */
-export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string } });
+export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string; asked?: string | null } });
 
 export type DoAnswer<K extends DoOp> =
   | { state: "done"; result: Dos[K]["result"] }

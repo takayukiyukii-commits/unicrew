@@ -48,19 +48,20 @@ export async function readUsage(source: DeskSource): Promise<Usage> {
   const tokens = recentTokens(Date.now());
   // 残りを聞けない AI は、使っている物だけを、理由つきで出す
   const others = [...new Set(tokens.map((row) => row.provider as Provider))].filter((id) => !quotaProvider(id));
-  const { targets, checked, more } = await usageNow(others, savedCodexPlace() !== undefined);
+  const { targets, checked, since, more } = await usageNow(others, savedCodexPlace() !== undefined);
   const now = Date.now(), t = (key: OfficeKey, vars?: Record<string, string | number>) => officeT(key, getLocale(), vars);
   const spoken = source.list().flatMap((office) => source.chat(office)?.run.limits ?? []);
   const limits: Usage["limits"] = [], notes: NonNullable<Usage["notes"]> = [];
-  let at = 0;
+  // 「◯時に確かめました」と出るので、出している残りのうち、いちばん古い時刻を返す
+  let at = now;
   for (const target of targets) {
     const { provider } = target, name = targetName(target, targets), known = checked[target.key];
-    const rows = panelRows(target, spoken, known?.report, now), note = usageNote(target, known?.problem, rows.length > 0);
+    const rows = panelRows(target, spoken, known, now, since), note = usageNote(target, known?.problem, rows.length > 0);
     for (const row of rows) {
-      at = Math.max(at, row.at);
+      at = Math.min(at, row.at);
       limits.push({ provider, name, left: row.remaining / 100, period: windowName(row, t), ...(row.resetsAt ? { resets: row.resetsAt } : {}) });
     }
     if (note) notes.push({ provider, name, text: say(note) });
   }
-  return { limits, ...(notes.length ? { notes } : {}), ...(more ? { more } : {}), tokens, at: at || now };
+  return { limits, ...(notes.length ? { notes } : {}), ...(more ? { more } : {}), tokens, at };
 }

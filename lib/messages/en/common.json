@@ -4402,6 +4402,8 @@
   "jobs.answerResendGone": "The job for the answer you tried to resend had already stopped.",
   "jobs.answerQueued": "Answer received. It will be passed to {name} as a continuation of this job when {name} is free.",
   "jobs.approvalGone": "The job for the confirmation \"{title}\" had stopped, so this reply was not passed to any AI.",
+  "jobs.approvalGoneKept": "The job for the confirmation \"{title}\" had stopped, so this reply was not passed to any AI. Your text is kept under Paused requests above the input box. To continue, send it from there.",
+  "jobs.approvalClosed": "The confirmation \"{title}\" was closed because its job had stopped.",
   "askRecords.label": "Questions and confirmations not passed on",
   "askRecords.kind.question": "question",
   "askRecords.kind.approval": "confirmation",

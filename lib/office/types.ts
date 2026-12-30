@@ -566,7 +566,8 @@ export type OfficeInput =
   | { t: "direct"; staffId: string; text: string; at: number; attached?: boolean }
   | { t: "boss"; text: string; at: number; continueWork?: import("./continue-after-close").Continuation; planning?: true; attached?: boolean; filePoint?: import("./rewind").FilePoint; routine?: import("./routine-history").RoutineStart; resume?: import("./paused-requests").PausedRequest;
       /** 返事待ちの間も新しい仕事として受け付ける（設定） */ parallel?: boolean;
-      /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string }
+      /** 画面が表示していた質問（ask の番号）への答え。番号の無い発言は、前の版の会話を除き、質問の答えにしない */ askId?: string;
+      /** 文の中に引いた、仕事が止まった質問の番号。答えはこの文で渡るので、渡さないという知らせを出さずに閉じる */ quoted?: string }
   | { t: "discard_request"; item: import("./paused-requests").PausedRequest; at: number }
   | { t: "steer"; text: string; at: number }
   | { t: "steer_result"; id: string; sent: boolean; timing?: "now" | "next" }

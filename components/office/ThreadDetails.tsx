@@ -473,7 +473,7 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
       case "tasks": return <>
         {!hidden.has("assignments") && <Row icon={Activity} onClick={()=>go("assignments")} end={<>{count(working.length)}{arrow}</>}>{t("threadInfo.active")}</Row>}
         {!hidden.has("inbox") && <Row icon={Inbox} onClick={()=>go("inbox")} end={<>{count(run.inbox.filter(q=>q.reply===null).length,true)}{arrow}</>}>{t("threadInfo.waiting")}</Row>}</>;
-      case "usage": return <UsagePopup office={office} run={run} spent={settings.usageSpent === true} codexInWsl={office.staff.some(s=>!!codexPlaceFor(s.provider,settings.codexWsl))}>
+      case "usage": return <UsagePopup office={office} run={run} spent={settings.usageSpent === true} codexInWsl={!!codexPlaceFor("codex",settings.codexWsl)}>
         <Gauge size={16} aria-hidden/><span className="details-label">{t("threadInfo.usage")}</span>
         <span className="details-end">{t("threadInfo.tokens",{n:totalTokens(run.usage).toLocaleString()})}{arrow}</span></UsagePopup>;
       case "context": return <Meter icon={MessageSquareText} label={t("threadInfo.context")}

@@ -204,6 +204,33 @@ describe("取り消し・停止・開き直し", () => {
     expect(w.run.pausedRequests?.at(-1)).toMatchObject({ text: "5つで" });
   });
 
+  it("開き直したあと、止めた仕事の確認に書いた直しの文は消さず、止めた指示に残す。OK だけなら残さない", () => {
+    for (const comment of ["3行に収めて", ""]) {
+      const w = world();
+      const job = askWhileWaiting(w, OK("この案で進めます"));
+      w.setRun(reconcileRun(w.run, w.office, { afterRestart: true, locale: "ja" }));
+      const shown = shownAsk(w.run)!, before = w.effects.length;
+      expect(shown).toMatchObject({ kind: "approval", job });
+      w.send({ t: "approve", approvalId: shown.id, ok: !comment, comment, at: w.tick() });
+      // どの AI にも渡さない
+      expect(w.effects).toHaveLength(before);
+      expect(w.run.approval).toBeNull();
+      expect(w.run.pausedRequests ?? []).toEqual(comment ? [expect.objectContaining({ text: comment, job })] : []);
+      expect(w.logged(comment ? "書いた文は、入力欄の上の「止めた指示」に残しました" : "この返事はどの AI にも渡していません")).toBe(true);
+    }
+  });
+
+  it("番号を付けずに次の指示を話したら、止まった仕事の確認は「確認」として閉じる", () => {
+    const w = world();
+    askWhileWaiting(w, OK("この案で進めます"));
+    w.setRun(reconcileRun(w.run, w.office, { afterRestart: true, locale: "ja" }));
+    w.boss("その案で進めて");
+    expect(w.sent(w.lead.id).at(-1)).toContain("その案で進めて");
+    expect(w.run.approval).toBeNull();
+    expect(w.logged("確認「この案で進めます」は、仕事が止まっていたため閉じました")).toBe(true);
+    expect(w.logged("の質問は")).toBe(false);
+  });
+
   it("本人の答えだけを待っていた仕事は、何度開き直しても、答えと OK がその仕事の続きになる", () => {
     for (const text of [Q("見出しは3つと5つのどちらに？"), OK("見出し案")]) {
       const w = world();

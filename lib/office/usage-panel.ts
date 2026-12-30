@@ -11,11 +11,15 @@ export type Connection = ProviderState | "key";
 export type Connections = Partial<Record<Provider, Connection>>;
 export type UsageTarget = {
   provider: Provider; profile?: string; name?: string; key: string;
-  /** ask＝残りを公式 CLI に聞く、login＝まだログインしていない、none＝契約の枠が無い使い方、unsupported＝聞く方法が無い、wsl＝WSL の中 */
-  method: "ask" | "login" | "none" | "unsupported" | "wsl";
+  /** ask＝残りを公式 CLI に聞く、wait＝つながっているかを調べている、login＝まだログインしていない、missing＝この PC に入っていない、
+   *  none＝契約の枠が無い使い方、unsupported＝聞く方法が無い、wsl＝WSL の中 */
+  method: "ask" | "wait" | "login" | "missing" | "none" | "unsupported" | "wsl";
 };
 export type UsageRow = Reading & { at: number };
 export type Report = { at: number; rows: Reading[] };
+/** 最後に聞いた結果。failed＝一時的に聞けなかった、none＝契約の枠が無い、login＝まだログインしていない */
+export type Problem = "failed" | "none" | "login";
+export type Checked = { busy?: true; report?: Report; problem?: Problem };
 
 /**
  * 使用量を出す接続。残りを聞ける AI は、この PC に入っていれば出し、ほかの AI は、staff（この会話の担当）にいるときだけ出す。
@@ -26,10 +30,11 @@ export function usageTargets(profiles: CliEntry[], staff: Provider[], wsl: boole
   return [...new Set<Provider>([...QUOTA_PROVIDERS, ...used])].flatMap((provider) => {
     const state = states[provider], known = !!state && state !== "unknown";
     const inside = provider === "codex" && wsl;
+    // 入っていない・ログインしていないと分かっている AI には聞かない。調べ終わるまで待つ
     const own: UsageTarget = { provider, key: provider + "/default", method: !quotaProvider(provider) ? "unsupported" :
-      inside ? "wsl" : state === "key" ? "none" : state === "needs_login" ? "login" : "ask" };
+      inside ? "wsl" : !state ? "wait" : state === "key" ? "none" : state === "needs_login" ? "login" : state === "not_installed" ? "missing" : "ask" };
     return [
-      // 調べ終わるまでは、この会話で使っている AI だけを先に出す
+      // 調べ終わるまでと、入っていない AI は、この会話で使っているときだけ出す
       ...(used.has(provider) || (known && state !== "not_installed") ? [own] : []),
       ...profiles.filter((entry) => entry.provider === provider).map((entry): UsageTarget => ({
         provider, profile: entry.id, name: entry.name, key: provider + "/" + entry.id,
@@ -51,17 +56,19 @@ const order = (a: Reading, b: Reading) => Number(!!a.extra) - Number(!!b.extra) 
   (a.minutes ?? Infinity) - (b.minutes ?? Infinity) || Number(!!a.name) - Number(!!b.name);
 
 /**
- * 画面に出す枠。聞いた値に、会話の返答で届いた値（limits）を枠ごとに重ね、新しい方を出す。
+ * 画面に出す枠。聞いた値に、その後の会話の返答で届いた値（limits）を枠ごとに重ねる。
+ * 聞いた時刻や、ログインが替わった時刻（since）より前に会話で届いた値は、いまの契約の物とは限らないので使わない。
  * 次の期間に移った枠は、聞き直すまで出さない。
  */
-export function panelRows(target: UsageTarget, limits: unknown, report: Report | undefined, now: number): UsageRow[] {
-  if (target.method !== "ask") return [];
-  const rows: UsageRow[] = report && report.at <= now ? report.rows.map((row) => ({ ...row, at: report.at })) : [];
+export function panelRows(target: UsageTarget, limits: unknown, checked: Checked | undefined, now: number, since = 0): UsageRow[] {
+  const { method } = target, { report, problem } = checked ?? {};
+  if ((method !== "ask" && method !== "wait") || problem === "none" || problem === "login") return [];
+  const asked = report && report.at <= now ? report : undefined, from = Math.max(since, asked?.at ?? 0);
+  const rows: UsageRow[] = asked ? asked.rows.map((row) => ({ ...row, at: asked.at })) : [];
   for (const limit of readLimits(limits)) {
-    if ((limit.source ?? "claude") !== target.provider || limit.cliProfile !== target.profile || limit.at > now) continue;
+    if ((limit.source ?? "claude") !== target.provider || limit.cliProfile !== target.profile || limit.at > now || limit.at <= from) continue;
     const minutes = limit.window === "five_hour" ? 300 : 10_080;
     const index = rows.findIndex((row) => row.minutes === minutes && !row.name && !row.extra);
-    if (index >= 0 && rows[index].at >= limit.at) continue;
     const row = { minutes, resetsAt: limit.resetsAt, remaining: (1 - limit.utilization) * 100, at: limit.at };
     if (index < 0) rows.push(row);
     else rows[index] = row;
@@ -70,10 +77,11 @@ export function panelRows(target: UsageTarget, limits: unknown, report: Report |
 }
 
 /** 残りを出せない理由、または出している値が古い理由。problem は、最後に聞いたときの結果。 */
-export function usageNote({ method }: UsageTarget, problem: "failed" | "none" | undefined, shown: boolean): OfficeKey | undefined {
+export function usageNote({ method }: UsageTarget, problem: Problem | undefined, shown: boolean): OfficeKey | undefined {
   if (method === "wsl") return "codexPlace.limits";
   if (method === "unsupported") return "usagePanel.unsupported";
-  if (method === "login") return "usagePanel.login";
+  if (method === "missing") return "usagePanel.missing";
+  if (method === "login" || problem === "login") return "usagePanel.login";
   if (method === "none" || problem === "none") return "usagePanel.none";
   if (problem) return shown ? "usagePanel.stale" : "quota.error";
   return shown ? undefined : "quota.busy";

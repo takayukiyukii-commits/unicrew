@@ -100,6 +100,30 @@ fn signed_in(provider: Provider, stdout: &[u8], stderr: &[u8]) -> bool {
     }
 }
 
+/// Codex のログインの種類。Plan＝ChatGPT の契約、Key＝API キー、Out＝まだログインしていない。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CodexLogin {
+    Plan,
+    Key,
+    Out,
+}
+
+/// 分からないときは None（未ログインと言い切らない）。キーの一部が続けて出るので、始めの言葉だけを見る。
+fn codex_login_kind(success: bool, stdout: &[u8], stderr: &[u8]) -> Option<CodexLogin> {
+    if success && signed_in(Provider::Codex, stdout, stderr) {
+        return Some(CodexLogin::Plan);
+    }
+    let text = [stdout, stderr].map(String::from_utf8_lossy).join("\n");
+    let says = |words: &str| text.lines().any(|line| line.trim().starts_with(words));
+    if says("Logged in using ChatGPT") || says("Logged in with ChatGPT") {
+        return None;
+    }
+    match success {
+        true => says("Logged in using an API key").then_some(CodexLogin::Key),
+        false => says("Not logged in").then_some(CodexLogin::Out),
+    }
+}
+
 fn command(provider: Provider, folder: &Path) -> Command {
     let mut cmd = build_silent_command(provider.name());
     cmd.current_dir(folder)
@@ -315,16 +339,20 @@ async fn run_child(
     result
 }
 
-async fn verify_login(provider: Provider, folder: &Path) -> Result<(), &'static str> {
+async fn login_status(provider: Provider, folder: &Path) -> Result<std::process::Output, &'static str> {
     let mut status = command(provider, folder);
     status.args(match provider {
         Provider::Claude => &["--safe-mode", "auth", "status", "--json"][..],
         Provider::Codex => &["login", "status"][..],
     });
-    let login = crate::status_output(&mut status)
+    crate::status_output(&mut status)
         .await
         .map_err(|_| LOGIN)?
-        .map_err(|_| LOGIN)?;
+        .map_err(|_| LOGIN)
+}
+
+async fn verify_login(provider: Provider, folder: &Path) -> Result<(), &'static str> {
+    let login = login_status(provider, folder).await?;
     if !login.status.success() || !signed_in(provider, &login.stdout, &login.stderr) {
         return Err(LOGIN);
     }
@@ -341,6 +369,12 @@ pub(crate) async fn subscription_ready(name: &str) -> Result<(), &'static str> {
     let dir = tempfile::tempdir().map_err(|_| FAILED)?;
     verify_login(provider, dir.path()).await?;
     dir.close().map_err(|_| FAILED)
+}
+
+/// 使用量の画面で、契約の枠を聞けない理由を分けるため。料金の出る経路に進む前の確認は subscription_ready。
+pub(crate) async fn codex_login(folder: &Path) -> Option<CodexLogin> {
+    let login = login_status(Provider::Codex, folder).await.ok()?;
+    codex_login_kind(login.status.success(), &login.stdout, &login.stderr)
 }
 
 async fn generate(req: &Request, stop: &mut watch::Receiver<()>) -> Result<Answer, &'static str> {
@@ -439,6 +473,27 @@ mod tests {
         data["loggedIn"] = json!(false);
         assert!(!accept(&data));
         assert!(!accept(&json!({"loggedIn":true})));
+    }
+
+    #[test]
+    fn tells_apart_a_plan_an_api_key_and_no_sign_in() {
+        let kind = |success, stderr: &str| codex_login_kind(success, b"", stderr.as_bytes());
+        assert_eq!(kind(true, "Logged in using ChatGPT\n"), Some(CodexLogin::Plan));
+        assert_eq!(kind(true, "Logged in using an API key - sk-proj-***ABCDE\n"), Some(CodexLogin::Key));
+        assert_eq!(kind(false, "Not logged in\n"), Some(CodexLogin::Out));
+        assert_eq!(kind(false, "WARNING: could not update PATH\r\nNot logged in\r\n"), Some(CodexLogin::Out));
+        // 終わり方と文が合わない・知らない文・2つの方式が同時に出たときは、言い切らない
+        for (success, text) in [
+            (true, "Not logged in"),
+            (false, "Logged in using an API key - x"),
+            (false, "Error checking login status: denied"),
+            (true, "Logged in using something new"),
+            (true, "Logged in using an API key - x\nLogged in using ChatGPT"),
+            (true, ""),
+            (false, ""),
+        ] {
+            assert_eq!(kind(success, text), None, "{text}");
+        }
     }
 
     #[test]

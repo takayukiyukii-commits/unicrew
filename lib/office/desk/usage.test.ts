@@ -51,7 +51,21 @@ it("聞けなかったときは、前の値と、そのことを返す。会話�
   const { limits, notes, at } = await read(desk) as Usage;
   expect(limits.filter((row) => row.provider === "claude").map((row) => row.left)).toEqual([.7, .4, .66]);
   expect(notes?.find((note) => note.provider === "claude")?.text).toContain("前回の記録を出しています");
-  expect(at).toBe(Date.now() - 1000);
+  // スマホには「◯時に確かめました」と出る。出している残りのうち、いちばん古い時刻を返す
+  expect(at).toBe(now);
+});
+
+it("ログインを替えたら、会話に残っている前の契約の残りは返さない", async () => {
+  const { desk, run } = deskFixture();
+  run.limits = [{ window: "five_hour", utilization: .8, resetsAt: now + HOUR, at: now + 1000 }];
+  await vi.advanceTimersByTimeAsync(60_000);
+  forgetUsage();
+  fake.usage.mockImplementation(async (provider) => { if (provider === "claude") throw "QUOTA_UNAVAILABLE"; return [{ remaining: 12.5, minutes: 10_080 }]; });
+  expect((await read(desk) as Usage).limits.map((row) => row.name)).toEqual(["Codex · 仕事用"]);
+  // 新しい契約に5時間の枠が無ければ、前の契約の分を足さない
+  fake.usage.mockImplementation(async () => [{ remaining: 87, minutes: 10_080 }]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect((await read(desk) as Usage).limits.filter((row) => row.provider === "claude").map((row) => row.period)).toEqual(["週間の枠"]);
 });
 
 it("答えが遅い AI は2秒で切り上げて、届いた分と理由を返す。続きは、次に読んだときに返す", async () => {

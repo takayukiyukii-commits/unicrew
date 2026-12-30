@@ -1,6 +1,7 @@
 import { t } from "../../i18n";
 import type { Answer, Ask } from "../../remote/desk/contract";
 import { agentName } from "../agents";
+import { approvalId } from "../owner-ready";
 import { canAnswerProvider, type ProviderPick } from "../provider-question";
 import { containsManual, shareable } from "../shareable";
 import type { Office, OfficeInput, OfficeRun, PermissionAsk } from "../types";
@@ -76,7 +77,7 @@ export function deskAsks(office: Office, run: OfficeRun): DeskAskItem[] {
     mark: JSON.stringify([item.id, item.staffId, item.at, item.requestId, item.toolName, item.text, item.complete, item.questions]),
   }));
   const approval = run.approval;
-  if (approval) {
+  if (approval && approvalId(run)) {
     const staff = office.staff.find((member) => member.id === approval.staffId);
     const can = !!staff && !approval.file && readable(office, approval.title) && (!approval.body || readable(office, approval.body));
     items.push({

@@ -51,7 +51,10 @@ export function useProviderLogin({ provider, open, listen, launch, status, refre
         setStage("waiting_browser");
       },
       onDone: (success, id) => {
-        if (alive && id) finish(id, success);
+        if (!alive || !id) return;
+        // 設定の「登録した接続」で始めたログイン（cli_profile/manage.rs）。残りを聞き直すだけ
+        if (id.startsWith("profile-")) forgetUsage();
+        finish(id, success);
       },
     }).then((end) => {
       if (alive) stop = end;

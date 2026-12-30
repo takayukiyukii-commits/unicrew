@@ -1,6 +1,6 @@
 import {expect,it,vi} from "vitest";
 import {leadOf} from "../../office/engine";
-import {deskFixture} from "../../office/desk/desk.fixture";
+import {deskFixture,makeOffice} from "../../office/desk/desk.fixture";
 import type {DeskSource} from "../../office/desk/source";
 import {DeskBridge,deskCode,split,type DeskAsk} from "./bridge";
 
@@ -181,6 +181,27 @@ it("資料は、ほかに断る理由が無いと分かってから会話の置�
   await send({});
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(line.results()).toEqual([true,false,false,false]);
+});
+
+it("裏で動かせる数がいっぱいなどで断る依頼の資料は、会話の置き場へ移さない",async()=>{
+  const other=makeOffice("closed"),{source,state,office,start,resume,dispatch}=deskFixture([other]);
+  const line=wire(()=>source);
+  line.bridge.enroll(peer.device,true);
+  await line.watch([office.id,other.id].map((chat,i)=>({sub:String(i),ch:"chat",id:chat,limit:10})));
+  rust.place.mockReset().mockImplementation(async(_chat:string,ids:string[])=>({folder:"D:/papers",names:ids}));
+  const send=(chat:string)=>line.act({op:"chat.send",args:{id:chat,text:"比べて",files:["a"]}});
+  const begin=()=>line.act({op:"chat.start",args:{project:null,text:"比べて",files:["a"]}});
+  for(const why of ["full","pc_only"] as const){
+    state.blocked=why;
+    for(const go of [()=>send(other.id),begin]){await go();expect(line.frames().at(-1)).toMatchObject({ok:false,why})}
+  }
+  expect(rust.place).not.toHaveBeenCalled();
+  // 画面で開いている会話は、裏の数に関係なく受け取る
+  await send(office.id);expect(dispatch).toHaveBeenCalledTimes(1);
+  state.blocked=undefined;
+  await send(other.id);await begin();
+  expect(rust.place).toHaveBeenCalledTimes(3);
+  expect([resume,start].map(fn=>fn.mock.calls.length)).toEqual([1,1]);
 });
 
 it("届いた資料の片を、操作を許した端末からだけ受け取り、続きの頭を返す",async()=>{

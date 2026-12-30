@@ -121,27 +121,40 @@ mod tests {
         }
     }
 
+    /// CLI の代わり。1行読むたびに、決めた答えを1つ返す。答える前に次の行が届いていたら落とす。
+    async fn stand_in(answers: &[&str]) -> (Result<Value, String>, Vec<String>) {
+        let (input, asked) = tokio::io::duplex(4096);
+        let (mut reply, output) = tokio::io::duplex(4096);
+        let cli = async move {
+            let (mut lines, mut got) = (BufReader::new(asked).lines(), vec![]);
+            for answer in answers {
+                got.push(lines.next_line().await.unwrap().unwrap());
+                let early = tokio::time::timeout(Duration::from_millis(30), lines.next_line()).await;
+                assert!(early.is_err(), "答える前に次を送った: {early:?}");
+                reply.write_all(answer.as_bytes()).await.unwrap();
+            }
+            drop(reply);
+            while let Ok(Some(line)) = lines.next_line().await {
+                got.push(line);
+            }
+            got
+        };
+        tokio::join!(exchange(input, output, &[CATALOG, USAGE]), cli)
+    }
+
     #[tokio::test]
     async fn limits_are_asked_after_the_start_without_a_message() {
         let start = "{\"type\":\"control_response\",\"response\":{\"request_id\":\"catalog\",\"subtype\":\"success\",\"response\":{\"account\":{\"email\":\"private\"}}}}\n";
         let limits = "{\"type\":\"control_response\",\"response\":{\"request_id\":\"usage\",\"subtype\":\"success\",\"response\":{\"rate_limits_available\":true}}}\n";
-        let mut sent = Vec::new();
-        let answer = exchange(&mut sent, format!("{start}{limits}").as_bytes(), &[CATALOG, USAGE]).await.unwrap();
+        let (answer, sent) = stand_in(&[start, limits]).await;
         // 始めの答えに入っている本人の情報は、返さない。
-        assert_eq!(answer, serde_json::json!({"rate_limits_available":true}));
-        let sent = String::from_utf8(sent).unwrap();
-        assert_eq!(sent, request(CATALOG) + &request(USAGE));
-        assert!(serde_json::from_str::<Value>(sent.lines().last().unwrap()).unwrap()["request"]["skip_behaviors"] == true);
-        assert!(!sent.contains("\"user\""));
+        assert_eq!(answer.unwrap(), serde_json::json!({"rate_limits_available":true}));
+        // 公式の CLI に送る行を、そのまま書いておく。会話（user）の行は無い。
+        assert_eq!(sent, [
+            r#"{"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}"#,
+            r#"{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
+        ]);
         // 始めの答えだけで終わったら、残りが読めたことにしない。
-        assert_eq!(exchange(Vec::new(), start.as_bytes(), &[CATALOG, USAGE]).await.unwrap_err(), FAILED);
-    }
-
-    #[tokio::test]
-    #[ignore = "手元の公式 CLI で、ログイン済みの Claude の契約の利用枠だけを確認する"]
-    async fn live_claude_limits() {
-        let answer = usage().await.expect("利用枠を取得できなかった");
-        println!("{}", answer["rate_limits"]);
-        assert!(answer["rate_limits_available"].is_boolean());
+        assert_eq!(stand_in(&[start]).await.0.unwrap_err(), FAILED);
     }
 }

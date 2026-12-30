@@ -4,6 +4,7 @@ use crate::{
     cli_profile,
     process_group::ProcessGroup,
     providers::{antigravity, claude_models, codex},
+    short_text::{codex_login, CodexLogin},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -19,6 +20,8 @@ use tokio::{
 const ERROR: &str = "QUOTA_UNAVAILABLE";
 /// 聞けたが、枠のある契約ではない（API キーで使っているなど）。
 const NONE: &str = "QUOTA_NONE";
+/// まだログインしていない。
+const LOGIN: &str = "QUOTA_LOGIN";
 const MAX_ROWS: usize = 48;
 const SESSION: i64 = 5 * 60;
 const WEEK: i64 = 7 * 24 * 60;
@@ -249,29 +252,46 @@ async fn query(mut cmd: Command, codex: bool) -> Result<Vec<Quota>, &'static str
     result
 }
 
+/// Claude の CLI は、未ログインでも API キーでも「枠なし」と答える。聞いたときと同じ環境で、どちらかを確かめる。
+async fn claude_reason(folder: &Path) -> &'static str {
+    let mut cmd = crate::build_silent_command("claude");
+    cmd.args(["auth", "status", "--json"]).current_dir(folder).stdin(Stdio::null());
+    match crate::status_output(&mut cmd).await {
+        Ok(Ok(out)) => no_plan(&out.stdout),
+        _ => NONE,
+    }
+}
+
+fn no_plan(status: &[u8]) -> &'static str {
+    match serde_json::from_slice::<Value>(status) {
+        Ok(status) if status["loggedIn"] == false => LOGIN,
+        _ => NONE,
+    }
+}
+
 async fn read(provider: &str) -> Result<Vec<Quota>, &'static str> {
+    let folder = tempfile::tempdir().map_err(|_| ERROR)?;
     if provider == "claude" {
         let answer = claude_models::usage().await.map_err(|_| ERROR)?;
-        if answer["rate_limits_available"] == false {
-            return Err(NONE);
-        }
-        let rows = claude_rows(&answer, chrono::Utc::now().timestamp()).ok_or(ERROR)?;
-        return if rows.is_empty() { Err(NONE) } else { Ok(rows) };
+        let rows = if answer["rate_limits_available"] == false {
+            vec![]
+        } else {
+            claude_rows(&answer, chrono::Utc::now().timestamp()).ok_or(ERROR)?
+        };
+        return if rows.is_empty() { Err(claude_reason(folder.path()).await) } else { Ok(rows) };
     }
-    let folder = tempfile::tempdir().map_err(|_| ERROR)?;
     let codex = match provider {
-        "codex" => {
-            crate::short_text::subscription_ready("codex")
-                .await
-                .map_err(|_| ERROR)?;
-            true
-        }
-        "antigravity" => {
-            if crate::provider_account::signed_in_at(folder.path()).await != Some(true) {
-                return Err(ERROR);
-            }
-            false
-        }
+        "codex" => match codex_login(folder.path()).await {
+            Some(CodexLogin::Plan) => true,
+            Some(CodexLogin::Key) => return Err(NONE),
+            Some(CodexLogin::Out) => return Err(LOGIN),
+            None => return Err(ERROR),
+        },
+        "antigravity" => match crate::provider_account::signed_in_at(folder.path()).await {
+            Some(true) => false,
+            Some(false) => return Err(LOGIN),
+            None => return Err(ERROR),
+        },
         _ => return Err(ERROR),
     };
     let result = query(command(codex, folder.path()), codex).await;

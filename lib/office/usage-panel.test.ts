@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CliEntry } from "../tauri";
 import { translateMessage, type Locale } from "../i18n";
 import type { OfficeKey } from "./i18n";
-import { connectionName, panelRows, resetIn, targetName, usageTargets, windowName, type Connections } from "./usage-panel";
+import { connectionName, panelRows, resetIn, targetName, usageTargets, windowName, type Checked, type Connections, type Problem } from "./usage-panel";
 
 const now = 1_800_000_000_000;
 const entries: CliEntry[] = [
@@ -23,9 +23,12 @@ describe("使用量に出す接続", () => {
     expect(show([], [], false, { claude: "ready", codex: "not_installed" })).toEqual(["claude/default ask"]);
     expect(show([], ["grok", "claude", "grok"], false, { claude: "ready" })).toEqual(["claude/default ask", "grok/default unsupported"]);
   });
-  it("調べ終わるまでは、この会話で使っている AI だけを先に出す", () => {
-    expect(show([], ["codex"], false, {})).toEqual(["codex/default ask"]);
-    expect(show([], [], false, { claude: "unknown" })).toEqual([]);
+  it("調べ終わるまでは、この会話で使っている AI だけを出して待つ。調べられなかった AI には聞いてみる", () => {
+    expect(show([], ["codex"], false, {})).toEqual(["codex/default wait"]);
+    expect(show([], ["codex"], false, { claude: "unknown", codex: "unknown" })).toEqual(["codex/default ask"]);
+  });
+  it("この会話で使っている AI が入っていないと分かったら、聞かずに理由を出す", () => {
+    expect(show([], ["codex"], false, { codex: "not_installed" })).toEqual(["codex/default missing"]);
   });
   it("ログインしていない・API キーで使っている・WSL の中では、聞かずに理由を出す", () => {
     expect(show([], [], false, { claude: "key", codex: "needs_login" })).toEqual(["claude/default none", "codex/default login"]);
@@ -44,26 +47,41 @@ describe("1つの接続の枠", () => {
   const asked = [{ remaining: 50, minutes: 10_080, name: "Opus" }, { remaining: 90, minutes: 10_080 }, { remaining: 70, extra: true as const },
     { remaining: 88, minutes: 300, resetsAt: now + 9000 }];
 
+  const got = (at: number, rows: NonNullable<Checked["report"]>["rows"] = asked): Checked => ({ report: { at, rows } });
+
   it("短い枠から順に、一部のモデルの枠・追加で払う分の順で並べる", () => {
-    expect(panelRows(codex, [], { at: now, rows: asked }, now).map((row) => row.remaining)).toEqual([88, 90, 50, 70]);
+    expect(panelRows(codex, [], got(now), now).map((row) => row.remaining)).toEqual([88, 90, 50, 70]);
   });
   it("会話の返答で届いた残りの方が新しければ、その枠だけを替える", () => {
-    const report = { at: now - 5000, rows: asked };
-    expect(panelRows(codex, [week], report, now).map((row) => [Math.round(row.remaining), row.at])).toEqual(
+    expect(panelRows(codex, [week], got(now - 5000), now).map((row) => [Math.round(row.remaining), row.at])).toEqual(
       [[88, now - 5000], [68, now - 1000], [50, now - 5000], [70, now - 5000]]);
-    expect(panelRows(codex, [{ ...week, at: now - 9000 }], report, now)[1].remaining).toBe(90);
+    expect(panelRows(codex, [{ ...week, at: now - 9000 }], got(now - 5000), now)[1].remaining).toBe(90);
+  });
+  it("聞いた答えに無い枠を、それより前に会話で届いた値で足さない。別の契約の物かもしれない", () => {
+    const five = { ...week, window: "five_hour", utilization: 0.8 }, only = [{ remaining: 87, minutes: 10_080 }];
+    expect(panelRows(codex, [five], got(now, only), now).map((row) => row.remaining)).toEqual([87]);
+    expect(panelRows(codex, [five], got(now - 5000, only), now).map((row) => Math.round(row.remaining))).toEqual([20, 87]);
+  });
+  it("ログインが替わる前に会話で届いた残りは出さない", () => {
+    expect(panelRows(codex, [week], undefined, now, now - 1000)).toEqual([]);
+    expect(panelRows(codex, [week], undefined, now, now - 1001)).toHaveLength(1);
+  });
+  it("契約の枠が無い・ログインしていないと分かったら、前の残りを出さない。一時的に聞けないだけなら残す", () => {
+    const rows = (problem: Problem) => panelRows(codex, [week], { ...got(now - 5000), problem }, now).length;
+    expect([rows("none"), rows("login"), rows("failed")]).toEqual([0, 0, 4]);
   });
   it("聞く前でも、会話で届いた残りは出す。別の接続・別の AI・おかしい値は混ぜない", () => {
     const input = [week, { ...week, source: "claude", utilization: 0.24 }, { ...week, cliProfile: work.profile, utilization: 0.91 }, { ...week, utilization: 2 }];
     expect([codex, claude, work, second].map((target) => panelRows(target, input, undefined, now).map((row) => Math.round(row.remaining))))
       .toEqual([[68], [76], [9], []]);
-    expect(panelRows(cloud, input, { at: now, rows: asked }, now)).toEqual([]);
+    expect(panelRows(cloud, input, got(now), now)).toEqual([]);
+    // つながっているかを調べている間も同じ
+    expect(panelRows({ ...codex, method: "wait" }, input, undefined, now)).toHaveLength(1);
   });
   it("次の期間に移った枠と、時計が合わない値は出さない", () => {
-    const report = { at: now, rows: asked };
-    expect(panelRows(codex, [week], report, now + 60_000).map((row) => row.remaining)).toEqual([90, 50, 70]);
+    expect(panelRows(codex, [week], got(now), now + 60_000).map((row) => row.remaining)).toEqual([90, 50, 70]);
     expect(panelRows(codex, [{ ...week, at: now + 50 }], undefined, now)).toEqual([]);
-    expect(panelRows(codex, [], { at: now + 1, rows: asked }, now)).toEqual([]);
+    expect(panelRows(codex, [], got(now + 1), now)).toEqual([]);
   });
 });
 

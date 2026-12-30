@@ -173,7 +173,7 @@ export class LiveConversations {
         job.runner.dispatch(input);
         return job.run !== run;
       },
-      answer: (text: string, askId: string) => ready() && job.runner.sendAnswer(text, askId),
+      answer: (text: string, askId: string) => ready() && job.runner.answerFromOwner(text, askId),
     };
   }
 

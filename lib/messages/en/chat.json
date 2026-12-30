@@ -70,6 +70,7 @@
   "usagePanel.extra": "Extra usage (monthly cap)",
   "usagePanel.resets": "Resets in {time}",
   "usagePanel.login": "Sign in to see what’s left. You can sign in under AI connections & models in Settings.",
+  "usagePanel.missing": "This AI isn’t installed on this computer yet.",
   "usagePanel.none": "There are no plan limits for this connection (for example, when it uses an API key).",
   "usagePanel.stale": "Couldn’t check just now, so this is the previous reading. It will be checked again automatically.",
   "usagePanel.empty": "No AI is ready to use yet. Connect one under AI connections & models in Settings to see what’s left.",

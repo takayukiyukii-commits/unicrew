@@ -196,4 +196,31 @@ describe("RUNnerでも同じ会話を使う", () => {
     expect(host.querySelector("[data-desk-offer]")).toBeTruthy();
     header.remove();
   });
+
+  it("確かめに一度つながらなかったあとでも、つながったら「共有を止める」とスリープの切り替えが出る", async () => {
+    localStorage.setItem(KEEP, "pc-1");
+    await open();
+    const base = tauri.invoke.getMockImplementation()!, now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 75_000);
+    let lost = true;
+    tauri.invoke.mockImplementation(async (cmd, args) => {
+      if (lost && cmd === "owner_link" && args?.request?.action === "poll") {
+        lost = false;
+        throw new Error("CONNECTION_OFFLINE");
+      }
+      return base(cmd, args);
+    });
+    const stops = () => [...host.querySelectorAll("button")].filter((b) => ["共有を止める", "RUNnerで使うのをやめる"].includes(b.textContent!.trim()));
+    await press("いますぐ試す");
+    expect(lost).toBe(false);
+    expect(stops()).toHaveLength(1);
+    clock.mockReturnValue(now + 150_000);
+    if (!ownerStatus().share) await press("いますぐ試す");
+    expect(ownerStatus()).toMatchObject({ share: { desk: true }, relayReady: true });
+    await act(async () => { hideDevices(); });
+    await act(async () => { await showDevices(); });
+    expect(stops()).toHaveLength(1);
+    expect(host.querySelector("[data-share-awake]")).toBeTruthy();
+    expect(has(t("devices.keptOffline"))).toBe(false);
+  });
 });

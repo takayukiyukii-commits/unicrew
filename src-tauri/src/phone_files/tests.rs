@@ -52,10 +52,21 @@ fn refuses_what_does_not_fit() {
     assert_eq!(put(A, "b.txt", 4, 2, b"cd"), Err("bad"), "途中で別の資料になった");
     assert_eq!(put(A, "a.txt", 5, 2, b"cd"), Err("bad"));
     assert!(!dir.path().parent().unwrap().join("etc").exists());
-    let nine = vec![A.to_string(); 9];
-    for (chat, list) in [("../x", ids(&[A])), ("", ids(&[A])), (DRAFTS, ids(&[A])), ("chat", vec![]), ("chat", nine), ("chat", ids(&[A, A]))] {
+    for (chat, list) in [("../x", ids(&[A])), ("", ids(&[A])), (DRAFTS, ids(&[A])), ("chat", vec![]), ("chat", ids(&[A, A]))] {
         assert_eq!(files.place(dir.path(), chat, &list), Err("bad"));
     }
+}
+
+/// 一度に送れるのは8件まで。送り終えた別々の資料でも、9件は受けない。
+#[test]
+fn takes_eight_at_a_time() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let list: Vec<_> = (0..9).map(|i| format!("0a1b2c3d-0000-4000-8000-{i:012}")).collect();
+    for id in &list {
+        assert_eq!(files.put(dir.path(), id, "a.txt", 1, 0, b"a"), Ok(1));
+    }
+    assert_eq!(files.place(dir.path(), "chat", &list), Err("bad"));
+    assert_eq!(files.place(dir.path(), "chat", &list[..8]).map(|names| names.len()), Ok(8));
 }
 
 /// 1日に何十件送っても止まらない。付けたまま頼まれなかった物がたまったときは、いちばん古い物から手放す。
@@ -134,20 +145,53 @@ fn old_files_go_first() {
         age(&path, days);
         path
     };
+    let empty = |path: &Path| path.metadata().unwrap().len() == 0;
     let (month, older, newer) = (big("one", "month.bin", 31), big("one", "older.bin", 3), big("two", "newer.bin", 2));
     let half = dir.path().join(DRAFTS).join(B);
     fs::create_dir_all(half.parent().unwrap()).unwrap();
     fs::write(&half, b"x").unwrap();
     age(&half, 2);
     tidy(dir.path(), SystemTime::now(), &[]);
-    assert!(!month.exists(), "30日を過ぎた物");
+    assert!(empty(&month), "30日を過ぎた物");
     assert!(!half.exists() && !half.parent().unwrap().exists(), "送りかけのまま1日たった物");
-    assert!(older.exists() && newer.exists(), "合計がちょうど上限");
-    // 1つ足すと上限を超える。いま渡した物ではなく、いちばん古い物を消す
+    assert!(!empty(&older) && !empty(&newer), "合計がちょうど上限");
+    // 1つ足すと上限を超える。まだ頼んでいなくても、受け取った時に、いちばん古い物から消す
     files.put(dir.path(), A, "now.txt", 1, 0, b"1").unwrap();
+    assert!(empty(&older) && !empty(&newer));
     files.place(dir.path(), "two", &ids(&[A])).unwrap();
-    assert!(!older.exists() && newer.exists() && dir.path().join("two/now.txt").exists());
-    assert!(!dir.path().join("one").exists(), "空になった置き場");
+    assert_eq!(read(dir.path(), "two", "now.txt"), b"1");
+    assert_eq!(folder(dir.path(), "one"), None, "中身のある資料が無い会話");
+}
+
+/// 片付けたあとに同じ名前の別の資料が届いても、前の依頼の「（添付：見積書.pdf）」は、新しい資料を指さない。
+#[test]
+fn a_cleaned_name_is_not_used_again() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    files.put(dir.path(), A, "見積書.pdf", 3, 0, b"old").unwrap();
+    files.place(dir.path(), "chat", &ids(&[A])).unwrap();
+    age(&dir.path().join("chat/見積書.pdf"), 31);
+    files.put(dir.path(), B, "見積書.pdf", 3, 0, b"new").unwrap();
+    assert_eq!(read(dir.path(), "chat", "見積書.pdf"), b"", "期限の過ぎた中身");
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[B])), Ok(vec!["見積書 (2).pdf".into()]));
+    assert_eq!(read(dir.path(), "chat", "見積書 (2).pdf"), b"new");
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A])), Err("files"), "片付けた資料は渡せない");
+}
+
+/// 片付けた物・会話ごと消した物を、端末に「届いている」と答え続けない。初めから送り直せば渡せる。
+#[test]
+fn a_lost_file_can_be_sent_again() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let put = |id: &str| files.put(dir.path(), id, "a.txt", 1, 0, b"1");
+    put(A).unwrap();
+    age(&dir.path().join(DRAFTS).join(A), 2);
+    put(B).unwrap();
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A])), Err("files"));
+    assert_eq!((put(A), files.put(dir.path(), A, "a.txt", 1, 0, b"1")), (Ok(1), Ok(1)));
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A])), Ok(vec!["a.txt".into()]));
+    fs::remove_dir_all(dir.path().join("chat")).unwrap();
+    assert_eq!(files.place(dir.path(), "next", &ids(&[A])), Err("files"));
+    put(A).unwrap();
+    assert_eq!(files.place(dir.path(), "next", &ids(&[A])), Ok(vec!["a.txt".into()]));
 }
 
 #[test]

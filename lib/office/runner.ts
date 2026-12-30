@@ -1004,13 +1004,23 @@ export class OfficeRunner {
         !this.deliveryCurrent(office.id) || (input.t === "boss" &&
           (!input.text.trim() || !!findHiddenChars(input.text).length || !!commandInput(input.text)))) return false;
     this.reviewedBackground = this.ownerTurn = true;
-    const fate = input.t === "boss" ? answerFate(run, input) : undefined;
-    if (input.t === "boss" && fate?.kind === "gone") {
-      // 担当が動いている途中で会話が閉じ、質問した仕事はもう無い。何の質問への答えかを添えて、続きの指示として渡す
-      const asked = Array.from(fate.ask.text.trim()).slice(0, 300).join(""), en = this.host.getLocale() === "en";
-      input = { t: "boss", at: input.at, text: (en ? `Answer to "${asked}":\n` : `「${asked}」への答えです。\n`) + input.text.trim() };
-    }
-    return this.advance(office, run, input, true, undefined, false, false, true);
+    return this.advance(office, run, input.t === "boss" ? this.ownerWords(run, input) : input, true, undefined, false, false, true);
+  }
+
+  /** 画面に出している会話・裏で動いている会話の、表示中の質問（askId）への、本人の端末からの答え。渡せなければ何も変えない。 */
+  answerFromOwner(text: string, askId: string): boolean {
+    const office = this.host.getOffice(), run = this.host.getRun();
+    if (!office || !run || run.officeId !== office.id || this.disposed || !text.trim() || !askId) return false;
+    const input = this.ownerWords(run, { t: "boss", text, at: Date.now(), askId }), fate = answerFate(run, input);
+    return (!fate || fate.kind === "answer") && this.advance(office, run, input, false) && this.host.getRun() !== run;
+  }
+
+  /** 担当が動いている途中で UNICREW が閉じ、質問した仕事がもう無いとき：何への答えかを添えて、続きの指示にする。 */
+  private ownerWords(run: OfficeRun, input: Extract<OwnerInput, { t: "boss" }>): Extract<OfficeInput, { t: "boss" }> {
+    const fate = answerFate(run, input);
+    if (fate?.kind !== "gone") return input;
+    const asked = Array.from(fate.ask.text.trim()).slice(0, 300).join(""), en = this.host.getLocale() === "en";
+    return { t: "boss", at: input.at, quoted: fate.ask.id, text: (en ? `Answer to "${asked}":\n` : `「${asked}」への答えです。\n`) + input.text.trim() };
   }
 
   private goalKeys = new Map<string,string>();

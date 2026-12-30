@@ -47,6 +47,15 @@ function unplaced(files: unknown, provider: Provider, names: readonly string[]):
   return names.length === files.length ? undefined : "files";
 }
 
+/**
+ * 取りまとめ役に渡し終えた、本人の最後の一通。順番を待っている分は数えない。
+ * 同じ仕事のまま次の一通へ進んでも変わり、返事の途中の文や担当の報告では変わらない。
+ */
+function lastGiven({ log, pending }: OfficeRun) {
+  const sent = log.filter((line) => line.kind === "boss"), waiting = pending?.filter((line) => line.startsWith(BOSS_PREFIX)).length ?? 0;
+  return sent[sent.length - 1 - waiting]?.id;
+}
+
 /** 端末から始める会話。取りまとめ役と担当2人（solo なら1人）で、度合いはいつも「毎回聞く」。 */
 function newOffice(root: string, command: string, text: string, lead: StartAgent, members: StartAgent[]): Office {
   const name = head(text.trim().split(/\r?\n/)[0], 64), id = chatIdOf(command);
@@ -111,7 +120,7 @@ export class OfficeDesk {
   }
   private askMark(office: Office, item: DeskAskItem) { return this.mark("q:" + office.id + ":" + item.key, item.mark); }
   private turn({ office, run }: Chat) {
-    return this.mark("t:" + office.id, JSON.stringify([ownerTarget(office), run.jobId, run.jobAt, run.usage.startedAt, run.busy]));
+    return this.mark("t:" + office.id, JSON.stringify([ownerTarget(office), run.jobId, run.jobAt, run.usage.startedAt, run.busy, lastGiven(run)]));
   }
   /** 預かっている本人の指示。番号は、前にある同じ文の数で分ける。 */
   private queue({ office, run }: Chat) {
@@ -158,7 +167,7 @@ export class OfficeDesk {
       return { head: { title: titleOf(office, {}), project: placeOf(office), agent, level: autoLevelOf(office), send: "no", hold: "pc_only",
         busy: false, can: [], files: null, team: [], asks: [], older: false }, order: ["note:unread"], rows: { "note:unread": note } };
     }
-    const { run, live } = chat, scope = this.scope(office), writable = !!scope && !this.blocked(chat);
+    const { run, live } = chat, asked = askedId(office, run), scope = this.scope(office), writable = !!scope && !this.blocked(chat);
     const items = deskAsks(office, run), send = writable && !items.length && this.takes(chat);
     const queue = this.queue(chat), can = new Set<DoOp>();
     const asks = items.slice(0, 8).map((item) => ({ ...item.ask, id: this.askMark(office, item), can: writable && this.answers(chat, item) }));
@@ -191,13 +200,13 @@ export class OfficeDesk {
       agent, level: autoLevelOf(office), send: send ? run.busy ? "queue" : "now" : "no",
       ...(send ? {} : { hold: !this.canControl() ? "view_only" as const : items.length ? "asking" as const : "pc_only" as const }),
       busy: run.busy, ...(run.busy && usage.activeSince ? { since: usage.activeSince } : {}), turn: this.turn(chat), can: [...can], files: paperRule(lead.provider),
-      ...(queue.length ? { queue: queue.map(({ id, text }) => ({ id, text })) } : {}), team, asks,
+      ...(queue.length ? { queue: queue.map(({ id, text }) => ({ id, text })) } : {}), team, asks, asked: asked ?? null,
       ...(goal ? { goal: { text: head(visible(office, goal.objective), 400), state: officeT(`goal.${goal.status}`, getLocale()) } } : {}),
       ...(usage.inputTokens + usage.outputTokens ? { used: { input: tokens(usage.inputTokens), output: tokens(usage.outputTokens), ms: usage.activeMs } } : {}),
       ...(room === undefined ? {} : { room }),
       older: rows.length < all.length,
     };
-    this.shown.set(office.id, { scope, asked: askedId(office, run) });
+    this.shown.set(office.id, { scope, asked });
     return { head: result, order: rows.map(([id]) => id), rows: Object.fromEntries(rows) };
   }
 
@@ -283,13 +292,14 @@ export class OfficeDesk {
         const { text, files, plan } = call.args, reason = refused(text);
         if (reason) return reason;
         if (plan) return "bad";
-        const asked = askedId(office, run);
-        // 端末が見ていない質問への答えとして入れない
-        if (deskAsks(office, run).length || (!shown && asked)) return "asking";
-        if (shown?.asked !== asked) return "changed";
+        const asked = askedId(office, run), seen = call.args.asked === undefined ? shown?.asked : call.args.asked ?? undefined;
+        // 本人が見ていない質問への答えとして入れない。預かっていた指示も、預けた時に出ていた質問で比べる
+        if (deskAsks(office, run).length || (asked && !seen)) return "asking";
+        if (seen !== asked) return "changed";
         if (!this.takes(chat)) return "pc_only";
         const missing = unplaced(files, leadOf(office)!.provider, names), words = text.trim() + paperNote(names);
-        if (missing) return missing;
+        // いま動かせない会話へは、資料も移さない
+        if (missing) return (live ? undefined : source.blocked(office)) ?? missing;
         if (!live) return source.resume(office, chat.saved, { t: "boss", text: words, ...(asked ? { askId: asked } : {}), at });
         return done(asked ? live.answer(words, asked) : live.dispatch({ t: "boss", text: words, at }));
       }
@@ -339,7 +349,7 @@ export class OfficeDesk {
     const lead = pickAgent(source, args.agent, defaultAgent(source, place.root));
     if (typeof lead === "string") return lead;
     const missing = unplaced(args.files, lead.provider, names);
-    if (missing) return missing;
+    if (missing) return source.blocked() ?? missing;
     return source.start(newOffice(place.root, command, args.text, lead, args.team === "one" ? [] : teamAgents(source, lead)), args.text.trim() + paperNote(names));
   }
 

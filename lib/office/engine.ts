@@ -2219,8 +2219,8 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       // 閉じた質問は宛先（仕事の番号・版）と本文を記録に残す（closed。あとでその番号の答えが届いたら、元の仕事の番号を付けて止めた指示に残す）
       const dead = !fate && !input.routine ? shownAsk(run) : undefined;
       if (dead && dead.route === "job" && !askLive(run, dead)) {
-        run = trimAskRecords(updateAsk(run, dead.id, { state: "closed" }));
-        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.questionClosed", locale, { title: jobLabel(dead.text, locale) }) });
+        run = input.quoted === dead.id ? removeAsks(run, new Set([dead.id])) : pushLog(trimAskRecords(updateAsk(run, dead.id, { state: "closed" })),
+          { kind: "system", staffId: null, at: input.at, text: jobT(dead.kind === "approval" ? "jobs.approvalClosed" : "jobs.questionClosed", locale, { title: jobLabel(dead.text, locale) }) });
       }
       // 取りまとめ役の番の失敗で預かっていた報告は、利用者が話しかけたら渡せる（定期実行では解かない）
       const released = (!!run.holdDelivery || !!run.jobs?.some((j) => j.held)) && !input.routine;
@@ -2280,10 +2280,13 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
       run = { ...run, unsentAsked: undefined };
       if (run.askPause) { run = { ...run }; delete run.askPause; }
       if (!askLive(run, ap)) {
-        // 確認した仕事が止まった・取り消された：OK も差し戻しも、どの AI にも渡さない
+        // 確認した仕事が止まった・取り消された：OK も差し戻しも、どの AI にも渡さない。書いた直しの文は「止めた指示」に残す
         run = removeAsks(run, new Set([ap.id]));
         if (run.staff[lead.id]?.status === "waiting" && !waitsForBoss(run, lead.id)) run = setStaff(run, lead.id, leadRest(run, locale));
-        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT("jobs.approvalGone", locale, { title: jobLabel(ap.text, locale) }) });
+        const note = input.comment.trim(), kept = resumableText(note) && (run.pending?.length ?? 0) + (run.pausedRequests?.length ?? 0) < MAX_PENDING;
+        if (note) run = pushLog(run, { kind: "boss", staffId: null, text: note, at: input.at, instruction: false });
+        if (kept) run = { ...run, pausedRequests: [...(run.pausedRequests ?? []), { text: note, at: input.at, target: requestTarget(office), ...(ap.job ? { job: ap.job } : {}) }] };
+        run = pushLog(run, { kind: "system", staffId: null, at: input.at, text: jobT(kept ? "jobs.approvalGoneKept" : "jobs.approvalGone", locale, { title: jobLabel(ap.text, locale) }) });
         return { run: settle(run, input.at), effects };
       }
       run = { ...run, cheerAt: input.ok ? input.at : run.cheerAt };

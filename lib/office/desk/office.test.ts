@@ -3,9 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { chatIdOf, type Answer, type DoCall, type Tables } from "../../remote/desk/contract";
 import { patch } from "../../remote/desk/bridge";
 import { arrangement } from "../conversation-list";
-import { BOSS_PREFIX, emptyRun, leadOf, reconcileRun } from "../engine";
+import { BOSS_PREFIX, emptyRun, leadOf, reconcileRun, step } from "../engine";
 import { PROJECT_RUN } from "../store";
-import type { Office, OfficeRun, PermissionAsk } from "../types";
+import type { Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun, PermissionAsk } from "../types";
 import { COMMAND, deskFixture, makeOffice } from "./desk.fixture";
 
 vi.mock("../../provider-probe", () => ({ probeForChat: vi.fn(async () => "unknown") }));
@@ -22,6 +22,17 @@ const question = (run: OfficeRun, office: Office, id = "q1", text = "どちら�
   run.asks = [{ id, route: "job", rev: 1, kind: "question", staffId, text, state: "shown" } as NonNullable<OfficeRun["asks"]>[number]];
   run.staff[staffId].status = "waiting";
 };
+/** 受け取った操作を、画面と同じ決まりで会話に反映する。渡した先（AI への合図）を返す。 */
+function applied({ office, live, dispatch }: ReturnType<typeof deskFixture>) {
+  const effects: OfficeEffect[] = [];
+  dispatch.mockImplementation((input) => {
+    const before = live.get(office.id)!, after = step(before, office, input, "ja");
+    live.set(office.id, after.run);
+    effects.push(...after.effects);
+    return after.run !== before;
+  });
+  return effects;
+}
 const permission = (office: Office, patch: Partial<PermissionAsk> = {}): PermissionAsk =>
   ({ id: "p1", staffId: leadOf(office)!.id, requestId: "r1", toolName: "Bash", text: "npm test", complete: true, at: 30, ...patch } as PermissionAsk);
 
@@ -191,7 +202,7 @@ it("表示中の質問があれば、送った文をその質問への答えと�
   chat(desk, office.id);
   question(run, office);
   // 端末がまだ見ていない質問への答えにはしない
-  expect(say(desk, office.id, "続きをお願い")).toBe("changed");
+  expect(say(desk, office.id, "続きをお願い")).toBe("asking");
   const shown = chat(desk, office.id);
   expect(shown.head.send).toBe("now");
   expect(shown.rows.q1).toMatchObject({ kind: "say", text: "どちらにしますか？" });
@@ -202,6 +213,27 @@ it("表示中の質問があれば、送った文をその質問への答えと�
   expect(say(desk, office.id, "右の案で")).toBe("changed");
 });
 
+it("預かっていた指示は、預けた時に出ていた質問で比べる。あとから出た質問の答えにも、終わった質問の代わりの指示にもしない", () => {
+  const { office, desk, run, dispatch, answer } = deskFixture();
+  const send = (asked: string | null | undefined, text = "表も作って") => desk.act(COMMAND, { op: "chat.send", args: { id: office.id, text, asked } });
+  expect(chat(desk, office.id).head.asked).toBeNull();
+  expect(send(null)).toBeUndefined();
+  question(run, office);
+  // 預かりを渡す前に、端末は会話を読み直す。それで「見た」ことにはしない
+  const { asked } = chat(desk, office.id).head;
+  expect(asked).toBe("q1");
+  expect(send(null)).toBe("asking");
+  expect(send("q0")).toBe("changed");
+  expect(answer).not.toHaveBeenCalled();
+  expect(send(asked, "右の案で")).toBeUndefined();
+  expect(answer).toHaveBeenCalledWith("右の案で", "q1");
+  run.asks = [];
+  run.log = [];
+  chat(desk, office.id);
+  expect(send(asked, "右の案で")).toBe("changed");
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
 it("見せていない線から、質問のある会話へは入れない", () => {
   const { office, desk, run, answer, dispatch } = deskFixture();
   question(run, office);
@@ -210,7 +242,7 @@ it("見せていない線から、質問のある会話へは入れない", () =
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-it("許可の返事を待つ間は指示を受けず、札の番号が同じときだけ一度だけ答えを渡す", () => {
+it("許可の返事を待つ間は指示を受けず、札の番号が同じときだけ答えを渡す", () => {
   const { office, desk, run, dispatch } = deskFixture();
   run.permissions.push(permission(office));
   const { head: shown } = chat(desk, office.id);
@@ -226,18 +258,57 @@ it("許可の返事を待つ間は指示を受けず、札の番号が同じと�
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
-it("成果物の確認は、表示した番号を付けて一度だけ渡し、直しを頼むときは一言が要る", () => {
-  const { office, desk, dispatch, run, lead } = deskFixture();
-  run.approval = { id: "answer1", staffId: lead.id, title: "確認", body: "確認してください", file: null, at: 1 };
-  const { head: shown } = chat(desk, office.id);
-  const reply = (answer: Answer) => desk.act(COMMAND, { op: "chat.answer", args: { id: office.id, ask: shown.asks[0].id, answer } });
-  expect(reply({ kind: "deny" })).toBe("bad");
-  expect(reply({ kind: "deny", note: "表を足して" })).toBeUndefined();
-  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ t: "approve", approvalId: "answer1", ok: false, comment: "表を足して" }));
-  expect(reply({ kind: "allow" })).toBeUndefined();
-  run.approval.id = "answer2";
-  expect(reply({ kind: "allow" })).toBe("changed");
-  expect(dispatch).toHaveBeenCalledTimes(2);
+it("成果物の確認は、表示した番号を付けて渡し、直しを頼むときは一言が要る", () => {
+  const show = () => {
+    const made = deskFixture(), { office, desk, run, lead } = made;
+    run.approval = { id: "answer1", staffId: lead.id, title: "確認", body: "確認してください", file: null, at: 1 };
+    const [{ id: ask }] = chat(desk, office.id).head.asks;
+    return { ...made, reply: (answer: Answer) => desk.act(COMMAND, { op: "chat.answer", args: { id: office.id, ask, answer } }) };
+  };
+  const deny = show();
+  expect(deny.reply({ kind: "deny" })).toBe("bad");
+  expect(deny.reply({ kind: "deny", note: "表を足して" })).toBeUndefined();
+  expect(deny.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ t: "approve", approvalId: "answer1", ok: false, comment: "表を足して" }));
+  const ok = show();
+  expect(ok.reply({ kind: "allow" })).toBeUndefined();
+  expect(ok.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ t: "approve", approvalId: "answer1", ok: true }));
+  const moved = show();
+  moved.run.approval!.id = "answer2";
+  expect(moved.reply({ kind: "allow" })).toBe("changed");
+  expect(moved.dispatch).not.toHaveBeenCalled();
+});
+
+it("同じ札・同じ順番待ちを2回押しても、入るのは1回だけ", () => {
+  // 許可
+  const allow = deskFixture(), effects = applied(allow);
+  allow.run.permissions.push(permission(allow.office));
+  allow.run.staff[allow.lead.id] = { ...allow.run.staff[allow.lead.id], started: true, status: "waiting" };
+  const answer = (made: typeof allow, value: Answer) => {
+    const [{ id: ask }] = chat(made.desk, made.office.id).head.asks;
+    return () => made.desk.act(COMMAND, { op: "chat.answer", args: { id: made.office.id, ask, answer: value } });
+  };
+  const press = answer(allow, { kind: "allow" });
+  expect([press(), press()]).toEqual([undefined, "changed"]);
+  expect(effects.filter((effect) => effect.t === "permission")).toHaveLength(1);
+  // 確認
+  const review = deskFixture(), sends = applied(review);
+  let run = emptyRun(review.office), at = 10;
+  for (const input of [{ t: "boss", text: "作って", at: at++ }, { t: "started", staffId: review.lead.id, sessionKey: "s" },
+    ...[{ kind: "assistant_text", text: "[[確認:この案で進めます]]\n1. 見出し\n[[/確認]]" }, { kind: "result", subtype: "success" }]
+      .map((ev) => ({ t: "agent", staffId: review.lead.id, ev, at: at++ }))] as OfficeInput[]) run = step(run, review.office, input, "ja").run;
+  review.live.set(review.office.id, run);
+  const reject = answer(review, { kind: "deny", note: "3行に収めて" });
+  expect([reject(), reject()]).toEqual([undefined, "changed"]);
+  expect(sends.filter((effect) => effect.t === "send")).toEqual([expect.objectContaining({ text: expect.stringContaining("3行に収めて") })]);
+  // 順番待ちの取り消し
+  const queued = deskFixture();
+  applied(queued);
+  queued.run.busy = true;
+  queued.run.pending = [BOSS_PREFIX + "表も作って", BOSS_PREFIX + "グラフも"];
+  const item = chat(queued.desk, queued.office.id).head.queue![0].id;
+  const drop = () => queued.desk.act(COMMAND, { op: "queue.drop", args: { id: queued.office.id, item } });
+  expect([drop(), drop()]).toEqual([undefined, "changed"]);
+  expect(queued.live.get(queued.office.id)!.pending).toEqual([BOSS_PREFIX + "グラフも"]);
 });
 
 it("順番待ちの指示を見せ、選んだ1件だけを取り消す", () => {
@@ -250,13 +321,16 @@ it("順番待ちの指示を見せ、選んだ1件だけを取り消す", () => 
   expect(queue!.map((item) => item.text)).toEqual(["表も作って", "グラフも", "表も作って"]);
   expect(new Set(queue!.map((item) => item.id)).size).toBe(3);
   const drop = (item: string) => desk.act(COMMAND, { op: "queue.drop", args: { id: office.id, item } });
-  expect(drop(queue![1].id)).toBeUndefined();
-  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "revise_queue", queue: run.pending, index: 2, change: "remove" }));
-  // 前の行が先に進んでも、選んだ文は変わらない
-  run.pending = run.pending.slice(1);
-  expect(drop(queue![1].id)).toBeUndefined();
-  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ index: 1 }));
   expect(drop("none")).toBe("changed");
+  // 前の行が先に進んでも、選んだ文は変わらない
+  const before = run.pending;
+  run.pending = before.slice(1);
+  expect(drop(queue![1].id)).toBeUndefined();
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ t: "revise_queue", queue: run.pending, index: 1, change: "remove" }));
+  run.pending = before;
+  expect(drop(queue![2].id)).toBeUndefined();
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ index: 3 }));
+  expect(dispatch).toHaveBeenCalledTimes(2);
 });
 
 it("止めるのは、画面に出ていたその仕事だけ", () => {
@@ -269,6 +343,30 @@ it("止めるのは、画面に出ていたその仕事だけ", () => {
   expect(stop(turn)).toBe("changed");
   expect(stop(chat(desk, office.id).head.turn)).toBeUndefined();
   expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "stop" }));
+});
+
+it.each([true, false])("止めるか確かめている間に次の指示へ進んだら、次の指示までは止めない（並行で受ける %s）", (parallel) => {
+  const { office, desk, live, lead, dispatch } = deskFixture();
+  let run = emptyRun(office), at = 10;
+  const go = (input: OfficeInput) => { live.set(office.id, run = step(run, office, input, "ja").run); };
+  const reply = (ev: OfficeAgentEvent) => go({ t: "agent", staffId: lead.id, ev, at: at++ });
+  const stop = (turn: string | undefined) => desk.act(COMMAND, { op: "chat.stop", args: { id: office.id, turn: turn! } });
+  go({ t: "boss", text: "調べて", at: at++, parallel });
+  go({ t: "started", staffId: lead.id, sessionKey: "s" });
+  const first = chat(desk, office.id).head;
+  expect(first.busy).toBe(true);
+  // 返事の文が増えても、順番待ちに足しても、止めたい仕事は同じ
+  reply({ kind: "assistant_text", text: "調べています。" });
+  go({ t: "boss", text: "表も作って", at: at++, parallel });
+  expect(chat(desk, office.id).head).toMatchObject({ turn: first.turn, queue: [{ text: "表も作って" }] });
+  reply({ kind: "result", subtype: "success" });
+  const next = chat(desk, office.id).head;
+  expect(next).toMatchObject({ busy: true });
+  expect(next.queue).toBeUndefined();
+  expect(stop(first.turn)).toBe("changed");
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(stop(next.turn)).toBeUndefined();
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "stop" }));
 });
 
