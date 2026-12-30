@@ -1,7 +1,9 @@
 //! 変更画面から明示的に依頼されたときだけ、GitHub CLI で一覧を読み込む。
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 pub(super) mod actions;
@@ -96,19 +98,19 @@ async fn query(args: &[String]) -> Result<Vec<u8>, String> {
     query_limited(args, LIMIT).await
 }
 
-/// 頼んだ側が消えたら道具も終わる形。標準エラーは捨てる（要るところだけ付け直す）。
-fn tied(cli: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    cli.stdin(Stdio::null())
+fn gh(args: &[String]) -> tokio::process::Command {
+    tool("gh", args)
+}
+
+/// 質問や更新の案内を挟ませずに gh を動かす形。持ち主が消えたら終わる。標準エラーは捨てる（要るところだけ付け直す）。
+/// 試験は、gh の代わりの道具をこの形で起こす。
+fn tool(name: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> tokio::process::Command {
+    let mut cli = super::build_silent_command(name);
+    cli.args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-}
-
-/// 質問や更新の案内を挟ませずに gh を動かす形。
-fn gh(args: &[String]) -> tokio::process::Command {
-    let mut cli = super::build_silent_command("gh");
-    tied(&mut cli)
-        .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -121,27 +123,43 @@ async fn start(command: impl FnOnce() -> tokio::process::Command + Send + 'stati
     tokio::task::spawn_blocking(move || command().spawn()).await.map_err(std::io::Error::other)?
 }
 
+/// 待つのをやめた後も、gh を動かしておく長さ。
+const FINISH: Duration = Duration::from_secs(120);
+
+/// 呼んだ側が待つのをやめても、終わるまで続ける。
+/// 新しい gh は、期限の近い鍵を入れ替えてから使う。その途中で止めると鍵を失い、サインインし直しになる。
+async fn finish<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
+    tokio::spawn(tokio::time::timeout(FINISH, work)).await.ok()?.ok()
+}
+
+/// 道具を1回動かして、終わり方と本文を受け取る。
+async fn run(
+    command: impl FnOnce() -> tokio::process::Command + Send + 'static,
+    limit: u64,
+) -> Result<(Option<i32>, Vec<u8>), String> {
+    let work = finish(async move {
+        let mut child = start(command).await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "GITHUB_MISSING",
+            _ => "GITHUB_QUERY",
+        })?;
+        let mut data = Vec::new();
+        if let Some(output) = child.stdout.take() {
+            output.take(limit + 1).read_to_end(&mut data).await.map_err(|_| "GITHUB_QUERY")?;
+        }
+        if data.len() as u64 > limit {
+            return Err("GITHUB_LARGE");
+        }
+        Ok((child.wait().await.map_err(|_| "GITHUB_QUERY")?.code(), data))
+    });
+    work.await.unwrap_or(Err("GITHUB_QUERY")).map_err(str::to_owned)
+}
+
 async fn query_limited(args: &[String], limit: u64) -> Result<Vec<u8>, String> {
-    let mut child = gh(args).spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => "GITHUB_MISSING",
-        _ => "GITHUB_QUERY",
-    })?;
-    let mut data = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or("GITHUB_QUERY")?
-        .take(limit + 1)
-        .read_to_end(&mut data)
-        .await
-        .map_err(|_| "GITHUB_QUERY")?;
-    if data.len() as u64 > limit {
-        return Err("GITHUB_LARGE".into());
+    let args = args.to_vec();
+    match run(move || gh(&args), limit).await? {
+        (Some(0), data) => Ok(data),
+        _ => Err("GITHUB_QUERY".into()),
     }
-    if !child.wait().await.map_err(|_| "GITHUB_QUERY")?.success() {
-        return Err("GITHUB_QUERY".into());
-    }
-    Ok(data)
 }
 
 #[derive(Deserialize)]
@@ -411,6 +429,42 @@ mod tests {
         assert!(issues.iter().any(|arg|arg.ends_with("labels,assignees")));
         assert!(issues.contains(&"github.com/team/app".to_string()));
     }
+    #[tokio::test]
+    async fn a_tool_is_left_to_finish_after_the_wait_is_over() {
+        // 1秒ほどかかって、最後に印を残す道具。途中で止めると、印は残らない。
+        let place = tempfile::tempdir().unwrap();
+        let folder = place.path().to_owned();
+        let slow = move || {
+            let mut slow = if cfg!(windows) {
+                tool("cmd", &["/C", "ping -n 2 127.0.0.1 >NUL & echo done> finished"])
+            } else {
+                tool("sh", &["-c", "sleep 1; echo done > finished"])
+            };
+            slow.current_dir(folder);
+            slow
+        };
+        assert!(tokio::time::timeout(Duration::from_millis(200), run(slow, LIMIT)).await.is_err());
+        let mark = place.path().join("finished");
+        assert!(!mark.exists());
+        for _ in 0..100 {
+            if mark.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("待つのをやめたら、道具も止めてしまった");
+    }
+
+    #[tokio::test]
+    async fn the_way_a_tool_ended_is_told_apart() {
+        let shell = |line: &'static str| move || if cfg!(windows) { tool("cmd", &["/C", line]) } else { tool("sh", &["-c", line]) };
+        let (code, data) = run(shell("echo ok"), LIMIT).await.unwrap();
+        assert_eq!((code, String::from_utf8(data).unwrap().trim()), (Some(0), "ok"));
+        assert_eq!(run(shell("exit 4"), LIMIT).await.unwrap(), (Some(4), vec![]));
+        assert_eq!(run(shell("echo ok"), 1).await.unwrap_err(), "GITHUB_LARGE");
+        assert_eq!(run(|| tool("unicrew-no-such-tool", &[""; 0]), LIMIT).await.unwrap_err(), "GITHUB_MISSING");
+    }
+
     #[test]
     fn review_and_conflicts_are_independent_and_unknown_is_not_approval() {
         for (mergeable, decision, conflict, review) in [

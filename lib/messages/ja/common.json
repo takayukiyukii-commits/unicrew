@@ -573,7 +573,7 @@
   "devices.relayTimeout": "15秒以内につながりませんでした。通信を確認して、もう一度お試しください。",
   "devices.approved": "許可したスマホ",
   "devices.phoneControl": "操作もできる",
-  "devices.phoneAllow": "許可",
+  "devices.phoneAllow": "許可する",
   "devices.phoneRevoke": "許可を取り消す",
   "devices.phoneOnline": "接続中",
   "devices.phoneOffline": "未接続",

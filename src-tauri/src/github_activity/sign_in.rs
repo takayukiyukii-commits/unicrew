@@ -11,12 +11,14 @@ const STOPPED: &str = "GITHUB_SIGNIN_STOPPED";
 const WAIT: Duration = Duration::from_secs(16 * 60);
 /// アプリを閉じるときに、gh が片づくのを待つ時間。
 const LEAVE: Duration = Duration::from_millis(500);
-static WAITING: Mutex<Waiting> = Mutex::new(Waiting { now: None, stopped: String::new() });
+/// 始まる前にやめた待ちを、いくつまで覚えておくか。
+const STOPS: usize = 16;
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting { now: None, stopped: Vec::new() });
 
 struct Waiting {
     now: Option<Attempt>,
-    /// 最後にやめた待ちの名前。画面からの「始める」が「やめる」より後に届いても、始めない。
-    stopped: String,
+    /// 始まる前にやめた待ちの名前。画面からの「始める」が「やめる」より後に届いても、始めない。
+    stopped: Vec<String>,
 }
 
 struct Attempt {
@@ -33,7 +35,8 @@ fn waiting() -> MutexGuard<'static, Waiting> {
 /// 前の待ちを終えて、次の待ちを置く。もうやめた待ちなら置かない。
 fn begin(next: Attempt) -> bool {
     let mut waiting = waiting();
-    if waiting.stopped == next.id {
+    if let Some(at) = waiting.stopped.iter().position(|id| *id == next.id) {
+        waiting.stopped.remove(at);
         return false;
     }
     if let Some(before) = waiting.now.replace(next) {
@@ -47,8 +50,12 @@ fn stop(id: String) {
     let mut waiting = waiting();
     if let Some(now) = waiting.now.take_if(|now| now.id == id) {
         let _ = now.stop.send(());
+        return;
     }
-    waiting.stopped = id;
+    if waiting.stopped.len() == STOPS {
+        waiting.stopped.remove(0);
+    }
+    waiting.stopped.push(id);
 }
 
 /// アプリが終わるとき。待たずに終わると、gh だけが番号の切れるまで残る。
@@ -121,7 +128,7 @@ pub(crate) fn github_sign_in_stop(id: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::tool, *};
 
     #[tokio::test]
     async fn only_the_one_time_code_reaches_the_screen() {
@@ -136,13 +143,12 @@ mod tests {
 
     /// 番号を待っている gh の代わりに、長く動き続ける道具。
     fn slow(output: std::io::PipeWriter) -> Command {
-        let (name, args): (_, &[&str]) = if cfg!(windows) {
-            ("ping", &["-n", "60", "127.0.0.1"])
+        let mut slow = if cfg!(windows) {
+            tool("ping", &["-n", "60", "127.0.0.1"])
         } else {
-            ("sh", &["-c", "echo; exec sleep 60"])
+            tool("sh", &["-c", "echo; exec sleep 60"])
         };
-        let mut slow = Command::new(name);
-        super::super::tied(&mut slow).args(args).stdout(output).stderr(Stdio::piped());
+        slow.stdout(output).stderr(Stdio::piped());
         slow
     }
 
@@ -168,6 +174,19 @@ mod tests {
         stop("early".into());
         assert!(!begin(attempt("early").0));
         assert!(waiting().now.is_none());
+        // 番号が出ないうちに、2回押して2回やめた。遅れて届いたどちらも始めず、その後に押した分も止めない。
+        stop("early".into());
+        stop("again".into());
+        let (later, mut still, _later) = attempt("later");
+        assert!(begin(later));
+        assert!(!begin(attempt("early").0) && !begin(attempt("again").0));
+        assert!(still.try_recv().is_err_and(|e| e == oneshot::error::TryRecvError::Empty));
+        stop("later".into());
+        assert!(waiting().now.is_none());
+        // 始まらなかった分が、溜まり続けない。
+        (0..STOPS * 3).for_each(|n| stop(n.to_string()));
+        assert_eq!(waiting().stopped.len(), STOPS);
+        assert!(!begin(attempt(&(STOPS * 3 - 1).to_string()).0));
 
         // 動いている道具も、やめたら残らない。
         let run = |id: &'static str| {
@@ -180,13 +199,12 @@ mod tests {
             (work, output)
         };
         let ended = |mut output: std::io::PipeReader| {
-            // 書く側が終わったときだけ、最後まで読める。
+            // 書く側が終わったときだけ、最後まで読める。読むのに失敗しただけなら、終わったことにしない。
             let (done, end) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = std::io::copy(&mut output, &mut std::io::sink());
-                let _ = done.send(());
+                let _ = done.send(std::io::copy(&mut output, &mut std::io::sink()).is_ok());
             });
-            end.recv_timeout(LEAVE * 4).is_ok()
+            end.recv_timeout(LEAVE * 4) == Ok(true)
         };
         let (work, output) = run("one");
         stop("one".into());
