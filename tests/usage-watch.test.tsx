@@ -119,11 +119,45 @@ it("聞けなかったら前の値を残し、間を空けながら聞き直す�
   for (let minute = 0; minute < 12; minute++) { const before = asked("claude"); await wait(MINUTE); times.push(asked("claude") - before); }
   // 1分後・2分後・4分後・5分後
   expect(times.reduce((sum, n) => sum + n)).toBe(4);
+  await wait(MINUTE);
   await draw(<View on={false} />);
   fake.usage.mockImplementation(async () => five(61));
   await draw(<View />);
   expect(left("claude/default")).toEqual([61]);
   expect(shown.checked["claude/default"].problem).toBeUndefined();
+});
+
+it("画面を行き来するたびには、調べ直しも聞き直しもしない。1分たっていれば、戻ったときに調べる", async () => {
+  fake.profiles.mockResolvedValue([profile]);
+  fake.usage.mockImplementation(async (provider: Provider, id?: string) => {
+    if (provider === "claude") throw "QUOTA_NONE";
+    if (id) throw "QUOTA_LOGIN";
+    throw "QUOTA_UNAVAILABLE";
+  });
+  await draw(<View />);
+  const counts = () => [fake.probe.mock.calls.length, fake.profiles.mock.calls.length, asked()];
+  const first = counts();
+  expect(first).toEqual([3, 1, 3]);
+  for (let i = 0; i < 4; i++) {
+    await wait(1_500);
+    await draw(<View on={false} />);
+    await wait(1_500);
+    await draw(<View />);
+  }
+  expect(counts()).toEqual(first);
+  await draw(<View on={false} />);
+  await wait(MINUTE);
+  await draw(<View />);
+  expect(counts()).toEqual([6, 2, 6]);
+});
+
+it("Claude を契約から API キーに切り替えたあとは、画面を開き直せばすぐ変わる", async () => {
+  await draw(<View />);
+  expect(shown.targets.find((target) => target.provider === "claude")!.method).toBe("ask");
+  await draw(<View on={false} />);
+  fake.key = true;
+  await draw(<View />);
+  expect(shown.targets.find((target) => target.provider === "claude")!.method).toBe("none");
 });
 
 it("契約の枠が無いと分かったら、理由を出して、5分は聞かない", async () => {
@@ -156,9 +190,23 @@ it("担当の AI でも、つながっていると分かるまで聞かない。
   expect(asked("codex")).toBe(0);
 });
 
+it("CLI が入っていない PC では、登録した接続にも聞かず、入っていないと出す。実行ファイルを自分で選んだ接続には聞く", async () => {
+  const own: CliEntry = { ...profile, id: "b".repeat(64), name: "別の版", custom: true };
+  fake.profiles.mockResolvedValue([profile, own]);
+  let found = (_state: string) => {};
+  fake.probe.mockImplementation((provider: Provider) => provider === "codex" ? new Promise((done) => { found = done; }) : Promise.resolve("not_installed"));
+  await draw(<View />);
+  expect(shown.targets.map((target) => [target.name, target.method])).toEqual([["仕事用", "wait"], ["別の版", "ask"]]);
+  await act(async () => found("not_installed"));
+  await wait(12 * MINUTE);
+  expect(shown.targets.map((target) => [target.name, target.method])).toEqual([["仕事用", "missing"], ["別の版", "ask"]]);
+  expect(new Set(fake.usage.mock.calls.map(([, id]) => id))).toEqual(new Set([own.id]));
+  expect(left("codex/" + own.id)).toEqual([40]);
+});
+
 it("登録した接続がまだログインしていなければ、理由を出し、早めの聞き直しはしない。ログインが終わったら、すぐ聞く", async () => {
   fake.profiles.mockResolvedValue([profile]);
-  fake.probe.mockResolvedValue("not_installed");
+  fake.probe.mockImplementation(async (provider: Provider) => provider === "codex" ? "needs_login" : "not_installed");
   fake.usage.mockRejectedValue("QUOTA_LOGIN");
   let tell = (_ok: boolean, _id: string) => {};
   const listen = async (handlers: { onDone?: (ok: boolean, id: string) => void }) => { tell = (ok, id) => handlers.onDone?.(ok, id); return () => {}; };

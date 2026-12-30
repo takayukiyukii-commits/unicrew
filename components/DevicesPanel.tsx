@@ -315,8 +315,8 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
         <div className="space-y-4 break-words p-4 text-[13px] leading-5">
           {state.deskAsk&&<section className="phone-requests" role="group" data-desk-request="">
             <h3 className="font-semibold">{getLocale()==="en"?"Allow this device in RUNner?":"この端末のRUNnerを許可しますか？"}　{state.deskAsk.code}</h3>
-            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC.":"自分のスマホかブラウザに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話をすべて読めるようになります。"}</p>
-            {state.deskAsk.control&&<p>{getLocale()==="en"?"It can also send instructions, stop work and answer requests.":"指示の送信、仕事の停止、確認への回答もできます。"}</p>}
+            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC, and the names and usage of your connected AIs.":"自分のスマホかブラウザに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話すべてと、つないでいるAIの名前や使用量を見られるようになります。"}</p>
+            {state.deskAsk.control&&<p>{getLocale()==="en"?"It can also send instructions and files, cancel queued instructions, stop work, answer requests, change the AI and model, and organize conversations.":"指示や資料の送信、順番待ちの指示の取り消し、仕事の停止、確認への回答、AIとモデルの変更、会話の整理もできます。"}</p>}
             <div className="phone-actions">
               <button type="button" className="phone-button" onClick={()=>state.deskAsk?.answer(false)}>{getLocale()==="en"?"Decline":"断る"}</button>
               <button type="button" className="phone-button phone-primary" onClick={()=>state.deskAsk?.answer(true)}>{getLocale()==="en"?"Allow":"許可する"}</button>
@@ -333,7 +333,7 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
           {profile?.phase==="paired"&&info?.available&&!state.keptOffline&&!profile.closing&&!share&&!state.deskKept&&profile.limits?.remote!=="off"&&
             <section className="phone-box phone-intro" data-desk-offer="">
               <h3 className="phone-title">{getLocale()==="en"?"RUNner · Early access":"RUNner 先行利用"}</h3>
-              <p>{getLocale()==="en"?"Approved devices can see all supported conversations on this PC, including new ones, and the work assigned to agents. This PC remembers device permissions and reconnects by itself after UNICREW restarts. It stays awake while connected; you can change that here at any time.":"このPCの共有対象の会話すべてと担当の作業を、許可した端末に表示します。新しく作る会話も含みます。端末の許可はこのPCに保存します。UNICREWを起動し直したあとも、自動でつながります。つながっている間は、PCをスリープさせません（この窓でいつでも変えられます）。"}</p>
+              <p>{getLocale()==="en"?"Approved devices can see all supported conversations on this PC, including new ones, the work assigned to agents, and the usage of your connected AIs. This PC remembers device permissions and reconnects by itself after UNICREW restarts. By default, it won't go to sleep by itself while connected and for up to 30 minutes after losing the connection. You can change that here while sharing.":"このPCの共有対象の会話すべてと担当の作業、つないでいるAIの使用量を、許可した端末に表示します。新しく作る会話も含みます。端末の許可はこのPCに保存します。UNICREWを起動し直したあとも、自動でつながります。初期設定では、つながっている間と、途切れてから30分までは、PCを自動ではスリープさせません。共有中に、この窓で切り替えられます。"}</p>
               <button type="button" className="phone-button phone-primary" disabled={!!busy} onClick={()=>void shareDesk()}>
                 <Smartphone size={16}/>{getLocale()==="en"?"Use these conversations in RUNner":"RUNnerでも同じ会話を使う"}</button>
             </section>}

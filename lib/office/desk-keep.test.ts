@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, cb: (e: {
 
 type Link = typeof import("./owner-link");
 const source = { list: () => [], open: () => undefined, chat: () => undefined, settled: () => true } as unknown as DeskSource;
-let pc: { host: string; signed: boolean; remote: string; askOnly: boolean; refuse?: string; scope?: string; asked: string[] };
+let pc: { host: string; signed: boolean; remote: string; askOnly: boolean; refuse?: string; scope?: string; cut?: boolean; asked: string[] };
 let link: Link, close: () => void, ready: boolean;
 const count = (action: string) => pc.asked.filter((name) => name === action).length;
 const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -44,7 +44,7 @@ beforeEach(async () => {
   ready = true;
   pc = { host: "pc-1", signed: true, remote: "control", askOnly: false, asked: [] };
   fake.invoke.mockImplementation(async (cmd: string, args: { scope?: string; request: { action: string; scope?: string } }) => {
-    if (cmd === "remote_relay_status") return { active: !!pc.scope && pc.scope === args.scope, scope: args.scope, revision: 1, connected: true, control: true };
+    if (cmd === "remote_relay_status") return { active: !!pc.scope && pc.scope === args.scope, scope: args.scope, revision: 1, connected: !pc.cut, control: true };
     if (cmd !== "owner_link") return true;
     const { action, scope } = args.request;
     pc.asked.push(action);
@@ -168,6 +168,23 @@ it("つながってもすぐ切れるのが続いたら、断られ続けたと�
   await drop(120_000);
   await drop(1000);
   expect((starts[1] - starts[0]) / 1000).toBeLessThanOrEqual(15);
+});
+
+it("同じ共有の中で切れていた時間は、つながっていた時間に数えない。1分続けてつながった線は、その後に途切れてから終わっても、初めの段に戻す", async () => {
+  await turnOn();
+  /** つながっていた秒と切れていた秒を順に過ごしてから共有が終わり、つなぎ直すまでの秒。 */
+  const next = async (...spans: number[]) => {
+    for (const [i, seconds] of spans.entries()) { pc.cut = i % 2 === 1; await later(seconds * 1000); }
+    pc.cut = false;
+    end("CONNECTION_ENDED");
+    const from = Date.now();
+    for (let i = 0; i < 700 && !link.ownerStatus().share; i++) await later(1000);
+    return (Date.now() - from) / 1000;
+  };
+  for (let i = 0; i < 4; i++) await next(1);
+  // 5分待ちの段。80秒たっていても、続けてつながっていたのは5秒だけ
+  expect(await next(5, 70, 5)).toBeGreaterThan(200);
+  expect(await next(65, 70, 5)).toBeLessThanOrEqual(5);
 });
 
 it("電波が切れたり戻ったりを繰り返しても、そのたびには聞かない。長く切れていたあとに戻ったら、10秒の段から試す", async () => {

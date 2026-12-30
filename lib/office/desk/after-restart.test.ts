@@ -1,6 +1,7 @@
 /**
- * 担当が動いている途中で UNICREW が閉じ、開き直したあと。質問・確認をした仕事は止まっていて、返事を渡す先が無い。
- * PC の画面で開いている会話でも、閉じている会話でも、端末から書いた文を失わず、続きの指示として AI に渡す。
+ * 質問・確認をした仕事が止まったあとに、端末から届いた返事。
+ * UNICREW が途中で閉じて止まったのなら、書いた文を失わず、続きの指示として AI に渡す。
+ * 本人が止めたのなら、止める前に書いた返事では動かさない。
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
@@ -10,6 +11,7 @@ import { agentSend } from "../../tauri";
 import { agentAddress, agentSessionKey } from "../agents";
 import { emptyRun, leadOf, reconcileRun, step } from "../engine";
 import { LiveConversations } from "../live-conversations";
+import { askedId } from "../owner-ready";
 import { OfficeRunner, type RunnerHost } from "../runner";
 import { __resetStoreForTest, loadRun, needsRecoverySave, PROJECT_RUN, saveOffices, saveRun } from "../store";
 import type { Office, OfficeAgentEvent, OfficeInput, OfficeRun } from "../types";
@@ -33,13 +35,13 @@ beforeEach(() => {
 });
 afterEach(() => { close?.(); close = undefined; vi.useRealTimers(); vi.clearAllMocks(); localStorage.clear(); });
 
-/** 担当1人がまだ動いているうちに、取りまとめ役が text で返した記録。 */
-function working(office: Office, text: string): OfficeRun {
+/** 担当1人がまだ動いているうちに、取りまとめ役が text で返した記録。parallel が false なら、仕事に番号の無い会話。 */
+function working(office: Office, text: string, parallel = true): OfficeRun {
   let run = emptyRun(office), at = 10;
   const lead = leadOf(office)!, member = office.staff.find((staff) => !staff.lead)!;
   const go = (input: OfficeInput) => { run = step(run, office, input, "ja").run; };
   const reply = (ev: OfficeAgentEvent) => go({ t: "agent", staffId: lead.id, ev, at: at++ });
-  go({ t: "boss", text: "作って", at: at++, parallel: true });
+  go({ t: "boss", text: "作って", at: at++, parallel });
   go({ t: "started", staffId: lead.id, sessionKey: agentSessionKey(office, lead) });
   reply({ kind: "cli_session_id", cli_session_id: "s-1" });
   reply({ kind: "assistant_text", text: "担当に頼みます。" });
@@ -49,26 +51,30 @@ function working(office: Office, text: string): OfficeRun {
   return run;
 }
 
-/** 開き直したあとの、端末から見える会話。shown なら PC の画面でその会話を開いている。 */
-async function reopened(text: string, shown: boolean) {
+/** 端末から見える、record の会話。shown なら PC の画面でその会話を開いている。live なら、UNICREW を閉じずにそのまま。 */
+async function desktop(record: (office: Office) => OfficeRun, shown: boolean, live = false) {
   const open = makeOffice("open"), office = makeOffice("work"), offices = [open, office];
   expect(saveOffices(offices)).toBe(true);
-  const stopped = reconcileRun(working(office, text), office, { afterRestart: true, locale: "ja" });
-  localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(stopped));
+  const saved = record(office);
+  localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(saved));
   const front = shown ? office : open;
   let run = loadRun(front);
+  if (shown && live) run = saved;
   if (shown) expect(saveRun(run, needsRecoverySave(run))).toBe(true);
   const host: RunnerHost = { getRun: () => run, setRun: (next) => { run = next; }, getOffice: () => front, getLocale: () => "ja", getSettings: loadSettings };
-  const runner = new OfficeRunner(host), live = new LiveConversations(vi.fn(), vi.fn());
+  const runner = new OfficeRunner(host), behind = new LiveConversations(vi.fn(), vi.fn());
   await runner.attach();
-  close = () => { live.close(); runner.dispose(); };
-  const source = deskSource({ offices: () => offices, office: () => front, run: () => run, runner: () => runner, live: () => live, settings: loadSettings,
+  close = () => { behind.close(); runner.dispose(); };
+  const source = deskSource({ offices: () => offices, office: () => front, run: () => run, runner: () => runner, live: () => behind, settings: loadSettings,
     routine: () => false, editing: () => false, moving: () => false, failed: () => ({ run: false, offices: false }), publish: () => {}, assign: () => false,
-    begin: (item, saved, input) => live.startForOwner(item, saved, input, host, () => new OfficeRunner(host)) });
+    begin: (item, saved, input) => behind.startForOwner(item, saved, input, host, () => new OfficeRunner(host)) });
   const desk = new OfficeDesk(() => source, () => true, () => false);
   return { desk, id: office.id, table: () => desk.table({ ch: "chat", id: office.id, limit: 60 }) as Tables["chat"],
-    current: () => shown ? run : live.deskChat(office)!.run };
+    current: () => shown ? run : behind.deskChat(office)!.run };
 }
+/** 担当が動いている途中で UNICREW が閉じ、開き直した。 */
+const reopened = (text: string, shown: boolean) =>
+  desktop((office) => reconcileRun(working(office, text), office, { afterRestart: true, locale: "ja" }), shown);
 const sent = () => String(vi.mocked(agentSend).mock.calls.at(-1)?.[1]);
 
 it.each([["PC の画面で開いている", true], ["閉じている", false]] as const)("%s会話：止まった仕事への確認には返事を出させず、中身と、続きを頼めることを見せる", async (_, shown) => {
@@ -99,4 +105,39 @@ it.each([["PC の画面で開いている", true], ["閉じている", false]] a
   expect(current().pausedRequests ?? []).toEqual([]);
   expect(current().log.map((line) => line.text).join("\n")).not.toContain("どの AI にも");
   expect(table().head.asked).toBeNull();
+});
+
+const stop = (run: OfficeRun, office: Office) => step(run, office, { t: "stop", at: 90 }, "ja").run;
+const cancel = (run: OfficeRun, office: Office) => step(run, office, { t: "job_cancel", job: run.jobId ?? run.jobs![0].id, at: 90 }, "ja").run;
+const restart = (run: OfficeRun, office: Office) => reconcileRun(run, office, { afterRestart: true, locale: "ja" });
+
+it.each([
+  ["会話を止めた", true, stop],
+  ["その仕事だけを取り消した", true, cancel],
+  ["仕事に番号の無い会話を止めた", false, stop],
+  ["止めたあとに UNICREW を開き直した", true, (run: OfficeRun, office: Office) => restart(stop(run, office), office)],
+  ["仕事に番号の無い会話を止めたあとに開き直した", false, (run: OfficeRun, office: Office) => restart(stop(run, office), office)],
+] as const)("本人が PC で%s：止める前に見た質問への答えが届いても、AI を動かさない。止まった会話を見てから書いた答えは渡す", async (_, parallel, ended) => {
+  for (const shown of [true, false]) {
+    vi.mocked(agentSend).mockClear();
+    let before: string | undefined;
+    const { desk, id, table } = await desktop((office) => {
+      const run = working(office, "[[質問]]見出しをどうしますか？[[/質問]]", parallel);
+      before = askedId(office, run);
+      return ended(run, office);
+    }, shown, true);
+    const send = (asked: string | null | undefined) => desk.act(COMMAND, { op: "chat.send", args: { id, text: "短くして", asked } });
+    expect(before).toBeTruthy();
+    // 預かっていた答えを渡すときも、端末は先に会話を読む
+    expect(table().head).toMatchObject({ send: "now", asked: expect.any(String) });
+    expect(send(before)).toBe("changed");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).not.toHaveBeenCalled();
+    expect(send(table().head.asked)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(agentSend).toHaveBeenCalledTimes(1);
+    expect(sent()).toContain("短くして");
+    close?.();
+    close = undefined;
+  }
 });

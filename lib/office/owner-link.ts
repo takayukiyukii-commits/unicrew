@@ -86,7 +86,7 @@ const DESK_WAITS=[10_000,30_000,60_000,300_000,600_000];
 const STEADY=60_000;
 /** 切れてから、戻るのを PC を起こしたまま待つ時間。 */
 const AWAKE_WAIT=30*60_000;
-/** since＝いまの共有で初めてつながった時刻。linked＝つながっているのを最後に見た時刻。hurried＝待ち時間を最後に飛ばした時刻 */
+/** since＝いま続いているつながりの始まり。linked＝つながっているのを最後に見た時刻。hurried＝待ち時間を最後に飛ばした時刻 */
 const again={tries:0,at:0,since:0,linked:0,hurried:0,looked:false};
 function keptDesk(){
   try{return localStorage.getItem(DESK_KEEP)||undefined}
@@ -283,11 +283,8 @@ async function startRelay(started:Sharing,now:number){
     closeConnection();
     // 自分でつなぎ直す間は、「終わりました」と出さない。組織の設定で終わったときだけは、理由を出す
     const resume=started.desk&&!!keptDesk();
-    // すぐ切れたときの待ち時間は、始めたときに1段進めてある。落ち着いてから切れたら、初めの段に戻す
-    if(resume&&again.since&&again.linked-again.since>=STEADY){
-      again.tries=again.at=0;
-      if(error==="CONNECTION_POLICY")waitDesk();
-    }
+    // すぐ切れたときの待ち時間は、始めたときに1段進めてある
+    if(resume&&error==="CONNECTION_POLICY"&&!again.at)waitDesk();
     set({share:undefined,retrying:false,relayReady:false,notice:resume&&error!=="CONNECTION_POLICY"?undefined:connectionError(error)});
   };
   try{
@@ -336,7 +333,12 @@ async function startRelay(started:Sharing,now:number){
         // 受付が止まると、スマホの札の更新も断られる。PC の線が残っている間（最長5分）も「使えます」とは出さない
         const relayClosed=next.issue==="disabled";
         const ready=!!next.connected&&!relayClosed;
-        if(ready){again.linked=Date.now();again.since||=again.linked}
+        if(ready){
+          again.linked=Date.now();
+          again.since||=again.linked;
+          // 落ち着いたら、次に切れたときは初めの段から試す
+          if(again.linked-again.since>=STEADY)again.tries=again.at=0;
+        }else again.since=0;
         const retrying=!ready&&(!!next.issue||!!ui.relayReady||!!ui.retrying);
         if(ready!==ui.relayReady||retrying!==ui.retrying||relayClosed!==!!ui.relayClosed)set({relayReady:ready,retrying,relayClosed});
         await share.tick();

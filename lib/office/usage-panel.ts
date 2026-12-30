@@ -31,15 +31,17 @@ export function usageTargets(profiles: CliEntry[], staff: Provider[], wsl: boole
     const state = states[provider], known = !!state && state !== "unknown";
     const inside = provider === "codex" && wsl;
     // 入っていない・ログインしていないと分かっている AI には聞かない。調べ終わるまで待つ
+    const place = !state ? "wait" : state === "not_installed" ? "missing" : "ask";
     const own: UsageTarget = { provider, key: provider + "/default", method: !quotaProvider(provider) ? "unsupported" :
-      inside ? "wsl" : !state ? "wait" : state === "key" ? "none" : state === "needs_login" ? "login" : state === "not_installed" ? "missing" : "ask" };
+      inside ? "wsl" : state === "key" ? "none" : state === "needs_login" ? "login" : place };
     return [
       // 調べ終わるまでと、入っていない AI は、この会話で使っているときだけ出す
       ...(used.has(provider) || (known && state !== "not_installed") ? [own] : []),
       ...profiles.filter((entry) => entry.provider === provider).map((entry): UsageTarget => ({
         provider, profile: entry.id, name: entry.name, key: provider + "/" + entry.id,
-        // 登録した Antigravity の接続は、契約ではなく従量の Google 接続
-        method: provider === "antigravity" ? "unsupported" : inside ? "wsl" : "ask",
+        // 登録した Antigravity の接続は、契約ではなく従量の Google 接続。
+        // 実行ファイルを自分で選んでいない接続は、この PC に入っている CLI を使う。ログインは接続ごとなので、聞いて確かめる
+        method: provider === "antigravity" ? "unsupported" : inside ? "wsl" : entry.custom ? "ask" : place,
       })),
     ];
   });

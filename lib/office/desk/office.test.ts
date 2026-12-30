@@ -14,7 +14,7 @@ type Desk = ReturnType<typeof deskFixture>["desk"];
 const chat = (desk: Desk, id: string, limit = 40) => desk.table({ ch: "chat", id, limit }) as Tables["chat"];
 const list = (desk: Desk, limit = 20) => desk.table({ ch: "list", limit }) as Tables["list"];
 const head = (desk: Desk) => (desk.table({ ch: "desk" }) as Tables["desk"]).head;
-const say = (desk: Desk, id: string, text: string) => desk.act(COMMAND, { op: "chat.send", args: { id, text } });
+const say = (desk: Desk, id: string, text: string, asked?: string | null) => desk.act(COMMAND, { op: "chat.send", args: { id, text, asked } });
 const read = (desk: Desk, op: string, args: Record<string, unknown>) => desk.read(op, args, () => true);
 const question = (run: OfficeRun, office: Office, id = "q1", text = "どちらにしますか？") => {
   const staffId = leadOf(office)!.id;
@@ -132,8 +132,8 @@ it("付けた資料は、置き場での名前を依頼の最後に足して渡�
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "boss", text: "比べて" + note }));
   // 質問への答え
   question(run, office);
-  chat(desk, office.id);
-  expect(desk.act(COMMAND, send, undefined, names)).toBeUndefined();
+  const { asked } = chat(desk, office.id).head;
+  expect(desk.act(COMMAND, { ...send, args: { ...send.args, asked } }, undefined, names)).toBeUndefined();
   expect(answer).toHaveBeenCalledWith("比べて" + note, "q1");
   // 閉じている会話
   const other = makeOffice("closed");
@@ -197,20 +197,20 @@ it("まだ見せていない会話へは、毎回聞く会話だけに入れる"
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "boss", text: "続き" }));
 });
 
-it("表示中の質問があれば、送った文をその質問への答えとして渡す", () => {
+it("表示中の質問があれば、その印を付けて送った文を答えとして渡す。印の無い文は、質問を見せた後でも答えにしない", () => {
   const { office, desk, run, dispatch, answer } = deskFixture();
-  chat(desk, office.id);
   question(run, office);
-  // 端末がまだ見ていない質問への答えにはしない
-  expect(say(desk, office.id, "続きをお願い")).toBe("asking");
-  const shown = chat(desk, office.id);
-  expect(shown.head.send).toBe("now");
-  expect(shown.rows.q1).toMatchObject({ kind: "say", text: "どちらにしますか？" });
-  expect(say(desk, office.id, " 右の案で ")).toBeUndefined();
-  expect(answer).toHaveBeenCalledWith("右の案で", "q1");
+  const { head, rows } = chat(desk, office.id);
+  expect(head).toMatchObject({ send: "now", asked: expect.any(String) });
+  expect(rows.q1).toMatchObject({ kind: "say", text: "どちらにしますか？" });
+  // 印を送らない版の画面は、預かっていた指示を渡す前に会話を読む。本人が質問を見たかは分からない
+  for (const unseen of [undefined, null, ""]) expect(say(desk, office.id, "表も作って", unseen)).toBe("asking");
+  expect(answer).not.toHaveBeenCalled();
+  expect(say(desk, office.id, " 右の案で ", head.asked)).toBeUndefined();
+  expect(answer.mock.calls).toEqual([["右の案で", "q1"]]);
   expect(dispatch).not.toHaveBeenCalled();
   answer.mockReturnValueOnce(false);
-  expect(say(desk, office.id, "右の案で")).toBe("changed");
+  expect(say(desk, office.id, "右の案で", head.asked)).toBe("changed");
 });
 
 it("預かっていた指示は、預けた時に出ていた質問で比べる。あとから出た質問の答えにも、終わった質問の代わりの指示にもしない", () => {
@@ -356,9 +356,14 @@ it.each([true, false])("止めるか確かめている間に次の指示へ進�
   go({ t: "started", staffId: lead.id, sessionKey: "s" });
   const first = chat(desk, office.id).head;
   expect(first.busy).toBe(true);
-  // 返事の文が増えても、順番待ちに足しても、止めたい仕事は同じ
+  // 返事の文が増えても、順番待ちに足しても、そこから取り消しても、止めたい仕事は同じ
   reply({ kind: "assistant_text", text: "調べています。" });
+  go({ t: "boss", text: "図も作って", at: at++, parallel });
   go({ t: "boss", text: "表も作って", at: at++, parallel });
+  const { queue } = chat(desk, office.id).head;
+  dispatch.mockImplementationOnce((input) => { go(input); return true; });
+  expect(desk.act(COMMAND, { op: "queue.drop", args: { id: office.id, item: queue![0].id } })).toBeUndefined();
+  dispatch.mockClear();
   expect(chat(desk, office.id).head).toMatchObject({ turn: first.turn, queue: [{ text: "表も作って" }] });
   reply({ kind: "result", subtype: "success" });
   const next = chat(desk, office.id).head;
@@ -440,8 +445,7 @@ it("閉じている会話の質問と確認にも、端末から答えられる"
   const first = emptyRun(asked);
   question(first, asked);
   save(asked, reconcileRun(first, asked, { locale: "ja" }));
-  chat(desk, asked.id);
-  expect(say(desk, asked.id, "右の案で")).toBeUndefined();
+  expect(say(desk, asked.id, "右の案で", chat(desk, asked.id).head.asked)).toBeUndefined();
   expect(resume).toHaveBeenLastCalledWith(asked, expect.any(String), { t: "boss", text: "右の案で", askId: "q1", at: expect.any(Number) });
   const second = emptyRun(wants);
   second.approval = { id: "a1", staffId: leadOf(wants)!.id, title: "案", body: "この案で進めます", file: null, at: 9 };

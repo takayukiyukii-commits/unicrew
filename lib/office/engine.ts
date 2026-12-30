@@ -37,7 +37,7 @@ import { collectArtifacts } from "../turn-artifacts";
 import { cleanJobName } from "./job-name";
 import { withoutPapers } from "./paper-names";
 import { busyStaff, cancelJob, closeJobs, confirmStopped, dropHeld, stopUnconfirmed, currentAwaiting, currentHasWork, currentReports, ensureJobId, haltJobs, isActive, jobChoices, jobOf, jobReady, MAX_OPEN_JOBS, openJobCount, parkCurrent, parkedStaff, pendingStaff, pruneJobs, stampTasks, stopPending, syncJobs, turnMatches, unpark } from "./jobs";
-import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
+import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, markStopped, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
 import type { ToolUseBlock } from "../types";
 import {
   delegationMessage,
@@ -772,7 +772,7 @@ function cancelAndStop(run: OfficeRun, office: Office, id: string, at: number, e
     effects.push({ t: "stop", staffId: leadStop.id });
     asked.push(leadStop.id);
   }
-  run = markStopping(run, asked);
+  run = markStopped(markStopping(run, asked), id);
   // 取り消した仕事の確認・まだ出していない質問・自動の答えは取り下げる（答え・OK をほかの仕事に渡さない）。
   // 提示中の質問は開いたまま残す：番号つきで届いた答えは、どの AI にも渡さず元の仕事の番号を付けて止めた指示に残す（answerFate の gone）。
   // 利用者が書いた答え（まだ渡していないもの）は presentAsks が止めた指示に残す。届いたか分からない記録は残す。
@@ -2169,6 +2169,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         pending[index] = BOSS_PREFIX + body;
       } else if (change === "remove") {
         pending.splice(index, 1);
+        run = { ...run, withdrawn: (run.withdrawn ?? 0) + 1 };
         if (ahead !== undefined && index < ahead && run.waitingFiles)
           run = {...run,waitingFiles:{...run.waitingFiles,before:ahead-1}};
       } else {
@@ -2422,7 +2423,7 @@ function stepInner(run0: OfficeRun, office: Office, input: OfficeInput, locale: 
         }
       }
       // 止めた仕事の「送っていない依頼」を次の別の指示へ持ち越さない（止めた仕事を再開させない）
-      const cleared = { ...returnTurnNote(run), permissions: [], unsentNote: undefined, unsentAsked: undefined };
+      const cleared = { ...markStopped(returnTurnNote(run)), permissions: [], unsentNote: undefined, unsentAsked: undefined };
       run = keepsJobs(run)
         ? haltAll(cleared, input.at, locale, effects.flatMap((e) => (e.t === "stop" && e.staffId !== lead.id ? [e.staffId] : [])))
         : closeJobs(dropTurn({ ...cleared, awaiting: [], reports: [] }));

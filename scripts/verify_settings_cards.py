@@ -7,12 +7,12 @@ from verify_chat_recovery import BRIDGE, URL, route, seed, sync_playwright
 MEASURE=r"""e=>{
                 const b=e.closest('.settings-body');
                 const visible=x=>x.getClientRects().length && getComputedStyle(x).visibility!=="hidden";
-                const rows=[...e.querySelectorAll('.set-row, summary, [data-testid=setting-devicesOpen], [data-testid=setting-archiveOpen], [data-testid=setting-displayNames], [data-testid=setting-routines], [data-testid=setting-microphone], .set-heading, .set-agents li, .set-link, .set-field, [data-side-tabs] li, [data-testid=setting-userAccent], [data-settings-sec=shortcuts] ul>li')].filter(visible);
+                const rows=[...e.querySelectorAll('.set-row, summary, [data-testid=setting-devicesOpen], [data-testid=setting-archiveOpen], [data-testid=setting-displayNames], [data-testid=setting-routines], [data-testid=setting-microphone], .set-heading, .usage-name, .set-agents li, .set-link, .set-field, [data-side-tabs] li, [data-testid=setting-userAccent], [data-settings-sec=shortcuts] ul>li')].filter(visible);
                 const missing=rows.filter(x=>![...x.querySelectorAll(".set-tile svg,img,.agent-mark")].some(visible)).map(x=>x.textContent.slice(0,32));
                 const boxes=[...e.querySelectorAll(':scope > *, .set-box')].filter(x=>visible(x)&&parseFloat(getComputedStyle(x).borderTopWidth)>0);
                 const right=e.getBoundingClientRect().right;
                 const spill=Math.max(0,...rows.map(row=>Math.floor(row.getBoundingClientRect().right-right)));
-                const headings=[...e.querySelectorAll("h3,h4,h5,legend")].filter(x=>visible(x)&&!x.closest(".set-heading"))
+                const headings=[...e.querySelectorAll("h3,h4,h5,legend")].filter(x=>visible(x)&&!x.closest(".set-heading,.usage-name"))
                     .map(x=>x.innerText.slice(0,40));
                 // 透明な枠や重なった背景も、画面に出る色に合成して比較する。
                 const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});

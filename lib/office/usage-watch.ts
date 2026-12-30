@@ -40,11 +40,13 @@ const listeners = new Set<() => void>();
 const views = new Set<View>();
 /** つながっている AI を調べている間の、スマホからの読み取り。この PC の窓が隠れていても聞く。 */
 const calls = new Set<View>();
-const plans = new Map<string, { next: number; fails: number; asking?: Promise<void> }>();
+const plans = new Map<string, { next: number; fails: number; at: number; asking?: Promise<void> }>();
 /** ログインが替わるたびに進める。前のログインの答えは使わない。 */
 let era = 0;
 let preparing: Promise<void> | undefined;
 let preparedAt = -Infinity;
+/** 調べたときに、Claude を API キーで使う設定だったか。 */
+let preparedKey = false;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
 function change(patch: Partial<UsageState>) {
@@ -56,16 +58,18 @@ const subscribe = (tell: () => void) => {
   return () => { listeners.delete(tell); };
 };
 
+const usesKey = () => loadSettings().authMode === "apikey";
+
 /** 登録した接続と、どの AI がつながっているかを読む。 */
 function prepare(): Promise<void> {
   if (preparing) return preparing;
-  const mine = era;
+  const mine = era, key = usesKey();
   const put = (patch: Partial<UsageState>) => { if (mine === era) { change(patch); askViews(); } };
   const work = Promise.all([
     cliProfiles({ action: "list" }).then(availableCliEntries).then(
       (profiles) => put({ profiles, missing: undefined }), () => put({ profiles: state.profiles ?? [], missing: true })),
     ...QUOTA_PROVIDERS.map(async (provider) => {
-      const found = provider === "claude" && loadSettings().authMode === "apikey" ? "key" as const
+      const found = provider === "claude" && key ? "key" as const
         : await probeForChat(provider).catch(() => "unknown" as const);
       // 今回だけ調べられなかった AI は、前に分かった結果を残す
       if (found !== "unknown" || !state.states[provider]) put({ states: { ...state.states, [provider]: found } });
@@ -73,6 +77,7 @@ function prepare(): Promise<void> {
   ]).then(() => {
     if (mine !== era) return;
     preparedAt = Date.now();
+    preparedKey = key;
     change({ ready: true });
   }).finally(() => {
     if (preparing === work) preparing = undefined;
@@ -82,7 +87,7 @@ function prepare(): Promise<void> {
 
 function ask(target: UsageTarget): Promise<void> {
   const { key, provider, profile } = target;
-  const plan = plans.get(key) ?? { next: 0, fails: 0 };
+  const plan = plans.get(key) ?? { next: 0, fails: 0, at: 0 };
   if (plan.asking || !quotaProvider(provider)) return plan.asking ?? Promise.resolve();
   plans.set(key, plan);
   const mine = era;
@@ -103,6 +108,7 @@ function ask(target: UsageTarget): Promise<void> {
       put(problem === "failed" ? { report: state.checked[key]?.report, problem } : { problem });
     } finally {
       plan.asking = undefined;
+      plan.at = Date.now();
     }
   })();
 }
@@ -126,17 +132,21 @@ function tick() {
   if (Date.now() - preparedAt >= EVERY_MS) void prepare();
   askViews();
 }
-/** 前に読めなかった所は、次に開いたときに待たずに聞く。 */
-function retryAll() {
-  for (const [key, plan] of plans) if (!plan.asking && state.checked[key]?.problem) { plan.next = 0; plan.fails = 0; }
+/**
+ * 画面を開いた・戻った。つながりの調べ直しと、前に読めなかった所の聞き直しは、次の時刻を待たずに行う。
+ * 直前に済んだ分は、画面を行き来するたびには繰り返さない（ログインを替えたあとは forgetUsage が忘れるので、すぐ調べる）。
+ */
+function reopen() {
+  const now = Date.now();
+  for (const [key, plan] of plans) if (!plan.asking && state.checked[key]?.problem && now - plan.at >= SOON_MS) { plan.next = 0; plan.fails = 0; }
+  if (!state.ready || now - preparedAt >= SOON_MS || preparedKey !== usesKey()) void prepare();
 }
 
 function watchUsage(view: View) {
   change({ now: Date.now() });
   if (!isTauri()) return () => {};
   views.add(view);
-  retryAll();
-  void prepare();
+  reopen();
   askViews();
   if (!ticker) {
     ticker = setInterval(tick, TICK_MS);

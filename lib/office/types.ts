@@ -403,6 +403,8 @@ export interface OfficeRun {
   busy: boolean;
   /** 取りまとめ役の手が空くのを待っている指示（作業中・確認待ちの間に届いたもの） */
   pending?: string[];
+  /** 渡さないまま列から取り消した指示の数。会話の記録には残るので、渡し終えた一通を数えるときに引く。保存しない */
+  withdrawn?: number;
   /** 停止・再起動で止めた本人の文。自動で送る列・添付・許可とは分ける。 */
   pausedRequests?: import("./paused-requests").PausedRequest[];
   /** 添付の実体はこの窓の送信担当だけが持つ。保存からは選び直しに限って戻す。 */
@@ -498,6 +500,8 @@ export interface OfficeAsk {
   auto?: true;
   /** 番号の無い仕事（返事待ちの受け付けを使っていない会話）が完了・停止で閉じた（その仕事への「届いたか分からない」答えは、もう宛先が無い）。 */
   ended?: true;
+  /** 出している間に、本人がこの仕事を止めた（質問だけ）。札は残るが、止める前に書いた答えでは仕事を再開しない（owner-ready.ts の askedMark） */
+  stopped?: true;
   at: number;
 }
 

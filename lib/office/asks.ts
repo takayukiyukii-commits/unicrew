@@ -91,6 +91,13 @@ export function updateAsk(run: OfficeRun, id: string, patch: Partial<OfficeAsk>)
   return { ...run, asks: run.asks.map((a) => (a.id === id ? { ...a, ...patch } : a)) };
 }
 
+/** 本人が仕事を止めた：出している質問に印を付ける。job は、その仕事だけを止めたとき。 */
+export function markStopped(run: OfficeRun, job?: string): OfficeRun {
+  const hit = (a: OfficeAsk) => a.state === "shown" && a.kind === "question" && !a.stopped && (job === undefined || a.job === job);
+  if (!run.asks?.some(hit)) return run;
+  return { ...run, asks: run.asks.map((a) => (hit(a) ? { ...a, stopped: true as const } : a)) };
+}
+
 /** 正本から外す（渡し終えた・取り消した）。記録の行は会話の記録に残っている。 */
 export function removeAsks(run: OfficeRun, ids: ReadonlySet<string>): OfficeRun {
   if (!run.asks?.some((a) => ids.has(a.id))) return run;
@@ -192,6 +199,7 @@ export function readAsks(value: unknown): OfficeAsk[] | undefined {
       ...(typeof x.answer === "string" && x.answer ? { answer: x.answer } : {}),
       ...(x.auto === true ? { auto: true as const } : {}),
       ...(x.ended === true ? { ended: true as const } : {}),
+      ...(x.stopped === true ? { stopped: true as const } : {}),
       ...(str(x.request, 80) ? { request: x.request as string } : {}),
       ...(str(x.title, 200) ? { title: x.title as string } : {}),
       ...(typeof x.titlePrivate === "boolean" ? { titlePrivate: x.titlePrivate } : {}),

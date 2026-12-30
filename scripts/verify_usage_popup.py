@@ -44,7 +44,8 @@ def verify(browser, out, lang, width):
         page.on("pageerror", lambda err: errors.append(err.name))
         page.clock.install()
         page.goto(URL)
-        page.locator("[data-boss-composer]:visible").first.wait_for()
+        # 開いた直後は、画面が入力欄へ焦点を移す。それより先に動かすと、押したキーが入力欄に入ってしまう
+        expect(page.locator("[data-boss-composer]:visible").first).to_be_focused()
         trigger = details(page).locator("button[data-usage-open]")
         assert not page.evaluate("window.usageCalls?.length")
         trigger.focus()

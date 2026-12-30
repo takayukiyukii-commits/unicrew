@@ -156,7 +156,7 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
     </>}
     {view.enrollments.length>0&&<>
       <h3 className="phone-title" role="status"><ShieldQuestion size={19} aria-hidden/>{t("devices.enrollTitle")}</h3>
-      <p>{share?.desk?(getLocale()==="en"?"Only allow matching numbers. This shares your conversations and team reports with this device in RUNner.":"RUNnerと番号が一致する場合だけ許可してください。このPCの会話一覧と担当の報告も共有します。"):t("devices.enrollHelp")}</p>
+      <p>{share?.desk?(getLocale()==="en"?"Only allow matching numbers. This shares your conversations, team reports and the usage of your connected AIs with this device in RUNner.":"RUNnerと番号が一致する場合だけ許可してください。このPCの会話一覧と担当の報告、つないでいるAIの使用量も共有します。"):t("devices.enrollHelp")}</p>
       {view.enrollments.map(e=>{
         const number=phoneNumber(e.device);
         const denied=!view.limits.remote||(!view.limits.control&&e.access==="control");

@@ -16,6 +16,15 @@ export type OwnerInput =
 /** いま本人の返事を待っている質問の番号。仕事に番号の無い会話では、最後に残った質問の行の番号。 */
 export const askedId = (office: Office, run: OfficeRun) => shownQuestionId(run) ?? ordinaryQuestion(office, run)?.id;
 
+/**
+ * 端末に渡す、答えを待っている質問の印。出している間に本人が仕事を止めたら変わる。
+ * 止める前の画面で書いた答え・預かっていた答えが届いても、止めた仕事を始め直さない。
+ */
+export function askedMark(office: Office, run: OfficeRun) {
+  const id = askedId(office, run);
+  return id && run.asks?.find((ask) => ask.id === id)?.stopped ? id + ":stopped" : id;
+}
+
 /** 本人の返事を待っている確認の番号。確かめてほしい仕事が止まっていれば、返事を渡す先が無いので、待っていない。 */
 export function approvalId(run: OfficeRun) {
   const shown = shownAsk(run);
