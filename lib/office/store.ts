@@ -20,6 +20,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { chatPreferenceHead } from "../project-preferences";
 import { forgetScreens } from "../mcp-apps/screen";
+import { dropPapers } from "./desk/papers";
 import { readWorkDetails } from "./work-details";
 import { removingWorktree } from "../worktree-window";
 import { readResults } from "./routine-history";
@@ -949,8 +950,9 @@ export function savedResults(officeId: string) {
   return readResults(data.routineResults).map((row) => ({ ...row, text: row.messageId ? messages.get(row.messageId) : undefined }));
 }
 
-/** 会話の記録と、その会話だけが使う道具の画面を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
+/** 会話の記録と、その会話だけが使う道具の画面・スマホから届いた資料を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
 export function deleteRun(officeId: string, before?: string | null): void {
+  void dropPapers(officeId);
   try {
     const saved = before ?? window.localStorage.getItem(PROJECT_RUN + officeId);
     window.localStorage.removeItem(PROJECT_RUN + officeId);

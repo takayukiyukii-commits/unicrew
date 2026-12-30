@@ -274,6 +274,12 @@ impl CliProvider for ClaudeProvider {
         if let Some(ws) = &opts.workspace {
             cmd.current_dir(ws);
         }
+        // スマホから届いた資料。CLI 側の定義が可変長なので、`=` で1つにつなぐ（後ろの引数を飲み込ませない）。
+        if let Some(papers) = &opts.papers {
+            let mut arg = std::ffi::OsString::from("--add-dir=");
+            arg.push(papers);
+            cmd.arg(arg);
+        }
 
         // 認証モードに応じた env 制御
         match opts.auth_mode {

@@ -12,11 +12,13 @@ import { ownerAccess, ownerTarget } from "../owner-view";
 import { shareable } from "../shareable";
 import { savedConversation } from "../store";
 import { buildOffice, OFFICE_TEMPLATES } from "../templates";
+import type { Provider } from "../../types";
 import type { Office, OfficeRun } from "../types";
-import { agentOf, agentOffers, checkAgents, choiceOf, defaultAgent, pickAgent, teamAgents } from "./agents";
+import { agentOf, agentOffers, checkAgents, choiceOf, defaultAgent, paperRule, pickAgent, teamAgents } from "./agents";
 import { deskAsks, type DeskAskItem } from "./asks";
 import { canAssign } from "./assign";
 import { findChats } from "./find";
+import { PAPER_COUNT, paperNote, putPaper } from "./papers";
 import { listPlaces, placeOf } from "./places";
 import { chatRows, closedRun, listChats, listTable, titleOf, workLines } from "./rows";
 import type { DeskChat, DeskSource } from "./source";
@@ -35,6 +37,15 @@ const MOVES = { pin: "pinned", open: "normal", done: "archived", hide: "stored" 
 
 const refused = (text: unknown): Why | undefined => typeof text !== "string" || !text.trim() || /^\s*\//.test(text) ? "bad" :
   text.length > SEND_TEXT ? "too_big" : shareable(text, SEND_TEXT) ? undefined : "secret";
+
+/** 付けた資料を会話に渡せない理由。names は、会話の置き場へ移したあとの名前（まだなら空）。 */
+function unplaced(files: unknown, provider: Provider, names: readonly string[]): Why | undefined {
+  if (files === undefined) return;
+  if (!Array.isArray(files) || files.length > PAPER_COUNT) return "bad";
+  if (!files.length) return;
+  if (!paperRule(provider)) return "changed";
+  return names.length === files.length ? undefined : "files";
+}
 
 /** 端末から始める会話。取りまとめ役と担当2人（solo なら1人）で、度合いはいつも「毎回聞く」。 */
 function newOffice(root: string, command: string, text: string, lead: StartAgent, members: StartAgent[]): Office {
@@ -130,7 +141,7 @@ export class OfficeDesk {
       name: "UNICREW", app: UNICREW_VERSION, lang: getLocale() === "en" ? "en" : "ja", control,
       projects: places.map(({ id, name, folder }) => ({ id, name, ...(folder ? { folder } : {}) })),
       dos: control ? ["chat.start", "chat.send", "chat.stop", "chat.answer", "chat.place", "chat.agent", "queue.drop", "member.tell"] : [],
-      reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member", "usage.read"],
+      reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member", "usage.read", ...(control ? ["file.put" as const] : [])],
       agents: agentOffers(source), start: { project: place?.id ?? null, agent: agentOf(defaultAgent(source, place?.root ?? null)), level: "ask", team: "auto" },
       most: "ask", sure: {}, running: { now: source.running(), max: MAX_CHATS },
     };
@@ -179,7 +190,7 @@ export class OfficeDesk {
       title: titleOf(office, { job: currentJobTitle(run) }), project: placeOf(office), ...(office.worktree?.branch ? { branch: visible(office, office.worktree.branch) } : {}),
       agent, level: autoLevelOf(office), send: send ? run.busy ? "queue" : "now" : "no",
       ...(send ? {} : { hold: !this.canControl() ? "view_only" as const : items.length ? "asking" as const : "pc_only" as const }),
-      busy: run.busy, ...(run.busy && usage.activeSince ? { since: usage.activeSince } : {}), turn: this.turn(chat), can: [...can], files: null,
+      busy: run.busy, ...(run.busy && usage.activeSince ? { since: usage.activeSince } : {}), turn: this.turn(chat), can: [...can], files: paperRule(lead.provider),
       ...(queue.length ? { queue: queue.map(({ id, text }) => ({ id, text })) } : {}), team, asks,
       ...(goal ? { goal: { text: head(visible(office, goal.objective), 400), state: officeT(`goal.${goal.status}`, getLocale()) } } : {}),
       ...(usage.inputTokens + usage.outputTokens ? { used: { input: tokens(usage.inputTokens), output: tokens(usage.outputTokens), ms: usage.activeMs } } : {}),
@@ -192,6 +203,7 @@ export class OfficeDesk {
 
   /** still は、読み終わる前に線が切れていないか。 */
   read(op: string, args: Record<string, unknown>, still: () => boolean): DeskRead | Promise<DeskRead> {
+    if (op === "file.put") return this.canControl() ? putPaper(args) : { why: "view_only" };
     const source = this.current();
     if (!source) return { why: "pc_only" };
     if (op === "list.find") return findChats(source, args, still).then((data) => ({ data }));
@@ -240,14 +252,22 @@ export class OfficeDesk {
   /** 名簿を書き換える操作か。呼ぶ側は、ほかの窓・定期実行と順番を取ってから act に渡す。 */
   alone(call: DoCall) { return call?.op === "chat.agent"; }
 
+  /** 操作に付いた資料と、それを渡す会話。 */
+  papers(command: string, call: DoCall): { chat: string; ids: string[] } | undefined {
+    if (call?.op !== "chat.start" && call?.op !== "chat.send") return;
+    const files = call.args?.files;
+    return files?.length ? { chat: call.op === "chat.start" ? chatIdOf(command) : call.args.id, ids: files } : undefined;
+  }
+
   // ここから PC の入力口まで同期で通す。失効・別の会話への切り替えの隙に、別の仕事を動かさない。
-  // windows は、順番を取ったときに、どこかの窓で開いていた会話の番号。
-  act(command: string, call: DoCall, windows?: readonly string[]): Why | undefined {
+  // windows は、順番を取ったときに、どこかの窓で開いていた会話の番号。names は、付けた資料の置き場での名前。
+  // 資料が付いているのに names が無ければ、ほかに断る理由が無いときだけ files を返し、何も入れない。
+  act(command: string, call: DoCall, windows?: readonly string[], names: readonly string[] = []): Why | undefined {
     const source = this.current();
     if (!this.canControl()) return "view_only";
     if (!source) return "pc_only";
     if (!call?.args || typeof call.args !== "object") return "bad";
-    if (call.op === "chat.start") return this.start(source, command, call.args);
+    if (call.op === "chat.start") return this.start(source, command, call.args, names);
     if (call.op === "chat.place") return this.place(source, call.args);
     if (!["chat.send", "chat.stop", "chat.answer", "chat.agent", "queue.drop", "member.tell"].includes(call.op) || !("id" in call.args)) return "old";
     const chat = this.find(source, call.args.id)?.chat;
@@ -262,14 +282,16 @@ export class OfficeDesk {
       case "chat.send": {
         const { text, files, plan } = call.args, reason = refused(text);
         if (reason) return reason;
-        if (files?.length || plan) return "bad";
+        if (plan) return "bad";
         const asked = askedId(office, run);
         // 端末が見ていない質問への答えとして入れない
         if (deskAsks(office, run).length || (!shown && asked)) return "asking";
         if (shown?.asked !== asked) return "changed";
         if (!this.takes(chat)) return "pc_only";
-        if (!live) return source.resume(office, chat.saved, { t: "boss", text: text.trim(), ...(asked ? { askId: asked } : {}), at });
-        return done(asked ? live.answer(text.trim(), asked) : live.dispatch({ t: "boss", text: text.trim(), at }));
+        const missing = unplaced(files, leadOf(office)!.provider, names), words = text.trim() + paperNote(names);
+        if (missing) return missing;
+        if (!live) return source.resume(office, chat.saved, { t: "boss", text: words, ...(asked ? { askId: asked } : {}), at });
+        return done(asked ? live.answer(words, asked) : live.dispatch({ t: "boss", text: words, at }));
       }
       case "chat.stop":
         return done(!!live && run.busy && call.args.turn === this.turn(chat) && live.dispatch({ t: "stop", at }));
@@ -305,10 +327,10 @@ export class OfficeDesk {
     }
   }
 
-  private start(source: DeskSource, command: string, args: StartArgs): Why | undefined {
+  private start(source: DeskSource, command: string, args: StartArgs, names: readonly string[]): Why | undefined {
     const reason = refused(args.text);
     if (reason) return reason;
-    if (args.files?.length || args.plan || (args.level && args.level !== "ask") || (args.team && !["auto", "one"].includes(args.team))) return "bad";
+    if (args.plan || (args.level && args.level !== "ask") || (args.team && !["auto", "one"].includes(args.team))) return "bad";
     if (source.list().some((office) => office.id === chatIdOf(command))) return "changed";
     const places = listPlaces(source.list()), open = source.open();
     const place = typeof args.project === "string" ? places.find((item) => item.id === args.project) :
@@ -316,7 +338,9 @@ export class OfficeDesk {
     if (!place) return args.project ? "gone" : "pc_only";
     const lead = pickAgent(source, args.agent, defaultAgent(source, place.root));
     if (typeof lead === "string") return lead;
-    return source.start(newOffice(place.root, command, args.text, lead, args.team === "one" ? [] : teamAgents(source, lead)), args.text.trim());
+    const missing = unplaced(args.files, lead.provider, names);
+    if (missing) return missing;
+    return source.start(newOffice(place.root, command, args.text, lead, args.team === "one" ? [] : teamAgents(source, lead)), args.text.trim() + paperNote(names));
   }
 
   /** 一覧の中の置き場所だけを変える。会話の中身・担当・仕事には触れない。 */

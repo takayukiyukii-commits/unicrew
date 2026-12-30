@@ -1709,6 +1709,24 @@ export async function accountUsage(provider:CliProvider,id?:string):Promise<unkn
   return (await loadInvoke())<unknown>("account_usage",{provider,id});
 }
 
+// スマホの RUNner から届いた資料。会話ごとのフォルダに置く（src-tauri/src/phone_files.rs）。
+/** 一片を足して、頭から続けて受け取った長さを返す。 */
+export async function phoneFilePut(id:string,name:string,size:number,at:number,data:string):Promise<number> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  return (await loadInvoke())<number>("phone_file_put",{id,name,size,at,data});
+}
+export async function phoneFilesPlace(chat:string,ids:string[]):Promise<{folder:string;names:string[]}> {
+  if (!isTauri()) throw new Error("UNSUPPORTED");
+  return (await loadInvoke())<{folder:string;names:string[]}>("phone_files_place",{chat,ids});
+}
+export async function phoneFilesFolder(chat:string):Promise<string|null> {
+  if (!isTauri()) return null;
+  return (await loadInvoke())<string|null>("phone_files_folder",{chat});
+}
+export async function phoneFilesDrop(chat:string):Promise<void> {
+  if (isTauri()) await (await loadInvoke())("phone_files_drop",{chat});
+}
+
 export async function cliProfiles(request:CliChange):Promise<CliEntry[]> {
   if (!isTauri()) return [];
   return (await loadInvoke())<CliEntry[]>("cli_profiles",{request});

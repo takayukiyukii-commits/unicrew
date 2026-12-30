@@ -401,6 +401,7 @@ async fn installed_cli_approval_and_resume() {
         wsl_distro: None,
         claude_connection: Default::default(),
         apps: None,
+        papers: None,
         prompt_suggestions: false,
         tool_switches: Default::default(),
         claude_details: None,

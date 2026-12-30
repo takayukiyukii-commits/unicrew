@@ -1130,6 +1130,7 @@
   "attach.send": "Send with files",
   "attach.prompt": "Instructions",
   "attach.count": "({n} files attached)",
+  "attach.names": "(Attached: {names})",
   "attach.size": "Files were not added. Check the file count and size limits.",
   "attach.file": "Files were not added. You can attach PNG and JPEG images and text files (.txt, .md, .csv, code and so on). Empty files and text that isn’t UTF-8 are not accepted (in Excel, save as “CSV UTF-8”).",
   "attach.hidden": "Files were not added because of hidden characters. Check the original text.",

@@ -1,6 +1,6 @@
 import { probeForChat } from "../../provider-probe";
 import { isSetUp, type ProviderState } from "../../provider-registry";
-import type { Agent, AgentOffer, Why } from "../../remote/desk/contract";
+import type { Agent, AgentOffer, FileRule, Why } from "../../remote/desk/contract";
 import { SELECTABLE_PROVIDERS, type Provider } from "../../types";
 import { agentTitle, knownAgent } from "../agents";
 import { savedCodexPlace } from "../codex-place";
@@ -12,6 +12,7 @@ import { initialList, parseModelList, pickerModels, readModelList } from "../mod
 import { initialAgent, startDefaults, startSnapshot, type StartAgent } from "../new-chat";
 import type { Office, Staff } from "../types";
 import { keptCatalog } from "../wsl-catalog";
+import { PAPER_BYTES, PAPER_COUNT } from "./papers";
 import type { DeskSource } from "./source";
 
 /** 確かめ直すまでの時間。端末が見ているあいだだけ確かめる。 */
@@ -62,6 +63,10 @@ function rowsOf(provider: Provider, current?: ChatModel): ModelRow[] {
   return pickerModels([...names].map((id) => ({ id, efforts: [] })), prefs, current);
 }
 
+/** 端末から資料を付けられる AI か。会話のフォルダの外を読めると分かっている AI だけ（WSL の Codex からは、この PC の置き場が見えない）。 */
+export const paperRule = (provider: Provider): FileRule | null =>
+  provider === "claude" || (provider === "codex" && savedCodexPlace() === undefined) ? { count: PAPER_COUNT, bytes: PAPER_BYTES } : null;
+
 /** 端末で選べる AI とモデル。PC の選ぶ画面と同じ順で、隠したモデルは出さない。office は、いまの AI を必ず残す会話。 */
 export function agentOffers(source: DeskSource): AgentOffer[] {
   const leads = [source.open()].flatMap((office) => office && leadOf(office) || []);
@@ -70,7 +75,7 @@ export function agentOffers(source: DeskSource): AgentOffer[] {
     if (!lead && !(state && isSetUp(state))) return [];
     const models = rowsOf(provider, lead && staffChoice(lead)?.model).filter(({ id }) => !standard(provider, id))
       .map(({ id, efforts }) => ({ id, name: modelTitle(id), ...(efforts.length ? { efforts } : {}) }));
-    return [{ provider, name: agentTitle(provider), ready: state === "ready" ? true : null, models, files: null }];
+    return [{ provider, name: agentTitle(provider), ready: state === "ready" ? true : null, models, files: paperRule(provider) }];
   });
 }
 

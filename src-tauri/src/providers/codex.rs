@@ -1256,7 +1256,7 @@ echo '{"type":"turn.completed"}'
             let opts = SpawnOpts {
                 session_id: "s".into(), workspace: Some(workspace), system_prompt: "決まり".into(), model: String::new(), effort: None,
                 auto_compact_window: None, service_tier: None, wsl_distro: Some(distro.clone()), claude_connection: Default::default(),
-                apps: None, claude_details: None, prompt_suggestions: false, tool_switches: Default::default(), auth_mode: AuthMode::Subscription, api_key: None,
+                apps: None, papers: None, claude_details: None, prompt_suggestions: false, tool_switches: Default::default(), auth_mode: AuthMode::Subscription, api_key: None,
                 resume_cli_session_id: None, resume_on_this_pc: false, history_on_this_pc: false, permission_mode: PermissionMode::AcceptEdits,
             };
             (opts, tx, rx)

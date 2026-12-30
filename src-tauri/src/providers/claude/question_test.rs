@@ -32,7 +32,7 @@ async fn installed_cli_question() {
         session_id:"question-test".into(), workspace:Some(root.path().to_str().unwrap().into()),
         system_prompt:"This is a choice UI test. Only use AskUserQuestion once. Never use other tools. No file access, editing, shell, web or delegation.".into(),
         model:"sonnet".into(), effort:None, service_tier:None, auto_compact_window:None, wsl_distro:None,
-        claude_connection:Connection::Cli, apps:None, prompt_suggestions:false, tool_switches:Default::default(), claude_details:None,
+        claude_connection:Connection::Cli, apps:None, papers:None, prompt_suggestions:false, tool_switches:Default::default(), claude_details:None,
         auth_mode:AuthMode::Subscription, api_key:None, resume_cli_session_id:None, resume_on_this_pc:false, history_on_this_pc:false,
         permission_mode:PermissionMode::Ask,
     };

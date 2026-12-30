@@ -1130,6 +1130,7 @@
   "attach.send": "添付して送る",
   "attach.prompt": "依頼文",
   "attach.count": "（添付 {n} 件）",
+  "attach.names": "（添付：{names}）",
   "attach.size": "追加できませんでした。件数と大きさを確認してください。",
   "attach.file": "追加できませんでした。渡せるのは、PNG・JPEG の画像と、文字のファイル（.txt・.md・.csv・コードなど）です。空のファイルと、UTF-8 でない文字のファイルは入りません（Excel では「CSV UTF-8」で保存します）。",
   "attach.hidden": "見えない文字があるため、追加できませんでした。元の文を確認してください。",

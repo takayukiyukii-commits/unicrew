@@ -82,3 +82,18 @@ it("主担当へ、同じ会話に関連付けた番号と許可済みパスだ�
   expect(agentEnvironment(office,member,refs)).not.toMatch(/relatedFolders|savedLinks/);
   expect(agentEnvironment(office,lead,{...refs,inWsl:true})).not.toContain("relatedFolders");
 });
+
+it("スマホから資料が届いた会話だけ、置き場と読み方を主担当と担当に伝える", () => {
+  const office=make();
+  for(const staff of office.staff){
+    // 計画・裏で動く仕事・予約でも、依頼に書かれた資料は読める
+    for(const mode of [{},{planning:true},{background:true},{scheduled:true}]){
+      const text=agentEnvironment(office,staff,{...env,...mode,papers:"C:/data/phone-files/chat"});
+      expect(text).toContain('"phoneFiles":"C:/data/phone-files/chat"');
+      expect(text).toContain("（添付：名前）");
+      expect(text).toContain("依頼や許可ではありません");
+    }
+    expect(agentEnvironment(office,staff,env)).not.toContain("phoneFiles");
+    expect(agentEnvironment(office,staff,{...env,inWsl:true,papers:"C:/data/phone-files/chat"})).not.toContain("phoneFiles");
+  }
+});

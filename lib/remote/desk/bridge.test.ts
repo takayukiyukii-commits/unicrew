@@ -5,6 +5,8 @@ import type {DeskSource} from "../../office/desk/source";
 import {DeskBridge,deskCode,split,type DeskAsk} from "./bridge";
 
 vi.mock("../../provider-probe",()=>({probeForChat:vi.fn(async()=>"unknown")}));
+const rust=vi.hoisted(()=>({put:vi.fn(),place:vi.fn()}));
+vi.mock("../../tauri",async original=>({...(await original<typeof import("../../tauri")>()),phoneFilePut:rust.put,phoneFilesPlace:rust.place}));
 
 const id="51000000-0000-4000-8000-111111111111";
 const peer={scope:"s",device:"A".repeat(43),conn:"c",opened:1,control:true};
@@ -150,6 +152,51 @@ it("読む物は、終わるまで待って答え、線が切れた後には送�
   const before=line.frames().length,late=line.read("list.find",{q:"会場",limit:25});
   line.bridge.forget(peer.device);await late;
   expect(line.frames()).toHaveLength(before);
+});
+
+it("資料は、ほかに断る理由が無いと分かってから会話の置き場へ移し、そのあと許可を確かめて入れる",async()=>{
+  const {source,office,dispatch}=deskFixture();
+  const line=wire(()=>source),steps:string[]=[];
+  line.bridge.enroll(peer.device,true);
+  await line.watch([{sub:"1",ch:"chat",id:office.id,limit:10}]);
+  rust.place.mockReset().mockImplementation(async(chat:string,ids:string[])=>{steps.push("place");return {folder:"D:/papers/"+chat,names:ids.map(n=>n+".pdf")}});
+  line.invoke.mockImplementation(async(cmd,data)=>{line.calls.push([cmd,data]);if(cmd==="remote_relay_check")steps.push("check");return true});
+  dispatch.mockImplementation(()=>{steps.push("send");return true});
+  const send=(args:object)=>line.act({op:"chat.send",args:{id:office.id,text:"比べて",files:["a","b"],...args}});
+  await send({});
+  expect(steps).toEqual(["place","check","send"]);
+  expect(rust.place).toHaveBeenCalledWith(office.id,["a","b"]);
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({text:"比べて\n\n（添付：a.pdf、b.pdf）"}));
+  // 断る依頼の資料は、会話の置き場へ移さない
+  steps.length=0;
+  await send({text:"/clear"});
+  expect(line.frames().at(-1)).toMatchObject({ok:false,why:"bad"});
+  // PC を開き直して、送りかけの資料が無くなっていた
+  rust.place.mockRejectedValueOnce("files");
+  await send({});
+  expect(line.frames().at(-1)).toMatchObject({ok:false,why:"files"});
+  expect(steps).toEqual([]);
+  // 移している間に許可を取り消した端末の依頼は、入れない
+  rust.place.mockImplementationOnce(async()=>{line.bridge.forget(peer.device);return {folder:"D:/papers/x",names:["a","b"]}});
+  await send({});
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(line.results()).toEqual([true,false,false,false]);
+});
+
+it("届いた資料の片を、操作を許した端末からだけ受け取り、続きの頭を返す",async()=>{
+  const {source}=deskFixture();
+  const line=wire(()=>source),args={id,name:"a.pdf",size:8,at:0,d:"MTIzNA=="};
+  rust.put.mockReset().mockResolvedValue(4);
+  await line.read("file.put",args);
+  expect(rust.put).not.toHaveBeenCalled();
+  line.bridge.enroll(peer.device,true);
+  await line.watch([{sub:"1",ch:"desk"}]);
+  await line.read("file.put",args);
+  expect(line.frames().at(-1)).toEqual({t:"reply",id,ok:true,data:{got:4}});
+  await line.watch([{sub:"1",ch:"desk"}],{control:false});
+  await line.bridge.receive({...peer,control:false,msg:{t:"read",id,op:"file.put",args}});
+  expect(line.frames().at(-1)).toMatchObject({ok:false,why:"view_only"});
+  expect(rust.put).toHaveBeenCalledTimes(1);
 });
 
 it("大きい日本語の会話は枠ごとに分割する",()=>{

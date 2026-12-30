@@ -1,4 +1,5 @@
 import { OfficeDesk, type DeskRead } from "../../office/desk/office";
+import { placePapers } from "../../office/desk/papers";
 import { forgetClosed } from "../../office/desk/rows";
 import type { DeskSource } from "../../office/desk/source";
 import { withRoutineTurn } from "../../routine-delivery";
@@ -141,13 +142,25 @@ export class DeskBridge {
           await this.settle(()=>!usable()||!sender.desk.pausing(request.call));
           if(usable()){
             why="failed";
-            // 確かめ（札）から会話へ入れるまでは、待ちを挟まない。
-            const act=async(windows?:readonly string[]):Promise<Why|undefined>=>{
-              if(await this.invoke("remote_relay_check",{ticket})!==true||!usable())return "failed";
-              try {return sender.desk.act(request.id,request.call,windows)}
+            let names:string[]|undefined;
+            const enter=(windows?:readonly string[]):Why|undefined=>{
+              try {return sender.desk.act(request.id,request.call,windows,names)}
               catch(error){console.warn("端末からの操作を会話に入れられませんでした",error instanceof Error?error.name:"desk");return "failed"}
             };
-            why=await(sender.desk.alone(request.call)?withRoutineTurn(act):act());
+            // 資料は、ほかに断る理由が無いと分かってから、会話の置き場へ移す。
+            const papers=sender.desk.papers(request.id,request.call);
+            why=papers&&enter();
+            if(papers&&why==="files"){
+              const placed=await placePapers(papers.chat,papers.ids);
+              if(typeof placed==="string")why=placed;
+              else{names=placed;why=undefined}
+            }
+            if(!why){
+              // 確かめ（札）から会話へ入れるまでは、待ちを挟まない。
+              const act=async(windows?:readonly string[]):Promise<Why|undefined>=>
+                await this.invoke("remote_relay_check",{ticket})===true&&usable()?enter(windows):"failed";
+              why=await(sender.desk.alone(request.call)?withRoutineTurn(act):act());
+            }
           }
         }
         // 断った理由は、成否より先に送る。成否を返す仕組み（Rust）は理由を運ばない。

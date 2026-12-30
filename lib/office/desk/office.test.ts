@@ -108,6 +108,61 @@ it("担当との受け渡しを時刻順に並べ、子の進捗に道具の入�
   expect(thread.data.rows.map((row) => row.text)).toEqual(["会場を調査", "PCでのみ表示"]);
 });
 
+it("付けた資料は、置き場での名前を依頼の最後に足して渡す。名前がまだ無ければ何も入れない", () => {
+  const { office, desk, run, dispatch, answer, start, resume, offices, save } = deskFixture();
+  const files = ["one", "two"], names = ["見積書.pdf", "image (2).jpg"], note = "\n\n（添付：見積書.pdf、image (2).jpg）";
+  expect(chat(desk, office.id).head.files).toEqual({ count: 8, bytes: 30 * 1024 * 1024 });
+  const send = { op: "chat.send", args: { id: office.id, text: " 比べて ", files } } satisfies DoCall;
+  expect(desk.papers(COMMAND, send)).toEqual({ chat: office.id, ids: files });
+  expect(desk.act(COMMAND, send)).toBe("files");
+  expect(desk.act(COMMAND, send, undefined, ["見積書.pdf"])).toBe("files");
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(desk.act(COMMAND, send, undefined, names)).toBeUndefined();
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: "boss", text: "比べて" + note }));
+  // 質問への答え
+  question(run, office);
+  chat(desk, office.id);
+  expect(desk.act(COMMAND, send, undefined, names)).toBeUndefined();
+  expect(answer).toHaveBeenCalledWith("比べて" + note, "q1");
+  // 閉じている会話
+  const other = makeOffice("closed");
+  offices.push(other);
+  save(other, emptyRun(other));
+  chat(desk, other.id);
+  expect(desk.act(COMMAND, { op: "chat.send", args: { ...send.args, id: other.id } }, undefined, names)).toBeUndefined();
+  expect(resume).toHaveBeenCalledWith(other, expect.any(String), expect.objectContaining({ text: "比べて" + note }));
+  // 新しい会話。題は本人の文から付ける
+  const fresh = { op: "chat.start", args: { project: null, text: "比べて", files } } satisfies DoCall;
+  expect(desk.papers(COMMAND, fresh)).toEqual({ chat: chatIdOf(COMMAND), ids: files });
+  expect(desk.act(COMMAND, fresh)).toBe("files");
+  expect(start).not.toHaveBeenCalled();
+  expect(desk.act(COMMAND, fresh, undefined, names)).toBeUndefined();
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ name: "比べて" }), "比べて" + note);
+});
+
+it("資料を受け取れない会話・形の違う資料は、ほかの理由と同じように断る", () => {
+  const { office, desk, dispatch, start, state, lead } = deskFixture();
+  const send = (args: object) => desk.act(COMMAND, { op: "chat.send", args: { id: office.id, text: "比べて", ...args } } as DoCall, undefined, ["a"]);
+  chat(desk, office.id);
+  expect(send({ files: Array(9).fill("one") })).toBe("bad");
+  expect(send({ files: "one" })).toBe("bad");
+  expect(send({ files: ["one"], text: "/clear" })).toBe("bad");
+  expect(send({ files: [] })).toBeUndefined();
+  expect(desk.papers(COMMAND, { op: "chat.send", args: { id: office.id, text: "比べて", files: [] } })).toBeUndefined();
+  expect(desk.papers(COMMAND, { op: "chat.stop", args: { id: office.id, turn: "x" } })).toBeUndefined();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  lead.provider = "grok";
+  expect(chat(desk, office.id).head.files).toBeNull();
+  expect(send({ files: ["one"] })).toBe("changed");
+  expect(desk.act(COMMAND, { op: "chat.start", args: { project: null, text: "比べて", files: ["one"] } }, undefined, ["a"])).toBe("changed");
+  expect(start).not.toHaveBeenCalled();
+  // 資料を受け取るのは、操作を許した端末からだけ
+  expect(head(desk).reads).toContain("file.put");
+  state.control = false;
+  expect(head(desk).reads).not.toContain("file.put");
+  expect(read(desk, "file.put", { id: "x" })).toEqual({ why: "view_only" });
+});
+
 it("見せたあとに名簿や道具の設定が変わった会話には、何も入れない", () => {
   const { office, desk, dispatch, lead, state } = deskFixture();
   chat(desk, office.id);

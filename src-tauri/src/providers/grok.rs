@@ -188,6 +188,7 @@ mod grok_e2e {
                 wsl_distro: None,
                 claude_connection: Default::default(),
                 apps: None,
+                papers: None,
                 claude_details: None,
                 prompt_suggestions: false,
                 tool_switches: Default::default(),

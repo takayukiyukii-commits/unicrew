@@ -84,6 +84,7 @@ import { acknowledgeReport, TaskWaits, waitedResult, type WaitingTask } from "./
 import { projectRoot } from "../project-preferences";
 import { sharedPaths } from "../project-repositories";
 import { agentEnvironment, restartMessage, safeBranch } from "./turn-context";
+import { paperFolder } from "./desk/papers";
 
 /** 別の会話を開いている間に届いた停止の確かめを、覚えておく会話の数。 */
 const MAX_LATE_OFFICES = 20;
@@ -1870,6 +1871,9 @@ export class OfficeRunner {
         if (cancelled()) return;
         verifyAgents();
       }
+      const papers = await paperFolder(office.id);
+      if (cancelled()) return;
+      verifyAgents();
       const folderContext = () => manual && attended && staff.lead && !codexPlace ? sharedPaths(projectRoot(office)) : undefined;
       const paths = folderContext();
       const links = staff.lead ? arrangement(office).value : undefined;
@@ -1877,7 +1881,7 @@ export class OfficeRunner {
       const level = requireApproval ? "ask" : autoLevelOf(office);
       const environment = agentEnvironment(office, staff, {
         level, planning, branch, inWsl:!!codexPlace, scheduled:!!scheduled,
-        background:!!this.backgroundReady || !!this.host.background, linked:links?.pull, paths,
+        background:!!this.backgroundReady || !!this.host.background, linked:links?.pull, paths, papers,
         topics:manual && groups.includes("github") ? links?.links : undefined,
       });
       const rules = (staff.lead ? leadSystemPrompt(office, staff) : memberSystemPrompt(office, staff, lead)) + toolGuide(conversationTools, !!settingsTools)

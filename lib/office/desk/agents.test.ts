@@ -47,6 +47,14 @@ it("この PC で使える AI だけを出し、サインインを確かめら�
   expect(probe.calls).toEqual(["claude"]);
 });
 
+it("資料を付けられるのは、会話のフォルダの外を読める AI だけ。WSL の Codex には付けさせない", async () => {
+  const { source, agentOffers } = await checked({ claude: "ready", codex: "ready", grok: "installed" });
+  const files = () => Object.fromEntries(agentOffers(source).map((offer) => [offer.provider, !!offer.files]));
+  expect(files()).toMatchObject({ claude: true, codex: true, grok: false });
+  localStorage.setItem("unicrew.settings.v2", JSON.stringify({ codexWsl: "Ubuntu" }));
+  expect(files()).toMatchObject({ claude: true, codex: false, grok: false });
+});
+
 it("最初の AI は、PC で決めた標準、無ければ開いている会話と同じ物", async () => {
   const { source, defaultAgent, agentOf } = await checked({ claude: "ready", codex: "ready" });
   expect(agentOf(defaultAgent(source, "D:/sample")).provider).toBe("claude");

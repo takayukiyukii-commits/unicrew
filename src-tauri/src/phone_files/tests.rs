@@ -1,0 +1,141 @@
+use super::*;
+
+const A: &str = "0a1b2c3d-0000-4000-8000-00000000000a";
+const B: &str = "0a1b2c3d-0000-4000-8000-00000000000b";
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| id.to_string()).collect()
+}
+
+fn read(root: &Path, chat: &str, name: &str) -> Vec<u8> {
+    fs::read(root.join(chat).join(name)).unwrap()
+}
+
+fn age(path: &Path, days: u64) {
+    File::options().write(true).open(path).unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+}
+
+/// 続きでない一片は何も変えず、端末が送り直す所を返す。線が切れて同じ一片が2回届いても、中身はずれない。
+#[test]
+fn pieces_join_in_order() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let put = |at, data: &[u8]| files.put(dir.path(), A, "見積書.pdf", 10, at, data);
+    assert_eq!(put(4, b"5678"), Ok(0), "PC を開き直したあとの続き");
+    assert_eq!(put(0, b"1234"), Ok(4));
+    assert_eq!(put(0, b"1234"), Ok(4), "同じ一片がもう一度届いた");
+    assert_eq!(put(8, b"90"), Ok(4), "間が抜けている");
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A])), Err("files"), "送り終えていない");
+    assert_eq!(put(4, b"5678"), Ok(8));
+    assert_eq!(put(8, b"90"), Ok(10));
+    assert_eq!(put(8, b"90"), Ok(10));
+    assert_eq!(folder(dir.path(), "chat"), None);
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A])), Ok(vec!["見積書.pdf".into()]));
+    assert_eq!(read(dir.path(), "chat", "見積書.pdf"), b"1234567890");
+    assert_eq!(folder(dir.path(), "chat"), Some(dir.path().join("chat")));
+}
+
+#[test]
+fn refuses_what_does_not_fit() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let put = |id: &str, name: &str, size, at, data: &[u8]| files.put(dir.path(), id, name, size, at, data);
+    for id in ["", "../../../../../../../../../../etc/x", "0A1B2C3D-0000-4000-8000-00000000000A"] {
+        assert_eq!(put(id, "a.txt", 2, 0, b"ab"), Err("bad"));
+    }
+    assert_eq!(put(A, " ", 2, 0, b"ab"), Err("bad"));
+    assert_eq!(put(A, "a.txt", 2, 0, b""), Err("bad"));
+    assert_eq!(put(A, "a.txt", 2, 1, b"ab"), Err("bad"), "決めた大きさを超える");
+    assert_eq!(put(A, "a.txt", u64::MAX, u64::MAX, b"ab"), Err("bad"));
+    assert_eq!(put(A, "a.txt", MAX_FILE, 0, &vec![0; MAX_PIECE + 1]), Err("bad"));
+    assert_eq!(put(A, "a.txt", MAX_FILE + 1, 0, b"ab"), Err("too_big"));
+    assert_eq!(put(A, "a.txt", 4, 0, b"ab"), Ok(2));
+    assert_eq!(put(A, "b.txt", 4, 2, b"cd"), Err("bad"), "途中で別の資料になった");
+    assert_eq!(put(A, "a.txt", 5, 2, b"cd"), Err("bad"));
+    assert!(!dir.path().parent().unwrap().join("etc").exists());
+    let nine = vec![A.to_string(); 9];
+    for (chat, list) in [("../x", ids(&[A])), ("", ids(&[A])), (DRAFTS, ids(&[A])), ("chat", vec![]), ("chat", nine), ("chat", ids(&[A, A]))] {
+        assert_eq!(files.place(dir.path(), chat, &list), Err("bad"));
+    }
+    for i in 1..MAX_DRAFTS {
+        assert_eq!(put(&format!("0a1b2c3d-0000-4000-8000-{i:012}"), "a.txt", 2, 0, b"a"), Ok(1));
+    }
+    assert_eq!(put(B, "a.txt", 2, 0, b"a"), Err("full"));
+}
+
+/// iPhone の写真はどれも image.jpg で届く。前の物を上書きしない。
+#[test]
+fn same_names_stay_apart() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    files.put(dir.path(), A, "image.jpg", 1, 0, b"1").unwrap();
+    files.put(dir.path(), B, "image.jpg", 1, 0, b"2").unwrap();
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[A, B])), Ok(vec!["image.jpg".into(), "image (2).jpg".into()]));
+    assert_eq!((read(dir.path(), "chat", "image.jpg"), read(dir.path(), "chat", "image (2).jpg")), (b"1".to_vec(), b"2".to_vec()));
+    // 返事が届かずに同じ依頼がもう一度来ても、同じ名前を返して増やさない
+    assert_eq!(files.place(dir.path(), "chat", &ids(&[B])), Ok(vec!["image (2).jpg".into()]));
+    assert_eq!(fs::read_dir(dir.path().join("chat")).unwrap().count(), 2);
+}
+
+/// 新しい会話が断られると、次は別の番号の会話で届く。
+#[test]
+fn a_refused_chat_leaves_nothing_behind() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    files.put(dir.path(), A, "a.txt", 1, 0, b"1").unwrap();
+    files.place(dir.path(), "first", &ids(&[A])).unwrap();
+    assert_eq!(files.place(dir.path(), "second", &ids(&[A])), Ok(vec!["a.txt".into()]));
+    assert_eq!(read(dir.path(), "second", "a.txt"), b"1");
+    assert!(!dir.path().join("first").exists());
+}
+
+#[test]
+fn names_are_safe_on_every_system() {
+    for (name, safe) in [
+        ("見積書 2026.pdf", "見積書 2026.pdf"),
+        ("../../secret.txt", ".._.._secret.txt"),
+        ("C:\\work\\a.txt", "C__work_a.txt"),
+        ("a\u{202e}fdp.exe", "afdp.exe"),
+        ("a\nb\u{200b}.md", "ab.md"),
+        ("CON", "_CON"),
+        ("com1.tar.gz", "_com1.tar.gz"),
+        ("end. . ", "end"),
+        ("...", "file"),
+        ("\u{200b}", "file"),
+        (".env", ".env"),
+        ("what?*.csv", "what__.csv"),
+    ] {
+        assert_eq!(safe_name(name), safe, "{name:?}");
+    }
+    let long = safe_name(&format!("{}.xlsx", "資".repeat(200)));
+    assert!(long.ends_with("資.xlsx") && long.chars().count() == 65, "{long}");
+}
+
+#[test]
+fn old_files_go_first() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let big = |chat: &str, name: &str, days| {
+        let path = dir.path().join(chat).join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create(&path).unwrap().set_len(KEEP_BYTES / 2).unwrap();
+        age(&path, days);
+        path
+    };
+    let (month, older, newer) = (big("one", "month.bin", 31), big("one", "older.bin", 3), big("two", "newer.bin", 2));
+    let half = dir.path().join(DRAFTS).join(B);
+    fs::create_dir_all(half.parent().unwrap()).unwrap();
+    fs::write(&half, b"x").unwrap();
+    age(&half, 2);
+    tidy(dir.path(), SystemTime::now(), &[]);
+    assert!(!month.exists(), "30日を過ぎた物");
+    assert!(!half.exists() && !half.parent().unwrap().exists(), "送りかけのまま1日たった物");
+    assert!(older.exists() && newer.exists(), "合計がちょうど上限");
+    // 1つ足すと上限を超える。いま渡した物ではなく、いちばん古い物を消す
+    files.put(dir.path(), A, "now.txt", 1, 0, b"1").unwrap();
+    files.place(dir.path(), "two", &ids(&[A])).unwrap();
+    assert!(!older.exists() && newer.exists() && dir.path().join("two/now.txt").exists());
+    assert!(!dir.path().join("one").exists(), "空になった置き場");
+}
+
+#[test]
+fn finds_the_chat_of_a_session() {
+    assert_eq!(chat_of("office.abc-1.claude.9f"), Some("abc-1"));
+    assert_eq!(chat_of("terminal.abc"), None);
+}
