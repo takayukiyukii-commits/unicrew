@@ -37,10 +37,10 @@ it("場所は PC の「新しい会話」と同じ順で、会話の印と必ず
 });
 
 it("フォルダの名前は末尾2つまでで、PC のユーザー名を出さない", () => {
-  expect(folderLabel("C:\\Users\\someone\\Documents\\site")).toBe("Documents/site");
-  expect(folderLabel("C:\\Users\\someone\\site")).toBe("site");
-  expect(folderLabel("C:\\Users\\someone")).toBe("ホームフォルダ");
+  expect(folderLabel("C:\\Users\\alice\\Documents\\site")).toBe("Documents/site");
+  expect(folderLabel("C:\\Users\\alice\\site")).toBe("site");
+  expect(folderLabel("C:\\Users\\alice")).toBe("ホームフォルダ");
   expect(folderLabel("/Users/someone/dev/app")).toBe("dev/app");
   expect(folderLabel("\\\\wsl$\\Ubuntu\\home\\someone\\app")).toBe("app");
-  expect(folderLabel("D:/company/products/site")).toBe("products/site");
+  expect(folderLabel("D:/work/products/site")).toBe("products/site");
 });

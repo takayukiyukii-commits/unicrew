@@ -60,7 +60,7 @@ it("会話の知らせも行にする。失敗の細かい中身は出さず、�
   const { office, run } = deskFixture();
   run.log.push(
     line("s1", "system", "担当を1人足しました"),
-    line("s2", "system", "Error: ENOENT C:\\Users\\someone\\secret", { failure: "network" } as Partial<BossMessage>),
+    line("s2", "system", "Error: ENOENT C:\\Users\\alice\\secret", { failure: "network" } as Partial<BossMessage>),
     line("s3", "system", "Invalid API key", { failure: "login" } as Partial<BossMessage>),
     line("s4", "system", "raw stop", { agentStopped: true } as Partial<BossMessage>),
     line("s5", "system", KEY),
