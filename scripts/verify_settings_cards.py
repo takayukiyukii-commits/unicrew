@@ -110,7 +110,7 @@ def verify(browser, out, before, lang, width, dark, scale):
             page.evaluate("document.querySelector('.settings-body').scrollTop=0")
             page.evaluate("()=>document.fonts.ready")
             if not before and section=="general" and lang=="ja" and width==1360 and not dark:
-                # 複製した行で絵・幅・見出し・枠を壊し、4種類の不具合をすべて拾えるか確かめる。
+                # 複製した行で絵・幅・見出し・枠を壊し、読めない絵も足して、5種類の不具合をすべて拾えるか確かめる。
                 sec.evaluate("""e=>{
                     const original=e.querySelector('.set-row');
                     const row=original.cloneNode(true);
@@ -121,11 +121,13 @@ def verify(browser, out, before, lang, width, dark, scale):
                     const input=document.createElement("input");
                     input.style.cssText="border:0!important;background:transparent!important;transition:none";
                     row.append(input);
-                    row.append(Object.assign(new Image(20,20),{src:"data:image/png;base64,AAAA"}));
                     row.style.setProperty('min-width','2000px','important');
                     row.style.transition='none';
                     row.style.transform='translateX(2200px)';
-                    window.restoreRow=()=>row.remove();
+                    // 行の外に置く（行の中の絵は、行のアイコンに数える）
+                    const picture=Object.assign(new Image(20,20),{src:"data:image/png;base64,AAAA"});
+                    e.append(picture);
+                    window.restoreRow=()=>{row.remove();picture.remove();};
                 }""")
                 broken=sec.evaluate(MEASURE)
                 assert max(broken[:2])>0 and len(broken[3])==1,(broken,sec.locator(".set-row").first.bounding_box(),sec.bounding_box())
