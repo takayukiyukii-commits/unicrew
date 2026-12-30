@@ -3,8 +3,7 @@ import React, { act, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { __resetStoreForTest, loadOffices, saveActiveOfficeId, saveOffices } from "@/lib/office/store";
-import { ownerTarget } from "@/lib/office/owner-view";
-import { disconnect, hideDevices, onOwnerChange, ownerStatus, refreshOwner, showDevices, startSharing } from "@/lib/office/owner-link";
+import { disconnect, hideDevices, onOwnerChange, ownerStatus, refreshOwner, shareDesk, showDevices } from "@/lib/office/owner-link";
 import { publishTerminal } from "@/lib/office/terminal-link";
 import { chatIdOf, type DoCall, type DeskHead } from "@/lib/remote/desk/contract";
 import { buildOffice, OFFICE_TEMPLATES } from "@/lib/office/templates";
@@ -99,7 +98,7 @@ beforeEach(async () => {
   root = createRoot(host);
   await draw();
   await act(async () => { await refreshOwner(true); });
-  await act(async () => { expect(await startSharing(ownerTarget(loadOffices()[0]), false, undefined, false, undefined, false, true)).toBe(true); });
+  await act(async () => { expect(await shareDesk()).toBe(true); });
   await receive({ msg: { t: "watch", on: [{ sub: "1", ch: "desk" }] } });
   // 端末の番号を確かめる窓が、PC の前に開く
   expect(ownerStatus()).toMatchObject({ open: true, deskAsk: { code: "000 000" } });

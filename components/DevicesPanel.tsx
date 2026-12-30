@@ -19,7 +19,7 @@ import { getLocale, useTranslation } from "@/lib/i18n";
 import {
   checkProgram, confirmAccount, disconnect, reopenAccount, hideDevices, installProgram,
   initialPcLabel, invitePeer, maintainOwner, noVaultKey, onOwnerChange, openInvite, ownerContext,
-  ownerStatus, refreshPeers, removeAll, removePeer, reviewGrant, showDevices, signInOwner, startSharing,
+  ownerStatus, refreshPeers, removeAll, removePeer, retryDesk, reviewGrant, shareDesk, showDevices, signInOwner, startSharing, stopSharing,
 } from "@/lib/office/owner-link";
 import { fileCandidates, ownerTarget, RemoteView } from "@/lib/office/owner-view";
 import { shareable } from "@/lib/office/shareable";
@@ -253,8 +253,9 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   const state=useSyncExternalStore(onOwnerChange,ownerStatus,ownerStatus);
   const {open,profile,share,busy,source,info,error,notice,retrying}=state;
   const connected=profile?.phase==="live"||profile?.phase==="paired";
-  const currentOffice=ownerContext()?.office;
-  const askRequired=profile?.limits?.askOnly&&currentOffice&&autoLevelOf(currentOffice)!=="ask";
+  // 本人がオンにした PC は、起動し直したあとも、線が切れたあとも、自分でつなぎ直す
+  const resuming=!!state.deskKept&&!share&&profile?.limits?.remote!=="off";
+  const resumeLabel=getLocale()==="en"?"Reconnecting to RUNner":"RUNnerにつなぎ直しています";
   const expires=profile?.expires&&Date.parse(profile.expires);
   const panel=useRef<HTMLDialogElement>(null);
   useEffect(maintainOwner,[]);
@@ -266,8 +267,8 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   const relayOwner=useRelayOwner(share?.relay?share.id:undefined);
   const pending=(share?.relay?relayOwner.view?.enrollments.length??0:0)+Number(!!state.deskAsk);
   const status=pending?t("devices.phoneWaiting"):share?t(share.relay?phoneStatusKey(state):retrying?"devices.reconnect":
-    profile?.phase==="live"?"devices.live":"devices.starting"):notice||(signalWarning?t("signals.warning"):!profile?error:undefined);
-  const tone=pending?"waiting":!share?status?"notice":"idle":share.relay?state.relayReady?"ready":"starting":
+    profile?.phase==="live"?"devices.live":"devices.starting"):notice||(resuming?resumeLabel:signalWarning?t("signals.warning"):!profile?error:undefined);
+  const tone=pending?"waiting":!share?resuming&&!notice?"starting":status?"notice":"idle":share.relay?state.relayReady?"ready":"starting":
     !retrying&&profile?.phase==="live"?"ready":"starting";
   useEffect(()=>{
     const dialog=panel.current;
@@ -321,12 +322,19 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
               <button type="button" className="phone-button phone-primary" onClick={()=>state.deskAsk?.answer(true)}>{getLocale()==="en"?"Allow":"許可する"}</button>
             </div>
           </section>}
-          {profile?.phase==="paired"&&info?.available&&!state.keptOffline&&!profile.closing&&!share&&source?.target&&profile.limits?.remote!=="off"&&
+          {resuming&&profile&&<section className="phone-box phone-intro" data-desk-resuming="">
+            <h3 className="phone-title" role="status">{resumeLabel}</h3>
+            <p>{getLocale()==="en"?"UNICREW keeps trying by itself. You can close this window.":"つながるまで、間を空けて自動で試します。この窓は閉じてかまいません。"}</p>
+            <div className="phone-actions">
+              <button type="button" className="phone-button" onClick={()=>void stopSharing()}>{getLocale()==="en"?"Stop using RUNner":"RUNnerで使うのをやめる"}</button>
+              <button type="button" className="phone-button phone-primary" disabled={!!busy} onClick={()=>void retryDesk()}>{getLocale()==="en"?"Try now":"いますぐ試す"}</button>
+            </div>
+          </section>}
+          {profile?.phase==="paired"&&info?.available&&!state.keptOffline&&!profile.closing&&!share&&!state.deskKept&&profile.limits?.remote!=="off"&&
             <section className="phone-box phone-intro" data-desk-offer="">
               <h3 className="phone-title">{getLocale()==="en"?"RUNner · Early access":"RUNner 先行利用"}</h3>
-              <p>{getLocale()==="en"?"Approved devices can see all supported conversations on this PC, including new ones, and the work assigned to agents. This PC remembers device permissions.":"このPCの共有対象の会話すべてと担当の作業を、許可した端末に表示します。新しく作る会話も含みます。端末の許可はこのPCに保存します。"}</p>
-              {askRequired&&<p className="phone-note">{t("devices.requireAsk")}</p>}
-              <button type="button" className="phone-button phone-primary" disabled={!!busy||!!askRequired} onClick={()=>void startSharing(source.target,false,undefined,false,undefined,false,true)}>
+              <p>{getLocale()==="en"?"Approved devices can see all supported conversations on this PC, including new ones, and the work assigned to agents. This PC remembers device permissions and reconnects by itself after UNICREW restarts.":"このPCの共有対象の会話すべてと担当の作業を、許可した端末に表示します。新しく作る会話も含みます。端末の許可はこのPCに保存します。UNICREWを起動し直したあとも、自動でつながります。"}</p>
+              <button type="button" className="phone-button phone-primary" disabled={!!busy} onClick={()=>void shareDesk()}>
                 <Smartphone size={16}/>{getLocale()==="en"?"Use these conversations in RUNner":"RUNnerでも同じ会話を使う"}</button>
             </section>}
           {share?.desk&&<p role="status">{getLocale()==="en"?"On your phone, open UNIHUB in Safari or Chrome and choose RUNner. Sharing stays on when you switch conversations on this PC.":"スマホの Safari か Chrome で UNIHUB を開き、RUNner を選んでください。PCで別の会話に移っても共有は続きます。"}</p>}

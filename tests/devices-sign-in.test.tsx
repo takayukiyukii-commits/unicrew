@@ -18,7 +18,8 @@ vi.mock("@/components/DeviceSignals", () => ({ DeviceSignals: () => null, useSig
 vi.mock("@/components/DeviceWork", () => ({ MoveEntry: () => null, MoveNotice: () => null, useTransferListener: () => false }));
 
 import { DevicesPanel } from "@/components/DevicesPanel";
-import { disconnect, hideDevices, ownerStatus, showDevices, signInOwner } from "@/lib/office/owner-link";
+import { bindDesk, disconnect, hideDevices, ownerStatus, showDevices, signInOwner } from "@/lib/office/owner-link";
+import type { DeskSource } from "@/lib/office/desk/source";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -129,5 +130,70 @@ describe("サインイン前の端末の画面", () => {
     typeName("QA-PC");
     const signIn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("devices.signIn"))!;
     expect(signIn.disabled).toBe(true);
+  });
+});
+
+describe("RUNnerでも同じ会話を使う", () => {
+  const KEEP = "unicrew.desk.keep.v1";
+  const has = (text: string) => host.textContent!.includes(text);
+  const press = (name: string) => act(async () => {
+    [...host.querySelectorAll("button")].find((button) => button.textContent!.trim() === name)!.click();
+    await new Promise((done) => setTimeout(done, 20));
+  });
+  let refuse: boolean, unbind: () => void;
+  beforeEach(() => {
+    setLocale("ja");
+    refuse = false;
+    // 会話は1つも開いていない（bindOwner が無い）
+    unbind = bindDesk(() => ({ list: () => [], settled: () => true }) as unknown as DeskSource);
+    let scope: unknown;
+    tauri.invoke.mockImplementation(async (cmd: string, args?: { request?: { action: string; scope?: string } }) => {
+      if (cmd === "remote_relay_status") return { active: !!scope, scope, revision: 1, connected: true, control: true };
+      if (cmd === "remote_relay_owner_view") return { devices: [], enrollments: [], limits: { remote: true, control: true } };
+      switch (args?.request?.action) {
+        case "info": return { ...info, signed: true, kept: true, host: "pc-1" };
+        case "poll": return { phase: "paired", host: "pc-1", kept: true, grants: [], limits: { remote: "control", askOnly: false, outside: false } };
+        case "share":
+          if (refuse) throw new Error("CONNECTION_DISABLED");
+          scope = args.request.scope;
+          break;
+        case "stop": scope = undefined;
+      }
+      return true;
+    });
+  });
+  afterEach(async () => { await act(async () => { await disconnect(true); }); unbind(); });
+
+  it("会話を開いていなくても、押すとつながる。止めたら、つなぐボタンに戻る", async () => {
+    await open();
+    expect(has("起動し直したあとも、自動でつながります")).toBe(true);
+    await press("RUNnerでも同じ会話を使う");
+    expect(ownerStatus().share?.desk).toBe(true);
+    expect(localStorage.getItem(KEEP)).toBe("pc-1");
+    await press("共有を止める");
+    expect(ownerStatus().share).toBeUndefined();
+    expect(localStorage.getItem(KEEP)).toBeNull();
+    expect(host.querySelector("[data-desk-offer]")).toBeTruthy();
+  });
+
+  it("つながらない間は、つなぎ直していると出す。やめるを押したら、つなぐボタンに戻る", async () => {
+    localStorage.setItem(KEEP, "pc-1");
+    refuse = true;
+    const header = document.body.appendChild(document.createElement("div"));
+    await act(async () => { root.render(<DevicesPanel header={header} />); });
+    await act(async () => { await showDevices(); });
+    expect(header.querySelector("[data-phone-tone]")!.getAttribute("data-phone-tone")).toBe("starting");
+    expect(header.textContent).toContain("RUNnerにつなぎ直しています");
+    expect(has("RUNnerにつなぎ直しています")).toBe(true);
+    expect(host.querySelector("[data-desk-offer]")).toBeNull();
+    refuse = false;
+    await press("いますぐ試す");
+    expect(ownerStatus().share?.desk).toBe(true);
+    refuse = true;
+    await act(async () => { await disconnect(false); });
+    await press("RUNnerで使うのをやめる");
+    expect(localStorage.getItem(KEEP)).toBeNull();
+    expect(host.querySelector("[data-desk-offer]")).toBeTruthy();
+    header.remove();
   });
 });
