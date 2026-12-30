@@ -11,9 +11,9 @@ import { agentSend } from "../../tauri";
 import { agentAddress, agentSessionKey } from "../agents";
 import { emptyRun, leadOf, reconcileRun, step } from "../engine";
 import { LiveConversations } from "../live-conversations";
-import { askedId } from "../owner-ready";
+import { askedId, askedMark } from "../owner-ready";
 import { OfficeRunner, type RunnerHost } from "../runner";
-import { __resetStoreForTest, loadRun, needsRecoverySave, PROJECT_RUN, saveOffices, saveRun } from "../store";
+import { __resetStoreForTest, loadRun, needsRecoverySave, PROJECT_RUN, repairRun, saveOffices, saveRun } from "../store";
 import type { Office, OfficeAgentEvent, OfficeInput, OfficeRun } from "../types";
 import { COMMAND, makeOffice } from "./desk.fixture";
 import { OfficeDesk } from "./office";
@@ -56,7 +56,7 @@ async function desktop(record: (office: Office) => OfficeRun, shown: boolean, li
   const open = makeOffice("open"), office = makeOffice("work"), offices = [open, office];
   expect(saveOffices(offices)).toBe(true);
   const saved = record(office);
-  localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(saved));
+  if (!shown || !live) localStorage.setItem(PROJECT_RUN + office.id, JSON.stringify(saved));
   const front = shown ? office : open;
   let run = loadRun(front);
   if (shown && live) run = saved;
@@ -69,7 +69,7 @@ async function desktop(record: (office: Office) => OfficeRun, shown: boolean, li
     routine: () => false, editing: () => false, moving: () => false, failed: () => ({ run: false, offices: false }), publish: () => {}, assign: () => false,
     begin: (item, saved, input) => behind.startForOwner(item, saved, input, host, () => new OfficeRunner(host)) });
   const desk = new OfficeDesk(() => source, () => true, () => false);
-  return { desk, id: office.id, table: () => desk.table({ ch: "chat", id: office.id, limit: 60 }) as Tables["chat"],
+  return { desk, office, runner, id: office.id, table: () => desk.table({ ch: "chat", id: office.id, limit: 60 }) as Tables["chat"],
     current: () => shown ? run : behind.deskChat(office)!.run };
 }
 /** 担当が動いている途中で UNICREW が閉じ、開き直した。 */
@@ -140,4 +140,70 @@ it.each([
     close?.();
     close = undefined;
   }
+});
+
+/** 担当の1人が報告を終え、もう1人がまだ動いているうちに質問が出た。全部を止めても、報告のある仕事として一覧に残る。 */
+function reported(office: Office): OfficeRun {
+  let run = emptyRun(office), at = 1;
+  const lead = leadOf(office)!, members = office.staff.filter((staff) => !staff.lead).slice(0, 2);
+  const go = (input: OfficeInput) => { run = step(run, office, input, "ja").run; };
+  const say = (staffId: string, text: string) => {
+    go({ t: "agent", staffId, ev: { kind: "assistant_text", text }, at: at++ });
+    go({ t: "agent", staffId, ev: { kind: "result", subtype: "success" }, at: at++ });
+  };
+  go({ t: "boss", text: "資料を作って", at: at++, parallel: true });
+  go({ t: "started", staffId: lead.id, sessionKey: agentSessionKey(office, lead) });
+  for (const member of members) {
+    go({ t: "delegate", address: agentAddress(member), text: "調べて", at: at++ });
+    go({ t: "started", staffId: member.id, sessionKey: agentSessionKey(office, member) });
+  }
+  say(lead.id, "[[質問]]見出しをどうしますか？[[/質問]]");
+  say(members[0].id, "調べました。");
+  return run;
+}
+/** 1つ目の仕事の担当が動いている間に、2つ目の仕事で質問が出た。 */
+function second(office: Office): OfficeRun {
+  let run = working(office, "報告を待ちます。");
+  const staffId = leadOf(office)!.id;
+  for (const input of [{ t: "boss", text: "記事も作って", at: 50, parallel: true },
+    { t: "agent", staffId, ev: { kind: "assistant_text", text: "[[新規]]\n[[質問]]見出しをどうしますか？[[/質問]]" }, at: 51 },
+    { t: "agent", staffId, ev: { kind: "result", subtype: "success" }, at: 52 }] as OfficeInput[]) run = step(run, office, input, "ja").run;
+  return run;
+}
+
+it.each([
+  ["全部を止めてから、一覧に残った同じ仕事を取り消した", reported, ["all", "asked"]],
+  ["質問した仕事を取り消してから、残りも全部止めた", second, ["asked", "all"]],
+] as const)("%s：間に受け取った印の答えでも、AI を動かさない。最後に止めたあとに書いた答えは渡す", async (_, record, ends) => {
+  const { desk, office, runner, id, table, current } = await desktop(record, true, true);
+  const send = (asked: string | null | undefined) => desk.act(COMMAND, { op: "chat.send", args: { id, text: "短くして", asked } });
+  const job = current().asks!.find((ask) => ask.state === "shown")!.job!, marks = [table().head.asked];
+  for (const end of ends) {
+    if (end === "all") runner.dispatch({ t: "stop", at: Date.now() });
+    else expect(runner.cancelJob(job)).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    marks.push(table().head.asked);
+  }
+  expect(marks.every((mark) => typeof mark === "string")).toBe(true);
+  expect(new Set(marks).size).toBe(3);
+  // 保存した記録から読み直しても、同じ印になる
+  expect(askedMark(office, repairRun(JSON.parse(JSON.stringify(current())), office)!)).toBe(marks[2]);
+  expect([send(marks[0]), send(marks[1])]).toEqual(["changed", "changed"]);
+  await vi.advanceTimersByTimeAsync(5);
+  expect(agentSend).not.toHaveBeenCalled();
+  expect(send(marks[2])).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(5);
+  expect(agentSend).toHaveBeenCalledTimes(1);
+  expect(sent()).toContain("短くして");
+});
+
+it("別の仕事を取り消しても、質問の印は変わらず、書いてあった答えはそのまま渡る", async () => {
+  const { desk, runner, id, table, current } = await desktop(second, true, true);
+  const asked = table().head.asked, job = current().asks!.find((ask) => ask.state === "shown")!.job;
+  expect(runner.cancelJob(current().jobs!.find((item) => item.id !== job)!.id)).toBe(true);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(table().head.asked).toBe(asked);
+  expect(desk.act(COMMAND, { op: "chat.send", args: { id, text: "短くして", asked } })).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(5);
+  expect(agentSend).toHaveBeenCalledTimes(1);
 });

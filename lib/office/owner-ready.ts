@@ -17,12 +17,12 @@ export type OwnerInput =
 export const askedId = (office: Office, run: OfficeRun) => shownQuestionId(run) ?? ordinaryQuestion(office, run)?.id;
 
 /**
- * 端末に渡す、答えを待っている質問の印。出している間に本人が仕事を止めたら変わる。
+ * 端末に渡す、答えを待っている質問の印。出している間に本人が仕事を止めるたびに変わる。
  * 止める前の画面で書いた答え・預かっていた答えが届いても、止めた仕事を始め直さない。
  */
 export function askedMark(office: Office, run: OfficeRun) {
-  const id = askedId(office, run);
-  return id && run.asks?.find((ask) => ask.id === id)?.stopped ? id + ":stopped" : id;
+  const id = askedId(office, run), stopped = id && run.asks?.find((ask) => ask.id === id)?.stopped;
+  return stopped ? id + ":stopped:" + stopped : id;
 }
 
 /** 本人の返事を待っている確認の番号。確かめてほしい仕事が止まっていれば、返事を渡す先が無いので、待っていない。 */

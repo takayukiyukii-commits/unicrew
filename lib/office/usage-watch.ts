@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { probeForChat } from "../provider-probe";
 import { loadSettings } from "../storage";
-import { accountUsage, cliProfiles, isTauri, type CliEntry } from "../tauri";
+import { accountUsage, cliProfiles, isTauri, listenCodexInstallProgress, listenInstallProgress, type CliEntry } from "../tauri";
 import type { Provider } from "../types";
 import { QUOTA_PROVIDERS, quotaProvider, readQuota } from "./account-usage";
 import { availableCliEntries } from "./cli-profile";
+import { savedCodexPlace } from "./codex-place";
 import { usageTargets, type Checked, type Connections, type Problem, type UsageTarget } from "./usage-panel";
 
 /**
@@ -45,8 +46,12 @@ const plans = new Map<string, { next: number; fails: number; at: number; asking?
 let era = 0;
 let preparing: Promise<void> | undefined;
 let preparedAt = -Infinity;
-/** 調べたときに、Claude を API キーで使う設定だったか。 */
-let preparedKey = false;
+/** つながりを調べ始めるたびと、前の結果を捨てるたびに進める。古い調べの答えは使わない。 */
+let round = 0;
+/** つながりの結果が変わる設定。Claude を API キーで使うか、Codex をどこで動かすか。 */
+const setup = () => ({ claude: loadSettings().authMode === "apikey", codex: savedCodexPlace() });
+let known: ReturnType<typeof setup> | undefined;
+let listening = false;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
 function change(patch: Partial<UsageState>) {
@@ -58,13 +63,11 @@ const subscribe = (tell: () => void) => {
   return () => { listeners.delete(tell); };
 };
 
-const usesKey = () => loadSettings().authMode === "apikey";
-
 /** 登録した接続と、どの AI がつながっているかを読む。 */
 function prepare(): Promise<void> {
   if (preparing) return preparing;
-  const mine = era, key = usesKey();
-  const put = (patch: Partial<UsageState>) => { if (mine === era) { change(patch); askViews(); } };
+  const mine = ++round, key = setup().claude;
+  const put = (patch: Partial<UsageState>) => { if (mine === round) { change(patch); askViews(); } };
   const work = Promise.all([
     cliProfiles({ action: "list" }).then(availableCliEntries).then(
       (profiles) => put({ profiles, missing: undefined }), () => put({ profiles: state.profiles ?? [], missing: true })),
@@ -75,14 +78,36 @@ function prepare(): Promise<void> {
       if (found !== "unknown" || !state.states[provider]) put({ states: { ...state.states, [provider]: found } });
     }),
   ]).then(() => {
-    if (mine !== era) return;
+    if (mine !== round) return;
     preparedAt = Date.now();
-    preparedKey = key;
     change({ ready: true });
   }).finally(() => {
     if (preparing === work) preparing = undefined;
   });
   return preparing = work;
+}
+
+/** ids の AI は、つながりの前の結果を捨てて調べ直す。ログインは替わっていないので、前に聞いた残りは残す。 */
+function recheck(ids: readonly Provider[]) {
+  round++;
+  preparing = undefined;
+  for (const [key, plan] of plans) if (!plan.asking && ids.some((id) => key.startsWith(id + "/"))) plans.delete(key);
+  change({ ready: undefined, states: { ...state.states, ...Object.fromEntries(ids.map((id) => [id, undefined])) } });
+  if (views.size || calls.size) void prepare();
+}
+
+/** 使い始めに呼ぶ。設定を替えた AI は調べ直す。CLI を入れ終わったときも、次の時刻を待たない。 */
+function follow() {
+  const next = setup(), before = known;
+  known = next;
+  const changed = (["claude", "codex"] as const).filter((id) => before && before[id] !== next[id]);
+  if (changed.length) recheck(changed);
+  if (listening) return;
+  listening = true;
+  // 入れた直後は、置き終わるまで少し間を空ける（設定の一覧と同じ）
+  const done = (id: Provider) => ({ onDone: (ok: boolean) => { if (ok) setTimeout(recheck, 500, [id]); } });
+  void listenInstallProgress(done("claude"));
+  void listenCodexInstallProgress(done("codex"));
 }
 
 function ask(target: UsageTarget): Promise<void> {
@@ -129,22 +154,24 @@ function askViews() {
 function tick() {
   if (document.hidden) return;
   change({ now: Date.now() });
+  follow();
   if (Date.now() - preparedAt >= EVERY_MS) void prepare();
   askViews();
 }
 /**
  * 画面を開いた・戻った。つながりの調べ直しと、前に読めなかった所の聞き直しは、次の時刻を待たずに行う。
- * 直前に済んだ分は、画面を行き来するたびには繰り返さない（ログインを替えたあとは forgetUsage が忘れるので、すぐ調べる）。
+ * 直前に済んだ分は、画面を行き来するたびには繰り返さない（ログインや設定を替えた・CLI を入れたあとは、前の結果を捨ててあるので、すぐ調べる）。
  */
 function reopen() {
   const now = Date.now();
   for (const [key, plan] of plans) if (!plan.asking && state.checked[key]?.problem && now - plan.at >= SOON_MS) { plan.next = 0; plan.fails = 0; }
-  if (!state.ready || now - preparedAt >= SOON_MS || preparedKey !== usesKey()) void prepare();
+  if (!state.ready || now - preparedAt >= SOON_MS) void prepare();
 }
 
 function watchUsage(view: View) {
   change({ now: Date.now() });
   if (!isTauri()) return () => {};
+  follow();
   views.add(view);
   reopen();
   askViews();
@@ -176,6 +203,7 @@ export function useUsage(staff: Provider[], wsl: boolean, on: boolean) {
  */
 export async function usageNow(staff: Provider[], wsl: boolean, limit = 2_000) {
   const view = { staff, wsl };
+  follow();
   let timer: ReturnType<typeof setTimeout> | undefined, more = true;
   const work = (async () => {
     const first = askDue([view]);
@@ -203,9 +231,7 @@ function signedAt(): number {
 export function forgetUsage() {
   try { localStorage.setItem(SINCE, String(Date.now())); } catch { /* 保存できなくても、聞いた値が届けば入れ替わる */ }
   era++;
-  preparing = undefined;
-  preparedAt = -Infinity;
   plans.clear();
-  change({ profiles: undefined, missing: undefined, ready: undefined, states: {}, checked: {} });
-  if (views.size || calls.size) void prepare();
+  change({ profiles: undefined, missing: undefined, checked: {} });
+  recheck(QUOTA_PROVIDERS);
 }

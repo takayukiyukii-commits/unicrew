@@ -131,6 +131,17 @@ export function ApprovedDevices({view,ready,reload}:{view?:RelayOwnerView;ready:
   </section>;
 }
 
+/** RUNner での共有を許可する前に読む文。どの窓で許可するときも同じ物を出す。control＝操作も許可する */
+export function DeskAccess({control}:{control:boolean}){
+  const en=getLocale()==="en";
+  return <>
+    <p>{en?"This device will be able to read every shared conversation on this PC, including new ones, and the work assigned to agents. It will also see the names of your workspaces and connected AIs, what’s left of your plans, and your usage.":
+      "このPCの共有対象の会話すべて（新しく作る会話も含みます）と担当の作業、作業場所の名前、つないでいるAIと接続の名前、契約の残り、使用量を、この端末で見られるようになります。"}</p>
+    {control&&<p data-desk-control="">{en?"It will also be able to start conversations, send instructions and files, cancel queued instructions, stop work, answer requests, change the AI and model, and organize conversations.":
+      "新しい会話を始める、指示や資料を送る、順番待ちの指示を取り消す、仕事を止める、確認に答える、AIとモデルを替える、会話を整理することも、この端末からできるようになります。"}</p>}
+  </>;
+}
+
 export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:RelayOwnerView|undefined;reload:()=>Promise<void>}){
   const {t}=useTranslation();
   const [busy,setBusy]=useState(false);
@@ -156,7 +167,7 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
     </>}
     {view.enrollments.length>0&&<>
       <h3 className="phone-title" role="status"><ShieldQuestion size={19} aria-hidden/>{t("devices.enrollTitle")}</h3>
-      <p>{share?.desk?(getLocale()==="en"?"Only allow matching numbers. This shares your conversations, team reports and the usage of your connected AIs with this device in RUNner.":"RUNnerと番号が一致する場合だけ許可してください。このPCの会話一覧と担当の報告、つないでいるAIの使用量も共有します。"):t("devices.enrollHelp")}</p>
+      <p>{share?.desk?(getLocale()==="en"?"Allow only if the number matches the one shown in RUNner.":"RUNnerに出ている番号と同じ場合だけ、許可してください。"):t("devices.enrollHelp")}</p>
       {view.enrollments.map(e=>{
         const number=phoneNumber(e.device);
         const denied=!view.limits.remote||(!view.limits.control&&e.access==="control");
@@ -168,6 +179,7 @@ export function RelayOwner({view,reload,compact=false}:{compact?:boolean;view:Re
             <span className="phone-access"><Icon size={15} aria-hidden/>{ability}</span>
           </div>
           {(!number||denied)&&<p>{t(!number?"devices.enrollInvalid":view.limits.remote?"devices.viewMax":"devices.noShare")}</p>}
+          {share?.desk&&number&&!denied&&<DeskAccess control={e.access==="control"}/>}
           <div className="phone-actions">
             <button data-relay-approve="" className="phone-button phone-primary" disabled={busy||!number||denied}
               onClick={()=>void answer(e.key,true)}><Check size={17} aria-hidden/>{t("devices.phoneAllow")}</button>

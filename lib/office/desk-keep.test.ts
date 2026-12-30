@@ -183,8 +183,13 @@ it("同じ共有の中で切れていた時間は、つながっていた時間�
   };
   for (let i = 0; i < 4; i++) await next(1);
   // 5分待ちの段。80秒たっていても、続けてつながっていたのは5秒だけ
-  expect(await next(5, 70, 5)).toBeGreaterThan(200);
+  const held = await next(5, 70, 5);
+  expect(held).toBeGreaterThan(200);
+  expect(held).toBeLessThan(400);
   expect(await next(65, 70, 5)).toBeLessThanOrEqual(5);
+  // 途切れた後に、初めて1分続けてつながった線も、初めの段に戻す
+  for (let i = 0; i < 4; i++) await next(1);
+  expect(await next(5, 70, 65)).toBeLessThanOrEqual(5);
 });
 
 it("電波が切れたり戻ったりを繰り返しても、そのたびには聞かない。長く切れていたあとに戻ったら、10秒の段から試す", async () => {

@@ -14,7 +14,7 @@ import { GuestBoard, GuestInvite, useGuestListener } from "./GuestBoard";
 import { DeviceSignals, useSignals } from "./DeviceSignals";
 import { MoveEntry, MoveNotice, useTransferListener } from "./DeviceWork";
 import { PhoneShare, phoneStatusKey } from "./PhoneShare";
-import { RelayOwner, RelayPlanLine, useRelayOwner } from "./DeviceRelayOwner";
+import { DeskAccess, RelayOwner, RelayPlanLine, useRelayOwner } from "./DeviceRelayOwner";
 import { getLocale, useTranslation } from "@/lib/i18n";
 import {
   checkProgram, confirmAccount, disconnect, reopenAccount, hideDevices, installProgram,
@@ -315,8 +315,8 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
         <div className="space-y-4 break-words p-4 text-[13px] leading-5">
           {state.deskAsk&&<section className="phone-requests" role="group" data-desk-request="">
             <h3 className="font-semibold">{getLocale()==="en"?"Allow this device in RUNner?":"この端末のRUNnerを許可しますか？"}　{state.deskAsk.code}</h3>
-            <p>{getLocale()==="en"?"Only allow your own device showing this number. It will see all shared conversations on this PC, and the names and usage of your connected AIs.":"自分のスマホかブラウザに同じ番号が出ている場合だけ許可してください。このPCの共有対象の会話すべてと、つないでいるAIの名前や使用量を見られるようになります。"}</p>
-            {state.deskAsk.control&&<p>{getLocale()==="en"?"It can also send instructions and files, cancel queued instructions, stop work, answer requests, change the AI and model, and organize conversations.":"指示や資料の送信、順番待ちの指示の取り消し、仕事の停止、確認への回答、AIとモデルの変更、会話の整理もできます。"}</p>}
+            <p>{getLocale()==="en"?"Only allow your own device showing this number.":"自分のスマホかブラウザに同じ番号が出ている場合だけ許可してください。"}</p>
+            <DeskAccess control={state.deskAsk.control}/>
             <div className="phone-actions">
               <button type="button" className="phone-button" onClick={()=>state.deskAsk?.answer(false)}>{getLocale()==="en"?"Decline":"断る"}</button>
               <button type="button" className="phone-button phone-primary" onClick={()=>state.deskAsk?.answer(true)}>{getLocale()==="en"?"Allow":"許可する"}</button>

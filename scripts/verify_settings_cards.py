@@ -2,7 +2,7 @@
 import json
 import sys
 from pathlib import Path
-from verify_chat_recovery import BRIDGE, URL, route, seed, sync_playwright
+from verify_chat_recovery import BRIDGE, URL, expect, route, seed, sync_playwright
 
 MEASURE=r"""e=>{
                 const b=e.closest('.settings-body');
@@ -54,6 +54,13 @@ MEASURE=r"""e=>{
                     if(ratio<(button?1.6:3)) weak.push([el.dataset.testid||el.getAttribute("aria-label")||el.innerText.slice(0,22)||el.type,+ratio.toFixed(2)]);
                 }
                 return [b.scrollWidth-b.clientWidth,Math.max(spill,e.scrollWidth-e.clientWidth),boxes.length,missing,rows.length,headings,weak,checked];
+            }"""
+
+# 大きさだけ決まっていて、絵が読めていない画像
+UNREAD=r"""async e=>{
+                const shown=[...e.querySelectorAll("img")].filter(x=>x.getClientRects().length);
+                await Promise.all(shown.map(x=>x.decode().catch(()=>{})));
+                return shown.filter(x=>!x.naturalWidth).map(x=>x.src.slice(0,40));
             }"""
 
 def verify(browser, out, before, lang, width, dark, scale):
@@ -114,6 +121,7 @@ def verify(browser, out, before, lang, width, dark, scale):
                     const input=document.createElement("input");
                     input.style.cssText="border:0!important;background:transparent!important;transition:none";
                     row.append(input);
+                    row.append(Object.assign(new Image(20,20),{src:"data:image/png;base64,AAAA"}));
                     row.style.setProperty('min-width','2000px','important');
                     row.style.transition='none';
                     row.style.transform='translateX(2200px)';
@@ -122,8 +130,9 @@ def verify(browser, out, before, lang, width, dark, scale):
                 broken=sec.evaluate(MEASURE)
                 assert max(broken[:2])>0 and len(broken[3])==1,(broken,sec.locator(".set-row").first.bounding_box(),sec.bounding_box())
                 assert len(broken[5])==1 and ["text",1] in broken[6],broken
+                assert len(sec.evaluate(UNREAD))==1
                 page.evaluate("restoreRow()")
-                print("UI_POISON icon, overflow, heading and invisible control detected",flush=True)
+                print("UI_POISON icon, overflow, heading, invisible control and unread picture detected",flush=True)
             if width==1360 or section in {"general","chat","ai","appearance","permissions","tools","organization","usage"}:
                 page.screenshot(path=str(out/f"{label}-{section}.png"),animations="disabled")
             if before:
@@ -131,6 +140,10 @@ def verify(browser, out, before, lang, width, dark, scale):
             # 折りたたみの値が矢印に押されて絵の幅で縦書きになる場合も検出する。
             assert sec.evaluate("""e=>[...e.querySelectorAll("summary>.set-value")].every(x=>
                 !x.getClientRects().length || x.getBoundingClientRect().width>60)"""),(label,section,"summary")
+            if section=="usage":
+                # つながっている2つの AI が、会社の印つきで並ぶ
+                expect(sec.locator("[data-quota-provider]")).to_have_count(2)
+                expect(sec.locator("[data-quota-provider] [data-official-mark]")).to_have_count(2)
             if section=="organization":
                 assert sec.evaluate("""e=>{
                     const tabs=e.querySelectorAll("[data-side-tabs] li");
@@ -157,6 +170,8 @@ def verify(browser, out, before, lang, width, dark, scale):
                 page.wait_for_timeout(100)
             else:
                 raise AssertionError((label,section,"details"))
+            unread=sec.evaluate(UNREAD)
+            assert not unread,(label,section,"picture",unread)
             info=sec.evaluate(MEASURE)
             row_count+=info[4]
             control_count+=info[7]

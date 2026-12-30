@@ -4,13 +4,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CliEntry } from "@/lib/tauri";
 import type { Provider } from "@/lib/types";
 
-const fake = vi.hoisted(() => ({ usage: vi.fn(), profiles: vi.fn(), probe: vi.fn(), logout: vi.fn(), key: false, tauri: true }));
+const fake = vi.hoisted(() => ({ usage: vi.fn(), profiles: vi.fn(), probe: vi.fn(), logout: vi.fn(), key: false, wsl: undefined as string | undefined, tauri: true,
+  /** CLI の入れ終わりを待っている先 */
+  installs: { claude: [] as ((ok: boolean) => void)[], codex: [] as ((ok: boolean) => void)[] } }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()),
-  accountUsage: fake.usage, cliProfiles: fake.profiles, isTauri: () => fake.tauri, providerLogout: fake.logout, providerKeyPresent: async () => false }));
+  accountUsage: fake.usage, cliProfiles: fake.profiles, isTauri: () => fake.tauri, providerLogout: fake.logout, providerKeyPresent: async () => false,
+  listenInstallProgress: async ({ onDone }: { onDone: (ok: boolean) => void }) => { fake.installs.claude.push(onDone); return () => {}; },
+  listenCodexInstallProgress: async ({ onDone }: { onDone: (ok: boolean) => void }) => { fake.installs.codex.push(onDone); return () => {}; } }));
 vi.mock("@/lib/ask-user", () => ({ askUser: async () => true }));
 vi.mock("@/lib/provider-probe", () => ({ probeForChat: fake.probe }));
 vi.mock("@/lib/storage", async (original) => ({ ...(await original<typeof import("@/lib/storage")>()),
-  loadSettings: () => ({ authMode: fake.key ? "apikey" : "subscription" }) }));
+  loadSettings: () => ({ authMode: fake.key ? "apikey" : "subscription", codexWsl: fake.wsl }) }));
 
 import { CliProfiles } from "@/components/CliProfiles";
 import { ProviderLogout } from "@/components/ProviderLogout";
@@ -28,7 +32,7 @@ let host: HTMLElement;
 let root: Root;
 
 function View({ staff = [], on = true }: { staff?: Provider[]; on?: boolean }) {
-  const usage = useUsage(staff, false, on);
+  const usage = useUsage(staff, !!fake.wsl, on);
   useEffect(() => { shown = usage; });
   return null;
 }
@@ -37,12 +41,14 @@ const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 const show = (now: boolean) => act(async () => { hidden = !now; document.dispatchEvent(new Event("visibilitychange")); });
 const asked = (provider?: Provider) => fake.usage.mock.calls.filter(([id]) => !provider || id === provider).length;
 const left = (key: string) => shown.checked[key]?.report?.rows.map((row) => row.remaining);
+const method = (provider: Provider, targets = shown.targets) => targets.find((target) => target.key === provider + "/default")?.method;
+const installed = (provider: "claude" | "codex", ok: boolean) => act(async () => fake.installs[provider].forEach((done) => done(ok)));
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ now: start });
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
-  Object.assign(fake, { key: false, tauri: true });
+  Object.assign(fake, { key: false, wsl: undefined, tauri: true });
   hidden = false;
   fake.usage.mockReset().mockImplementation(async (provider: Provider) => five(provider === "claude" ? 70 : 40));
   fake.profiles.mockReset().mockResolvedValue([]);
@@ -158,6 +164,79 @@ it("Claude を契約から API キーに切り替えたあとは、画面を開�
   fake.key = true;
   await draw(<View />);
   expect(shown.targets.find((target) => target.provider === "claude")!.method).toBe("none");
+});
+
+it("CLI を入れ終わったら、開いている画面は、次の5分を待たずに変わる。入れるのに失敗したときは調べ直さない", async () => {
+  const states: Partial<Record<Provider, string>> = { claude: "ready", codex: "not_installed" };
+  fake.probe.mockImplementation(async (provider: Provider) => states[provider] ?? "not_installed");
+  await draw(<View staff={["claude", "codex"]} />);
+  expect(method("codex")).toBe("missing");
+  const before = fake.probe.mock.calls.length;
+  await installed("codex", false);
+  await wait(2_000);
+  expect(fake.probe.mock.calls.length).toBe(before);
+  states.codex = "needs_login";
+  await installed("codex", true);
+  await wait(2_000);
+  expect(method("codex")).toBe("login");
+  // ほかの AI の残りは、消えも、聞き直しもしない
+  expect([left("claude/default"), asked("claude")]).toEqual([[70], 1]);
+  states.codex = "ready";
+  await installed("codex", true);
+  await wait(2_000);
+  expect([method("codex"), left("codex/default")]).toEqual(["ask", [40]]);
+});
+
+it("画面を閉じている間に CLI を入れ終わっても、次に開いたときに、すぐ変わる", async () => {
+  let claude = "not_installed";
+  fake.probe.mockImplementation(async (provider: Provider) => provider === "claude" ? claude : "not_installed");
+  await draw(<View staff={["claude"]} />);
+  expect(method("claude")).toBe("missing");
+  await draw(<View staff={["claude"]} on={false} />);
+  claude = "ready";
+  const before = fake.probe.mock.calls.length;
+  await installed("claude", true);
+  await wait(2_000);
+  expect(fake.probe.mock.calls.length).toBe(before);
+  await draw(<View staff={["claude"]} />);
+  expect([method("claude"), left("claude/default")]).toEqual(["ask", [70]]);
+});
+
+it("Codex を WSL から、この PC に戻したら、入っているかを調べ直す。入っていなければ聞かない", async () => {
+  fake.wsl = "Ubuntu";
+  fake.probe.mockImplementation(async (provider: Provider) => provider !== "codex" || fake.wsl ? "ready" : "not_installed");
+  await draw(<View staff={["codex"]} />);
+  expect(method("codex")).toBe("wsl");
+  fake.wsl = undefined;
+  await draw(<View staff={["codex"]} />);
+  await wait(2_000);
+  expect([method("codex"), asked("codex")]).toEqual(["missing", 0]);
+});
+
+it("設定を替える前に始まっていた調べの答えは、後から届いても使わない", async () => {
+  fake.wsl = "Ubuntu";
+  let late = (_state: string) => {};
+  fake.probe.mockImplementation((provider: Provider) => provider !== "codex" ? Promise.resolve("ready") :
+    fake.wsl ? new Promise((done) => { late = done; }) : Promise.resolve("not_installed"));
+  await draw(<View staff={["codex"]} />);
+  fake.wsl = undefined;
+  await draw(<View staff={["codex"]} />);
+  expect(method("codex")).toBe("missing");
+  await act(async () => late("ready"));
+  await wait(MINUTE);
+  expect([method("codex"), asked("codex")]).toEqual(["missing", 0]);
+});
+
+it("Claude を API キーに切り替えたら、開いている画面も、スマホへの次の返事も、5分を待たずに変わる", async () => {
+  await draw(<View />);
+  fake.key = true;
+  await wait(20_000);
+  expect(method("claude")).toBe("none");
+  await draw(<View on={false} />);
+  fake.key = false;
+  expect(method("claude", (await usageNow([], false)).targets)).toBe("ask");
+  fake.key = true;
+  expect(method("claude", (await usageNow([], false)).targets)).toBe("none");
 });
 
 it("契約の枠が無いと分かったら、理由を出して、5分は聞かない", async () => {
