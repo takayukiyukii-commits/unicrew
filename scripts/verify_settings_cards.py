@@ -145,7 +145,10 @@ def verify(browser, out, before, lang, width, dark, scale):
             if section=="usage":
                 # つながっている2つの AI が、会社の印つきで並ぶ
                 expect(sec.locator("[data-quota-provider]")).to_have_count(2)
-                expect(sec.locator("[data-quota-provider] [data-official-mark]")).to_have_count(2)
+                for provider in ("claude","codex"):
+                    row=sec.locator(f"[data-quota-provider={provider}]")
+                    expect(row).to_be_visible()
+                    expect(row.locator(f"[data-official-mark={provider}] img:visible")).to_have_count(1)
             if section=="organization":
                 assert sec.evaluate("""e=>{
                     const tabs=e.querySelectorAll("[data-side-tabs] li");

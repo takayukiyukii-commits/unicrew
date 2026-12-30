@@ -135,7 +135,7 @@ export function ApprovedDevices({view,ready,reload}:{view?:RelayOwnerView;ready:
 export function DeskAccess({control}:{control:boolean}){
   const en=getLocale()==="en";
   return <>
-    <p>{en?"This device will be able to read every shared conversation on this PC, including new ones, and the work assigned to agents. It will also see the names of your workspaces and connected AIs, what’s left of your plans, and your usage.":
+    <p>{en?"This device will be able to read every shared conversation on this PC, including new ones, and the work assigned to agents. It will also see the names of your workspaces, your connected AIs and the names you gave their connections, what’s left of your plans, and your usage.":
       "このPCの共有対象の会話すべて（新しく作る会話も含みます）と担当の作業、作業場所の名前、つないでいるAIと接続の名前、契約の残り、使用量を、この端末で見られるようになります。"}</p>
     {control&&<p data-desk-control="">{en?"It will also be able to start conversations, send instructions and files, cancel queued instructions, stop work, answer requests, change the AI and model, and organize conversations.":
       "新しい会話を始める、指示や資料を送る、順番待ちの指示を取り消す、仕事を止める、確認に答える、AIとモデルを替える、会話を整理することも、この端末からできるようになります。"}</p>}

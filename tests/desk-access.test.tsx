@@ -29,9 +29,9 @@ let host: HTMLElement, root: Root;
 const draw = (node: ReactNode) => act(async () => root.render(node));
 const device = "ZGV2aWNlLWZpbmdlcnByaW50LXNhbXBsZS0wMDAwMDE";
 /** 番号を見て登録する窓 */
-async function enroll(control: boolean, desk = true) {
+async function enroll(control: boolean, { desk = true, allowed = true } = {}) {
   owner.state = { open: false, share: { id: "share-1", relay: true, ...(desk && { desk }) } };
-  await draw(<RelayOwner reload={async () => {}} view={{ limits: { remote: true, control: true },
+  await draw(<RelayOwner reload={async () => {}} view={{ limits: { remote: true, control: allowed },
     enrollments: [{ key: "k".repeat(43), device, access: control ? "control" : "view" }] }} />);
   return host.querySelector<HTMLElement>("[data-relay-enroll]")!;
 }
@@ -73,7 +73,7 @@ it.each([["ja", 0], ["en", 1]] as const)("どちらの窓でも、見える物�
   // 端末からできることが増えたら、ここと許可の文に足す
   expect(Object.keys(SAID).sort()).toEqual([...dos].sort());
   const seen = [["会話すべて", "担当の作業", "作業場所の名前", "つないでいるAIと接続の名前", "契約の残り", "使用量"],
-    ["every shared conversation", "the work assigned to agents", "names of your workspaces and connected AIs", "what’s left of your plans", "your usage"]][index];
+    ["every shared conversation", "the work assigned to agents", "names of your workspaces", "your connected AIs", "names you gave their connections", "what’s left of your plans", "your usage"]][index];
   for (const control of [false, true]) {
     const words = renderToStaticMarkup(<DeskAccess control={control} />);
     for (const window of [enroll, ask]) {
@@ -86,9 +86,10 @@ it.each([["ja", 0], ["en", 1]] as const)("どちらの窓でも、見える物�
   }
 });
 
-it("RUNner で使わない共有と、許可できない申請では、出さない", async () => {
+it.each([["RUNner で使わない共有", { desk: false }, false], ["組織が操作を認めていない申請", { allowed: false }, true]] as const)("%sでは、出さない", async (_, given, closed) => {
   setLocale("ja");
-  expect((await enroll(true, false)).querySelector("[data-desk-control]")).toBeNull();
-  await draw(<RelayOwner reload={async () => {}} view={{ limits: { remote: true, control: false }, enrollments: [{ key: "k".repeat(43), device, access: "control" }] }} />);
-  expect(host.textContent).not.toContain("使用量");
+  const card = await enroll(true, given);
+  expect(card.textContent).not.toContain("使用量");
+  expect(card.querySelector("[data-desk-control]")).toBeNull();
+  expect(card.querySelector<HTMLButtonElement>("[data-relay-approve]")!.disabled).toBe(closed);
 });
