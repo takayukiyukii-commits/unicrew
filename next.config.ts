@@ -25,9 +25,10 @@ function previewIcons() {
   return JSON.stringify(images);
 }
 
-// モデル選択の左の一覧にだけ出す、他社の製品の印。出典と利用条件を brand-marks/sources.json に控えた物だけを、
-// 配布元の原本と同じ中身か確かめてから組み込む。控えと違う画像が入っていたら、ここで組み立てを止める。
-// light＝明るい背景用、dark＝暗い背景用（無ければ light を両方で使う）、box＝画面に出す幅と高さ（px）。
+// AI とモデルを選ぶ所と、設定の「AI の接続とモデル」に出す、他社の製品の印。出典と利用条件を brand-marks/sources.json に
+// 控えた物だけを、配布元の原本と同じ中身か確かめてから組み込む。控えと違う画像が入っていたら、ここで組み立てを止める。
+// light＝明るい背景用、dark＝暗い背景用（無ければ light を両方で使う）、box＝20px の欄に置くときの幅と高さ（px）、
+// least＝box より小さくしない（配布元の決まり）。
 type MarkFile = { file: string; sha256: string };
 function officialMarks() {
   const root = join(process.cwd(), "brand-marks");
@@ -39,11 +40,11 @@ function officialMarks() {
     if (createHash("sha256").update(bytes).digest("hex") !== spec.sha256) throw new Error(`brand-marks の画像が控えた原本と一致しません ${spec.file}`);
     return `data:image/${spec.file.endsWith(".svg") ? "svg+xml" : "png"};base64,${bytes.toString("base64")}`;
   };
-  const marks: Record<string, { light: string; dark?: string; box: [number, number] }> = {};
-  for (const [id, spec] of Object.entries<MarkFile & { dark?: MarkFile; box?: [number, number] }>(manifest.marks)) {
+  const marks: Record<string, { light: string; dark?: string; box: [number, number]; least?: true }> = {};
+  for (const [id, spec] of Object.entries<MarkFile & { dark?: MarkFile; box?: [number, number]; least?: true }>(manifest.marks)) {
     const [width, height] = spec.box ?? [20, 20];
     if (!(width >= 16 && width <= 36 && height >= 16 && height <= 36)) throw new Error(`brand-marks の box は 16〜36px にします ${id}`);
-    marks[id] = { light: read(spec), ...(spec.dark ? { dark: read(spec.dark) } : {}), box: [width, height] };
+    marks[id] = { light: read(spec), ...(spec.dark ? { dark: read(spec.dark) } : {}), box: [width, height], ...(spec.least ? { least: true } : {}) };
   }
   return JSON.stringify(marks);
 }

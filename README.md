@@ -420,7 +420,7 @@ UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI
 - Pi は Earendil の製品です。
 - ACP（Agent Client Protocol）は Zed Industries, Inc. 主導のオープンプロトコルです。
 
-モデル選択の一覧では、各社が公開しているロゴの原本を、どの製品かを示す目的でそのまま表示しています（Claude / OpenAI / Gemini CLI / Antigravity / Cursor / OpenCode / Pi / Goose / Qwen Code / Kimi / Kiro）。これらのロゴは各社の商標・著作物で、表示は各社との提携・後援・公認を意味しません。出典・利用条件・許可の状態は [brand-marks/sources.json](./brand-marks/sources.json) に控えています。それ以外の画面では各社のロゴ画像を使用していません。
+AI とモデルを選ぶ所、設定の「AI の接続とモデル」、契約の残りを並べる使用量の一覧では、各社が公開しているロゴの原本を、どの製品かを示す目的でそのまま表示しています（Claude / OpenAI / Gemini CLI / Antigravity / Cursor / OpenCode / Pi / Goose / Qwen Code / Kimi / Kiro）。これらのロゴは各社の商標・著作物で、表示は各社との提携・後援・公認を意味しません。出典・利用条件・許可の状態は [brand-marks/sources.json](./brand-marks/sources.json) に控えています。それ以外の画面では各社のロゴ画像を使用していません。
 
 ---
 

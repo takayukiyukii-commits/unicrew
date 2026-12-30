@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Bot, Braces, Check, EyeOff, Feather, Flower2, Gem, Ghost, Layers, Moon, MousePointer2, Music, Orbit, Pi, Search, Sparkles, SquareFunction, Star, WandSparkles, X, Zap } from "lucide-react";
 import { colorOf } from "@/lib/providerCategories";
@@ -10,7 +9,7 @@ import { useOfficeT } from "@/lib/office/i18n";
 import type { ModelChoice, ModelRow } from "@/lib/office/model-options";
 import type { CliEntry } from "@/lib/tauri";
 import type { Provider } from "@/lib/types";
-import { AgentIcon } from "./AgentIcon";
+import { AgentIcon, OfficialMark } from "./AgentIcon";
 import type { useModelCatalog } from "./useModelCatalog";
 
 export type Connection = {
@@ -37,32 +36,14 @@ const marks = { Bot, Braces, Feather, Flower2, Gem, Ghost, Layers, Moon, MousePo
 
 export function ProviderMark({ provider, size = 16 }: { provider: Provider; size?: number }) {
   const Icon = marks[PROVIDER_MARK[provider]] ?? Bot;
-  return <AgentIcon provider={provider} size={size}
-    fallback={<Icon size={size} className="shrink-0" color={colorOf(provider)} aria-hidden />} />;
+  return <OfficialMark provider={provider} size={size} fallback={<AgentIcon provider={provider} size={size}
+    fallback={<Icon size={size} className="shrink-0" color={colorOf(provider)} aria-hidden />} />} />;
 }
 
-// モデル選択の左の一覧だけ、他社の製品の印を、配布元の原本のまま出す（出典・利用条件・許可の状態は brand-marks/sources.json）。
-// 印は 36×36px の欄の真ん中に、控えた大きさ（box）で置く。名前は欄の外（下）に出すので、印の周りには
-// 少なくとも 8px（OpenAI の印はファイルに含まれる余白）が空く。色・形・縦横比は変えない。
-// 暗い背景用の原本がある印は、背景の明暗（data-canvas-side）で入れ替える。
-// 控えの無い会社は、これまでどおり代わりの印（lucide）で示す。ほかの画面には出さない。
-type OfficialMark = { light: string; dark?: string; box: [number, number] };
-const official: Record<string, OfficialMark> = JSON.parse(process.env.NEXT_PUBLIC_UNICREW_OFFICIAL_MARKS ?? "{}");
-const original = /^data:image\/(?:svg\+xml|png);base64,/;
-
+// 左の一覧の印は 36px の欄の真ん中に置き、名前は欄の外（下）に出す。
 function RailMark({ provider }: { provider: Provider }) {
-  const mark = Object.hasOwn(official, provider) ? official[provider] : undefined;
-  if (!mark || !original.test(mark.light) || (mark.dark !== undefined && !original.test(mark.dark))) {
-    return <span className="grid size-9 shrink-0 place-items-center"><ProviderMark provider={provider} size={20} /></span>;
-  }
-  const [width, height] = mark.box;
-  const image = (src: string, side: "light" | "dark" | "both") => <Image unoptimized src={src} width={width} height={height} alt="" aria-hidden="true"
-    data-mark-side={side} style={{ width, height }}
-    className={side === "light" ? "[[data-canvas-side=dark]_&]:hidden" : side === "dark" ? "hidden [[data-canvas-side=dark]_&]:block" : undefined} />;
-  return <span data-official-mark={provider} className="grid size-9 shrink-0 place-items-center">
-    {image(mark.light, mark.dark ? "light" : "both")}
-    {mark.dark && image(mark.dark, "dark")}
-  </span>;
+  return <OfficialMark provider={provider} size={20} slot={36}
+    fallback={<span className="grid size-9 shrink-0 place-items-center"><ProviderMark provider={provider} size={20} /></span>} />;
 }
 
 // T3 Code 64fe9a63 apps/web/src/components/chat/ModelPickerSidebar.tsx と ui/tooltip.tsx。

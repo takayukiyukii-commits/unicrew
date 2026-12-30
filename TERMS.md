@@ -41,7 +41,7 @@ UNICREW（以下「本アプリ」）の利用にあたり、以下の規約に�
 
 - 本アプリは Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc.（Cursor） / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Earendil（Pi） / Ollama / GitHub, Inc. とは**無関係の独立したクライアントアプリ**です。
 - Claude / ChatGPT / Codex / GPT / Whisper / Gemini / Antigravity / Qwen / Kimi / Grok / Cursor / Muse Code (Windows) / Muse Code (WSL) / Muse Code / Pi / fx / Goose / OpenCode / Codex-ACP / Kiro / Ollama / GitHub 等の名称・モデル名は、各社の商標です。
-- 本アプリは、モデル選択の一覧で、各社が公開しているロゴの原本を、どの製品かを示す目的で表示します。ロゴは各社の商標・著作物であり、表示は各社との提携・後援・公認を意味しません。それ以外の画面では各社のロゴ画像を使用していません。
+- 本アプリは、AI とモデルを選ぶ所、設定の「AI の接続とモデル」、契約の残りを並べる使用量の一覧で、各社が公開しているロゴの原本を、どの製品かを示す目的で表示します。ロゴは各社の商標・著作物であり、表示は各社との提携・後援・公認を意味しません。それ以外の画面では各社のロゴ画像を使用していません。
 
 ## 5.1 端末の接続と外部の道具
 

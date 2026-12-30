@@ -14,7 +14,7 @@ import {
 import { loadOffices, PROJECTS_KEY } from "@/lib/office/store";
 import type { AutoLevel } from "@/lib/office/types";
 import { readProjectRaw, sameProjectTarget, subscribePreferences, type ProjectTarget } from "@/lib/project-preferences";
-import { AgentIcon } from "./office/AgentIcon";
+import { OfficialMark } from "./office/AgentIcon";
 import { ModelPicker } from "./office/ModelPicker";
 import { ProviderSelect } from "./office/ProviderSelect";
 import { useModelCatalog } from "./office/useModelCatalog";
@@ -159,7 +159,7 @@ export function ProjectStartSummary({ root, open }: { root: string; open: (part:
   return <div className="space-y-1">
     <p className="font-medium">{t("start.count")}</p>
     <div className={row}>
-      <button type="button" className={action} onClick={() => open("agent")}><AgentIcon provider={provider} />
+      <button type="button" className={action} onClick={() => open("agent")}><OfficialMark inline provider={provider} />
         {agentTitle(provider)}{choice && " · " + modelLabel(choice)} · {t(overrides.agent ? "projectPrefs.local" : "projectPrefs.shared")}
       </button>
       <button type="button" className={action} onClick={() => open("permission")}>

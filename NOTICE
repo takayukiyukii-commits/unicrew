@@ -49,13 +49,14 @@ not stored in this repository):
     The SDK starts the Claude Code that the end user installed. UNICREW does
     not bundle Claude Code itself.
 
-Third-party marks shown in the model picker (the brand-marks/ directory):
+Third-party marks that identify each AI (the brand-marks/ directory):
 
   The image files in brand-marks/ are unmodified originals published by
-  their owners. UNICREW shows them only in the provider list of the model
-  picker, to identify each product. They are NOT licensed under Apache-2.0
-  by UNICREW: each mark remains the property of its owner, and showing it
-  does not imply affiliation, endorsement, or sponsorship. The source, the
+  their owners. UNICREW shows them only where you choose an AI or a model,
+  on the settings page for AI connections, and in the list of plan limits,
+  to identify each product. They are NOT licensed under Apache-2.0 by
+  UNICREW: each mark remains the property of its owner, and showing it does
+  not imply affiliation, endorsement, or sponsorship. The source, the
   location of the terms, and the permission status of every file are
   recorded in brand-marks/sources.json.
 
