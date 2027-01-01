@@ -9,7 +9,8 @@
  *
  * 言葉
  * - 机（desk）   PC の UNICREW ひとつ分。会話が1つではなく、一覧・全部の会話・新しい会話まで入る。
- * - 端末         PC で［許可する］を1回押してもらったスマホかブラウザ。
+ * - 端末         PC で［許可する］を押してもらったスマホかブラウザ。本人が PC でそう選んでいれば、同じアカウントの次の端末からは、
+ *                パスキーの確認だけでつながる（PC は「つないだ」と知らせる）。
  * - 表           「一覧」「1つの会話」のような、見ているあいだ PC が変わった所だけを送り続ける物。
  * - 読む（read） 1回だけ聞いて1回だけ答える物。何も変えない。
  * - する（do）   何かを変える物。二重に実行しない番号（commandId）が付く。
@@ -130,13 +131,15 @@ export type Why =
   | "files"       // 付けた資料が、PC に残っていない（送り直してから、もう一度頼む）
   | "bad"         // 形が違う
   | "old"         // この PC の UNICREW では、まだできない
+  | "past"        // 前の版で作った会話。読むだけで、続きは頼めない
   | "failed";     // PC の中で失敗した（保存できなかった など）
 
 // ───────────── 表 ─────────────
 
 export type Watch =
   | { ch: "desk" }
-  /** sections を省くと、waiting・working・pinned・active・later・archived。stored（一覧から外した）は言ったときだけ */
+  /** sections を省くと、waiting・working・pinned・active・later・archived。stored（一覧から外した）は言ったときだけ。
+   *  past（前の版で作った会話）は、それだけを言ったときに出す。無い版の PC は、空の一覧を返す */
   | { ch: "list"; limit: number; project?: string; sections?: Section[] }
   | { ch: "chat"; id: string; limit: number };
 
@@ -180,13 +183,16 @@ export type DeskHead = {
   /** false＝見るだけ（会社の決まり・この端末の許可の範囲） */
   control: boolean;
   /** folder は場所の末尾2つまで（Windows のユーザー名を出さない）。id は印 */
-  projects: { id: string; name: string; folder?: string; branch?: string; last?: number }[];
+  projects: { id: string; name: string; folder?: string; branch?: string; last?: number;
+    /** ここで始める会話の度合い（本人が PC の「新しい会話の自動化」で決めた物）。この項目を送らない版は、いつも ask */ level?: Level }[];
   agents: AgentOffer[];
   /** 新しい会話の初めの値 */
   start: { project: string | null; agent: Agent; level: Level; team: Team };
-  /** 選べる度合いのいちばん上（会社の決まり・PC の設定） */
+  /** projects の level のうち、いちばん上。会話ごとの上限は、その場所の level */
   most: Level;
-  /** 度合いを上げるときに端末でも出す、確かめの文（PC と同じ文） */
+  /** 組織の決まりで、端末から始める会話はいつも ask（PC の設定を変えても変わらない） */
+  askOnly?: true;
+  /** その度合いで何が起きるか（PC と同じ文） */
   sure: Partial<Record<Level, string>>;
   /** 同時に動いている会話の数 */
   running: { now: number; max: number };
@@ -215,13 +221,13 @@ export type Team = "auto" | "one";
 export type ListHead = {
   /** 本人の返事を待っている問いの数（会話の数ではない） */
   waiting: number;
-  /** まだ出していない行も含めた、区分ごとの数 */
+  /** まだ出していない行も含めた、区分ごとの数。past が無い・0 なら、過去の会話の入口は出さない */
   counts: Partial<Record<Section, number>>;
   /** まだ出していない行がある */
   more: boolean;
 };
-/** PC の一覧と同じ区分・同じ順番（conversation-list.ts の sections）。画面の「対応済み」は later と archived */
-export type Section = "waiting" | "working" | "pinned" | "active" | "later" | "archived" | "stored" | "hidden";
+/** PC の一覧と同じ区分・同じ順番（conversation-list.ts の sections）。画面の「対応済み」は later と archived。past は PC の「過去の会話」 */
+export type Section = "waiting" | "working" | "pinned" | "active" | "later" | "archived" | "stored" | "hidden" | "past";
 export type ListRow = {
   title: string;
   /** desk の projects の印 */
@@ -400,7 +406,6 @@ export type RepoRow = { item: string; kind: "pr" | "issue"; repo: string; number
 
 // ───────────── する ─────────────
 
-/** level が ask でないときは sure: true が要る（端末で DeskHead.sure の文を見せて、本人が押したとき） */
 export type StartArgs = {
   /** null＝PC が決めた初めの場所 */
   project: string | null;
@@ -408,7 +413,9 @@ export type StartArgs = {
   /** file.put で送り終えた資料の番号 */
   files?: Uuid[];
   agent?: Agent;
+  /** 端末に出していた度合い。PC は、これと、その場所の設定のうち、よく聞くほうで始める（端末から PC の設定より強くはならない） */
   level?: Level;
+  /** いまの PC は見ない。前の端末が付けてくる */
   sure?: true;
   team?: Team;
   /** 計画だけを先に頼む */
@@ -528,6 +535,7 @@ export type LineState =
   | "again"      // 切れたので、つなぎ直している
   | "asleep"     // PC の UNICREW が閉じている・眠っている
   | "off"        // PC で「RUNner でも同じ会話を使う」が切ってある
+  | "single"     // PC は、1つの会話だけをスマホで使っている。PC で選び直すと、全部の会話が出る
   | "ask"        // まだ許可されていない（request() を呼ぶ）
   | "waiting"    // PC の［許可する］を待っている
   | "refused"    // PC で断られた・時間切れ
@@ -536,7 +544,8 @@ export type LineState =
   | "paused"     // 受付を止めている
   | "account";   // UNIHUB のログインを確かめ直す
 
-export type Pc = { pc: string; name: string; app?: string; online: boolean; allowed: boolean; state: "ok" | "asleep" | "off" | "old" | "limit"; seen?: number };
+export type Pc = { pc: string; name: string; app?: string; online: boolean; allowed: boolean; state: "ok" | "asleep" | "off" | "old" | "limit"; seen?: number;
+  /** この端末のほかに、もうつないである端末がある */ others?: boolean };
 
 /** 送る前に預かっている指示（文だけ）。つながったら、同じ番号で1回だけ送る */
 export type Held = { id: Uuid; at: number; issue?: Why | "unknown" | "expired" } & ({ op: "chat.start"; args: Omit<StartArgs, "files" | "sure"> } | { op: "chat.send"; args: { id: string; text: string; asked?: string | null } });
@@ -551,8 +560,9 @@ export type DoAnswer<K extends DoOp> =
   | { state: "not_sent" };
 
 export interface DeskLink {
-  /** 本人の PC。変わるたびに呼ぶ。null＝まだ分からない */
-  pcs(on: (list: Pc[] | null) => void): () => void;
+  /** 本人の PC。変わるたびに呼ぶ。null＝まだ分からない。
+   *  why＝一覧を出せない理由（login＝UNIHUB のログインが切れた／failed＝読めなかった。自分で読み直す）。本当に0台のときは付かない */
+  pcs(on: (list: Pc[] | null, why?: "login" | "failed") => void): () => void;
   open(pc: string): Desk;
   /** この端末の許可を自分から外す */
   leave(pc: string): Promise<void>;

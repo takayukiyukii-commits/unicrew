@@ -11,7 +11,7 @@ export interface SidebarEntry {
  * 一覧の並び：更新順に本線を並べ、各本線の直下にそのサイドチャット（更新順）を置く。
  * 親が無い（消えた）サイドチャットは本線として扱う。しまった会話は showArchived のときだけ出す。
  */
-export function orderThreadsForSidebar(threads: Thread[], showArchived = false): SidebarEntry[] {
+export function orderThreadsForSidebar(threads: readonly Thread[], showArchived = false): SidebarEntry[] {
   const visible = threads.filter((t) => showArchived || !t.archived);
   const byUpdated = [...visible].sort((a, b) => b.updatedAt - a.updatedAt);
   const ids = new Set(visible.map((t) => t.id));

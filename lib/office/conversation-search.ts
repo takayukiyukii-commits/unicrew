@@ -3,8 +3,9 @@
 import { nameSearchKey } from "../display-names/store";
 import { snippetOf } from "../search";
 import { BOSS_PREFIX } from "./engine";
+import { allOlder, olderOffices } from "./older-rows";
 import { savedConversation } from "./store";
-import type { Office } from "./types";
+import type { BossMessage, Office } from "./types";
 
 export interface BodyLine { text: string; key: string; at: number; id?: string; /** 担当の個別の指示の引用。別の端末には出さない */ quote?: true }
 /** 当たった所の前後。hit だけを太くする。 */
@@ -24,8 +25,8 @@ const SLICE_MS = 12;
 
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
-/** あなたの依頼・AI の返事・質問だけを、新しい順に取り出す。読めない記録は null。許可・道具の記録・未送信の指示は扱わない。 */
-export function bodyLines(raw: string | null | undefined, id: string): BodyLine[] | null {
+/** あなたの依頼・AI の返事・質問だけを、新しい順に取り出す。読めない記録は null。許可・道具の記録・未送信の指示は扱わない。older は本体から移した古い行。 */
+export function bodyLines(raw: string | null | undefined, id: string, older: BossMessage[] = []): BodyLine[] | null {
   if (raw === null) return [];
   if (!raw) return null;
   try {
@@ -37,7 +38,7 @@ export function bodyLines(raw: string | null | undefined, id: string): BodyLine[
       if (typeof line.text === "string" && line.text.trim()) rows.push({ text: line.text, at: typeof line.at === "number" ? line.at : 0,
         ...(typeof line.id === "string" ? { id: line.id } : {}), ...(line.privateQuote ? { quote: true as const } : {}) });
     };
-    for (const line of saved.log) {
+    for (const line of [...older, ...saved.log]) {
       if (!line || line.workOnly || !["boss", "lead", "question"].includes(line.kind) || (line.kind === "boss" && unsent.has(line.text))) continue;
       add(line);
     }
@@ -51,6 +52,21 @@ export function bodyLines(raw: string | null | undefined, id: string): BodyLine[
     return null;
   }
 }
+
+/** 本体に残っているいちばん古い行。その前だけを古い行の置き場から読む。 */
+function firstRow(raw: string | null | undefined): BossMessage | undefined {
+  const row = raw ? JSON.parse(raw)?.log?.[0] : undefined;
+  return row && typeof row.id === "string" ? row : undefined;
+}
+
+/** 本体から移した古い行も含めた本文。split は古い行を別に持つ会話の番号。古い行を読めなければ投げる。 */
+export async function wholeBody(raw: string | null | undefined, id: string, split: ReadonlySet<string>, older = allOlder): Promise<BodyLine[] | null> {
+  // 先頭の行に前の行の鍵（after）があれば、置き場を開けなくても「古い行は無い」とは言わない。
+  const long = split.has(id) || raw?.includes('"after":');
+  return bodyLines(raw, id, long ? await older(id, firstRow(raw)) : []);
+}
+/** 古い行を別に持つ会話。置き場を使えない環境では、移した行も無い。 */
+export const splitOffices = async (moved = olderOffices): Promise<ReadonlySet<string>> => new Set(await moved().catch(() => []));
 
 /** そろえた文字列の位置を、元の文の位置に直す。濁点や半角カナは、前の字と組で数える。 */
 function sourceRange(text: string, from: number, length: number) {
@@ -80,14 +96,18 @@ export function findBody(lines: BodyLine[], needle: string): BodyHit | null {
 
 /** 保存を少しずつ読んで探す。打ち直したら（signal）途中でやめ、そこまでの結果も渡さない。 */
 export async function searchBodies({ targets, needle, cache, signal, progress, read = savedConversation,
-  pause = () => new Promise<void>((done) => { setTimeout(done, 0); }) }: {
+  pause = () => new Promise<void>((done) => { setTimeout(done, 0); }), moved = olderOffices, older = allOlder }: {
   targets: SearchTarget[]; needle: string; cache: BodyCache; signal: AbortSignal;
   progress?: (result: BodyResult) => void; read?: typeof savedConversation; pause?: () => Promise<void>;
+  /** 古い行を別に持つ会話と、その行（lib/office/older-rows.ts） */
+  moved?: () => Promise<string[]>; older?: typeof allOlder;
 }): Promise<BodyResult | null> {
   const hits = new Map<string, BodyHit>();
   let unreadable = 0, since = performance.now();
   const ids = new Set(targets.map(({ office }) => office.id));
   for (const id of Array.from(cache.keys())) if (!ids.has(id)) cache.delete(id);
+  const split = await splitOffices(moved);
+  if (signal.aborted) return null;
   for (const { office, stamp } of targets) {
     if (performance.now() - since > SLICE_MS) {
       progress?.({ hits: new Map(hits), unreadable });
@@ -97,7 +117,9 @@ export async function searchBodies({ targets, needle, cache, signal, progress, r
     }
     let known = cache.get(office.id);
     if (known?.stamp !== stamp) {
-      known = { stamp, lines: bodyLines(read(office), office.id) };
+      const lines = await wholeBody(read(office), office.id, split, older).catch(() => null);
+      if (signal.aborted) return null;
+      known = { stamp, lines };
       cache.set(office.id, known);
     }
     const hit = known.lines && findBody(known.lines, needle);

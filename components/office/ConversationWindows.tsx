@@ -74,7 +74,7 @@ function Parked({ office, member, draft, edit }: {
   const rows = useMemo(() => readRows(raw, office, member), [raw, office, member]);
   const log = useRef<HTMLDivElement>(null);
   return <section className="flex min-h-0 flex-1 flex-col">
-    <ChatTimeline log={log} threadKey={"parked-" + draftKey(office, member)}>
+    <ChatTimeline log={log} threadKey={"parked-" + draftKey(office, member)} mine={rows?.findLast((line) => line.user)?.id} last={rows?.at(-1)?.id}>
       {!rows && <p role="alert">{t("pop.history")}</p>}
       {rows?.map((line, i) => <div key={line.id + i} data-timeline-row={line.id}>
         {line.user ? <>

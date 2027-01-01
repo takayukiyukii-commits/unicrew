@@ -36,7 +36,7 @@ function History({ other, onQuote }: { other: Office; onQuote: (value: string) =
       className="unicrew-companion flex min-h-0 min-w-0 flex-col gap-2 border-slate-200 bg-slate-50 py-2">
       <p className="break-words px-4 text-xs font-semibold text-slate-600">{t("pair.readOnly", { name: other.name })}</p>
       <ChatTimeline log={log} threadKey={JSON.stringify(["pair", other.id, other.workspace])}
-        className="select-text text-[13px] leading-relaxed text-slate-800">
+        mine={rows?.findLast((m) => m.user)?.id} last={rows?.at(-1)?.id} className="select-text text-[13px] leading-relaxed text-slate-800">
         {rows?.map((m, index) => (
           <div key={m.id + ":" + index} data-timeline-row={m.id}>
             {m.user ? <>

@@ -13,6 +13,8 @@ type Page={sub:Sub;n:number;last?:AnyTable;failing?:number};
 type Line=Peer&{pages:Map<string,Page>;desk:OfficeDesk;busy:boolean;reads:number;seen:number;beat:number;refused?:boolean};
 /** 会話の切り替え・保存の途中に届いた指示を待つ時間。窓が指示を受け取る期限（Rust の 8 秒）より短くする。 */
 const PAUSE_MS=4000;
+/** 覚えておく端末の数。本体（pc.rs の MAX_SAVED_DEVICES）と同じ。サインインし直すたびに1つ増える */
+const KEPT=64;
 /** 作れない表を、直るのを待たずに終わらせるまでの時間。 */
 const BROKEN_MS=5000;
 const key=(s:unknown)=>typeof s==="string"&&/^[\w-]{43}$/.test(s);
@@ -22,8 +24,10 @@ export function deskCode(device:string) {
   const digits=String(new DataView(Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer).getUint32(0)%1_000_000).padStart(6,"0");
   return digits.slice(0,3)+" "+digits.slice(3);
 }
-export type DeskAsk={device:string;code:string;until:number;control:boolean;answer:(allowed:boolean)=>void};
-type Access={control:boolean;askOnly:boolean;active:boolean};
+/** answer の返り値＝許可できたか（時間が切れた・端末が離れたあとは、許可にならない） */
+export type DeskAsk={device:string;code:string;until:number;control:boolean;answer:(allowed:boolean)=>boolean};
+/** auto＝本人が PC で「次からは聞かずにつなぐ」を選んでいる。登録ずみの端末に、もう一度は聞かない */
+type Access={control:boolean;askOnly:boolean;active:boolean;auto?:boolean};
 const valid=(s:Sub)=>s&&typeof s.sub==="string"&&/^[a-zA-Z0-9]{1,16}$/.test(s.sub)&&
   (s.ch==="desk"||((s.ch==="list"&&(!s.sections||Array.isArray(s.sections)))||(s.ch==="chat"&&typeof s.id==="string"))&&Number.isInteger(s.limit)&&s.limit>0);
 const same=(a:unknown,b:unknown)=>a===b||JSON.stringify(a)===JSON.stringify(b);
@@ -45,6 +49,7 @@ export function split(msg:object) {
 }
 
 export class DeskBridge {
+  /** 接続の番号ごと。同じ端末でも、画面（タブ）ごとに1本ある */
   private lines=new Map<string,Line>();
   private closed=false;
   private ready="";
@@ -53,13 +58,13 @@ export class DeskBridge {
   private changing=false;
   private pausing=new Set<()=>void>();
   private readonly record:string;
-  /** prompt は、許可を求める札を出す（ask あり）・下げる（ask なし。答えが出ていれば result）。 */
+  /** prompt は、許可を求める札を出す（ask あり）・下げる（ask なし。答えが出ていれば result）。joined は、聞かずに見せ始めた端末。 */
   constructor(private scope:string,host:string,private invoke:Native,private source:()=>DeskSource|undefined,
-    private access:()=>Access, private prompt:(ask?:DeskAsk,result?:"allowed"|"refused")=>void) {
+    private access:()=>Access, private prompt:(ask?:DeskAsk,result?:"allowed"|"refused")=>void, private joined?:(device:string)=>void) {
     this.record="unicrew.desk.allowed.v1."+host;
     try {
       const data:unknown=JSON.parse(localStorage.getItem(this.record)??"[]");
-      if(Array.isArray(data))for(const r of data.slice(0,12))if(Array.isArray(r)&&key(r[0])&&typeof r[1]==="boolean")this.granted.set(r[0],r[1]);
+      if(Array.isArray(data))for(const r of data.slice(-KEPT))if(Array.isArray(r)&&key(r[0])&&typeof r[1]==="boolean")this.granted.set(r[0],r[1]);
     }catch{this.granted.clear()}
   }
   private remember(){
@@ -68,7 +73,7 @@ export class DeskBridge {
   }
   forget(device?:string){
     if(!device||device===this.ask?.device){this.ask=undefined;this.prompt()}
-    if(device){this.granted.delete(device);this.drop(device)}
+    if(device){this.granted.delete(device);this.of(device).forEach(line=>this.drop(line))}
     else {this.granted.clear();this.lines.clear();forgetClosed()}
     this.remember();
   }
@@ -77,9 +82,13 @@ export class DeskBridge {
     if(this.ask?.device===device){this.ask=undefined;this.prompt(undefined,"allowed")}
     this.granted.set(device,control&&this.access().control);this.remember();
   }
-  /** 見ている端末がいなくなったら、読んでおいた会話の記録も手放す。 */
-  private drop(device:string){
-    if(this.lines.delete(device)&&!this.lines.size)forgetClosed();
+  private of(device:string){return [...this.lines.values()].filter(line=>line.device===device)}
+  private alive(line:Line){return !this.closed&&this.lines.get(line.conn)===line}
+  /** 見ている画面がなくなったら、読んでおいた会話の記録も手放す。 */
+  private drop(line:Line){
+    if(this.lines.get(line.conn)!==line)return;
+    this.lines.delete(line.conn);
+    if(!this.lines.size)forgetClosed();
   }
   /** 会話を切り替えている間だけ待つ。窓が隠れていると時計が遅れるので、中継の合図（tick）でも確かめる。 */
   private settle(done:()=>boolean){
@@ -96,9 +105,9 @@ export class DeskBridge {
   private async send(line:Line,msg:object){
     const {conn,opened,device}=line;
     for(const part of split(msg)){
-      if(this.closed||this.lines.get(device)!==line||!this.access().active)return false;
+      if(!this.alive(line)||!this.access().active)return false;
       if(await this.invoke("remote_relay_desk_send",{scope:this.scope,conn,opened,device,msg:part})!==true){
-        if(this.lines.get(device)===line)this.drop(device);
+        this.drop(line);
         return false;
       }
     }
@@ -107,21 +116,30 @@ export class DeskBridge {
   private allow(line:Line){
     if(this.granted.has(line.device))return true;
     if(line.refused||this.ask&&this.ask.device!==line.device)return false;
+    if(!this.ask&&this.access().auto){
+      this.granted.set(line.device,line.control&&this.access().control);this.remember();
+      this.joined?.(line.device);
+      return true;
+    }
     if(!this.ask){
       const {device}=line,until=Date.now()+120000;
       const ask:DeskAsk={device,until,control:line.control&&this.access().control,code:deskCode(device),answer:allow=>{
-        if(this.closed||this.ask!==ask)return;
+        if(this.closed||this.ask!==ask)return false;
         this.ask=undefined;
-        if(!allow||Date.now()>=until||!this.access().active||this.lines.get(device)!==line){
+        const lines=this.of(device);
+        if(!allow||Date.now()>=until||!this.access().active||!lines.length){
           this.prompt(undefined,"refused");
           // 同じ接続の定期通知では再度聞かない。本人の再接続では改めて許可を求める。
-          line.refused=true;
-          void this.send(line,{t:"access",state:"refused"}).catch(()=>this.drop(device));
-          return;
+          for(const line of lines){
+            line.refused=true;
+            void this.send(line,{t:"access",state:"refused"}).catch(()=>this.drop(line));
+          }
+          return false;
         }
         this.prompt(undefined,"allowed");
         this.granted.set(device,ask.control);this.remember();
         void this.tick();
+        return true;
       }};
       this.ask=ask;this.prompt(ask);
     }
@@ -130,12 +148,12 @@ export class DeskBridge {
   async receive(input:unknown){
     const e=input as Event;
     if(this.closed||!e||e.scope!==this.scope||!key(e.device)||!this.access().active)return;
-    const msg=e.msg;
-    let line=this.lines.get(e.device);
+    const msg=e.msg,found=this.lines.get(e.conn);
+    let line=found?.opened===e.opened&&found.device===e.device?found:undefined;
     if(!msg){
       const {ticket,request}=e,sender=line;
       if(!ticket||request?.action!=="do"||!uuid(request.id))return;
-      const usable=()=>!this.closed&&!!sender?.control&&!!this.granted.get(e.device)&&this.access().active&&this.access().control&&this.lines.get(e.device)===sender;
+      const usable=()=>!!sender?.control&&this.alive(sender)&&!!this.granted.get(e.device)&&this.access().active&&this.access().control;
       let why:Why|undefined="view_only";
       try {
         if(sender&&usable()){
@@ -164,23 +182,25 @@ export class DeskBridge {
           }
         }
         // 断った理由は、成否より先に送る。成否を返す仕組み（Rust）は理由を運ばない。
-        if(why&&sender&&this.lines.get(e.device)===sender)await this.send(sender,{t:"reply",id:request.id,ok:false,why}).catch(()=>{});
+        if(why&&sender&&this.alive(sender))await this.send(sender,{t:"reply",id:request.id,ok:false,why}).catch(()=>{});
       } finally {await this.invoke("remote_relay_reply",{ticket,reply:{ok:!why}})}
       if(!why)await this.tick();
       return;
     }
     if(msg.t==="watch"){
       if(!Array.isArray(msg.on)||msg.on.length>MAX_WATCH||!msg.on.every(valid)||new Set(msg.on.map(s=>s.sub)).size!==msg.on.length)return;
-      if(!line||line.conn!==e.conn||line.opened!==e.opened||line.control!==e.control){
+      if(line?.control!==e.control)line=undefined;
+      if(!line){
         if(this.ask?.device===e.device){this.ask=undefined;this.prompt()}
         line={conn:e.conn,opened:e.opened,device:e.device,control:e.control,pages:new Map(),busy:false,reads:0,seen:Date.now(),beat:0,
           desk:new OfficeDesk(this.source,()=>!!this.granted.get(e.device)&&e.control&&this.access().control,()=>this.access().askOnly)};
-        this.lines.set(e.device,line);
+        this.lines.set(e.conn,line);
       }
       line.seen=Date.now();
       if(!msg.on.length){
-        if(this.ask?.device===e.device){this.ask=undefined;this.prompt()}
-        this.drop(e.device);return;
+        this.drop(line);
+        if(this.ask?.device===e.device&&!this.of(e.device).length){this.ask=undefined;this.prompt()}
+        return;
       }
       if(!this.allow(line)){
         await this.send(line,{t:"access",state:line.refused?"refused":"waiting",code:deskCode(e.device)});
@@ -188,8 +208,8 @@ export class DeskBridge {
       const before=line.pages;
       line.pages=new Map(msg.on.map(s=>[s.sub,same(before.get(s.sub)?.sub,s)?before.get(s.sub)!:{sub:s,n:0}]));
       if(this.granted.has(e.device))await this.tick();
-    }else if(msg.t==="read"&&line&&line.conn===e.conn&&line.opened===e.opened&&this.granted.has(e.device)&&uuid(msg.id)&&msg.args){
-      const reader=line,still=()=>!this.closed&&this.lines.get(e.device)===reader;
+    }else if(msg.t==="read"&&line&&this.granted.has(e.device)&&uuid(msg.id)&&msg.args){
+      const reader=line,still=()=>this.alive(reader);
       const reply=(result:DeskRead)=>this.send(reader,"why" in result?{t:"reply",id:msg.id,ok:false,why:result.why}:{t:"reply",id:msg.id,ok:true,data:result.data});
       if(reader.reads>=MAX_READS){await reply({why:"full"});return}
       let result:DeskRead;
@@ -227,32 +247,36 @@ export class DeskBridge {
         this.ready=String(control);
       }finally{this.changing=false}
     }
-    for(const line of this.lines.values()){
-      if(!this.granted.has(line.device)||line.busy)continue;
-      if(Date.now()-line.seen>45000){this.drop(line.device);continue}
-      line.busy=true;
-      try{
-        for(const p of line.pages.values()){
-          if(this.closed||this.lines.get(line.device)!==line||!this.access().active)return;
-          // 起動の途中などで会話を読めない間は、購読を残し、読めるようになったら差分を送る。
-          if(!this.source())break;
-          const now=this.read(line,p);
-          if(!now)continue;
-          const {table:state}=now;
-          let why=now.why;
-          if(state){
-            const delta=p.last?patch(p.last,state):undefined;
-            if(p.last&&!delta)continue;
-            try {
-              if(!await this.send(line,{t:"push",sub:p.sub.sub,n:p.n+1,...(delta?{patch:delta}:{state})}))break;
-              p.last=state;p.n++;line.beat=Date.now();
-            }catch(error){if(!tooBig(error))throw error;why="too_big"}
-          }
-          if(why){await this.send(line,{t:"end",sub:p.sub.sub,why});line.pages.delete(p.sub.sub)}
+    // 1本の線が詰まる・失敗しても、ほかの線には同じ回に届ける
+    const failed=(await Promise.allSettled([...this.lines.values()].map(line=>this.serve(line)))).find(done=>done.status==="rejected");
+    if(failed)throw failed.reason;
+  }
+  /** 1本の線へ、変わった所だけを送る。 */
+  private async serve(line:Line){
+    if(!this.granted.has(line.device)||line.busy)return;
+    if(Date.now()-line.seen>45000){this.drop(line);return}
+    line.busy=true;
+    try{
+      for(const p of line.pages.values()){
+        if(!this.alive(line)||!this.access().active)return;
+        // 起動の途中などで会話を読めない間は、購読を残し、読めるようになったら差分を送る。
+        if(!this.source())break;
+        const now=this.read(line,p);
+        if(!now)continue;
+        const {table:state}=now;
+        let why=now.why;
+        if(state){
+          const delta=p.last?patch(p.last,state):undefined;
+          if(p.last&&!delta)continue;
+          try {
+            if(!await this.send(line,{t:"push",sub:p.sub.sub,n:p.n+1,...(delta?{patch:delta}:{state})}))break;
+            p.last=state;p.n++;line.beat=Date.now();
+          }catch(error){if(!tooBig(error))throw error;why="too_big"}
         }
-        if(Date.now()-line.beat>=10000){await this.send(line,{t:"beat"});line.beat=Date.now()}
-      }finally{line.busy=false}
-    }
+        if(why){await this.send(line,{t:"end",sub:p.sub.sub,why});line.pages.delete(p.sub.sub)}
+      }
+      if(Date.now()-line.beat>=10000){await this.send(line,{t:"beat"});line.beat=Date.now()}
+    }finally{line.busy=false}
   }
   async stop(){
     this.closed=true;this.lines.clear();this.ask=undefined;this.prompt();forgetClosed();

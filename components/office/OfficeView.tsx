@@ -126,7 +126,8 @@ import { usePreviewTabs } from "./PreviewTabs";
 import { usePullWatches } from "./TopicLinks";
 import { useAfterRequest } from "./AfterRequest";
 import { RoutineWorker, type BackgroundStatus } from "@/lib/office/routine-worker";
-import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, pruneLegacyRecords, maskSavedSecrets, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
+import { allOlder, cutBefore, markOlderPrivate, MAX_LOG, putOlder } from "@/lib/office/older-rows";
+import { PROJECTS_KEY, brokenStores, isRunKey, clearRecords, deleteRun, importOlderConversations, pruneLegacyRecords, maskSavedSecrets, tidyOlder, isCleanRun, isRunCurrent, needsRecoverySave, recoverClosedRuns, loadActiveOfficeId, loadOffices, loadRun, saveActiveOfficeId, saveFork, saveOffices, saveRun, savedConversation } from "@/lib/office/store";
 import { officeTheme } from "@/lib/office/themes";
 import type { AutomationControl } from "@/components/ConversationAutomation";
 import type { Office, OfficeRun, Staff } from "@/lib/office/types";
@@ -135,7 +136,7 @@ import { fileDestination, openChosenFile } from "@/lib/document-open";
 import { loadLastWorkspace, loadSettings, saveLastWorkspace } from "@/lib/storage";
 import { availableCliEntries } from "@/lib/office/cli-profile";
 import { cliProfiles, type CliEntry, fileTail, isTauri, listDirectory, pathExists, pickWorkspace, revealInFileManager } from "@/lib/tauri";
-import type { AppSettings, Provider } from "@/lib/types";
+import type { AppSettings, Provider, Thread } from "@/lib/types";
 import type { ModelChoice } from "@/lib/office/model-options";
 import type { KeepModel } from "./ModelPicker";
 import { markHintSeen, notifyOnce } from "@/lib/notices";
@@ -182,6 +183,8 @@ interface Props {
   onAutomationChange?: (target: AutomationControl | null) => void;
   onOpenAutomation?: () => void;
   onConversationChange?: (id: string | null) => void;
+  /** 前の版で作った会話。RUNner から読むために渡す。 */
+  past?: readonly Thread[];
   onTerminalTarget?: (target: RoutineTarget | null) => void;
   onTerminalMember?: (member: StaffTerminal | null | false) => void;
   quoteTerminal?: React.Ref<QuoteTerminal>;
@@ -206,7 +209,7 @@ function absPath(file: string, workspace: string | null): string {
   return `${workspace.replace(/[\\/]+$/, "")}/${file.replace(/^\.[\\/]/, "")}`;
 }
 
-export default function OfficeView({ firstProvider, navigation, quoteTerminal, addFileToChat, onTerminalMember, openMemberTerminal, onResumePane, onTerminalTarget, terminalBeside, onHideSideTerminal, onDockTerminal, chatAction, createChat, chatJump, addSession, regenerateTitle, restartAgent, onReloadTarget, onShortcutProjectChange, stopWorkflow, routineWorkspace, onAutomationChange, onOpenAutomation, onConversationChange, active, settings: sharedSettings, shortcutsBlocked, onPrepareAi, onFreeAi, onWorkspaceChange }: Props) {
+export default function OfficeView({ firstProvider, navigation, quoteTerminal, addFileToChat, onTerminalMember, openMemberTerminal, onResumePane, onTerminalTarget, terminalBeside, onHideSideTerminal, onDockTerminal, chatAction, createChat, chatJump, addSession, regenerateTitle, restartAgent, onReloadTarget, onShortcutProjectChange, stopWorkflow, routineWorkspace, onAutomationChange, onOpenAutomation, onConversationChange, past, active, settings: sharedSettings, shortcutsBlocked, onPrepareAi, onFreeAi, onWorkspaceChange }: Props) {
   const { t, locale } = useOfficeT();
   const localeRef = useRef(locale);
   localeRef.current = locale;
@@ -432,6 +435,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     pruneLegacyRecords();
     // 0.10.2 までが保存に残した道具の引数の鍵を伏せる（会話の発言は変えない）
     maskSavedSecrets();
+    void tidyOlder().catch(() => console.warn("消した会話の古いやり取りを片付けられませんでした"));
     void withRoutineTurn(adoptPreviousRoutines).catch((error) => console.warn("前の版の予定を確認できませんでした", error));
     const list = loadOffices();
     lastSaved.current = list;
@@ -735,6 +739,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
         if (!editing) showToast(officeT("staff.keep", localeRef.current), "error");
         return false;
       }
+      void markOlderPrivate(before).catch(() => console.warn("移した古いやり取りに、共有しない印を付けられませんでした"));
     }
     if (editing) {
       // モデルや仕事の設定は保存に成功してから反映する。失敗しても編集中の原稿を消さない。
@@ -1266,6 +1271,16 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
     if (!office || !run || !navigationEnabled || !canFork(office, run) ||
         !await askUser(t("messageId" in from ? "fork.confirm" : "shortReply" in from ? "short.confirm" : "command.sideConfirm", { agent: agentName(office, office.staff.find((s) => s.lead)) }))) return;
     const stale = () => showToast(t("fork.changed"), "error");
+    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    let whole = run;
+    if ("messageId" in from) {
+      // 分けた会話にも、最初の依頼から写す。古い分は新しい会話の置き場へ先に書き、本体には新しい行だけを保存する。
+      try { whole = { ...run, log: [...await allOlder(office.id, run.log[0]), ...run.log] }; }
+      catch { return showToast(t("older.readFailed"), "error"); }
+      const old = forkConversation(office, whole, from.messageId, id, Date.now(), locale)?.state.log.slice(0, -MAX_LOG) ?? [];
+      try { if (old.length) await putOlder(id, old); }
+      catch { return stale(); }
+    }
     const create = () => {
       const saved = loadOffices();
       const sourceKey = draftKey(office);
@@ -1273,11 +1288,12 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
       if (officeRef.current !== office || runRef.current !== run || preparing.current || handing.current ||
           removingWorktree() || !isRunCurrent(office.id) || !sameConversations(saved, officesRef.current) ||
           !saveRun(run)) return stale();
-      const id = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
       const fork = "messageId" in from
-        ? forkConversation(office, run, from.messageId, id, Date.now(), locale, saved)
+        ? forkConversation(office, whole, from.messageId, id, Date.now(), locale, saved)
         : "shortReply" in from ? shortConversation(office, run, from.shortReply, id, Date.now(), locale, saved)
         : sideConversation(office, run, from.draft, id, Date.now(), locale, saved);
+      const old = fork && "messageId" in from ? fork.state.log.length - MAX_LOG : 0;
+      if (fork && old > 0) fork.state.log = cutBefore(fork.state.log, old);
       if (!fork || !saveFork(office.id, saved, fork.office, fork.state)) return stale();
       // 「別の相談」は元の話の続きではないので、話題を引き継がない。
       if (!("original" in from)) addToTopic(fork.office, arrangement(office).value.topic, office);
@@ -2412,6 +2428,7 @@ export default function OfficeView({ firstProvider, navigation, quoteTerminal, a
   // PC の入力欄の書きかけと、いま見ている会話は動かさない。
   useLayoutEffect(() => bindDesk(() => hydrated && settingsRef.current.authMode === "subscription" ? deskSource({
     offices: () => officesRef.current,
+    past: () => past ?? [],
     office: () => officeRef.current,
     run: () => runRef.current,
     runner: () => runnerRef.current,

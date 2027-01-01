@@ -3,6 +3,8 @@ import { afterEach, expect, it } from "vitest";
 import { emptyRun, leadOf } from "../engine";
 import type { Office } from "../types";
 import { deskFixture, makeOffice } from "./desk.fixture";
+import { installMemoryIdb } from "../../../tests/memory-idb";
+import { putOlder, rowKey } from "../older-rows";
 import { findChats } from "./find";
 import { placeOf } from "./places";
 
@@ -50,4 +52,20 @@ it("続きは前の終わりから探し、同じ会話を2回返さない", asy
   }
   expect(new Set(found).size).toBe(30);
   expect(found).toHaveLength(30);
+});
+
+it("古い行を読めなかった結果は覚えない。読めるようになったら、次の検索で見つかる", async () => {
+  // 検索の控えは番号ごとなので、ほかの試験と違う番号にする
+  const idb = installMemoryIdb(), long = makeOffice("long", { name: "記録" }), box = deskFixture([long]), run = emptyRun(long);
+  const old = { id: "0", kind: "boss" as const, staffId: null, text: "最初の合言葉は山桜です", at: 10 };
+  await putOlder(long.id, [old]);
+  run.log = [{ id: "1", kind: "boss", staffId: null, text: "続きの話", at: 11, after: rowKey(old) }];
+  box.save(long, run);
+  const ask = async (q: string) => (await findChats(box.source, { q, limit: 25 }, still)).rows.map((row) => row.id);
+  const kept = idb.stores.get("rows")!;
+  idb.stores.set("rows", []);
+  expect(await ask("山桜")).toEqual([]);
+  expect(await ask("続きの話")).toEqual(["long"]);
+  idb.stores.set("rows", kept);
+  expect(await ask("山桜")).toEqual(["long"]);
 });

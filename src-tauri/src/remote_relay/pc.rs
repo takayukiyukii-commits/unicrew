@@ -1192,7 +1192,8 @@ impl<C: Clock, S: CommandSink> RemotePc<C, S> {
             self.note(RecordKind::Command, Some(id.as_str()), Some(size), None, Some(RecordResult::NotBound));
             return self.reply(conn, &answer(CommandState::Rejected, false, None));
         }
-        let accepted = AcceptedCommand::new(Origin::Remote { device: device.clone(), command_id: id.clone() }, c.conv, c.job, c.kind, c.payload);
+        let opened = self.conns.get(conn).map(|c| c.opened).unwrap_or(0);
+        let accepted = AcceptedCommand::new(Origin::Remote { device: device.clone(), command_id: id.clone() }, c.conv, c.job, c.kind, c.payload).from_line(conn, opened);
         let stop_gen = match self.ledger.begin(&self.sink, &accepted, now) {
             Begin::Prev(o) => {
                 self.note(RecordKind::Command, Some(id.as_str()), Some(size), None, Some(RecordResult::Duplicate));
@@ -1212,7 +1213,6 @@ impl<C: Clock, S: CommandSink> RemotePc<C, S> {
                 let job_gen = accepted.job().and_then(|j| self.sink.binding_gen(accepted.conv(), j));
                 let conv_gen = self.sink.conv_gen(accepted.conv());
                 let deadline_ms = now + self.cfg.window_wait_ms;
-                let opened = self.conns.get(conn).map(|c| c.opened).unwrap_or(0);
                 self.pending.insert(
                     ticket,
                     Pending { cmd: accepted, conn: conn.clone(), opened, device: device.clone(), command_id: id, stop_gen, job_gen, conv_gen, deadline_ms, claimed: false, size },

@@ -42,6 +42,18 @@ it("組織の制限は既存と同じに分ける（off は流さない・view �
   expect(relayAccess({ remote: "control" })).toEqual({ share: true, control: true });
 });
 
+it("1つの会話だけの共有に RUNner の画面がつながったら、黙らずに「PC で選び直す」と伝える", async () => {
+  const { relay, calls } = setup(), line = { scope: "share-1", conn: "c", opened: 7, device: "d" };
+  await relay.receive({ ...line, msg: { t: "watch" } });
+  expect(calls).toEqual([{ cmd: "remote_relay_desk_send", args: { ...line, msg: { t: "access", state: "single" } } }]);
+  // ほかの共有あて・読み足し・共有が終わったあとには、何も返さない
+  await relay.receive({ ...line, scope: "other", msg: { t: "watch" } });
+  await relay.receive({ ...line, msg: { t: "read" } });
+  await relay.stop();
+  await relay.receive({ ...line, msg: { t: "watch" } });
+  expect(calls.filter(({ cmd }) => cmd === "remote_relay_desk_send")).toHaveLength(1);
+});
+
 it("Rust が渡す命令は、既存の DirectCommand の形だけを読む", () => {
   expect(relayCommand({ action: "send", text: "続き", stamp: STAMP })).toEqual({ action: "send", text: "続き", stamp: STAMP });
   expect(relayCommand({ action: "stop", stamp: STAMP })).toEqual({ action: "stop", stamp: STAMP });

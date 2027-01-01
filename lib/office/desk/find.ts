@@ -1,7 +1,7 @@
 import { nameSearchKey } from "../../display-names/store";
 import type { Reads } from "../../remote/desk/contract";
 import { matchesLabels } from "../conversation-list";
-import { bodyLines, findBody, MIN_BODY_QUERY, type BodyCache } from "../conversation-search";
+import { bodyLines, findBody, MIN_BODY_QUERY, splitOffices, wholeBody, type BodyCache } from "../conversation-search";
 import { savedConversation } from "../store";
 import { placeOf } from "./places";
 import { listChats, titleOf } from "./rows";
@@ -30,7 +30,7 @@ export async function findChats(source: DeskSource, args: Partial<Reads["list.fi
   if (!needle || !limit) return { rows };
   const all = listChats(source).filter(({ office }) => !args.project || placeOf(office) === args.project);
   const from = args.cursor ? all.findIndex(({ office }) => office.id === args.cursor) + 1 : 0;
-  const start = performance.now();
+  const split = await splitOffices(), start = performance.now();
   let since = start;
   keep();
   for (const [i, { office, activity, revision }] of all.entries()) {
@@ -47,7 +47,12 @@ export async function findChats(source: DeskSource, args: Partial<Reads["list.fi
     if (needle.length >= MIN_BODY_QUERY) {
       const stamp = [office.createdAt, activity.latest, activity.messageAt].join();
       let known = cache.get(office.id);
-      if (known?.stamp !== stamp) cache.set(office.id, known = { stamp, lines: bodyLines(savedConversation(office), office.id) });
+      if (known?.stamp !== stamp) {
+        const raw = savedConversation(office);
+        // 古い行を読めなければ本体だけで探し、その結果は覚えない（stamp を空にして、次の検索で読み直す）
+        known = await wholeBody(raw, office.id, split).then((lines) => ({ stamp, lines }), () => ({ stamp: "", lines: bodyLines(raw, office.id) }));
+        cache.set(office.id, known);
+      }
       const line = known.lines?.find((item) => item.key.includes(needle) && !item.quote && clean(office, item.text));
       const body = line && findBody([line], needle);
       if (line && body) hit = { ...(line.id ? { row: line.id } : {}), text: body.before + body.hit + body.after, at: line.at };

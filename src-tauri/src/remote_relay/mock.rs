@@ -4,7 +4,7 @@ use super::commands::{AcceptedCommand, CommandSink, Dispatch, SinkError};
 use super::entitlement::{JudgeError, RunnerJudge, RunnerVerdict};
 use super::protocol::{CommandKind, ConvId, JobId};
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// 模擬の会話。会話と仕事の紐付けを持ち、実行した命令を数える。
@@ -22,6 +22,8 @@ pub struct MockSink {
     pub defer: bool,
     /// 窓へ渡したことにした命令（札と命令）
     pub deferred: Vec<(String, AcceptedCommand)>,
+    /// 窓へ渡したことにした、RUNner の購読
+    pub desks: RefCell<Vec<Value>>,
     /// 会話の紐付けの世代（無ければ 0。`end_share` で外し、`bind` で新しい世代を付ける）
     conv_gens: HashMap<ConvId, u64>,
 }
@@ -73,6 +75,11 @@ impl MockSink {
 }
 
 impl CommandSink for MockSink {
+    fn desk(&self, msg: Value) -> bool {
+        self.desks.borrow_mut().push(msg);
+        true
+    }
+
     fn is_bound(&self, conv: &ConvId, job: Option<&JobId>) -> bool {
         match (self.bound.get(conv), job) {
             (Some(_), None) => true,

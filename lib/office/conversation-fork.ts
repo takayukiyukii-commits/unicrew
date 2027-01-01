@@ -3,7 +3,7 @@ import { agentSessionKey } from "./agents";
 import { findHiddenChars, stripHiddenChars } from "../hidden-chars";
 import type { Locale } from "../i18n";
 import { LONG_INPUT, turnLines, validSample } from "./context-sample";
-import { emptyRun, MAX_LOG } from "./engine";
+import { emptyRun } from "./engine";
 import { officeT } from "./i18n";
 import { canSeparate } from "./projects";
 import type { BossMessage, Office, OfficeRun } from "./types";
@@ -100,7 +100,7 @@ export function forkConversation(source: Office, run: OfficeRun, replyId: string
     officeT("fork.reply", locale), quote(reply.text, 2000),
   ].join("\n");
   if (draft && !canCopyInstruction(draft)) return null;
-  state.log = log.slice(1 - MAX_LOG);
+  state.log = log;
   // 札が履歴から流れた後でも、この会話を消すときに画面の保存を消せるよう番号を控える。
   const screens = log.flatMap((m) => m.publication?.form === "app" ? [{ id: m.publication.id }] : []).slice(-100);
   if (screens.length) state.screens = screens;

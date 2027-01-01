@@ -1,8 +1,8 @@
 import type { Locale } from "../i18n";
 import { ifConversationClosed, withRoutineTurn } from "../routine-delivery";
 import { sameConversations } from "../worktree-cleanup";
-import { MAX_LOG } from "./engine";
 import { officeT } from "./i18n";
+import { allOlder } from "./older-rows";
 import { hasPendingStop } from "./session-stop";
 import { canQuoteLine, shareable } from "./shareable";
 import { adjacentConversations, quoteIntoDraft } from "./side-history";
@@ -35,6 +35,8 @@ export function prepareReturn(source: Office, run: OfficeRun, target: Office, se
       !shareable(target.name, 240) || !shareable(target.workspace, 2048)) return;
   const raw = savedConversation(target);
   if (raw === undefined) return;
+  const returned = (row: BossMessage) => row.mergedReply?.from === source.id &&
+    row.mergedReply.createdAt === source.createdAt && row.mergedReply.message === selected.id;
   const open = () => {
     const list = loadOffices();
     const sourceRows = list.filter(x => x.id === source.id);
@@ -42,9 +44,7 @@ export function prepareReturn(source: Office, run: OfficeRun, target: Office, se
     if (sourceRows.length !== 1 || !sameConversations(sourceRows, [source]) || !back ||
         !sameConversations([back], [target]) || hasPendingStop(target.id) || hasPendingStop(source.id)) return;
     const record = openReviewedRun(target, raw, locale);
-    if (!record || record.run.log.length >= MAX_LOG || record.run.log.some(row => row.mergedReply?.from === source.id &&
-        row.mergedReply.createdAt === source.createdAt && row.mergedReply.message === selected.id)) return;
-    return record;
+    return record && !record.run.log.some(returned) ? record : undefined;
   };
   if (!open()) return;
   const text = officeT("pair.received", locale, { name: source.name });
@@ -55,6 +55,10 @@ export function prepareReturn(source: Office, run: OfficeRun, target: Office, se
     review,
     commit: (eligible: () => boolean) => withRoutineTurn(async opened => {
       if (!opened || opened.filter(id => id === source.id).length !== 1 || opened.includes(target.id) || !eligible()) return false;
+      // 長い会話では、前に戻した分が本体から離れている。読めないときは、二重にならないと確かめられないので足さない。
+      const now = open();
+      const old = now && await allOlder(target.id, now.run.log[0]).catch(() => undefined);
+      if (!old || old.some(returned)) return false;
       let saved = false;
       await ifConversationClosed(target.id, () => {
         const record = open();

@@ -154,12 +154,14 @@ impl WindowSink {
 
     /// 窓へ渡す1件（札・共有の番号・命令だけ。端末の番号・命令の番号・接続の番号は渡さない。確かめは札で PC 役に聞く）。
     /// 既存の端末接続と同じ形・同じ確かめを通らないものは None（窓へ渡さない）。
+    /// RUNner からの操作だけは、端末・命令・接続の番号も渡す（窓は、許した端末か・どの画面から届いたかを見て受ける）。
     pub fn request_for(&self, cmd: &AcceptedCommand, ticket: &str) -> Option<Value> {
         // 文の送信とは決して混ぜない。本人の操作は従来の札と二重実行防止を通す。
         if let Some(call) = cmd.payload().and_then(|p| p.get("desk")) {
             let super::commands::Origin::Remote { device, command_id } = cmd.origin() else { return None };
             if cmd.kind()!=CommandKind::Send || cmd.job()?.as_str()!="desk_v1" || !call.is_object() { return None }
-            return Some(json!({"scope":cmd.conv().as_str(),"device":device.as_str(),"ticket":ticket,
+            let (conn, opened) = cmd.line()?;
+            return Some(json!({"scope":cmd.conv().as_str(),"conn":conn.as_str(),"opened":opened,"device":device.as_str(),"ticket":ticket,
                 "request":{"action":"do","id":command_id.as_str(),"call":call}}));
         }
         let request = owner_message(cmd).and_then(self.check)?;

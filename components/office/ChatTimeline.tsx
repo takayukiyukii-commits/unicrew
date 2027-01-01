@@ -18,19 +18,27 @@ export function followLatest(node: HTMLElement | null) {
 
 /**
  * T3 Code の timelineViewport.ts と同じく、手で戻った時だけ追従を解除する。
- * 送信元が同じ窓のときだけ明示して再開。裏で増えた返信・ツール・承認には引っ張られない。
+ * 本人の文が増えたときは、スマホの RUNner や別の窓から送った物でも追従を再開する。裏で増えた返信・ツール・承認には引っ張られず、印だけを出す。
  * Copyright (c) 2026 T3 Tools Inc. (MIT, THIRD_PARTY_LICENSES/t3code/LICENSE)
  */
-export function ChatTimeline({ threadKey, log, children, className = "", pending }: {
+export function ChatTimeline({ threadKey, log, children, className = "", pending, mine, last }: {
   threadKey: string;
   log: RefObject<HTMLDivElement | null>;
   children: ReactNode;
   className?: string;
   pending?: boolean;
+  /** いちばん新しい、本人の文の番号 */
+  mine?: string;
+  /** いちばん新しい発言の番号 */
+  last?: string;
 }) {
   const { t } = useOfficeT();
   const content = useRef<HTMLDivElement>(null);
   const [detached, setDetached] = useState(false);
+  /** 末尾まで見た発言。離れて読んでいる間に増えた分は、まだ見ていない */
+  const [read, setRead] = useState({ threadKey, last });
+  if (read.threadKey !== threadKey || (!detached && read.last !== last)) setRead({ threadKey, last });
+  const news = detached && read.last !== last;
   useLayoutEffect(() => {
     const node = log.current;
     const body = content.current;
@@ -146,6 +154,13 @@ export function ChatTimeline({ threadKey, log, children, className = "", pending
       node.removeEventListener(FIND_MOVE, release);
     };
   }, [threadKey, log]);
+  const sent = useRef({ threadKey, mine });
+  useLayoutEffect(() => {
+    const before = sent.current;
+    sent.current = { threadKey, mine };
+    if (mine && before.threadKey === threadKey && before.mine !== mine) followLatest(log.current);
+  }, [threadKey, mine, log]);
+  const label = pending ? "timeline.confirm" : news ? "timeline.news" : "timeline.latest";
 
   return <>
     <ThreadFind key={threadKey} log={log} />
@@ -157,11 +172,10 @@ export function ChatTimeline({ threadKey, log, children, className = "", pending
       <div data-timeline-content="" ref={content}>{children}</div>
     </div>
     {detached && <div className="relative z-10 h-0 shrink-0 self-center">
-      <button type="button" data-latest="" className="crew-jump-latest" aria-label={t(pending ? "timeline.confirm" : "timeline.latest")}
-        title={t(pending ? "timeline.confirm" : "timeline.latest")}
+      <button type="button" data-latest="" className="crew-jump-latest" aria-label={t(label)} title={t(label)}
         onClick={() => { followLatest(log.current); log.current?.focus({ preventScroll: true }); }}>
         <ArrowDown size={17} aria-hidden />
-        {pending && <span>{t("timeline.confirm")}</span>}
+        {(pending || news) && <span>{t(label)}</span>}
       </button>
     </div>}
   </>;

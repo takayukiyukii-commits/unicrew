@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, cb: (e: {
 } }));
 
 type Link = typeof import("./owner-link");
-const source = { list: () => [], open: () => undefined, chat: () => undefined, settled: () => true } as unknown as DeskSource;
+const source = { list: () => [], past: () => [], open: () => undefined, chat: () => undefined, settled: () => true } as unknown as DeskSource;
 let pc: { host: string; signed: boolean; remote: string; askOnly: boolean; refuse?: string; scope?: string; cut?: boolean; asked: string[] };
 let link: Link, close: () => void, ready: boolean;
 const count = (action: string) => pc.asked.filter((name) => name === action).length;

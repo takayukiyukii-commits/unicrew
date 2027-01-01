@@ -38,6 +38,7 @@ import { cleanJobName } from "./job-name";
 import { withoutPapers } from "./paper-names";
 import { busyStaff, cancelJob, closeJobs, confirmStopped, dropHeld, stopUnconfirmed, currentAwaiting, currentHasWork, currentReports, ensureJobId, haltJobs, isActive, jobChoices, jobOf, jobReady, MAX_OPEN_JOBS, openJobCount, parkCurrent, parkedStaff, pendingStaff, pruneJobs, stampTasks, stopPending, syncJobs, turnMatches, unpark } from "./jobs";
 import { anyWaiting, answersFor, askLive, endLooseAsks, jobWaits, keepsAsks, markStopped, numbered, removeAsks, shownAsk, triageChoices, trimAskRecords, updateAsk, viewAsks } from "./asks";
+import { trimMoved } from "./older-rows";
 import type { ToolUseBlock } from "../types";
 import {
   delegationMessage,
@@ -79,7 +80,6 @@ import type {
   TurnWork,
 } from "./types";
 
-export const MAX_LOG = 200;
 const MAX_NOTICES = 60;
 const MAX_DELIVERIES = 100;
 /** 自動で通した許可の記録の上限（これより古いものは消える） */
@@ -551,8 +551,8 @@ function canAuto(run: OfficeRun, ask: OfficeAsk): boolean {
 /** 質問の行を、確認・質問の番号のまま記録に足す（同じ番号の行があれば足さない）。 */
 function pushQuestionLine(run: OfficeRun, ask: OfficeAsk, at: number, answered: boolean): OfficeRun {
   if (run.log.some((m) => m.id === ask.id)) return run;
-  return { ...run, log: [...run.log, { id: ask.id, kind: "question" as const, staffId: ask.staffId, text: ask.text, at, answered,
-    ...(ask.agent ? { agent: ask.agent } : {}) }].slice(-MAX_LOG) };
+  return { ...run, log: trimMoved(run.officeId, [...run.log, { id: ask.id, kind: "question" as const, staffId: ask.staffId, text: ask.text, at, answered,
+    ...(ask.agent ? { agent: ask.agent } : {}) }]) };
 }
 
 /** 完全自動：利用者の代わりの答えを付ける（届けるのは collectReports。題・書かれていた内容・見せるはずだったファイルを記録に残す）。 */
@@ -873,7 +873,7 @@ export function separateReviews(run: OfficeRun, locale: Locale): OfficeRun {
   }
   // 前の AI に向けた確認・質問は、宛先の決まらない記録にする（答え・OK を別の AI に渡さない）
   const asks = run.asks?.map((a) => (a.state === "held" || a.state === "shown" ? { ...a, state: "unassigned" as const } : a));
-  return { ...run, staff, log: log.slice(-MAX_LOG), approval: null, reviewRoster: undefined, ...(asks ? { asks } : {}) };
+  return { ...run, staff, log: trimMoved(run.officeId, log), approval: null, reviewRoster: undefined, ...(asks ? { asks } : {}) };
 }
 
 /** 終了の合計が届く前に止めた場合は、受け取った途中の数だけを明細に残す。 */
@@ -1039,14 +1039,14 @@ function undoFresh(run: OfficeRun, id: string): OfficeRun {
 }
 
 function pushLog(run: OfficeRun, m: Omit<OfficeRun["log"][number], "id">): OfficeRun {
-  return { ...run, log: [...run.log, { ...m, id: uid("m", m.at) }].slice(-MAX_LOG) };
+  return { ...run, log: trimMoved(run.officeId, [...run.log, { ...m, id: uid("m", m.at) }]) };
 }
 
 /** この返事の行の前に入れる（「直前の返事」を使う機能・目標の完了の判定が、返事を指したままになる） */
 function pushLogBeforeReply(run: OfficeRun, who: Staff, m: Omit<OfficeRun["log"][number], "id">): OfficeRun {
   const i = run.log.findLastIndex((x) => x.kind === "lead" && x.staffId === who.id && x.at === m.at);
   if (i < 0) return pushLog(run, m);
-  return { ...run, log: [...run.log.slice(0, i), { ...m, id: uid("m", m.at) }, ...run.log.slice(i)].slice(-MAX_LOG) };
+  return { ...run, log: trimMoved(run.officeId, [...run.log.slice(0, i), { ...m, id: uid("m", m.at) }, ...run.log.slice(i)]) };
 }
 
 /** AIの会話に残す行の上限（端末の保存の大きさを抑える） */

@@ -6,6 +6,7 @@ import { sameConversations } from "../worktree-cleanup";
 import { saveConversationModel } from "./conversation-model";
 import { forkConversation } from "./conversation-fork";
 import type { Launch, LaunchHost } from "./launch-tools";
+import { allOlder, cutBefore, MAX_LOG, putOlder } from "./older-rows";
 import { canSeparate } from "./projects";
 import { isRunCurrent, loadOffices, needsRecoverySave, savedConversation, saveFork, saveOffices, saveRun } from "./store";
 import type { Office, OfficeRun } from "./types";
@@ -46,17 +47,34 @@ export function makeLaunchHost(actions: {
       actions.publish(saved.revised,saved.next);
       return true;
     }),
-    fork:(owner,replyId,current)=>withRoutineTurn((opened)=>{
+    fork:(owner,replyId,current)=>withRoutineTurn(async (opened)=>{
       const run=ready(owner);
       if (!run || !current() || !canSeparate(run) || opened?.filter((id)=>id===owner.id).length!==1 || !saveRun(run)) return false;
-      const list=loadOffices();
       const id=crypto.randomUUID().replaceAll("-","").slice(0,24);
-      const fork=forkConversation(owner,run,replyId,id,Date.now(),actions.locale(),list);
+      const make=(whole:OfficeRun,list:Office[])=>{
+        const fork=forkConversation(owner,whole,replyId,id,Date.now(),actions.locale(),list);
+        if (!fork) return null;
+        // AI から依頼された分岐には、利用者が担当ごとに書いた指示を持ち込まない。
+        fork.office.staff = fork.office.staff.map(member => ({...member, manual:""}));
+        // 個別の手順を引き継がないため、写した履歴からもその引用を省く。元の記録は変えない。
+        fork.state.log = fork.state.log.filter(row => row.kind === "system" || canQuoteLine(owner,row));
+        return fork;
+      };
+      // 本体から離れた古い行も写す（画面から分けるときと同じ）。読めない・書けないときは、途中からの会話を作らない。
+      let whole:OfficeRun, old:OfficeRun["log"];
+      try {
+        whole={...run,log:[...await allOlder(owner.id,run.log[0]),...run.log]};
+        old=make(whole,loadOffices())?.state.log.slice(0,-MAX_LOG) ?? [];
+        if (old.length) await putOlder(id,old);
+      } catch (error) {
+        console.warn("会話を分けられませんでした", error instanceof Error ? error.name : "older");
+        return false;
+      }
+      if (ready(owner)!==run || !current()) return false;
+      const list=loadOffices();
+      const fork=make(whole,list);
       if (!fork) return false;
-      // AI から依頼された分岐には、利用者が担当ごとに書いた指示を持ち込まない。
-      fork.office.staff = fork.office.staff.map(member => ({...member, manual:""}));
-      // 個別の手順を引き継がないため、写した履歴からもその引用を省く。元の記録は変えない。
-      fork.state.log = fork.state.log.filter(row => row.kind === "system" || canQuoteLine(owner,row));
+      if (old.length) fork.state.log=cutBefore(fork.state.log,old.length);
       if (!saveFork(owner.id,list,fork.office,fork.state)) return false;
       actions.publish([...actions.list(),fork.office]);
       return actions.draft(fork.office,fork.draft);

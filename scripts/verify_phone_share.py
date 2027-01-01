@@ -29,7 +29,7 @@ MOCK = """
         case "remote_relay_status":return {scope:window.scope,active:!!window.scope,connected:window.ready,
           issue:window.failure,control:true,revision:1};
         case "remote_relay_owner_view":
-          return {limits:{remote:true,control:true},enrollments:window.pending,devices:window.approved};
+          return {gen:window.gone||0,limits:{remote:true,control:true},enrollments:window.pending,devices:window.approved};
         case "remote_relay_approve": {
           const e=pending.find(p=>p.key===args.key);
           if(!e)throw Error("wrong enrollment");
@@ -39,7 +39,7 @@ MOCK = """
           return true;
         }
         case "remote_relay_revoke":
-          window.approved=approved.filter(d=>d.id!==args.device);
+          window.approved=approved.filter(d=>d.id!==args.device);window.gone=(window.gone||0)+1;
           return true;
         case "notify_work_done":window.notices.push(args);return true;
         case "set_keep_awake":return {active:true,supported:true};
@@ -286,7 +286,7 @@ def verify(browser, folder, theme, lang, width, zoom=1):
         assert page.evaluate("calls.filter(a=>a==='stop').length===1")
         # 端末の許可を頼む前に共有範囲を説明し、1会話用の招待を混ぜない。
         offer=panel.locator("[data-desk-offer]")
-        expect(offer).to_contain_text("新しく作る会話" if lang=="ja" else "including new ones")
+        expect(offer).to_contain_text("過去の会話と、これから作る会話も含みます" if lang=="ja" else "including past ones from earlier versions and new ones")
         desk_button=offer.locator("button")
         expect(desk_button).to_be_enabled()
         desk_button.click()

@@ -1,6 +1,7 @@
 import type { Locale } from "../i18n";
 import { canCopyInstruction } from "./conversation-fork";
-import { emptyRun, leadOf, MAX_LOG } from "./engine";
+import { emptyRun, leadOf } from "./engine";
+import { trimMoved } from "./older-rows";
 import { officeT, type OfficeKey } from "./i18n";
 import { canSeparate } from "./projects";
 import type { BossMessage, Office, OfficeRun } from "./types";
@@ -95,6 +96,8 @@ export function freshSession(office: Office, run: OfficeRun): OfficeRun {
 // 表示する履歴を入れ替える。使用実績と予約結果は残し、全員の AI は次の送信時に新しく起動する。
 export function rewindRun(office: Office, run: OfficeRun, id: string | null, at: number, locale: Locale, review?: FileReview): OfficeRun {
   if (!canRewind(office, run)) throw new Error("CHECKPOINT_BUSY");
+  // 移し終えた行を先に外す。外す前の行へ戻すと、除いたはずの行が古い行として残る。
+  run = { ...run, log: trimMoved(office.id, run.log) };
   const target = id === null ? undefined : rewindTarget(run, id);
   if (review && (!target || !matchesReview(review, office, target))) throw new Error("CHECKPOINT_CHANGED");
   const base = emptyRun(office);
@@ -119,7 +122,9 @@ export function rewindRun(office: Office, run: OfficeRun, id: string | null, at:
   if (target) {
     const note: BossMessage = { kind: "system", staffId: null, at, id: "rewind." + at,
       text: officeT("rewind.restarted", locale), rewindDraft: target.text };
-    visible.log = [...visible.log, note].slice(-MAX_LOG);
+    // 本体の最初の行まで戻したときは、そこからもっと古い行へつなぐ。つながりが無ければ、戻った先の時刻を残す（別の流れの行へつながない）。
+    if (!visible.log.length) Object.assign(note, target.after ? { after: target.after } : { since: target.at });
+    visible.log = [...visible.log, note];
   }
   for (const [key, staff] of Object.entries(base.staff)) {
     staff.placement = run.staff[key]?.placement;

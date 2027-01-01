@@ -67,6 +67,10 @@ export function startSelection(snapshot: StartSnapshot, once?: StartAgent, ceili
   return { agent: once ?? project.agent ?? shared.agent ?? initialAgent("claude"), level: modes[level] };
 }
 
+/** この場所で始める会話の度合い。本人が PC で決めた設定（プロジェクト → 共通）を、most までに抑える。読めなければ、毎回聞く。 */
+export const startLevel = (folder: string | null, most: AutoLevel = "full"): AutoLevel =>
+  startSelection(startSnapshot(folder), undefined, permissions[most])?.level ?? "ask";
+
 type Setting = { key: "agent"; value?: StartAgent } | { key: "permission"; value?: PermissionLevel };
 type Scope = { shared: true } | { target: ProjectTarget; offices: Office[] };
 

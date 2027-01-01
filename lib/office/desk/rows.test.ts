@@ -107,7 +107,7 @@ it("長い返事は頭だけを渡し、全文は求められたときだけ渡�
   expect(desk.read("chat.work", { id: office.id, row: "m" }, () => true)).toEqual({ data: { lines: [{ text: "Read a.ts" }, { text: "PCでのみ表示", error: true }] } });
 });
 
-it("前の行は、見ている行より前だけを、続きの有無と一緒に渡す", () => {
+it("前の行は、見ている行より前だけを、続きの有無と一緒に渡す", async () => {
   const { office, run, desk } = deskFixture();
   for (let i = 0; i < 60; i++) run.log.push(line("m" + i, "boss", "文" + i, { at: 100 + i }));
   const shown = desk.table({ ch: "chat", id: office.id, limit: 40 }) as Tables["chat"];
@@ -116,5 +116,5 @@ it("前の行は、見ている行より前だけを、続きの有無と一緒�
   const older = desk.read("chat.older", { id: office.id, before: "m20", limit: 15 }, () => true) as { data: { order: string[]; older: boolean } };
   expect(older.data.order).toEqual(Array.from({ length: 15 }, (_, i) => "m" + (5 + i)));
   expect(older.data.older).toBe(true);
-  expect(desk.read("chat.older", { id: office.id, before: "none", limit: 15 }, () => true)).toEqual({ why: "gone" });
+  expect(await desk.read("chat.older", { id: office.id, before: "none", limit: 15 }, () => true)).toEqual({ why: "gone" });
 });

@@ -39,6 +39,7 @@ import { readShortUsage } from "../short-text";
 import { readHistory, readLimits } from "./usage";
 import { usageRetention } from "./usage-options";
 import { restoreDeviceMove } from "./device-receipt";
+import { moveOlder, pruneOlder, removeOlder } from "./older-rows";
 import type { Office, OfficeRun, TurnWork } from "./types";
 
 export const OFFICES_KEY = "unicrew.offices.v1";
@@ -735,6 +736,7 @@ export function saveRun(run: OfficeRun, recovery = false): boolean {
     if (guarded.has(key) || !isRunCurrent(run.officeId)) return false;
     localStorage.setItem(key, raw);
     lastLocalRun = { id: run.officeId, raw, clean: run };
+    void moveOlder(run.officeId, run.log);
     if (run.routineResults?.length) window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: run.officeId }));
     return true;
   } catch {
@@ -877,6 +879,7 @@ function backgroundRecord(office: Office, original: string | null, manual = fals
         if (!current()) return false;
         localStorage.setItem(key, next);
         raw = next;
+        void moveOlder(run.officeId, run.log);
         window.dispatchEvent(new CustomEvent(RUN_SAVED, { detail: office.id }));
         return true;
       } catch (error) {
@@ -950,9 +953,19 @@ export function savedResults(officeId: string) {
   return readResults(data.routineResults).map((row) => ({ ...row, text: row.messageId ? messages.get(row.messageId) : undefined }));
 }
 
+/** 消した会話の古い行が残っていれば片付ける。一覧を読めないときや、会話の番号がどこかに残っているときは消さない。 */
+export function tidyOlder(pause?: () => Promise<void>): Promise<void> {
+  return pruneOlder((id) => {
+    const list = localStorage.getItem(PROJECTS_KEY);
+    return !list || !validProjects(JSON.parse(list)) || list.includes(JSON.stringify(id)) ||
+      [PROJECT_RUN + id, PROJECT_RUN + id + ".broken", RUN_PREFIX + id].some((key) => localStorage.getItem(key) !== null);
+  }, pause);
+}
+
 /** 会話の記録と、その会話だけが使う道具の画面・スマホから届いた資料を消す。clearRecords で先に外したときは、外す前の記録 before を渡す。 */
 export function deleteRun(officeId: string, before?: string | null): void {
   void dropPapers(officeId);
+  void removeOlder(officeId).catch(() => console.warn("移した古いやり取りを消せませんでした。次に開いたときにもう一度消します"));
   try {
     const saved = before ?? window.localStorage.getItem(PROJECT_RUN + officeId);
     window.localStorage.removeItem(PROJECT_RUN + officeId);

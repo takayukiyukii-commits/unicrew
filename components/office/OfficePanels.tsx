@@ -62,6 +62,7 @@ import { androidContext } from "@/lib/android-preview";
 import { composerEnter, type SendSetting } from "@/lib/office/composer-enter";
 import { ComposerWorkspace, type OpenWorkspace } from "./ComposerWorkspace";
 import { ChatComposer } from "./ChatComposer";
+import { OlderRowsButton, useOlderRows } from "./useOlderRows";
 import { BOSS_PREFIX, canCompact, canPlan, leadFree, MAX_AUTO_LOG, waitingForBoss } from "@/lib/office/engine";
 import { questionChanged, shownQuestionId } from "@/lib/office/ask-ui";
 import { SteadyButton } from "./Steady";
@@ -347,7 +348,11 @@ export function BossDesk({
     setStash(next);
     return true;
   };
-  const filesByMessage = useMemo(() => messageFiles(run.log, run.deliveries), [run.log, run.deliveries]);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  // 別の保存へ移した古い行。さかのぼったときだけ、本体の行の前に足す。
+  const older = useOlderRows(office.id, run.log, logRef);
+  const shown = useMemo(() => older.rows.length ? [...older.rows, ...run.log] : run.log, [older.rows, run.log]);
+  const filesByMessage = useMemo(() => messageFiles(shown, run.deliveries), [shown, run.deliveries]);
   const putAside = (current:StashItem[]) => {
     const next=pushStash(current,text,Date.now(),picked);
     if(text.trim()&&next===current) {
@@ -365,7 +370,6 @@ export function BossDesk({
     setText(value);
     return true;
   };
-  const logRef = useRef<HTMLDivElement | null>(null);
   const quote = useQuoteSelection(logRef);
   const lead = office.staff.find((s) => s.lead) ?? office.staff[0];
   const assigned = knownAgent(lead?.provider);
@@ -612,7 +616,8 @@ export function BossDesk({
         {waiting > 0 ? <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-100 px-1.5 text-[12px] font-bold text-amber-900">{waiting}</span> : null}
       </HeaderItems>
       <ChatTimeline log={logRef} threadKey={JSON.stringify(["chat", office.id, office.workspace])}
-        pending={!!run.approval || !!run.permissions.length} className="min-h-14">
+        pending={!!run.approval || !!run.permissions.length} className="min-h-14"
+        mine={run.log.findLast((m) => m.kind === "boss")?.id} last={run.log.findLast((m) => !m.workOnly)?.id}>
         {run.importedChat && <ImportedHistory chat={run.importedChat} connected={!!lead && continuesImport(office, run, lead)} />}
         {!office.workspace ? (
           <div className="rounded-xl bg-amber-50 p-3 text-[13px] text-amber-900">
@@ -645,7 +650,10 @@ export function BossDesk({
           </div>
         ) : null}
 
-        {run.log.map((m, at) => {
+        <OlderRowsButton older={older} view={logRef} />
+        {shown.map((m, index) => {
+          // 古い行は負の番号。やり直し・返事の受け渡しは、本体に残っている行だけで行う（移し終えた older.moved 行からは、やり直せない）。
+          const at = index - older.rows.length;
           const question = m.kind === "question" ? questionParts(m.text) : null;
           const failed = m.work?.tools.filter((x) => x.error).length ?? 0;
           if (m.workOnly && m.work && toolView === "none" && !failed) return null;
@@ -665,7 +673,7 @@ export function BossDesk({
                   {m.instruction === true && <button type="button" className="underline" onClick={() => restoreText(m.text)}>
                     {t("fork.edit")}
                   </button>}
-                  {m.instruction === true && rewind && !m.steering && <>
+                  {at >= older.moved && m.instruction === true && rewind && !m.steering && <>
                     <button type="button" className="underline disabled:opacity-50"
                       disabled={!rewind.ready || !canCopyInstruction(m.text)}
                       title={!canCopyInstruction(m.text) ? t("fork.long") : rewind.ready ? undefined : t("rewind.busy")}
@@ -691,7 +699,7 @@ export function BossDesk({
                 {m.mergedReply && m.handoffDraft && <blockquote className="mt-2 max-h-36 overflow-y-auto break-words border-l-2 pl-2" data-returned-reply="">{m.handoffDraft}</blockquote>}
                 {typeof m.handoffDraft === "string" && <button type="button" className="mt-1 block underline"
                   onClick={() => restoreText(m.handoffDraft ?? "")}>{t("fork.draft")}</button>}
-                {m.forkHistory && lead && <button type="button" data-fork-history="" className="mt-1 block underline"
+                {at >= 0 && m.forkHistory && lead && <button type="button" data-fork-history="" className="mt-1 block underline"
                   onClick={() => {
                     if (draftNow.current && draftNow.current !== m.handoffDraft) return showToast(t("fork.keep"), "error");
                     const position = run.log.indexOf(m);
@@ -785,7 +793,7 @@ export function BossDesk({
                     className="ml-2 underline disabled:no-underline disabled:opacity-60"
                     disabled={!onFork} title={onFork ? undefined : t("fork.unavailable")}
                     onClick={() => onFork?.(m.id)}>{t("fork.action")}</button>}
-                  {onReturnReply && m.kind === "lead" && m.staffId === lead?.id && !m.publication && !m.manualAttachment &&
+                  {at >= 0 && onReturnReply && m.kind === "lead" && m.staffId === lead?.id && !m.publication && !m.manualAttachment &&
                     !m.stopped && !m.workOnly && m.text.trim() && !run.log.slice(at + 1).some(row => row.id === office.id + ".origin") &&
                     <button type="button" className="ml-2 underline" data-return-reply="" onClick={() => onReturnReply(m.id)}>
                       {t("pair.returnReply")}

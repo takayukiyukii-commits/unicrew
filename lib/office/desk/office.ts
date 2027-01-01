@@ -1,26 +1,27 @@
 import { getLocale } from "../../i18n";
-import { LIST_STEP, SEND_TEXT, chatIdOf, type AnyTable, type Answer, type ChatHead, type DeskHead, type DoCall, type DoOp, type Dos, type Member, type StartArgs, type Watch, type Why } from "../../remote/desk/contract";
+import { LIST_STEP, SEND_TEXT, chatIdOf, type AnyTable, type Answer, type ChatHead, type ChatRow, type DeskHead, type DoCall, type DoOp, type Dos, type Member, type Reads, type StartArgs, type Watch, type Why } from "../../remote/desk/contract";
 import { UNICREW_VERSION } from "../../whatsnew";
 import { agentName, numberAgents } from "../agents";
 import { currentJobTitle, positionFor, reviseAll, type Arrangement, type Revision } from "../conversation-list";
 import { autoLevelOf, BOSS_PREFIX, canDirect, canTakeInstruction, leadOf } from "../engine";
 import { officeT } from "../i18n";
 import { sameModel, setStaffChoice } from "../model-options";
-import { soloOffice, type StartAgent } from "../new-chat";
+import { permissions, soloOffice, startLevel, type StartAgent } from "../new-chat";
 import { askedId, askedMark, ownerReady } from "../owner-ready";
 import { ownerAccess, ownerTarget } from "../owner-view";
 import { shareable } from "../shareable";
 import { savedConversation } from "../store";
 import { buildOffice, OFFICE_TEMPLATES } from "../templates";
 import type { Provider } from "../../types";
-import type { Office, OfficeRun } from "../types";
+import type { AutoLevel, Office, OfficeRun } from "../types";
 import { agentOf, agentOffers, checkAgents, choiceOf, defaultAgent, paperRule, pickAgent, teamAgents } from "./agents";
 import { deskAsks, type DeskAskItem } from "./asks";
 import { canAssign } from "./assign";
 import { findChats } from "./find";
 import { PAPER_COUNT, paperNote, putPaper } from "./papers";
+import { pastChat, pastOf, pastRows, pastTable, pastText } from "./past";
 import { listPlaces, placeOf } from "./places";
-import { chatRows, closedRun, listChats, listTable, titleOf, workLines } from "./rows";
+import { chatRows, closedRun, hasOlder, listChats, listTable, olderLog, rowText, titleOf, workLines } from "./rows";
 import type { DeskChat, DeskSource } from "./source";
 import { clean, count, head, hidden, idOf, visible, words } from "./text";
 import { readUsage } from "./usage";
@@ -56,10 +57,10 @@ function lastGiven({ log, pending, withdrawn = 0 }: OfficeRun) {
   return sent[sent.length - 1 - waiting - withdrawn]?.id;
 }
 
-/** 端末から始める会話。取りまとめ役と担当2人（solo なら1人）で、度合いはいつも「毎回聞く」。 */
-function newOffice(root: string, command: string, text: string, lead: StartAgent, members: StartAgent[]): Office {
+/** 端末から始める会話。取りまとめ役と担当2人（members が空なら1人）。 */
+function newOffice(root: string, command: string, text: string, lead: StartAgent, members: StartAgent[], level: AutoLevel): Office {
   const name = head(text.trim().split(/\r?\n/)[0], 64), id = chatIdOf(command);
-  if (!members.length) return { ...soloOffice(name, root, lead, "ask"), id };
+  if (!members.length) return { ...soloOffice(name, root, lead, level), id };
   const basic = OFFICE_TEMPLATES[0];
   const checker = { ...basic.staff[1], manual: words("結果を独立に確かめ、抜けや食い違いを報告する。", "Check the result independently and report any omissions.") };
   const office = buildOffice({ name, workspace: root, provider: lead.provider,
@@ -68,7 +69,7 @@ function newOffice(root: string, command: string, text: string, lead: StartAgent
     const { provider, choice } = i ? members[i - 1] : lead, next = { ...member, provider };
     return choice ? setStaffChoice(next, choice) : next;
   });
-  return numberAgents({ ...office, id, staff, autoLevel: "ask", autoMode: false, agentNumbers: {} });
+  return numberAgents({ ...office, id, staff, autoLevel: level, autoMode: level === "full", agentNumbers: {} });
 }
 
 /** 端末1台の1本の線に出す、会話の表・読み取り・操作。印の中身（許可の対象・依頼の世代）は PC のメモリだけに置く。 */
@@ -137,27 +138,32 @@ export class OfficeDesk {
     const source = this.current();
     if (!source) return;
     if (what.ch === "desk") return { head: this.desk(source), order: [], rows: {} };
-    if (what.ch === "list") return listTable(source, what);
-    return this.chat(source, what);
+    if (what.ch === "list") return what.sections?.includes("past") ? pastTable(source, what.limit, what.project) : listTable(source, what);
+    const past = pastOf(source, what.id), limit = count(what.limit, 400);
+    return past ? limit ? pastChat(past, limit) : undefined : this.chat(source, what.id, limit);
   }
+
+  /** ここで始める会話の度合い。組織が「確認だけ」に決めているあいだは、毎回聞く。 */
+  private level(root: string, wanted?: AutoLevel) { return startLevel(root, this.askOnly() ? "ask" : wanted); }
 
   private desk(source: DeskSource): DeskHead {
     checkAgents();
-    const open = source.open(), places = listPlaces(source.list());
-    const place = (open && places.find((item) => item.id === placeOf(open))) || places[0];
-    const control = this.canControl();
+    const open = source.open(), places = listPlaces(source.list()), levels = places.map(({ root }) => this.level(root));
+    const first = Math.max(0, places.findIndex((item) => !!open && item.id === placeOf(open))), place = places[first];
+    const control = this.canControl(), most = (["full", "tools"] as const).find((level) => levels.includes(level)) ?? "ask";
+    const about = (level: "tools" | "full") => [officeT(`auto.desc.${level}`, getLocale()), officeT("auto.warn", getLocale())].join("\n\n");
     return {
       name: "UNICREW", app: UNICREW_VERSION, lang: getLocale() === "en" ? "en" : "ja", control,
-      projects: places.map(({ id, name, folder }) => ({ id, name, ...(folder ? { folder } : {}) })),
+      projects: places.map(({ id, name, folder }, i) => ({ id, name, ...(folder ? { folder } : {}), level: levels[i] })),
       dos: control ? ["chat.start", "chat.send", "chat.stop", "chat.answer", "chat.place", "chat.agent", "queue.drop", "member.tell"] : [],
       reads: ["list.find", "chat.older", "chat.text", "chat.work", "chat.member", "usage.read", ...(control ? ["file.put" as const] : [])],
-      agents: agentOffers(source), start: { project: place?.id ?? null, agent: agentOf(defaultAgent(source, place?.root ?? null)), level: "ask", team: "auto" },
-      most: "ask", sure: {}, running: { now: source.running(), max: MAX_CHATS },
+      agents: agentOffers(source), start: { project: place?.id ?? null, agent: agentOf(defaultAgent(source, place?.root ?? null)), level: levels[first] ?? "ask", team: "auto" },
+      most, ...(this.askOnly() ? { askOnly: true as const } : {}), sure: most === "ask" ? {} : { tools: about("tools"), full: about("full") }, running: { now: source.running(), max: MAX_CHATS },
     };
   }
 
-  private chat(source: DeskSource, what: Extract<Watch, { ch: "chat" }>): AnyTable | undefined {
-    const limit = count(what.limit, 400), found = limit ? this.find(source, what.id) : undefined;
+  private chat(source: DeskSource, id: string, limit: number): AnyTable | undefined {
+    const found = limit ? this.find(source, id) : undefined;
     if (!found) return;
     const { office, chat } = found, lead = leadOf(office)!;
     const agent = { ...agentOf(choiceOf(lead)), name: agentName(office, lead) };
@@ -191,7 +197,7 @@ export class OfficeDesk {
         ...(rt?.job ? { job: visible(office, rt.job) } : {}), ...(rt?.said ? { said: head(visible(office, rt.said), 200) } : {}),
         can: tell ? ["member.tell"] : [] }];
     });
-    const all = chatRows(office, run), rows = all.slice(-limit), { usage, localGoal: goal } = run;
+    const more = hasOlder(office, run), all = chatRows(office, run, more ? "unread" : []), rows = all.slice(-limit), { usage, localGoal: goal } = run;
     // 動いているあいだのトークンは細かく動く。見出しを毎秒送り直さないよう、千の位でそろえる
     const tokens = (n: number) => run.busy ? Math.floor(n / 1000) * 1000 : n;
     const context = run.staff[lead.id]?.contextSize, room = context?.limit ? Math.min(1, Math.round(context.used / context.limit * 100) / 100) : undefined;
@@ -204,7 +210,7 @@ export class OfficeDesk {
       ...(goal ? { goal: { text: head(visible(office, goal.objective), 400), state: officeT(`goal.${goal.status}`, getLocale()) } } : {}),
       ...(usage.inputTokens + usage.outputTokens ? { used: { input: tokens(usage.inputTokens), output: tokens(usage.outputTokens), ms: usage.activeMs } } : {}),
       ...(room === undefined ? {} : { room }),
-      older: rows.length < all.length,
+      older: more || rows.length < all.length,
     };
     this.shown.set(office.id, scope);
     return { head: result, order: rows.map(([id]) => id), rows: Object.fromEntries(rows) };
@@ -218,9 +224,6 @@ export class OfficeDesk {
     if (op === "list.find") return findChats(source, args, still).then((data) => ({ data }));
     if (op === "usage.read") return readUsage(source).then((data) => ({ data }));
     if (!["chat.older", "chat.text", "chat.work", "chat.member"].includes(op)) return { why: "old" };
-    const chat = this.find(source, args.id)?.chat;
-    if (!chat) return { why: "gone" };
-    const { office, run } = chat;
     /** before より前を、新しい方から limit 件。 */
     const page = <T>(rows: T[], id: (row: T) => string) => {
       const end = args.before === undefined ? rows.length : rows.findIndex((row) => id(row) === args.before);
@@ -228,9 +231,22 @@ export class OfficeDesk {
       const begin = Math.max(0, end - (count(args.limit, 100) || LIST_STEP));
       return { rows: rows.slice(begin, end), older: begin > 0 };
     };
-    if (op === "chat.older") {
-      const found = page(chatRows(office, run), ([id]) => id);
+    const earlier = (all: [string, ChatRow][]): { data: Reads["chat.older"]["data"] } | { why: Why } => {
+      const found = page(all, ([id]) => id);
       return found ? { data: { order: found.rows.map(([id]) => id), rows: Object.fromEntries(found.rows), older: found.older } } : { why: "gone" };
+    };
+    const past = pastOf(source, args.id);
+    if (past) {
+      const text = op === "chat.text" ? pastText(past, args.row) : undefined;
+      return op === "chat.older" ? earlier(pastRows(past)) : text === undefined ? { why: "gone" } : { data: { text } };
+    }
+    const chat = this.find(source, args.id)?.chat;
+    if (!chat) return { why: "gone" };
+    const { office, run } = chat;
+    if (op === "chat.older") {
+      const found = earlier(chatRows(office, run, "unread"));
+      // 本体の中で足りなければ、PC の置き場へ移した前の行を読む
+      return "data" in found && found.data.older ? found : olderLog(office, run).then((before) => earlier(chatRows(office, run, before)));
     }
     if (op === "chat.member") {
       const staff = office.staff.find((item) => !item.lead && item.id === args.staff);
@@ -238,10 +254,14 @@ export class OfficeDesk {
       return found ? { data: { older: found.older, rows: found.rows.map((line) => ({ id: line.id, at: line.at,
         from: line.role === "in" ? "lead" : line.role === "direct" ? "me" : "member", text: line.privateQuote ? hidden() : visible(office, line.text) })) } } : { why: "gone" };
     }
-    const line = run.log.find((item) => item.id === args.row && !item.workOnly);
-    if (!line) return { why: "gone" };
-    if (op === "chat.work") return { data: { lines: workLines(office, line) } };
-    return line.kind !== "system" && !line.privateQuote && clean(office, line.text) ? { data: { text: line.text } } : { why: "gone" };
+    const detail = (run: OfficeRun): DeskRead => {
+      const line = op === "chat.work" && run.log.find((item) => item.id === args.row && !item.workOnly);
+      if (line) return { data: { lines: workLines(office, line) } };
+      const text = op === "chat.text" ? rowText(office, run, args.row) : undefined;
+      return text === undefined ? { why: "gone" } : { data: { text } };
+    };
+    const found = detail(run);
+    return "data" in found ? found : olderLog(office, run).then((log) => detail({ ...run, log }));
   }
 
   /**
@@ -340,8 +360,9 @@ export class OfficeDesk {
   private start(source: DeskSource, command: string, args: StartArgs, names: readonly string[]): Why | undefined {
     const reason = refused(args.text);
     if (reason) return reason;
-    if (args.plan || (args.level && args.level !== "ask") || (args.team && !["auto", "one"].includes(args.team))) return "bad";
-    if (source.list().some((office) => office.id === chatIdOf(command))) return "changed";
+    if (args.plan || (args.level && !Object.hasOwn(permissions, args.level)) || (args.team && !["auto", "one"].includes(args.team))) return "bad";
+    // 会話の番号は頼みの番号から決まる。もうあるなら、この頼みは始まっている（UNICREW を開き直して番号を忘れた後に、もう一度届いた）
+    if (source.list().some((office) => office.id === chatIdOf(command))) return;
     const places = listPlaces(source.list()), open = source.open();
     const place = typeof args.project === "string" ? places.find((item) => item.id === args.project) :
       (open && places.find((item) => item.id === placeOf(open))) || places[0];
@@ -350,7 +371,8 @@ export class OfficeDesk {
     if (typeof lead === "string") return lead;
     const missing = unplaced(args.files, lead.provider, names);
     if (missing) return source.blocked() ?? missing;
-    return source.start(newOffice(place.root, command, args.text, lead, args.team === "one" ? [] : teamAgents(source, lead)), args.text.trim() + paperNote(names));
+    const members = args.team === "one" ? [] : teamAgents(source, lead);
+    return source.start(newOffice(place.root, command, args.text, lead, members, this.level(place.root, args.level)), args.text.trim() + paperNote(names));
   }
 
   /** 一覧の中の置き場所だけを変える。会話の中身・担当・仕事には触れない。 */

@@ -65,7 +65,7 @@ async function desktop(record: (office: Office) => OfficeRun, shown: boolean, li
   const runner = new OfficeRunner(host), behind = new LiveConversations(vi.fn(), vi.fn());
   await runner.attach();
   close = () => { behind.close(); runner.dispose(); };
-  const source = deskSource({ offices: () => offices, office: () => front, run: () => run, runner: () => runner, live: () => behind, settings: loadSettings,
+  const source = deskSource({ offices: () => offices, past: () => [], office: () => front, run: () => run, runner: () => runner, live: () => behind, settings: loadSettings,
     routine: () => false, editing: () => false, moving: () => false, failed: () => ({ run: false, offices: false }), publish: () => {}, assign: () => false,
     begin: (item, saved, input) => behind.startForOwner(item, saved, input, host, () => new OfficeRunner(host)) });
   const desk = new OfficeDesk(() => source, () => true, () => false);

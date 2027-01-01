@@ -30,6 +30,8 @@ export const QUESTION_KEEP = 900;
 type Limits = { remote: "off" | "view" | "control"; askOnly?: boolean; outside?: boolean };
 export type RelayAct = Exclude<DirectCommand, { action: "view" }>;
 export type RelayMessage = { ticket: string; scope: string; request: unknown };
+/** RUNner の画面（全部の会話を見る側）からの頼み。1つの会話だけの共有では応えられない */
+export type DeskKnock = { scope: string; conn: string; opened: number; device: string; msg: { t: string } };
 type Shown = Snapshot & { question?: { id: string; text: string; canAnswer: boolean }; terminal?: string; diff?: string; tools?: unknown[] };
 
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
@@ -163,7 +165,14 @@ export class RelayShare {
   }
 
   /** 端末からの命令。会話へ入れる直前に Rust へ確かめ、既存の RemoteView.act の決まりで会話へ入れ、入れたかどうかを返す */
-  async receive(msg: RelayMessage) {
+  async receive(msg: RelayMessage | DeskKnock) {
+    if ("msg" in msg) {
+      // RUNner の画面は会話の一覧を待っている。黙っていると、つなぎ直しを繰り返すだけになるので、PC で選び直すことを伝える
+      const { scope, conn, opened, device } = msg;
+      if (!this.stopped && scope === this.share.id && msg.msg?.t === "watch")
+        await this.host.invoke("remote_relay_desk_send", { scope, conn, opened, device, msg: { t: "access", state: "single" } });
+      return;
+    }
     let ok = false;
     try {
       const request = relayCommand(msg.request);

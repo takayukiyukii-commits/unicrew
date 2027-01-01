@@ -38,7 +38,7 @@ const permission = (office: Office, patch: Partial<PermissionAsk> = {}): Permiss
 
 afterEach(() => { vi.useRealTimers(); localStorage.clear(); });
 
-it("新しい会話を、選んだ場所に取りまとめ役と担当で作り、いつも「毎回聞く」で始める", () => {
+it("新しい会話を、選んだ場所に取りまとめ役と担当で作る。PC で何も決めていなければ「毎回聞く」で始める", () => {
   const { desk, start } = deskFixture();
   const args = { project: head(desk).start.project, text: "資料と根拠を集めて\n期限は金曜" };
   expect(desk.act(COMMAND, { op: "chat.start", args })).toBeUndefined();
@@ -53,11 +53,11 @@ it("新しい会話を、選んだ場所に取りまとめ役と担当で作り�
 });
 
 it("新しい会話を断るときは、本人が直せる理由を返す", () => {
-  const { desk, start, offices } = deskFixture();
+  const { desk, start } = deskFixture();
   const project = head(desk).start.project;
   const go = (args: object) => desk.act(COMMAND, { op: "chat.start", args: { project, text: "集めて", ...args } } as DoCall);
   expect(go({ project: "unknown" })).toBe("gone");
-  expect(go({ level: "full" })).toBe("bad");
+  expect(go({ level: "constructor" })).toBe("bad");
   expect(go({ text: "/clear" })).toBe("bad");
   expect(go({ text: "あ".repeat(4001) })).toBe("too_big");
   expect(go({ text: "password: hunter2-secret-value" })).toBe("secret");
@@ -66,8 +66,14 @@ it("新しい会話を断るときは、本人が直せる理由を返す", () =
     start.mockReturnValueOnce(why);
     expect(go({})).toBe(why);
   }
+});
+
+it("同じ番号の会話がもうあれば、2つ目を始めずに、始まっていると答える", () => {
+  const { desk, start, offices } = deskFixture();
+  const project = head(desk).start.project;
   offices.push(makeOffice(chatIdOf(COMMAND)));
-  expect(go({})).toBe("changed");
+  expect(desk.act(COMMAND, { op: "chat.start", args: { project, text: "集めて" } } as DoCall)).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
 });
 
 it("専用の作業場所を開いていても、元のプロジェクトを一覧と新しい会話で共有する", () => {
@@ -81,7 +87,7 @@ it("専用の作業場所を開いていても、元のプロジェクトを一�
   expect(start.mock.calls[0][0].workspace).toBe("D:/sample");
 });
 
-it("行は変わった分だけ送り、個別の指示の引用は出さない", () => {
+it("行は変わった分だけ送り、個別の指示の引用は出さない", async () => {
   const { office, desk, run, lead } = deskFixture();
   lead.manual = "内々の依頼";
   run.log.push({ kind: "boss", staffId: null, id: "x", text: "引用 内々の依頼", at: 10 });
@@ -92,7 +98,7 @@ it("行は変わった分だけ送り、個別の指示の引用は出さない"
   expect(patch(first, next)?.set).toEqual({ y: expect.objectContaining({ text: "集計しました" }) });
   expect(next.rows.x).toBe(first.rows.x);
   expect(patch(next, chat(desk, office.id))).toBeUndefined();
-  expect(read(desk, "chat.text", { id: office.id, row: "x" })).toEqual({ why: "gone" });
+  expect(await read(desk, "chat.text", { id: office.id, row: "x" })).toEqual({ why: "gone" });
   expect(read(desk, "chat.text", { id: office.id, row: "y" })).toEqual({ data: { text: "集計しました" } });
   expect(read(desk, "file.read", { id: office.id })).toEqual({ why: "old" });
   expect(read(desk, "chat.text", { id: "none", row: "y" })).toEqual({ why: "gone" });

@@ -2079,11 +2079,35 @@ fn r38_an_ended_share_drops_its_queued_events_and_subscriptions() {
     assert_eq!(w.pc.sink().execs(), 0);
 }
 
+/// 1つのブラウザーで RUNner を2つのタブに開くと、同じ端末の接続が2本になる。窓は、購読と操作を同じ接続の物として受ける
+#[test]
+fn an_operation_names_the_same_line_as_the_subscription_of_its_screen() {
+    let mut w = world2_deferred();
+    w.pc.sink_mut().bind("conv-1", &["desk_v1"]);
+    let mut a = Dev::new();
+    w.pc.register_device(&a.public).unwrap();
+    let mut b = Dev { private: a.private.clone(), public: a.public.clone(), id: a.id.clone(), link: Link::None };
+    for (n, d) in [&mut a, &mut b].into_iter().enumerate() {
+        let c = conn(&format!("c-{n}"));
+        connect(&mut w, d, &c).unwrap();
+        resume(&mut w, d, &c, "conv-1", None);
+        let watch = d.seal_raw(br#"{"t":"desk","conv":"conv-1","msg":{"t":"watch","on":[]}}"#);
+        assert!(deliver(&mut w, d, &c, watch).frames.is_empty());
+        send_cmd(&mut w, d, &c, &cid(n as u64), CommandKind::Send, "conv-1", Some("desk_v1"), Some(json!({"text":"","desk":{"op":"chat.send","args":{}}})));
+    }
+    let sink = w.pc.sink();
+    let watched: Vec<_> = sink.desks.borrow().iter().map(|m| (conn(m["conn"].as_str().unwrap()), m["opened"].as_u64().unwrap())).collect();
+    let sent: Vec<_> = sink.deferred.iter().map(|(_, cmd)| cmd.line().unwrap().clone()).collect();
+    assert_eq!(watched.len(), 2);
+    assert_ne!(watched[0], watched[1]);
+    assert_eq!(sent, watched);
+}
+
 // ───────────── 段2：窓への受け渡し（WindowSink） ─────────────
 
 mod window_sink {
     use super::super::commands::{AcceptedCommand, CommandSink, Dispatch, Origin, SinkError};
-    use super::super::protocol::{CommandId, CommandKind, ConvId, DeviceId, JobId};
+    use super::super::protocol::{CommandId, CommandKind, ConnId, ConvId, DeviceId, JobId};
     use super::super::window::{Bindings, SharedConv, WindowPort, WindowSink};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
@@ -2149,6 +2173,20 @@ mod window_sink {
         }
         // PC の前での操作は、この道では渡さない
         assert_eq!(sink.execute(&cmd(9, CommandKind::Stop, Some(STAMP), None)), Err(SinkError::NotAccepted));
+    }
+
+    #[test]
+    fn runner_operations_reach_the_window_with_their_device_and_line() {
+        let (mut sink, w, _) = setup(false);
+        let call = json!({"op":"chat.send","args":{"id":"a","text":"続き"}});
+        let op = cmd(7, CommandKind::Send, Some("desk_v1"), Some(json!({ "text": "", "desk": call })));
+        // どの画面から届いたか分からない操作は、渡さない
+        assert_eq!(sink.dispatch(&op, TICKET), Dispatch::Done(Err(SinkError::NotAccepted)));
+        assert_eq!(sink.dispatch(&op.from_line(&ConnId::parse("c-1").unwrap(), 3), TICKET), Dispatch::Pending);
+        assert_eq!(*w.seen.lock().unwrap(), [json!({
+            "scope": "share-1", "conn": "c-1", "opened": 3, "device": device().as_str(), "ticket": TICKET,
+            "request": { "action": "do", "id": "00000000-0000-4000-8000-000000000007", "call": call }
+        })]);
     }
 
     #[test]

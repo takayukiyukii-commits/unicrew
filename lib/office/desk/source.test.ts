@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSettings, saveSettings } from "../../storage";
 import { emptyRun } from "../engine";
+import { changeStart, startSnapshot } from "../new-chat";
 import { __resetStoreForTest, loadOffices, loadRun, PROJECT_RUN, saveOffices } from "../store";
 import type { Office, OfficeInput, OfficeRun } from "../types";
 import { makeOffice } from "./desk.fixture";
@@ -16,7 +17,7 @@ function setup() {
   const assign = vi.fn<DeskHost["assign"]>(() => true);
   const dispatch = vi.fn((input: OfficeInput) => { if (state.takes) run = { ...run, log: [...run.log, { id: "n", kind: "boss", staffId: null, text: "text" in input ? String(input.text) : "", at: 1 }] }; });
   const host: DeskHost = {
-    offices: () => offices, office: () => offices[0], run: () => run, runner: () => ({ dispatch, answerFromOwner: () => true }),
+    offices: () => offices, past: () => [], office: () => offices[0], run: () => run, runner: () => ({ dispatch, answerFromOwner: () => true }),
     live: () => state.live ? { deskChat: () => undefined, hasRoom: () => state.room, size: 2 } : null,
     settings: loadSettings, routine: (id) => id === state.routine, editing: () => state.editing, moving: () => state.moving,
     failed: () => state.failed, publish, begin, assign,
@@ -95,11 +96,15 @@ it("閉じた会話を動かせないときは、理由を返して何も変え�
   expect(begin).not.toHaveBeenCalled();
 });
 
-it("場所の無い会話・分けた作業場所・自動で進める会話は、端末から新しく作らない", () => {
+it("場所の無い会話・分けた作業場所・PC で決めたより強い会話は、端末から新しく作らない", () => {
   const { source, begin } = setup();
   for (const patch of [{ workspace: null }, { autoLevel: "full" as const }, { worktree: { root: "D:/wt", source: "D:/sample", branch: "x" } as never }])
     expect(source.start(makeOffice("new", patch), "調べて")).toBe("bad");
+  expect(changeStart(startSnapshot(null), { shared: true }, { key: "permission", value: "mostlyAuto" }, "tools")).toBe("saved");
+  expect(source.start(makeOffice("new", { autoLevel: "full" }), "調べて")).toBe("bad");
   expect(begin).not.toHaveBeenCalled();
+  expect(source.start(makeOffice("new", { autoLevel: "tools" }), "調べて")).toBeUndefined();
+  expect(begin).toHaveBeenCalledTimes(1);
 });
 
 const opus = { provider: "claude", choice: { model: "opus" } } as const;

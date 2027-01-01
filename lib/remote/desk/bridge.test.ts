@@ -1,7 +1,8 @@
-import {expect,it,vi} from "vitest";
+import {describe,expect,it,vi} from "vitest";
 import {leadOf} from "../../office/engine";
 import {deskFixture,makeOffice} from "../../office/desk/desk.fixture";
 import type {DeskSource} from "../../office/desk/source";
+import type {Office,OfficeRun} from "../../office/types";
 import {DeskBridge,deskCode,split,type DeskAsk} from "./bridge";
 
 vi.mock("../../provider-probe",()=>({probeForChat:vi.fn(async()=>"unknown")}));
@@ -13,16 +14,19 @@ const peer={scope:"s",device:"A".repeat(43),conn:"c",opened:1,control:true};
 const open=()=>({active:true,control:true,askOnly:true});
 type Call=[cmd:string,data:Record<string,unknown>];
 /** 中継へ渡した枠と、操作の成否。 */
-function wire(source:()=>DeskSource|undefined,access=open) {
+function wire(source:()=>DeskSource|undefined,access=open,host:string=crypto.randomUUID()) {
   const calls:Call[]=[];
   const invoke=vi.fn(async(...call:Call)=>{calls.push(call);return true});
   const prompts:[DeskAsk|undefined,string|undefined][]=[];
-  const bridge=new DeskBridge(peer.scope,crypto.randomUUID(),invoke,source,access,(...prompt)=>{prompts.push([prompt[0],prompt[1]])});
-  const frames=()=>calls.filter(([cmd])=>cmd==="remote_relay_desk_send").map(([,data])=>data.msg as {t:string;id?:string;ok?:boolean;why?:string;sub?:string;data?:unknown});
+  const bridge=new DeskBridge(peer.scope,host,invoke,source,access,(...prompt)=>{prompts.push([prompt[0],prompt[1]])});
+  const sent=()=>calls.filter(([cmd])=>cmd==="remote_relay_desk_send").map(([,data])=>data as {conn:string;msg:{t:string;id?:string;ok?:boolean;why?:string;state?:unknown;sub?:string;data?:unknown}});
+  const frames=()=>sent().map(({msg})=>msg);
   return {bridge,invoke,calls,prompts,frames,ask:()=>prompts.at(-1)?.[0],
+    /** その種類の枠が届いた接続 */
+    got:(t:string)=>sent().filter(({msg})=>msg.t===t).map(({conn})=>conn),
     watch:(on:object[],data={})=>bridge.receive({...peer,...data,msg:{t:"watch",on}}),
     act:(call:object,data={})=>bridge.receive({...peer,...data,ticket:"one",request:{action:"do",id,call}}),
-    read:(op:string,args:object)=>bridge.receive({...peer,msg:{t:"read",id,op,args}}),
+    read:(op:string,args:object,data={})=>bridge.receive({...peer,...data,msg:{t:"read",id,op,args}}),
     results:()=>calls.filter(([cmd])=>cmd==="remote_relay_reply").map(([,data])=>(data.reply as {ok:boolean}).ok)};
 }
 
@@ -218,6 +222,90 @@ it("届いた資料の片を、操作を許した端末からだけ受け取り�
   await line.bridge.receive({...peer,control:false,msg:{t:"read",id,op:"file.put",args}});
   expect(line.frames().at(-1)).toMatchObject({ok:false,why:"view_only"});
   expect(rust.put).toHaveBeenCalledTimes(1);
+});
+
+it("許可した端末が増えても、UNICREWを開き直した後に、新しい端末へもう一度は聞かない",async()=>{
+  const {source}=deskFixture(),host=crypto.randomUUID(),desk=[{sub:"1",ch:"desk"}];
+  const device=(n:number)=>String(n).padStart(43,"A"),last=device(64);
+  const before=wire(()=>source,open,host);
+  for(let n=1;n<=64;n++)before.bridge.enroll(device(n),true);
+  const again=wire(()=>source,open,host);
+  for(const n of [64,13,1])await again.watch(desk,{device:device(n),conn:"c"+n});
+  expect(again.prompts).toEqual([]);
+  expect(again.got("push").sort()).toEqual(["c1","c13","c64"]);
+  again.bridge.forget(last);
+  const end=wire(()=>source,open,host);
+  await end.watch(desk,{device:last});
+  expect(end.ask()?.device).toBe(last);
+});
+
+// 1つのブラウザーで RUNner を2つのタブに開くと、同じ端末の接続が2本になる
+describe("同じ端末の2つの画面",()=>{
+  const other={conn:"d",opened:2},on=(id:string)=>[{sub:"1",ch:"chat",id,limit:50}];
+  const say=({log}:OfficeRun,office:Office)=>{log.push({id:"m"+log.length,kind:"lead",staffId:leadOf(office)!.id,text:"届きました",at:3})};
+  async function both(){
+    const fixture=deskFixture(),line=wire(()=>fixture.source);
+    line.bridge.enroll(peer.device,true);
+    await line.watch(on(fixture.office.id));await line.watch(on(fixture.office.id),other);
+    line.calls.length=0;
+    return {...fixture,line};
+  }
+
+  it("どちらにも、続けて届く。片方を閉じても、もう片方は続く",async()=>{
+    const {line,office,run}=await both();
+    for(let i=0;i<2;i++){say(run,office);await line.bridge.tick()}
+    expect(line.got("push")).toEqual(["c","d","c","d"]);
+    await line.watch([]);line.calls.length=0;
+    say(run,office);await line.bridge.tick();
+    expect(line.got("push")).toEqual(["d"]);
+    // 端末の許可を外すと、両方とも止まる
+    await line.watch(on(office.id));line.bridge.forget(peer.device);line.calls.length=0;
+    say(run,office);await line.bridge.tick();
+    expect(line.calls).toEqual([]);
+  });
+
+  it("続きの読み込みは、両方で何度でもできる。答えは、読んだ画面だけに1件ずつ返る",async()=>{
+    const {line,office,run}=await both();
+    say(run,office);
+    const args={id:office.id,before:run.log[0].id,limit:40};
+    for(let i=0;i<2;i++){await line.read("chat.older",args);await line.read("chat.older",args,other)}
+    expect(line.got("reply")).toEqual(["c","d","c","d"]);
+    expect(line.frames().every(msg=>msg.t!=="reply"||msg.ok)).toBe(true);
+  });
+
+  it("操作は、押した画面の物として確かめ、断った理由もその画面だけに返す。知らない接続の操作は入れない",async()=>{
+    const {line,office,dispatch}=await both(),send=(id:string,data={})=>line.act({op:"chat.send",args:{id,text:"続き"}},data);
+    await send("none",other);
+    expect(line.got("reply")).toEqual(["d"]);
+    await send(office.id);await send(office.id,other);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    for(const data of [{conn:"x"},{opened:9},{...other,device:"B".repeat(43)}])await send(office.id,data);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(line.results()).toEqual([false,true,true,false,false,false]);
+  });
+
+  it.each(["切れた","送れない"])("片方の線が%sときも、もう片方には同じ回に届く",async how=>{
+    const {line,office,run}=await both();
+    line.invoke.mockImplementation(async(...call)=>{
+      if(call[0]==="remote_relay_desk_send"&&call[1].conn==="c"){if(how==="切れた")return false;throw new Error("closed")}
+      line.calls.push(call);return true;
+    });
+    say(run,office);await line.bridge.tick().catch(()=>{});
+    expect(line.got("push")).toEqual(["d"]);
+  });
+
+  it("許可は1回だけ求める。断ると両方に伝わり、つなぎ直すまで聞かない",async()=>{
+    const {source}=deskFixture(),line=wire(()=>source),desk=[{sub:"1",ch:"desk"}];
+    await line.watch(desk);await line.watch(desk,other);
+    await line.watch(desk);await line.watch(desk,other);
+    const ask=line.ask()!;
+    ask.answer(false);
+    expect(line.got("access").slice(-2).sort()).toEqual(["c","d"]);
+    await line.watch(desk);await line.watch(desk,other);
+    expect(line.ask()).toBeUndefined();
+    await line.watch(desk,{conn:"e",opened:3});
+    line.ask()!.answer(true);await vi.waitFor(()=>expect(line.got("push").sort()).toEqual(["c","d","e"]));
+  });
 });
 
 it("大きい日本語の会話は枠ごとに分割する",()=>{

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { FileDown } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { conversationMarkdown, type ConversationSource } from "@/lib/office/conversation-copy";
+import { allOlder } from "@/lib/office/older-rows";
 import { agentName } from "@/lib/office/agents";
 import { isTauri } from "@/lib/tauri";
 import { showToast } from "@/lib/toast";
@@ -21,7 +22,10 @@ export function ConversationCopy({ source }: { source: ConversationSource }) {
     saving.current = true;
     setBusy(true);
     try {
-      const content = conversationMarkdown(source, {
+      // メインの会話は、本体から移した古い行も最初から書き出す。読めなければ、途中からの物を黙って渡さない。
+      const whole = "past" in source || source.direct ? source : { ...source, run: { ...source.run,
+        log: [...await allOlder(source.office.id, source.run.log[0]), ...source.run.log] } };
+      const content = conversationMarkdown(whole, {
         you: t("past.you"), unknown: t("past.assistant"),
         sending: t("export.sending"), uncertain: t("export.uncertain"),
         stopped: t("export.stopped"),

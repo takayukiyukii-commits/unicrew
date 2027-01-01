@@ -8,7 +8,7 @@
 //! - 命令を実際に会話へ渡すのは `CommandSink`。この段では模擬（mock.rs）だけで、本体の会話にはつながない。
 //! - `AcceptedCommand` は、紐付けを確かめた PC 役（pc.rs）だけが作る。項目は外から書けない（読むだけ）。
 
-use super::protocol::{CommandId, CommandKind, CommandState, ConvId, DeviceId, JobId};
+use super::protocol::{CommandId, CommandKind, CommandState, ConnId, ConvId, DeviceId, JobId};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -29,12 +29,22 @@ pub struct AcceptedCommand {
     job: Option<JobId>,
     kind: CommandKind,
     payload: Option<Value>,
+    /// 命令が届いた接続と、その接続をつないだ回。同じ端末が画面を2つ開いていることがあるので、窓へ一緒に渡す
+    line: Option<(ConnId, u64)>,
 }
 
 impl AcceptedCommand {
     /// 紐付けを確かめた呼び出し側だけが使う。
     pub(super) fn new(origin: Origin, conv: ConvId, job: Option<JobId>, kind: CommandKind, payload: Option<Value>) -> Self {
-        Self { origin, conv, job, kind, payload }
+        Self { origin, conv, job, kind, payload, line: None }
+    }
+    /// 届いた接続を付ける。中継が付けた番号だけを使う（端末が名乗った番号ではない）。
+    pub(super) fn from_line(mut self, conn: &ConnId, opened: u64) -> Self {
+        self.line = Some((conn.clone(), opened));
+        self
+    }
+    pub fn line(&self) -> Option<&(ConnId, u64)> {
+        self.line.as_ref()
     }
     pub fn origin(&self) -> &Origin {
         &self.origin

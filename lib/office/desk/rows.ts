@@ -5,12 +5,14 @@ import { agentName, stampedName } from "../agents";
 import { activity, arrangement, listTitle, orderChats, storedActivity, type Activity, type ConversationRow } from "../conversation-list";
 import { emptyRun, leadOf, waitingForBoss } from "../engine";
 import { officeT } from "../i18n";
+import { allOlder, olderRows, rowKey } from "../older-rows";
 import { approvalId } from "../owner-ready";
+import type { ImportedLine } from "../imported-chat";
 import { repairRun, savedConversation } from "../store";
 import type { BossMessage, Office, OfficeRun, ThreadLine } from "../types";
 import { placeOf } from "./places";
 import type { DeskSource } from "./source";
-import { clean, count, head, hidden, idOf, visible, words } from "./text";
+import { clean, count, head, hidden, idOf, lineOf, visible, words } from "./text";
 
 /** 一覧の1行に要る事だけ。会話の本文は持たない。 */
 interface Facts { state: Activity; asks: number; since?: number; team?: { done: number; all: number } }
@@ -63,8 +65,39 @@ export function closedRun(office: Office, raw = savedConversation(office)): Offi
   }
   return run;
 }
+
+/** 先頭の行に、前の行の鍵（after）が無い会話。移した行が残っているかを、1回だけ確かめる。 */
+const checked = new Map<string, boolean>();
+/** 本体（新しい200行）より前の行を、この PC に残してあるか。分かるまでは「無い」で、分かったら次の表で直る。 */
+export function hasOlder(office: Office, { log: [first] }: OfficeRun): boolean {
+  if (!first) return false;
+  if (first.after) return true;
+  const key = office.id + " " + rowKey(first);
+  if (!checked.has(key)) {
+    checked.set(key, false);
+    void olderRows(office.id, first, 0).then(({ more }) => { checked.set(key, more); }, () => { /* つながりの無い会話は、移した行も無い */ });
+  }
+  return checked.get(key)!;
+}
+
+/** 続けて読む間、最後に読んだ会話の分だけ手元に置く。会話の設定（担当の個別の指示）が変わったら読み直す。 */
+let older: { office: Office; first: string; rows: BossMessage[] } | undefined;
+/** 本体より前の行の全部。置き場を読めないときは投げる（「もう無い」と混ぜない）。 */
+export async function olderLog(office: Office, { log: [first] }: OfficeRun): Promise<BossMessage[]> {
+  if (!first) return [];
+  const key = rowKey(first);
+  if (older?.office !== office || older.first !== key) {
+    const rows = await allOlder(office.id, first).catch((error) => {
+      if (first.after) throw error;
+      return [];
+    });
+    older = { office, first: key, rows };
+  }
+  return older.rows;
+}
+
 /** 見ている端末が無くなったら、読んだ会話の中身を手放す。 */
-export const forgetClosed = () => opened.clear();
+export const forgetClosed = () => { opened.clear(); checked.clear(); older = undefined; };
 
 /** PC の一覧と同じ区分・同じ順番。 */
 export function listChats(source: DeskSource, now = Date.now()): Listed[] {
@@ -113,7 +146,7 @@ function listRow({ office, activity: state, revision: { value }, section, facts 
 const USUAL: Section[] = ["waiting", "working", "pinned", "active", "later", "archived"];
 export function listTable(source: DeskSource, what: Extract<Watch, { ch: "list" }>): Table<ListHead, ListRow> {
   const sections = what.sections ?? USUAL, limit = count(what.limit, 2000);
-  const counts: ListHead["counts"] = {}, order: string[] = [], rows: Record<string, ListRow> = {};
+  const past = source.past().length, counts: ListHead["counts"] = past ? { past } : {}, order: string[] = [], rows: Record<string, ListRow> = {};
   let waiting = 0, all = 0;
   for (const item of listChats(source)) {
     if (what.project && placeOf(item.office) !== what.project) continue;
@@ -170,9 +203,17 @@ function jobRow(office: Office, staffId: string, line: ThreadLine): ChatRow | un
     title: line.role === "in" && !line.privateQuote ? head(visible(office, line.text), 60) : "" };
 }
 
+const IMPORTED = "import:";
+/** ほかのアプリや AI から取り込んだ発言。時刻の無い物は、会話を始めた時刻にそろえる。 */
+function importedRow(office: Office, line: ImportedLine): ChatRow {
+  const hide = !!line.privateQuote || !clean(office, line.text), at = line.createdAt ? Date.parse(line.createdAt) : office.createdAt;
+  const base = { text: hide ? hidden() : head(line.text, ROW_TEXT), at, ...(hide ? { hidden: true as const } : line.text.length > ROW_TEXT ? { cut: true as const } : {}) };
+  return line.role === "user" ? { kind: "me", ...base } : { kind: "say", by: officeT("importChat.assistant", getLocale()), ...base };
+}
+
 // 記録の行は書き換わらない（変わるときは別の物になる）。鍵や個別の指示の検査を、同じ行に毎秒掛けない。
 const built = new WeakMap<object, { office: Office; locale: string; text: string; row: ChatRow | undefined }>();
-function once<T extends BossMessage | ThreadLine>(office: Office, line: T, make: () => ChatRow | undefined) {
+function once<T extends BossMessage | ThreadLine | ImportedLine>(office: Office, line: T, make: () => ChatRow | undefined) {
   const known = built.get(line), locale = getLocale();
   if (known?.office === office && known.locale === locale && known.text === line.text) return known.row;
   const row = make();
@@ -180,21 +221,31 @@ function once<T extends BossMessage | ThreadLine>(office: Office, line: T, make:
   return row;
 }
 
-/** 会話の行を、起きた順に。担当の全文は、本人がその担当を開いたときだけ渡す。 */
-export function chatRows(office: Office, run: OfficeRun): [string, ChatRow][] {
-  const rows: [string, ChatRow][] = [];
-  const add = (id: string, row: ChatRow | undefined) => { if (row) rows.push([id, row]); };
-  for (const line of run.log) if (idOf(line.id)) add(line.id, once(office, line, () => logRow(office, line)));
+/**
+ * 会話の行を、PC の会話と同じ順に。担当の行は、起きた時刻で間に入れる。担当の全文は、本人がその担当を開いたときだけ渡す。
+ * before＝本体より前の行。"unread" は「あるが、まだ読んでいない」で、それと混ざって並ぶ物（前の担当の行・取り込んだ履歴）もまだ出さない。
+ */
+export function chatRows(office: Office, run: OfficeRun, before: BossMessage[] | "unread" = []): [string, ChatRow][] {
+  const rows: { id: string; row: ChatRow; order: number }[] = [];
+  const add = (id: string, row: ChatRow | undefined, order?: number) => { if (row) rows.push({ id, row, order: order ?? row.at }); };
+  // PC の時計が戻っても、会話の順は変えない
+  let now = 0;
+  for (const line of before === "unread" ? run.log : [...before, ...run.log]) {
+    now = Math.max(now, line.at);
+    if (lineOf(line.id)) add(line.id, once(office, line, () => logRow(office, line)), now);
+  }
+  const from = before === "unread" ? run.log[0]?.at ?? 0 : 0;
   for (const staff of office.staff) {
     if (staff.lead) continue;
-    for (const line of run.threads?.[staff.id] ?? []) if (idOf(line.id)) add("job:" + line.id, once(office, line, () => jobRow(office, staff.id, line)));
+    for (const line of run.threads?.[staff.id] ?? []) if (line.at >= from && lineOf(line.id)) add("job:" + line.id, once(office, line, () => jobRow(office, staff.id, line)));
   }
   const last = run.log.at(-1)?.at ?? office.updatedAt, lead = leadOf(office)!;
   // 書いている途中の返事。鍵などの断片を出さないよう、最後の行は書き終わるまで出さない
   const draft = run.busy ? run.staff[lead.id]?.draft ?? "" : "", part = draft.slice(0, Math.max(0, draft.lastIndexOf("\n")));
-  if (part.trim() && clean(office, draft)) add("open:" + lead.id, { kind: "say", by: agentName(office, lead), text: head(part, ROW_TEXT), at: last, open: true });
+  const end = now || last;
+  if (part.trim() && clean(office, draft)) add("open:" + lead.id, { kind: "say", by: agentName(office, lead), text: head(part, ROW_TEXT), at: last, open: true }, end);
   if (run.limitWait && !run.limitWait.claimedAt) add("note:limit", { kind: "note", at: last,
-    text: words("AIの使用量が上限に達したため、使えるようになるのを待っています。", "Waiting until the AI's usage limit resets.") });
+    text: words("AIの使用量が上限に達したため、使えるようになるのを待っています。", "Waiting until the AI's usage limit resets.") }, end);
   const lost = approvalId(run) ? undefined : run.approval;
   if (lost) {
     // 仕事が止まり、もう返事を渡せない確認。中身は読めるように残し、続きは入力欄から頼んでもらう
@@ -202,11 +253,23 @@ export function chatRows(office: Office, run: OfficeRun): [string, ChatRow][] {
       text: head(visible(office, [lost.title, lost.body].filter(Boolean).join("\n\n")), ROW_TEXT) });
     add("note:approval", { kind: "note", at: last, problem: true, next: "resume",
       text: words(`PCのUNICREWが閉じて仕事が止まったため、「${label(office, lost.title)}」への返事は渡せません。進めてよいときも、直してほしいときも、続きをもう一度頼んでください。`,
-        `This work stopped when UNICREW closed on your PC, so a reply to "${label(office, lost.title)}" can no longer be delivered. Ask again to continue, whether you approve it or want changes.`) });
+        `This work stopped when UNICREW closed on your PC, so a reply to "${label(office, lost.title)}" can no longer be delivered. Ask again to continue, whether you approve it or want changes.`) }, end);
   } else if (!run.busy && run.interruption) add("note:stopped", { kind: "note", at: last, problem: true, next: "resume",
     text: words("PCのUNICREWが閉じたため、前の作業は途中で止まっています。続きを頼むと、いまの状態を確かめてから進めます。",
-      "Your earlier task stopped when UNICREW closed on your PC. Ask to continue and the AI will check the current state first.") });
-  return rows.map((row, i) => ({ row, i })).sort((a, b) => a.row[1].at - b.row[1].at || a.i - b.i).map(({ row }) => row);
+      "Your earlier task stopped when UNICREW closed on your PC. Ask to continue and the AI will check the current state first.") }, end);
+  const sorted = rows.sort((a, b) => a.order - b.order).map(({ id, row }): [string, ChatRow] => [id, row]);
+  // 取り込んだ履歴は、PC と同じに、いつも会話の前に置く
+  const imported = before === "unread" ? [] : run.importedChat?.messages ?? [];
+  if (!imported.length) return sorted;
+  return [...imported.map((line, i): [string, ChatRow] => [IMPORTED + i, once(office, line, () => importedRow(office, line))!]),
+    ["note:imported", { kind: "note", at: office.createdAt, text: words(`ここまでは、取り込んだ履歴（${imported.length}件）です。`, `Everything above is imported history (${imported.length} messages).`) }], ...sorted];
+}
+
+/** 長い行の全文。端末に出せない文なら undefined。 */
+export function rowText(office: Office, run: OfficeRun, id: unknown): string | undefined {
+  const line = typeof id === "string" && id.startsWith(IMPORTED) ? run.importedChat?.messages.find((_, i) => IMPORTED + i === id) :
+    run.log.find((item) => item.id === id && !item.workOnly && item.kind !== "system");
+  return line && !line.privateQuote && clean(office, line.text) ? line.text : undefined;
 }
 
 /** 返事までに使った道具の行。 */

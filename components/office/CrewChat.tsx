@@ -622,7 +622,8 @@ export function StaffThread({
         {lead && onTerminal && <ChatButton data-member-terminal="" onClick={onTerminal}
           hint={t("crew.terminalHint")} label={t("crew.terminal")}><SquareTerminal size={16} aria-hidden /></ChatButton>}
       </HeaderItems>
-      <ChatTimeline log={logRef} threadKey={JSON.stringify(["direct", office.id, office.workspace, staff.id])}>
+      <ChatTimeline log={logRef} threadKey={JSON.stringify(["direct", office.id, office.workspace, staff.id])}
+        mine={lines.findLast((l) => l.role === "direct")?.id} last={lines.findLast((l) => l.role !== "tool")?.id}>
         {lines.length === 0 && !live ? <p className="text-[13px] text-slate-500">{t("crew.threadEmpty")}</p> : null}
         {lines.map((l) => {
           const historyName = memberAt(l, name);

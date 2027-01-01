@@ -9,7 +9,7 @@ export function RequestJumps({log}:{log:RefObject<HTMLDivElement|null>}) {
   const { t }=useOfficeT();
   const bar=useRef<HTMLElement>(null);
   const jump=useRef<(direction:"prev"|"next")=>void>(()=>{});
-  const [state,setState]=useState({total:0,active:-1,prev:false,next:false});
+  const [state,setState]=useState({total:0,active:-1,prev:false,next:false,part:false});
   useEffect(()=>{
     const node=log.current;
     const body=node?.querySelector<HTMLElement>("[data-timeline-content]");
@@ -30,9 +30,11 @@ export function RequestJumps({log}:{log:RefObject<HTMLDivElement|null>}) {
       const active=row?rows.indexOf(row):-1;
       const start=node.getBoundingClientRect().top;
       const tops=total?rows.map(el=>el.getBoundingClientRect().top-start):[];
+      // 古い行をまだ読んでいない間は、数を「全部」と言わない。
+      const part=!!body.querySelector("[data-older-rows] button");
       const {prev,next}=requestNeighbors(tops,space,node.scrollHeight-node.scrollTop-space<=2,active);
-      setState(old=>old.total===total && old.active===active && old.prev===(prev>=0) && old.next===(next>=0)
-        ? old : {total,active,prev:prev>=0,next:next>=0});
+      setState(old=>old.total===total && old.active===active && old.prev===(prev>=0) && old.next===(next>=0) && old.part===part
+        ? old : {total,active,prev:prev>=0,next:next>=0,part});
       return {rows,tops,prev,next};
     };
     const schedule=()=>{
@@ -78,7 +80,7 @@ export function RequestJumps({log}:{log:RefObject<HTMLDivElement|null>}) {
     className="flex shrink-0 items-center justify-center gap-2 text-xs">
     <button type="button" className="inline-flex items-center gap-1 px-1 py-1 disabled:opacity-40"
       data-request-prev="" disabled={!state.prev} onClick={()=>jump.current("prev")}><ArrowUp size={14} aria-hidden/>{t("timeline.prev")}</button>
-    <span aria-live="polite" className="tabular-nums">{state.active<0?t("timeline.total",{n:state.total}):(state.active+1)+" / "+state.total}</span>
+    <span aria-live="polite" className="tabular-nums">{state.active<0?t(state.part?"timeline.recent":"timeline.total",{n:state.total}):(state.active+1)+" / "+state.total}</span>
     <button type="button" className="inline-flex items-center gap-1 px-1 py-1 disabled:opacity-40"
       data-request-next="" disabled={!state.next} onClick={()=>jump.current("next")}>{t("timeline.next")}<ArrowDown size={14} aria-hidden/></button>
   </nav>;

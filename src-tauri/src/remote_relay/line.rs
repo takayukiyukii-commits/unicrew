@@ -98,6 +98,8 @@ pub struct OwnerView {
     pub online: Vec<DeviceId>,
     pub enrollments: Vec<([u8; 32], DeviceAccess)>,
     pub limits: OrgLimits,
+    /// 端末を外した回数（失効の世代）。まだ許していない端末を外したときも増える
+    pub gen: u64,
 }
 
 /// 残した状態を読む。無い・読めない・形が違う・別の PC の状態なら None（0 から始める）。
@@ -510,7 +512,7 @@ impl<C: Clock, S: CommandSink> Driver<C, S> {
                 Applied::Out(vec![], told)
             }
             Ctl::Enrollments { reply } => {
-                let _ = reply.send(OwnerView { devices:self.pc.owner_state().devices, online: self.pc.online_devices(), enrollments: self.pc.enrollments(), limits: self.pc.limits() });
+                let _ = reply.send(OwnerView { devices:self.pc.owner_state().devices, online: self.pc.online_devices(), enrollments: self.pc.enrollments(), limits: self.pc.limits(), gen: self.pc.generation() });
                 Applied::Out(vec![], None)
             }
             Ctl::DropLine => Applied::Drop,
@@ -969,6 +971,17 @@ mod tests {
         let Applied::Out(_, told) = d.apply(Ctl::Revoke { device: device_id_for(&gone) }) else { panic!("線を閉じた") };
         let told = told.expect("外したことを中継へ伝えない");
         assert_eq!((&told["gen"], &told["devices"], &told["drop"]), (&json!(1), &json!([id(&kept)]), &id(&gone)));
+        // UNIHUB で、まだ許していない端末を外した：待っている一覧から消え、外した回数が増えて、PC の画面に渡る
+        let seen = |d: &mut Driver<ManualClock, MockSink>| {
+            let (reply, mut view) = oneshot::channel();
+            let Applied::Out(..) = d.apply(Ctl::Enrollments { reply }) else { panic!("線を閉じた") };
+            let view = view.try_recv().unwrap();
+            (view.gen, view.devices.len(), view.enrollments.len())
+        };
+        assert!(d.pc.owner_enroll(2, waiting, DeviceAccess::Control));
+        assert_eq!(seen(&mut d), (1, 1, 1));
+        d.on_owner_revoke(&json!({ "t": "revoke", "seq": 3, "device": id(&waiting) }));
+        assert_eq!(seen(&mut d), (2, 1, 0));
         // 全部を外す：1台の印は付けない
         let Applied::Out(_, told) = d.apply(Ctl::Revoke { device: None }) else { panic!("線を閉じた") };
         assert_eq!(told.expect("外したことを中継へ伝えない").get("drop"), None);

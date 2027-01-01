@@ -1,5 +1,7 @@
-import { DeskBridge, type DeskAsk } from "../remote/desk/bridge";
+import { DeskBridge, deskCode, type DeskAsk } from "../remote/desk/bridge";
 import type { DeskSource } from "./desk/source";
+import { autoJoins, checkAutoJoin, forgetAutoJoin, noteJoined, offersAutoJoin, resetAutoJoin, setAutoJoin } from "./desk-auto";
+import { notify } from "../notices";
 import { showToast } from "../toast";
 import { isTauri } from "../tauri";
 import { autoLevelOf } from "./engine";
@@ -25,6 +27,8 @@ type Status={
   source?:{title:string;label:string;target:string;ready:boolean};
   /** 本人が「RUNnerでも同じ会話を使う」をオンにした。切れている間も、自分でつなぎ直す */
   deskKept?:boolean;
+  /** 本人が「次からは聞かずにつなぐ」を選んだ。2台目からの自分の端末は、PC で聞かない */
+  deskAuto?:boolean;
 };
 export type ContentMove={action:"transfer";receipt:string;title:string;summary:string;history:string;repository:string;base:string;patch:string};
 export type MoveRequest=ContentMove|{action:"receipt";receipt:string};
@@ -64,7 +68,70 @@ const views=new Map<string,RemoteView>();
 // 会話を共有している間だけ、中継へ差分を送る。
 let relay:{stop:()=>void}|undefined;
 let deskBridge:DeskBridge|undefined;
-export function forgetDesk(device:string){deskBridge?.forget(device)}
+export function forgetDesk(device:string){
+  deskBridge?.forget(device);
+  const host=ui.profile?.host;
+  if(!host||!ui.deskAuto)return;
+  resetAutoJoin(host);
+  set({deskAuto:autoJoins(host)});
+  showToast(getLocale()==="en"?"The next device you connect will be confirmed on this PC.":"次につなぐ端末は、このPCで確かめます");
+}
+/** 本人が「聞かずにつなぐ」を切った回数。許可の画面は、開いた後にほかの所で切られたら、自分の印も外す。 */
+let autoOffs=0;
+export const deskAutoOffs=()=>autoOffs;
+/** 2台目からの自分の端末を、PC で聞かずにつなぐか。gen＝いまの、端末を外した回数。 */
+export function setDeskAuto(on:boolean,gen?:number){
+  const host=ui.profile?.host;
+  if(!host)return;
+  if(!on)autoOffs++;
+  setAutoJoin(host,on,gen);
+  // 保存できなかったときは、聞く側に倒す
+  set({deskAuto:autoJoins(host)});
+}
+/** 許可の画面に、はじめに出す印（まだ選んでいなければオン。本人が切っていれば、切ったまま）。 */
+export const offersDeskAuto=()=>offersAutoJoin(ui.profile?.host);
+/** オンにしてから端末が外されていたら、聞く側へ戻す。gen＝いま読んだ、端末を外した回数。返り値＝聞かずにつないでよいか。 */
+export function checkDeskAuto(gen?:number){
+  const host=ui.profile?.host,auto=!!host&&checkAutoJoin(host,gen);
+  if(auto!==!!ui.deskAuto)set({deskAuto:auto});
+  return auto;
+}
+type Waiting={gen?:number;limits:{remote:boolean;control:boolean};devices?:{id:string;access?:string}[];enrollments:{key:string;device:string;access:"view"|"control"}[]};
+/** 許可を待っている自分の端末を、PC で聞かずにつなぐ（本人が選んだときだけ）。1台でもつないだら true。 */
+export async function joinDesk(scope:string,{gen,limits,devices,enrollments}:Waiting){
+  const host=ui.profile?.host,bridge=deskBridge;
+  const current=()=>!!host&&!!bridge&&bridge===deskBridge&&!!ui.share?.desk&&ui.share.id===scope&&ui.profile?.host===host;
+  if(!host||!current()||!devices||!checkDeskAuto(gen)||!enrollments.length)return false;
+  // 聞かずに渡すのは、PC の前で一度許可した範囲まで。見るだけで許可した端末しか無ければ、操作もする端末は PC で確かめる
+  const control=limits.control&&devices.some(d=>d.access==="control");
+  const {invoke}=await import("@tauri-apps/api/core");
+  let joined=false;
+  for(const {key,device,access} of enrollments){
+    // 読んでから許すまでに、本人が止めた・外したときは、つながない
+    if(!current()||!autoJoins(host))break;
+    if(!/^[\w-]{43}$/.test(device)||!limits.remote||access==="control"&&!control)continue;
+    if(await invoke<boolean>("remote_relay_approve",{key,allow:true})!==true)continue;
+    joined=true;
+    if(!current())break;
+    bridge?.enroll(device,access==="control");
+    void tellJoined(host,device);
+  }
+  return joined;
+}
+/** 聞かずにつないだことを、必ず本人に見せる。窓を見ていないときは OS の通知でも知らせる。 */
+async function tellJoined(host:string,device:string){
+  noteJoined(host,device);
+  // 書けなかったときは、設定も消えている。その場で、聞く側に倒す
+  if(ui.deskAuto&&!autoJoins(host))set({deskAuto:false});
+  const en=getLocale()==="en",code=deskCode(device);
+  const body=en?"Your device "+code+" is now connected to RUNner. If this wasn’t you, remove it.":"自分の端末（番号 "+code+"）を、RUNner につなぎました。心当たりが無ければ、外してください。";
+  notify({key:"desk-joined-"+device,body,timeoutMs:null,actions:[{label:en?"View devices":"端末を見る",primary:true,run:()=>void showDevices()}]});
+  if(document.hasFocus()&&!document.hidden)return;
+  try{
+    const {invoke}=await import("@tauri-apps/api/core");
+    await invoke("notify_work_done",{title:"UNICREW",body});
+  }catch{console.warn("端末をつないだことを、OS の通知で知らせられませんでした")}
+}
 /** last＝ほかに許可を待っている端末が無い。用が済んだので窓を閉じる。 */
 export function allowDesk(scope:string,device:string,control:boolean,last:boolean){
   if(!ui.share?.desk||ui.share.id!==scope)return;
@@ -249,13 +316,14 @@ export function ownerSignedOut(){
   if(ui.removed)return;
   deskBridge?.forget();
   keepDesk();
+  forgetAutoJoin();
   const temporary=ui.info?.noVault||(ui.profile?.phase==="paired"&&!ui.profile.kept);
   closeConnection();
-  set({removed:true,share:undefined,profile:undefined,number:undefined,peers:undefined,
+  set({removed:true,deskAuto:false,share:undefined,profile:undefined,number:undefined,peers:undefined,
     pendingPeer:undefined,retrying:false,keptOffline:false,error:undefined,notice:temporary?t("devices.expired"):undefined});
 }
 export async function disconnect(signout:boolean,note?:string) {
-  if(signout){deskBridge?.forget();keepDesk()}
+  if(signout){deskBridge?.forget();keepDesk();forgetAutoJoin();set({deskAuto:false})}
   again.linked=0;
   closeConnection();
   const profile=ui.profile;
@@ -300,7 +368,7 @@ async function startRelay(started:Sharing,now:number){
     const desk=started.desk&&ui.profile?.host?new DeskBridge(started.id,ui.profile.host,
       (cmd,args)=>invoke(cmd,args),()=>conversations?.(),
       ()=>({active:current()&&!!ui.profile?.limits&&ui.profile.limits.remote!=="off"&&!ui.relayClosed&&!ui.retrying,
-        control:control===true&&ui.profile?.limits?.remote==="control",askOnly:ui.profile?.limits?.askOnly===true}),
+        control:control===true&&ui.profile?.limits?.remote==="control",askOnly:ui.profile?.limits?.askOnly===true,auto:ui.deskAuto===true}),
       (deskAsk,result)=>{
         if(deskAsk){
           if(!current())return;
@@ -311,7 +379,7 @@ async function startRelay(started:Sharing,now:number){
           opened=false;
           if(result==="allowed")deskAllowed();
         }
-      }):undefined;
+      },device=>{if(ui.profile?.host)void tellJoined(ui.profile.host,device)}):undefined;
     if(started.desk&&!desk)throw new Error("CONNECTION_REFUSED");
     deskBridge=desk;
     const share=desk??new RelayShare(started,{invoke:<T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args),context:()=>relayContext(started),limits:()=>{
@@ -653,6 +721,8 @@ export async function removeAll(){
   return attempt("revokeAll",async()=>{
     views.clear();
     keepDesk();
+    forgetAutoJoin();
+    set({deskAuto:false});
     if(ui.share?.relay){closeConnection();set({share:undefined,retrying:false})}
     await native("revokeAll");
     set({pendingPeer:undefined,peers:undefined});

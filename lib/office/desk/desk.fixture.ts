@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { setLocale } from "../../i18n";
 import { loadSettings } from "../../storage";
 import type { Why } from "../../remote/desk/contract";
+import type { Thread } from "../../types";
 import type { DeskSource } from "./source";
 import { emptyRun, leadOf } from "../engine";
 import { __resetStoreForTest, PROJECT_RUN } from "../store";
@@ -28,9 +29,9 @@ export function deskFixture(others: Office[] = []) {
   const assign = vi.fn<DeskSource["assign"]>(() => undefined);
   const dispatch = vi.fn<(input: OfficeInput) => boolean>(() => true);
   const answer = vi.fn<(text: string, askId: string) => boolean>(() => true);
-  const state = { ready: true, settled: true, control: true, askOnly: false, blocked: undefined as Why | undefined };
+  const past: Thread[] = [], state = { ready: true, settled: true, control: true, askOnly: false, blocked: undefined as Why | undefined };
   const source: DeskSource = {
-    list: () => offices, open: () => office, settings: loadSettings, running: () => 0, settled: () => state.settled,
+    list: () => offices, past: () => past, open: () => office, settings: loadSettings, running: () => 0, settled: () => state.settled,
     chat: (item) => {
       const current = live.get(item.id);
       return current ? { office: item, run: current, ready: () => state.ready, dispatch, answer } : undefined;
@@ -40,5 +41,5 @@ export function deskFixture(others: Office[] = []) {
   const desk = new OfficeDesk(() => source, () => state.control, () => state.askOnly);
   const lead = leadOf(office)!, member = office.staff.find((staff) => !staff.lead)!;
   const save = (item: Office, next: OfficeRun) => localStorage.setItem(PROJECT_RUN + item.id, JSON.stringify(next));
-  return { office, run, offices, live, start, resume, assign, dispatch, answer, state, source, desk, lead, member, save };
+  return { office, run, offices, past, live, start, resume, assign, dispatch, answer, state, source, desk, lead, member, save };
 }

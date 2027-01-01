@@ -2,10 +2,10 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bell, ChevronDown, CirclePause, Copy, LoaderCircle, MonitorCheck, QrCode, RefreshCw, Smartphone, Square } from "lucide-react";
-import { ApprovedDevices, type RelayOwnerView } from "./DeviceRelayOwner";
+import { ApprovedDevices, DeskAuto, type RelayOwnerView } from "./DeviceRelayOwner";
 import QRCode from "qrcode";
 import { useTranslation } from "@/lib/i18n";
-import { onOwnerChange, ownerStatus, shareAwake, shareNotifications, stopSharing } from "@/lib/office/owner-link";
+import { onOwnerChange, ownerStatus, setDeskAuto, shareAwake, shareNotifications, stopSharing } from "@/lib/office/owner-link";
 
 export function phoneStatusKey(state:ReturnType<typeof ownerStatus>){
   return state.relayClosed?"devices.phoneClosed":state.retrying?"devices.phoneRetrying":state.relayReady?"devices.phoneSharing":"devices.phoneStarting";
@@ -80,6 +80,7 @@ export function PhoneShare({view,ready,reload}:{view?:RelayOwnerView;ready:boole
             setSaving(true);
             try{await shareNotifications(e.target.checked)}finally{setSaving(false)}
           }}/></label>}
+      {state.share?.desk&&!!view?.devices?.length&&<DeskAuto checked={!!state.deskAuto} onChange={on=>setDeskAuto(on,view.gen)}/>}
       <label className="phone-option"><MonitorCheck size={17} aria-hidden/>{t("devices.phoneAwake")}
         <input data-share-awake="" type="checkbox" role="switch" checked={!!awake} onChange={e=>shareAwake(e.target.checked)}/></label>
       {awake&&awakeFailed&&<p role="alert">{t("devices.phoneAwakeFailed")}</p>}

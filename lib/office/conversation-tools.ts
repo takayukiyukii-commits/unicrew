@@ -3,7 +3,8 @@
 import type { AppSettings } from "../types";
 import type { Office, OfficeRun, Staff } from "./types";
 import { agentStamp } from "./agents";
-import { MAX_LOG, recentThread } from "./engine";
+import { recentThread } from "./engine";
+import { trimMoved } from "./older-rows";
 import { htmlSample } from "./html-sample";
 
 export interface ConversationCall {
@@ -108,7 +109,7 @@ export function publish(run: OfficeRun, office: Office, staff: Staff, content: C
   // 履歴から流れた後や巻き戻した後でも、会話を消すときに保存も消せるよう番号を控える（Rust が残すのは新しい100件）。
   if (app) run = { ...run, screens: [...(run.screens ?? []), { id: app.id }].slice(-100) };
   const row = { id: "display." + crypto.randomUUID(), at, agent: agentStamp(office, staff), ...content };
-  if (staff.lead) return { ...run, log: [...run.log, { ...row, kind:"lead" as const, staffId:staff.id }].slice(-MAX_LOG) };
+  if (staff.lead) return { ...run, log: trimMoved(run.officeId, [...run.log, { ...row, kind:"lead" as const, staffId:staff.id }]) };
   const threads = run.threads ?? {};
   return { ...run, threads: { ...threads,
     [staff.id]: recentThread([...(threads[staff.id] ?? []), { ...row, role: "out" }]) } };

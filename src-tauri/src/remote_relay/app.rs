@@ -356,8 +356,10 @@ pub(crate) async fn remote_relay_check(window: WebviewWindow, state: tauri::Stat
     if !l.line.send(Ctl::Check { ticket, reply: tx }) {
         return Err(DENIED);
     }
-    Ok(matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)))
-        && state.slot.borrow().control && state.current().is_some_and(|now| Arc::ptr_eq(&now, &l)))
+    let passed = matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)));
+    // 先に読み終える。状態を読んだまま current() でもう一度読むと、間に書き手が並んだときに両方が止まる
+    let control = state.slot.borrow().control;
+    Ok(passed && control && state.current().is_some_and(|now| Arc::ptr_eq(&now, &l)))
 }
 
 /// 本人の部屋で登録して、PC の前で許すのを待っている端末と、組織の制限（端末の画面に出す。公開鍵と範囲だけで秘密ではない）。
@@ -383,7 +385,7 @@ pub(crate) async fn remote_relay_owner_view(window: WebviewWindow, state: tauri:
         let device=device_id_for(key)?;
         Some(json!({"id":device.as_str(),"online":v.online.contains(&device),"access":if *access==DeviceAccess::Control {"control"}else{"view"}}))
     }).collect();
-    Ok(json!({ "devices":devices,"limits": { "remote": v.limits.remote, "control": v.limits.control && control }, "enrollments": enrollments, "plan": plan_json(l.plan.or(state.slot.borrow().plan)) }))
+    Ok(json!({ "gen": v.gen, "devices":devices,"limits": { "remote": v.limits.remote, "control": v.limits.control && control }, "enrollments": enrollments, "plan": plan_json(l.plan.or(state.slot.borrow().plan)) }))
 }
 
 /// PC の前で「この端末を許可」か「断る」を押した。許可＝待っている端末だけを、本人の部屋が決めた範囲で登録する。

@@ -13,4 +13,6 @@ export const head = (text: string, max: number) =>
   text.length <= max ? text : text.slice(0, /[\ud800-\udbff]/.test(text[max - 1]) ? max - 1 : max);
 export const idOf = (value: unknown): value is string =>
   typeof value === "string" && /^[\w-]{1,120}$/.test(value) && !Object.hasOwn(Object.prototype, value);
+/** 記録の行の番号。分けた会話の行は「会話の番号.順番」なので、点も通す。 */
+export const lineOf = (value: unknown): value is string => typeof value === "string" && /^[\w.-]{1,160}$/.test(value);
 export const count = (value: unknown, max: number) => Number.isInteger(value) && value as number > 0 ? Math.min(value as number, max) : 0;

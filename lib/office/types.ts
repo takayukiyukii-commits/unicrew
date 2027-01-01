@@ -170,6 +170,10 @@ export interface BossMessage {
   publication?: import("./conversation-tools").Publication;
   agent?: import("./agents").AgentStamp;
   id: string;
+  /** 本体に残る先頭の行だけ：別の保存へ移した、1つ前の行の鍵（older-rows.ts） */
+  after?: string;
+  /** 会話のいちばん前まで戻してやり直した印だけ：そこにあった行の時刻。これより前の行だけが、この印の前に続く（older-rows.ts） */
+  since?: number;
   kind: BossMessageKind;
   /** 発言した社員（boss・system は null） */
   staffId: string | null;

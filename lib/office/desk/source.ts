@@ -1,11 +1,11 @@
 import { getLocale } from "../../i18n";
 import type { Why } from "../../remote/desk/contract";
 import { loadSettings } from "../../storage";
-import type { AppSettings } from "../../types";
+import type { AppSettings, Thread } from "../../types";
 import { sameConversations } from "../../worktree-cleanup";
 import { removingWorktree } from "../../worktree-window";
 import type { LiveConversations } from "../live-conversations";
-import type { StartAgent } from "../new-chat";
+import { startLevel, type StartAgent } from "../new-chat";
 import type { OwnerInput } from "../owner-ready";
 import type { OfficeRunner } from "../runner";
 import { hasPendingStop } from "../session-stop";
@@ -31,6 +31,8 @@ export interface DeskChat {
  */
 export interface DeskSource {
   list(): Office[];
+  /** 前の版で作った会話（PC の「過去の会話」）。読むだけ。 */
+  past(): readonly Thread[];
   /** PC の画面で開いている会話。 */
   open(): Office | null;
   /** 一覧の並べ方など、PC 全体の設定。 */
@@ -51,6 +53,7 @@ export interface DeskSource {
 /** 画面（OfficeView）が持っている物。どれも呼んだ時点の最新を返す。 */
 export interface DeskHost {
   offices(): Office[];
+  past(): readonly Thread[];
   office(): Office | null;
   run(): OfficeRun | null;
   runner(): Pick<OfficeRunner, "dispatch" | "answerFromOwner"> | null;
@@ -98,6 +101,7 @@ export function deskSource(host: DeskHost): DeskSource {
   const blocked = (office?: Office): Why | undefined => locked() ?? (!host.live()!.hasRoom(1) ? "full" : office && host.routine(office.id) ? "pc_only" : undefined);
   return {
     list: host.offices,
+    past: host.past,
     open: host.office,
     settings: host.settings,
     chat: (office) => office.id === host.office()?.id ? opened(office) : host.live()?.deskChat(office),
@@ -107,7 +111,8 @@ export function deskSource(host: DeskHost): DeskSource {
     start(next, text) {
       const reason = blocked();
       if (reason) return reason;
-      if (!next.workspace || next.worktree || next.autoLevel !== "ask") return "bad";
+      // PC で決めた度合いより強い会話は作らない
+      if (!next.workspace || next.worktree || !next.autoLevel || startLevel(next.workspace, next.autoLevel) !== next.autoLevel) return "bad";
       if (host.offices().some((office) => office.id === next.id) || savedConversation(next) !== null) return "changed";
       const list = [...host.offices(), next];
       if (!saveOffices(list)) return "failed";
