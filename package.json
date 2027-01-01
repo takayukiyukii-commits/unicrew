@@ -48,7 +48,7 @@
     "katex": "0.18.10",
     "lucide-react": "^0.460.0",
     "micromark-extension-math": "file:vendor/markdown-math",
-    "monaco-editor": "^0.55.1",
+    "monaco-editor": "^0.58.0",
     "nanoid": "^5.0.7",
     "next": "^16.4.6",
     "pdfjs-dist": "6.4.299",
