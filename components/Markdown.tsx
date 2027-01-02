@@ -2,6 +2,7 @@
 
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options, type UrlTransform } from "react-markdown";
+import { useTranslation } from "@/lib/i18n";
 import { replyDirectives } from "@/lib/office/reply-actions";
 import { useRemarkPlugins } from "@/lib/remark-plugins";
 import { closedFence, mathDisplay, mayContainMath, type MarkdownSettings } from "@/lib/markdown-formats";
@@ -74,6 +75,35 @@ const graphics: Components = {
   },
 };
 
+/** ほかのサーバーへ取りに行く画像の住所。読み方はブラウザに合わせる（「//相手/…」も外）。 */
+function outsidePicture(src: unknown): string | null {
+  try {
+    const url = new URL(String(src), globalThis.location?.href ?? "http://localhost/");
+    return /^https?:$/.test(url.protocol) && url.host !== globalThis.location?.host ? url.href : null;
+  } catch { return null; }
+}
+
+type Part = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: Part[] };
+
+/**
+ * 外の画像は、表示しただけでは取りに行かない。住所に混ぜた文や、開いた時刻が相手に届くため。
+ * 代わりに、押したら開くリンクにする。リンクの中の画像（README の印など）は、そのリンクの文字にする。
+ */
+const keepPicturesInside = (name: (alt: string, linked: boolean) => string) => () => (root: Part) => {
+  const visit = (node: Part, linked: boolean) => {
+    node.children = node.children?.map((child) => {
+      const url = child.tagName === "img" ? outsidePicture(child.properties?.src) : null;
+      if (!url) {
+        visit(child, linked || child.tagName === "a");
+        return child;
+      }
+      const text: Part = { type: "text", value: name(String(child.properties?.alt ?? "").trim(), linked) };
+      return linked ? text : { type: "element", tagName: "a", properties: { href: url, title: url }, children: [text] };
+    });
+  };
+  visit(root, false);
+};
+
 // 既定の変換は D:/… や file:///… を空にする。空のままだと、押したとき表示の名前だけで探し、同じ名前の別のファイルを開きうる。
 const keepDrive: UrlTransform = (url, key, node) => {
   if (key !== "href") return defaultUrlTransform(url);
@@ -84,7 +114,7 @@ const keepDrive: UrlTransform = (url, key, node) => {
 
 // 返事が1文字ずつ届く間も親は描き直す。渡す物が同じなら、済んだ返事を解析し直さない（会話が長いほど効く）。
 // remark-gfm を直接 import しないこと（理由は lib/remark-plugins.ts）。
-export const Markdown = memo(function Markdown({ format, copyCode = true, openFiles = false, actions = false, ...props }: Omit<Options, "remarkPlugins"> & {
+export const Markdown = memo(function Markdown({ format, copyCode = true, openFiles = false, actions = false, ...props }: Omit<Options, "remarkPlugins" | "rehypePlugins"> & {
   format?: MarkdownSettings;
   /** 書きかけの返事では、途中までのコードを写させない。 */
   copyCode?: boolean;
@@ -93,8 +123,13 @@ export const Markdown = memo(function Markdown({ format, copyCode = true, openFi
   /** 依頼文やファイルの候補は、操作先の入力欄がある確定済みの返事だけ。 */
   actions?: boolean;
 }) {
+  const { t } = useTranslation();
   const defaults = useRemarkPlugins();
   const source = props.children ?? "";
+  // 画像の出し方を呼ぶ側が決めている所（書きかけの返事など）は、そちらに任せる。
+  const pictures = source.includes("![") && !props.components?.img
+    ? [keepPicturesInside((alt, linked) => linked ? alt || t("format.picture")
+      : alt ? t("format.openPictureNamed", { name: alt }) : t("format.openPicture"))] : undefined;
   const plugins = actions && /:(?:artifact-template|codex-followup|codex-file-citation)/.test(source)
     ? [...defaults, replyDirectives] : defaults;
   const math = format?.mathRendering === true && mayContainMath(source);
@@ -110,12 +145,12 @@ export const Markdown = memo(function Markdown({ format, copyCode = true, openFi
   }, [math, mathPlugin]);
   const renderMath = math && !!mathPlugin;
   const urls = openFiles ? keepDrive : undefined;
-  if (!renderMath && !diagrams) return <ReactMarkdown urlTransform={urls} {...props}
+  if (!renderMath && !diagrams) return <ReactMarkdown urlTransform={urls} rehypePlugins={pictures} {...props}
     components={format ? { table: MarkdownTable, ...(copyCode ? { pre: CodeFrame } : {}),
       ...(openFiles ? { code: PlainCode } : {}), ...props.components } : props.components}
     remarkPlugins={plugins} />;
   return <Format.Provider value={{ source, math: renderMath, diagrams, copy: copyCode, files: openFiles }}>
-    <ReactMarkdown urlTransform={urls} {...props} components={{ ...graphics, table: MarkdownTable, ...props.components }}
+    <ReactMarkdown urlTransform={urls} rehypePlugins={pictures} {...props} components={{ ...graphics, table: MarkdownTable, ...props.components }}
       remarkPlugins={renderMath ? [...plugins, mathPlugin] : plugins} />
   </Format.Provider>;
 });

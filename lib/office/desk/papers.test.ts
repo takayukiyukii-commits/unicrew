@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
+import { dismissNotice, getNotices } from "../../notices";
 import { FILE_NAME, FRAME_BYTES, PART_BYTES } from "../../remote/desk/contract";
 import { withoutPapers } from "../paper-names";
 import { deleteRun } from "../store";
@@ -19,7 +20,7 @@ beforeEach(() => {
   rust.put.mockReset().mockResolvedValue(4);
   rust.place.mockReset();
   rust.folder.mockReset().mockResolvedValue(null);
-  rust.drop.mockReset().mockResolvedValue(undefined);
+  rust.drop.mockReset().mockResolvedValue([]);
 });
 
 it("上限は Rust の置き場と同じで、いちばん長い名前の一片も1枠に収まる", () => {
@@ -86,11 +87,24 @@ it("会話を消したら、届いた資料も消す", async () => {
   deleteRun("gone");
   expect(rust.drop).toHaveBeenCalledWith("gone");
   expect(await paperFolder("gone")).toBeUndefined();
+  expect(getNotices()).toEqual([]);
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   rust.drop.mockRejectedValueOnce("failed");
   await dropPapers("gone");
   expect(warn).toHaveBeenCalledTimes(1);
   warn.mockRestore();
+});
+
+it("ほかのアプリが開いていて消せない資料は、どれが残っているかと、閉じれば消えることを知らせる", async () => {
+  rust.drop.mockResolvedValueOnce(["見積書.pdf"]).mockResolvedValueOnce(["見積書.pdf", "写真.jpg"]);
+  deleteRun("one");
+  await vi.waitFor(() => expect(getNotices()).toHaveLength(1));
+  await dropPapers("two");
+  expect(getNotices().map(({ kind, body }) => [kind, body])).toEqual([
+    ["warning", "消した会話の資料「見積書.pdf」が、まだこのPCに残っています。ほかのアプリで開いていると消せません。閉じると、UNICREWが自動で消します。"],
+    ["warning", "消した会話の資料「見積書.pdf」など2件が、まだこのPCに残っています。ほかのアプリで開いていると消せません。閉じると、UNICREWが自動で消します。"],
+  ]);
+  for (const { id } of getNotices()) dismissNotice(id);
 });
 
 it("依頼の最後に資料の名前を足し、本人の文に戻すときは外す", () => {

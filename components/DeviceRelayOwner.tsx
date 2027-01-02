@@ -139,6 +139,10 @@ export function ApprovedDevices({view,ready,reload}:{view?:RelayOwnerView;ready:
         </div>;
       })}
     </div>
+    {/* 端末の種類は PC に届いていない。開く・閉じると変わる印で、本人が見分けられるようにする（一覧は数秒おきに読む） */}
+    {share?.desk&&view.devices.length>1&&<p className="phone-note" data-desk-which="">{en?
+      "Not sure which number is which device? Open or close RUNner on a device and wait a few seconds. The row that changes to “"+t("devices.phoneOnline")+"” when you open it, or “"+t("devices.phoneOffline")+"” when you close it, is that device.":
+      "どの番号がどの端末か分からないときは、その端末で RUNner を開くか閉じるかして、数秒待ってください。開くと「"+t("devices.phoneOnline")+"」、閉じると「"+t("devices.phoneOffline")+"」に変わる行が、その端末です。"}</p>}
     {problem&&<p role="alert">{problem}</p>}
   </section>;
 }

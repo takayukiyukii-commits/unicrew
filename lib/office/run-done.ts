@@ -24,7 +24,7 @@
 import { getLocale } from "../i18n";
 import { loadSettings } from "../storage";
 import { officeT } from "./i18n";
-import { shareable } from "./shareable";
+import { tellable } from "./report-secrets";
 
 /** AI が仕上がったときに作業フォルダに書くファイル */
 export const DONE_NOTE_NAME = ".unicrew-done.json";
@@ -76,12 +76,12 @@ export function doneHowtoArgs(agent: "claude" | "codex"): string {
   return `-c developer_instructions=Read-${DONE_HOWTO_NAME}-in-this-folder-and-follow-it-when-the-work-is-finished`;
 }
 
-/** AI が書いた DONE_NOTE_NAME を読む。形が合わなければ null（送らない） */
+/** AI が書いた DONE_NOTE_NAME を読む。形が合わなければ null（送らない）。長さは、鍵らしい文字を確かめた後（goalDoneBody）で切る */
 export function parseDoneNote(text: string): { summary: string } | null {
   try {
     const v: unknown = JSON.parse(text.replace(/^﻿/, ""));
     if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-    const summary = trimTo((v as Record<string, unknown>).summary, DONE_SUMMARY_MAX);
+    const summary = trimTo((v as Record<string, unknown>).summary, Infinity);
     return summary ? { summary } : null;
   } catch {
     return null;
@@ -146,25 +146,33 @@ export function runBaseOf(goalFolder: string, key: string): string | null {
   return m && m[1] && m[2] === key ? m[1] : null;
 }
 
+/**
+ * 受け箱に置く報告の文。鍵らしい文字があれば、文の全体を伏せる（RUNner に残り、組織の人に見えるため）。
+ * 長さで切る前の全体で確かめる（切れ目にかかった鍵の頭を出さない）。前の版が送り待ちに残した文も、置く直前に通る。
+ */
+function doneSummary(said: string): string {
+  return trimTo(said.trim() && !tellable(said) ? officeT("work.privateReport", getLocale()) : said, DONE_SUMMARY_MAX);
+}
+
 /** 受け箱に置く中身（A）。形が合わなければ null */
 export function goalDoneBody(key: string, summary: string): string | null {
   if (!GOAL_KEY.test(key)) return null;
-  const s = trimTo(summary, DONE_SUMMARY_MAX);
+  const s = doneSummary(summary);
   if (!s) return null;
   return fit({ kind: "goal_done", goal_key: key.toLowerCase(), summary: s });
 }
 
-/** 受け箱に置く題。前の版が送り待ちに残した題も、置く直前に確かめる（鍵らしい文字があれば題に出さない） */
+/** 受け箱に置く題。前の版が送り待ちに残した題も、置く直前に確かめる（鍵らしい文字があれば題に出さない。改行を詰める前の文でも見る） */
 export function doneTitle(title: string): string {
   const said = title.replace(/\s+/g, " ");
-  return trimTo(said.trim() && !shareable(said) ? officeT("work.privateTool", getLocale()) : said, DONE_TITLE_MAX);
+  return trimTo(said.trim() && (!tellable(title) || !tellable(said)) ? officeT("work.privateTool", getLocale()) : said, DONE_TITLE_MAX);
 }
 
 /** 受け箱に置く中身（B）。題が空なら null */
 export function taskDoneBody(title: string, summary: string, at: number): string | null {
   const t = doneTitle(title);
   if (!t) return null;
-  return fit({ kind: "task_done", title: t, summary: trimTo(summary, DONE_SUMMARY_MAX), at: new Date(at).toISOString() });
+  return fit({ kind: "task_done", title: t, summary: doneSummary(summary), at: new Date(at).toISOString() });
 }
 
 /** 8KB に収める（要約を縮めて入れ直す） */
@@ -430,7 +438,7 @@ export function takeDroppedTasks(): number {
 export function queueTaskDone(key: string, id: string, title: string, summary: string, at = Date.now()): boolean {
   const list = loadTaskQueue(at);
   if (list.some((x) => x.key === key)) return false;
-  const item: QueuedTask = { key, id, title: trimTo(title.replace(/\s+/g, " "), DONE_TITLE_MAX), summary: trimTo(summary, DONE_SUMMARY_MAX), at };
+  const item: QueuedTask = { key, id, title: doneTitle(title), summary: doneSummary(summary), at };
   if (!isTask(item)) return false;
   taskMemo.set(key, item);
   unsaved = !writeTasks([...readTasks(at), item]);

@@ -7,8 +7,10 @@ import QRCode from "qrcode";
 import { useTranslation } from "@/lib/i18n";
 import { onOwnerChange, ownerStatus, setDeskAuto, shareAwake, shareNotifications, stopSharing } from "@/lib/office/owner-link";
 
-export function phoneStatusKey(state:ReturnType<typeof ownerStatus>){
-  return state.relayClosed?"devices.phoneClosed":state.retrying?"devices.phoneRetrying":state.relayReady?"devices.phoneSharing":"devices.phoneStarting";
+/** devices＝許可した端末の数。1台も無いうち（一覧を読み終わる前も）は「使えます」と言わない */
+export function phoneStatusKey(state:ReturnType<typeof ownerStatus>,devices?:number){
+  return state.relayClosed?"devices.phoneClosed":state.retrying?"devices.phoneRetrying":!state.relayReady?"devices.phoneStarting":
+    devices?"devices.phoneSharing":"devices.phoneReady";
 }
 
 // 余白を6セル取り、テーマにかかわらず白地に黒を保つ。URL に含めるのは PC の番号だけ。
@@ -64,7 +66,7 @@ export function PhoneShare({view,ready,reload}:{view?:RelayOwnerView;ready:boole
     <div className="phone-line phone-state" data-phone-closed={relayClosed?"":undefined}>
       <span className="phone-tile" data-online={!!relayReady}><Icon size={19} aria-hidden/></span>
       <div className="phone-identity" role="status">
-        <h3 data-phone-state="">{t(phoneStatusKey(state))}</h3>
+        <h3 data-phone-state="">{t(phoneStatusKey(state,view?.devices?.length))}</h3>
         {relayClosed&&<p>{t("devices.phoneResume")}</p>}
       </div>
       <button type="button" data-device-stop="" className="phone-button" onClick={()=>void stopSharing()}>
@@ -80,7 +82,9 @@ export function PhoneShare({view,ready,reload}:{view?:RelayOwnerView;ready:boole
             setSaving(true);
             try{await shareNotifications(e.target.checked)}finally{setSaving(false)}
           }}/></label>}
-      {state.share?.desk&&!!view?.devices?.length&&<DeskAuto checked={!!state.deskAuto} onChange={on=>setDeskAuto(on,view.gen)}/>}
+      {/* 許可を聞いている間は、聞いている所の同じ切り替えだけにする。次の許可で使う印と、いまの設定とで、オンとオフが並んでしまう */}
+      {state.share?.desk&&!!view?.devices?.length&&!state.deskAsk&&!view.enrollments.length&&
+        <DeskAuto checked={!!state.deskAuto} onChange={on=>setDeskAuto(on,view.gen)}/>}
       <label className="phone-option"><MonitorCheck size={17} aria-hidden/>{t("devices.phoneAwake")}
         <input data-share-awake="" type="checkbox" role="switch" checked={!!awake} onChange={e=>shareAwake(e.target.checked)}/></label>
       {awake&&awakeFailed&&<p role="alert">{t("devices.phoneAwakeFailed")}</p>}

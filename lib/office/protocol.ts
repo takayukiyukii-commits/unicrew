@@ -35,8 +35,8 @@ export interface LeadDirectives {
   /** 同じ返事に書かれた質問・確認の全部（書かれた順）。question・approval はそれぞれの最初の1件 */
   questions: string[];
   approvals: { title: string; body: string; file: string | null }[];
-  /** お客さんへの返事の下書き（相談の受け箱に出す） */
-  reply: string | null;
+  /** お客さんへの返事の下書き（相談の受け箱に出す）。同じ返事に書かれた全部（書かれた順） */
+  replies: string[];
   done: boolean;
 }
 
@@ -92,7 +92,7 @@ export function parseLeadDirectives(text: string): LeadDirectives {
     approval: d.approval ? { ...d.approval, body: back(d.approval.body) } : null,
     questions: d.questions.map(back),
     approvals: d.approvals.map((a) => ({ ...a, body: back(a.body) })),
-    reply: d.reply === null ? null : back(d.reply),
+    replies: d.replies.map(back),
     done: d.done,
   };
 }
@@ -139,10 +139,10 @@ function parseMasked(text: string): LeadDirectives {
   });
   const approval = approvals[0] ?? null;
 
-  let reply: string | null = null;
+  const replies: string[] = [];
   rest = rest.replace(block("返事", false), (_m, body: string) => {
     const t = body.trim();
-    if (t && reply === null) reply = t;
+    if (t) replies.push(t);
     return "";
   });
 
@@ -150,7 +150,7 @@ function parseMasked(text: string): LeadDirectives {
   const done = doneRe.test(rest);
   rest = rest.replace(doneRe, "");
 
-  return { plain: rest.replace(/\n{3,}/g, "\n\n").trim(), delegations, question, approval, questions, approvals, reply, done };
+  return { plain: rest.replace(/\n{3,}/g, "\n\n").trim(), delegations, question, approval, questions, approvals, replies, done };
 }
 
 /** 古い番号、部分一致、読み替えによる別の宛先への配送を許さない。 */
@@ -340,9 +340,12 @@ export function delegationStateNote(items: { name: string; state: TaskState }[])
 export const UNCONFIRMED_STOP_NOTE = "【アプリの記録】この会話には、終了を確かめられなかった AI の接続があります。" +
   "「止まりました」と記録された AI も、まだ動いているかもしれません。その AI について聞かれたら「動いているかは確認できていない」と答え、画面で確かめるよう利用者に伝えてください。";
 
+/** お客さんからの相談の頭。預かった文が相談かどうかも、これで見分ける（lib/office/inquiries.ts） */
+export const INQUIRY_HEAD = "【お客さんからの相談が届きました】\n";
+
 /** お客さんからの相談を、依頼を受ける AIに渡す文。 */
 export function inquiryMessage(text: string): string {
-  return `【お客さんからの相談が届きました】\n${text}\n\n返事の下書きを作ってください（必要ならほかの AI に頼む）。できたら 返事の合図で書いてください。金額・日程・約束は、根拠があるものだけ書き、無ければ【要確認】と書いてください。`;
+  return `${INQUIRY_HEAD}${text}\n\n返事の下書きを作ってください（必要ならほかの AI に頼む）。できたら 返事の合図で書いてください。金額・日程・約束は、根拠があるものだけ書き、無ければ【要確認】と書いてください。`;
 }
 
 /**

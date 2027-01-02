@@ -32,15 +32,30 @@ pub(super) fn normal(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// 別の場所を指す物（シンボリックリンク・ジャンクション）か。meta は symlink_metadata で取った物。
+/// Windows の「再解析ポイント」の印（0x400）だけで決めない。OneDrive の中のファイルとフォルダにも同じ印が付くが、行き先は変わらない。
+/// 標準の is_symlink は印の種類まで読み、行き先を変える種類（name surrogate）だけを true にする。
 pub(super) fn link(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// 中身がまだこのPCに無いファイルか（OneDrive の「オンラインのみ」など）。読むとダウンロードが始まる。
+pub(super) fn online_only(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
+        use windows_sys::Win32::Storage::FileSystem as win;
+        meta.file_attributes()
+            & (win::FILE_ATTRIBUTE_OFFLINE
+                | win::FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | win::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+            != 0
     }
-    meta.file_type().is_symlink()
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
 fn child(root: &Path, parts: &[&str], optional: bool) -> Result<Option<PathBuf>, String> {
@@ -293,6 +308,84 @@ mod tests {
         assert_eq!(codex.entries.len(), 2);
         assert_eq!(codex.entries[0].kind, "project");
         assert_eq!(codex.entries[1].kind, "user");
+    }
+
+    /// OneDrive が付ける印だけを、試験の中の物に付ける。OneDrive そのものは動かさない。
+    #[cfg(windows)]
+    fn mark(path: &Path, tag: u32) {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem as win;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn DeviceIoControl(
+                file: *mut std::ffi::c_void,
+                code: u32,
+                input: *const u8,
+                length: u32,
+                output: *mut u8,
+                room: u32,
+                returned: *mut u32,
+                overlapped: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        const SET_REPARSE_POINT: u32 = 0x900A4;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .unwrap();
+        let mut data = tag.to_le_bytes().to_vec();
+        data.extend(8u16.to_le_bytes());
+        data.extend([0; 10]);
+        let mut returned = 0;
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                SET_REPARSE_POINT,
+                data.as_ptr(),
+                data.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn onedrive_marks_are_not_links_but_junctions_are() {
+        use std::os::windows::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let meta = |path: &Path| fs::symlink_metadata(path).unwrap();
+        for tag in [0x9000_601A, 0x9000_001A, 0x8000_0021] {
+            let file = root.path().join(format!("{tag:x}.md"));
+            let folder = root.path().join(format!("{tag:x}"));
+            fs::write(&file, "").unwrap();
+            fs::create_dir(&folder).unwrap();
+            mark(&file, tag);
+            mark(&folder, tag);
+            for path in [&file, &folder] {
+                assert_ne!(meta(path).file_attributes() & 0x400, 0, "{tag:x}");
+                assert!(!link(&meta(path)), "{tag:x}");
+            }
+            assert!(meta(&file).is_file() && meta(&folder).is_dir(), "{tag:x}");
+        }
+        let names = names_for(root.path(), None, "", "file").unwrap();
+        assert_eq!(names.entries.len(), 6);
+        let junction = root.path().join("別の場所");
+        let to = tempfile::tempdir().unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(to.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(link(&meta(&junction)));
+        let names = names_for(root.path(), None, "", "file").unwrap();
+        assert_eq!(names.entries.len(), 6);
     }
 
     #[cfg(unix)]

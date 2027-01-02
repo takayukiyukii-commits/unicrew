@@ -102,15 +102,7 @@ fn is_digest(name: &str) -> bool {
 /// リンクとジャンクションをたどらずに調べる。選んだフォルダの外の物を写さないため。
 fn plain(path: &Path) -> Result<std::fs::Metadata, Reject> {
     let meta = std::fs::symlink_metadata(path).map_err(unreadable)?;
-    #[cfg(windows)]
-    let linked = {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & REPARSE_POINT != 0
-    };
-    #[cfg(not(windows))]
-    let linked = meta.file_type().is_symlink();
-    if linked {
+    if crate::composer_reference::link(&meta) {
         return Err(Reject::Link);
     }
     if meta.is_dir() || meta.is_file() {

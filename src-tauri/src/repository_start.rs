@@ -99,15 +99,8 @@ fn inspect(path: &Path) -> Result<Option<fs::Metadata>, &'static str> {
 
 fn check_directory(path: &Path, hash: &mut Sha256) -> Result<(), &'static str> {
     let data = inspect(path)?.ok_or(PATH)?;
-    if !data.is_dir() || data.is_symlink() {
+    if !data.is_dir() || crate::composer_reference::link(&data) {
         return Err(PATH);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if data.file_attributes() & 0x400 != 0 {
-            return Err(PATH);
-        }
     }
     hash.update(super::directory_id::identity(path).map_err(|_| PATH)?);
     // 管理フォルダ、作業ツリーの参照ファイル、作業ファイルを持たないリポジトリ。

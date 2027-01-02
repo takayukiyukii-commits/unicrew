@@ -52,7 +52,7 @@ export function usePreviewTabs(office: string | undefined, active: boolean, sett
 const noShortcut = () => {};
 const noKeys: never[] = [];
 const states: Record<Locale, Record<BrowserState, string>> = {
-  ja: {ready: "待機中", working: "操作中", waiting: "本人の確認待ち", stopped: "停止中", failed: "失敗", expired: "期限切れ"},
+  ja: {ready: "待機中", working: "操作中", waiting: "本人の確認待ち", stopped: "停止中", failed: "できませんでした", expired: "期限切れ"},
   en: {ready: "Ready", working: "Working", waiting: "Waiting for you", stopped: "Stopped", failed: "Failed", expired: "Expired"},
 };
 const storageKey = "unicrew.browser.clientProfiles.v1";
@@ -288,8 +288,8 @@ function Toolbar({desk, tab, wide, toggleWidth}: {
       </div>)}
       {tab.evidence.map((row, i) => <div className={styles.context} key={i}>
         <span className={styles.ellipsis}>{row.url}</span>
-        <span>{"findings" in row ? "HTTP " + (row.status ?? "—") + " · " + (ja ? "エラー " : "Errors ") +
-          (row.console?.errors ?? "—") + " · " + (ja ? "通信 " : "Requests ") + (row.network?.requests ?? "—")
+        <span>{"findings" in row ? "HTTP " + (row.status ?? "—") + " · " +
+          (ja ? `エラー ${row.console?.errors ?? "—"} 件 · 通信 ${row.network?.requests ?? "—"} 件` : `Errors ${row.console?.errors ?? "—"} · Requests ${row.network?.requests ?? "—"}`)
           : (ja ? "未確認" : "Unchecked")}</span>
       </div>)}
     </div>}

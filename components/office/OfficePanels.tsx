@@ -64,6 +64,7 @@ import { ComposerWorkspace, type OpenWorkspace } from "./ComposerWorkspace";
 import { ChatComposer } from "./ChatComposer";
 import { OlderRowsButton, useOlderRows } from "./useOlderRows";
 import { BOSS_PREFIX, canCompact, canPlan, leadFree, MAX_AUTO_LOG, waitingForBoss } from "@/lib/office/engine";
+import { inquiryState, openInquiries } from "@/lib/office/inquiries";
 import { questionChanged, shownQuestionId } from "@/lib/office/ask-ui";
 import { SteadyButton } from "./Steady";
 import { ProviderQuestionCard } from "./ProviderQuestionCard";
@@ -1427,7 +1428,7 @@ export function OfficeSide({
     })();
     return () => { current = false; };
   }, [allowed, workspace, branch, run.busy, run.deliveries, t, reviewKey]);
-  const openInbox = run.inbox.filter((q) => q.reply === null).length;
+  const openInbox = openInquiries(run);
   const tabList: { key: SideTab; label: string; icon: React.ReactNode; count: number }[] = [
     { key: "deliveries", label: t("side.deliveries"), icon: <PackageCheck size={14} aria-hidden="true" />, count: run.deliveries.length },
     { key: "changes", label: t("changes.title"), icon: <GitCompare size={14} aria-hidden="true" />, count: 0 },
@@ -1657,10 +1658,10 @@ export function OfficeSide({
                       </div>
                       <p className="mt-0.5 max-h-[72px] overflow-hidden whitespace-pre-wrap break-words text-[12.5px]">{q.text}</p>
                     </>
-                  ) : null}
+                  ) : <p className={`text-[12px] ${sub(theme.dark)}`}>{t("inbox.loose")}</p>}
                   <div className="mt-2 text-[12px] font-bold text-slate-600">{t("inbox.draft")}</div>
                   {q.reply === null ? (
-                    <p className={`mt-0.5 text-[12.5px] ${sub(theme.dark)}`}>{t("inbox.writing")}</p>
+                    <p className={`mt-0.5 text-[12.5px] ${sub(theme.dark)}`}>{t(`inbox.${inquiryState(run, q)}`)}</p>
                   ) : (
                     <>
                       <p className={`mt-0.5 whitespace-pre-wrap break-words rounded-lg p-2 text-[12.5px] ${theme.dark ? "bg-teal-400/10" : "bg-slate-50 text-slate-800"}`}>{q.reply}</p>

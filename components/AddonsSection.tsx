@@ -297,7 +297,8 @@ export function AddonsSection({
   const onToggleMcp = useCallback(
     async (item: AddonItem, nextEnabled: boolean) => {
       if (item.kind !== "mcp") return;
-      setPendingToggle(item.id);
+      setPendingToggle(rowKey(item));
+      setInfo(null);
       try {
         if (item.source === "codex") {
           await toggleCodexMcp(item.name, nextEnabled);
@@ -305,13 +306,14 @@ export function AddonsSection({
           await toggleClaudeMcp(item.name, nextEnabled);
         }
         await reload();
+        setInfo(tr(nextEnabled ? "addons.turnedOn" : "addons.turnedOff", { name: item.name }));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setPendingToggle(null);
       }
     },
-    [reload],
+    [reload, tr],
   );
 
   const onInstallPlugin = useCallback(
@@ -520,7 +522,7 @@ export function AddonsSection({
         setError(tr("addons.uninstallCodexUnsupported"));
         return;
       }
-      setPendingUninstall(item.id);
+      setPendingUninstall(rowKey(item));
       setError(null);
       setInfo(null);
       try {
@@ -534,7 +536,7 @@ export function AddonsSection({
           const r = await uninstallCodexPlugin(item.id);
           setInfo(tr("addons.removedPlugin", { name: item.name, detail: r.slice(0, 200) }));
         } else if (item.kind === "plugin") {
-          const r = await uninstallClaudePlugin(item.id);
+          const r = await uninstallClaudePlugin(item);
           setInfo(tr("addons.removedPlugin", { name: item.name, detail: r.slice(0, 200) }));
         } else {
           setError(tr("addons.uninstallSkillManual"));
@@ -722,11 +724,11 @@ export function AddonsSection({
                 const updateInfo = updateKey ? updates.get(updateKey) : null;
                 return (
                   <InstalledRow
-                    key={`${it.kind}:${it.id}`}
+                    key={rowKey(it)}
                     item={it}
                     locale={locale}
-                    pending={pendingToggle === it.id}
-                    uninstalling={pendingUninstall === it.id}
+                    pending={pendingToggle === rowKey(it)}
+                    uninstalling={pendingUninstall === rowKey(it)}
                     updateInfo={updateInfo}
                     updating={
                       updateKey != null && pendingUpdate === updateKey
@@ -849,6 +851,11 @@ export function AddonsSection({
   );
 }
 
+/** 同じプラグインを別々のプロジェクトに入れていても、1行ずつ見分ける。 */
+function rowKey({ kind, id, scope, project }: AddonItem) {
+  return [kind, id, scope, project ?? ""].join("\n");
+}
+
 function InstalledRow({
   item,
   locale,
@@ -919,6 +926,16 @@ function InstalledRow({
         {localized.description && (
           <div className="text-[11.5px] text-[var(--color-muted)] mt-0.5 line-clamp-2">
             {localized.description}
+          </div>
+        )}
+        {item.project && (
+          <div className="text-[11.5px] text-[var(--color-muted)] mt-0.5 break-all">
+            {tr("addons.row.project", { path: item.project })}
+          </div>
+        )}
+        {item.still_on && (
+          <div role="note" className="text-[11.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+            {tr("addons.row.stillOn")}
           </div>
         )}
         {item.path && (
@@ -1517,8 +1534,8 @@ function CustomMcpForm({
         await addCodexMcp(req);
         onAdded(tr("addons.mcp.addedCodex", { name: req.name }));
       } else {
-        await addClaudeMcp(req);
-        onAdded(tr("addons.mcp.addedClaude", { name: req.name }));
+        const on = await addClaudeMcp(req);
+        onAdded(tr(on ? "addons.mcp.addedClaude" : "addons.mcp.addedOff", { name: req.name }));
       }
       setName("");
       setCommand("");

@@ -1,6 +1,6 @@
 {
   "name": "unicrew",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "private": true,
   "description": "UNICREW - 複数のAIに仕事を頼めるデスクトップアプリ。各社のCLIやClaude Agent SDKを使います。",
   "browserslist": [
@@ -48,7 +48,7 @@
     "katex": "0.18.10",
     "lucide-react": "^0.460.0",
     "micromark-extension-math": "file:vendor/markdown-math",
-    "monaco-editor": "^0.55.1",
+    "monaco-editor": "^0.58.0",
     "nanoid": "^5.0.7",
     "next": "^16.4.6",
     "pdfjs-dist": "6.4.299",
@@ -85,6 +85,6 @@
     "typescript": "^5.7.0",
     "vite": "^7.3.8",
     "vitest": "^5.1.2",
-    "ws": "^8.20.0"
+    "ws": "^8.23.4"
   }
 }

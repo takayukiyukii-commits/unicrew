@@ -69,7 +69,9 @@ export function relocatedRun(run: OfficeRun, keep = false): OfficeRun {
       turnAt: null, turnIn: 0, turnOut: 0, context: undefined, latestInput: undefined, contextSize: undefined,
       ...(keep ? {} : { memories: undefined, cliSessionId: null, sessionKey: undefined, cliPlace: undefined, before: undefined, forgot: s.forgot || !!s.cliSessionId || undefined }) };
   }
-  return beginFreshJob({ ...run, staff, briefed: false, reports: [] });
+  // 止めた仕事の報告は残す（「続きを頼むと、取りまとめ役に渡します」と案内している）。ほかの報告は、次の場所の仕事に混ぜない。
+  const stopped = new Set(run.jobs?.flatMap((job) => job.state === "stopped" ? job.id : []));
+  return beginFreshJob({ ...run, staff, briefed: false, reports: run.reports.filter((r) => r.job && stopped.has(r.job)) });
 }
 
 /** 開いたままの別窓と、裏で動く予定が使っている場所だけを調べる。 */

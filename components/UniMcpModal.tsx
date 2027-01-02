@@ -23,6 +23,7 @@ import {
   listCodexMcp,
   removeClaudeMcp,
   removeCodexMcp,
+  toggleClaudeMcp,
   type AddonItem,
 } from "@/lib/tauri";
 import { withTracking } from "@/lib/outbound";
@@ -89,6 +90,8 @@ export function UniMcpModal({ open, onClose }: Props) {
   const { t } = useTranslation();
   const [keys, setKeysState] = useState<KeysMap>({});
   const [installedClaude, setInstalledClaude] = useState<Set<string>>(new Set());
+  // Claude に登録はあるが、「機能の追加」で無効にしてある物（登録だけを見て「接続中」と出さない）
+  const [offClaude, setOffClaude] = useState<Set<string>>(new Set());
   const [installedCodex, setInstalledCodex] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +118,7 @@ export function UniMcpModal({ open, onClose }: Props) {
         listCodexMcp().catch(() => [] as AddonItem[]),
       ]);
       setInstalledClaude(new Set(cl.map((x) => x.id)));
+      setOffClaude(new Set(cl.filter((x) => !x.enabled).map((x) => x.id)));
       setInstalledCodex(new Set(cx.map((x) => x.id)));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -137,12 +141,12 @@ export function UniMcpModal({ open, onClose }: Props) {
   };
 
   /**
-   * 「target に対して」既に登録されているか。
+   * 「target に対して」既に登録されているか（無効にしてある物も含む）。
    * - claude: Claude 側に入っていれば true
    * - codex : Codex 側に入っていれば true
    * - both  : 両方とも入っていれば true（片方だけだと未完了扱い）
    */
-  const isInstalled = (e: UniMcpEndpoint) => {
+  const isRegistered = (e: UniMcpEndpoint) => {
     const name = mcpServerName(e.id);
     const c = installedClaude.has(name);
     const x = installedCodex.has(name);
@@ -151,21 +155,30 @@ export function UniMcpModal({ open, onClose }: Props) {
     return c && x;
   };
 
-  const canConnect = (e: UniMcpEndpoint): boolean => {
-    if (e.noAuth) return true;
-    const v = keys[e.id];
-    return typeof v === "string" && v.trim().length > 0;
-  };
+  const isOff = (e: UniMcpEndpoint) => target !== "codex" && offClaude.has(mcpServerName(e.id));
+  const isInstalled = (e: UniMcpEndpoint) => isRegistered(e) && !isOff(e);
 
-  /** target を踏まえて、UNI MCP を Claude / Codex に追加する（必要な側だけ）。 */
-  const addForTarget = async (e: UniMcpEndpoint) => {
+  const keyOf = (e: UniMcpEndpoint) => keys[e.id]?.trim() ?? "";
+  /** 登録があって無効なだけなら、鍵を入れ直さなくても有効に戻せる */
+  const canConnect = (e: UniMcpEndpoint): boolean => !!e.noAuth || !!keyOf(e) || (isRegistered(e) && isOff(e));
+  /** まとめて接続する物。まだ登録の無い側がある物だけ（無効にしてある物は、登録があるので数えない） */
+  const inBulk = (e: UniMcpEndpoint) => !isRegistered(e) && (!!e.noAuth || !!keyOf(e));
+
+  /**
+   * target を踏まえて、UNI MCP を Claude / Codex に追加する（必要な側だけ）。
+   * 「機能の追加」で本人が無効にした製品を有効に戻すのは、その行の「接続」を押したとき（wake）だけ。
+   * まとめて接続では、鍵が残っていても無効のままにする（ほかの製品のついでに戻さない）。
+   */
+  const addForTarget = async (e: UniMcpEndpoint, wake: boolean) => {
     const name = mcpServerName(e.id);
-    const headers = e.noAuth
+    const headers = e.noAuth || !keyOf(e)
       ? undefined
-      : { Authorization: `Bearer ${keys[e.id].trim()}` };
+      : { Authorization: `Bearer ${keyOf(e)}` };
     const tasks: Array<Promise<unknown>> = [];
-    if (target !== "codex" && !installedClaude.has(name)) {
-      tasks.push(addClaudeMcp({ name, kind: "http", url: e.url, headers }));
+    if (target !== "codex" && (!installedClaude.has(name) || (wake && offClaude.has(name)))) {
+      // 登録があって鍵の欄が空なら、登録には触らず、有効に戻すだけにする
+      const on = installedClaude.has(name) && !keyOf(e) ? Promise.resolve(false) : addClaudeMcp({ name, kind: "http", url: e.url, headers });
+      tasks.push(on.then((ok) => ok || !wake ? undefined : toggleClaudeMcp(name, true)));
     }
     if (target !== "claude" && !installedCodex.has(name)) {
       tasks.push(addCodexMcp({ name, kind: "http", url: e.url, headers }));
@@ -195,7 +208,7 @@ export function UniMcpModal({ open, onClose }: Props) {
     setBusy((s) => new Set(s).add(e.id));
     setError(null);
     try {
-      await addForTarget(e);
+      await addForTarget(e, true);
     } catch (err) {
       setError(
         t("mcp.errConnect", { name: e.name, error: err instanceof Error ? err.message : String(err) }),
@@ -236,10 +249,9 @@ export function UniMcpModal({ open, onClose }: Props) {
     setError(null);
     try {
       for (const e of UNI_MCP_ENDPOINTS) {
-        if (!canConnect(e)) continue;
-        if (isInstalled(e)) continue;
+        if (!inBulk(e)) continue;
         try {
-          await addForTarget(e);
+          await addForTarget(e, false);
         } catch (err) {
           setError(
             t("mcp.errConnect", { name: e.name, error: err instanceof Error ? err.message : String(err) }),
@@ -258,7 +270,7 @@ export function UniMcpModal({ open, onClose }: Props) {
     const failed: string[] = [];
     try {
       for (const e of UNI_MCP_ENDPOINTS) {
-        if (!isInstalled(e)) continue;
+        if (!isRegistered(e)) continue;
         try {
           await removeForTarget(e);
           forgetKey(e.id);
@@ -277,9 +289,7 @@ export function UniMcpModal({ open, onClose }: Props) {
 
   if (!open) return null;
 
-  const connectableCount = UNI_MCP_ENDPOINTS.filter(
-    (e) => canConnect(e) && !isInstalled(e),
-  ).length;
+  const connectableCount = UNI_MCP_ENDPOINTS.filter(inBulk).length;
   const installedCount = UNI_MCP_ENDPOINTS.filter((e) =>
     isInstalled(e),
   ).length;
@@ -349,7 +359,7 @@ export function UniMcpModal({ open, onClose }: Props) {
           <button
             type="button"
             onClick={disconnectAll}
-            disabled={bulkBusy || installedCount === 0}
+            disabled={bulkBusy || !UNI_MCP_ENDPOINTS.some(isRegistered)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:bg-[var(--color-surface)] disabled:opacity-30"
           >
             <X size={12} />
@@ -403,6 +413,11 @@ export function UniMcpModal({ open, onClose }: Props) {
                 <div className="text-[11px] text-[var(--color-muted)] mb-1.5">
                   {e.description}
                 </div>
+                {isOff(e) && (
+                  <div data-uni-mcp-off="" className="mb-1.5 text-[11.5px] text-[var(--color-text)]">
+                    {t(canConnect(e) ? "mcp.claudeOff" : "mcp.claudeOffKey")}
+                  </div>
+                )}
                 <div className="flex items-center gap-1.5">
                   {!e.noAuth && (
                     <input

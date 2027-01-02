@@ -468,19 +468,83 @@ it("許可の画面の印は、その申し込みだけの物。断った後や�
   expect([mark()!.checked, box()!.checked]).toEqual([true, false]);
   await allow();
   expect(mark()!.checked).toBe(false);
-  // 一覧で入れて、切る
-  await press("[data-phone-card] [data-desk-auto]");
-  expect(mark()!.checked).toBe(true);
-  await press("[data-desk-request] [data-desk-auto]");
-  await press("[data-desk-request] [data-desk-auto]");
-  expect(mark()!.checked).toBe(true);
-  await press("[data-phone-card] [data-desk-auto]");
-  expect(mark()!.checked).toBe(false);
   await press("[data-desk-request] .phone-primary");
   await settle();
   await apply("D");
   expect(asked()).toBe(true);
   expect(ownerStatus().deskAuto).toBe(false);
+});
+
+it("許可を聞いている間は、同じ切り替えを2つ並べない。答えたあとは、一覧に、選んだとおりの切り替えを出す", async () => {
+  const marks = () => [...host.querySelectorAll<HTMLInputElement>("[data-desk-auto]")].map((input) => input.checked);
+  await first();
+  await apply("B");
+  expect(marks()).toEqual([true]);
+  // 1台外すとオフに戻る。次の申し込みの画面は、前と同じオンで出す
+  outside("B");
+  await settle();
+  expect(marks()).toEqual([false]);
+  await apply("C");
+  expect(marks()).toEqual([true]);
+  await press("[data-relay-decline]");
+  await settle();
+  expect(marks()).toEqual([false]);
+  // 前に登録した端末が RUNner を開いたときに聞く画面でも同じ
+  await visit("D");
+  expect(marks()).toEqual([true]);
+  await press("[data-desk-request] .phone-primary");
+  await settle();
+  expect(marks()).toEqual([true]);
+});
+
+it("2台以上つないでいるときは、どの番号がどの端末かの確かめ方を出す", async () => {
+  const how = () => host.querySelector("[data-desk-which]")?.textContent ?? "";
+  await first();
+  expect(how()).toBe("");
+  await apply("B");
+  // どちらも「接続中」のときでも見分けられるように、開いたときと閉じたときの両方の変わり方で言う。一覧は数秒おきに読むので、待つことも言う
+  expect(how()).toContain("その端末で RUNner を開くか閉じるかして、数秒待ってください。開くと「接続中」、閉じると「未接続」に変わる行が、その端末です。");
+  // 案内する言葉は、行に出る言葉と同じ
+  const row = () => host.querySelector("[data-relay-approved] .phone-identity")!.textContent;
+  expect(row()).toContain("接続中");
+  pc.view.devices[0].online = false;
+  await settle();
+  expect(row()).toContain("未接続");
+});
+
+it("許可した端末がまだ無いうちは、「スマホから使えます」と言わない", async () => {
+  const heading = () => host.querySelector("[data-phone-state]")!.textContent;
+  await act(async () => { pc.events.get("remote-relay://pulse")!({ payload: pc.scope }); await new Promise((done) => setTimeout(done, 5)); });
+  expect(heading()).toBe("スマホからつなげます");
+  await apply("A");
+  expect(asked()).toBe(true);
+  expect(heading()).toBe("スマホからつなげます");
+  await press("[data-relay-approve]");
+  await settle();
+  expect(joined()).toBe("A");
+  expect(heading()).toBe("スマホから使えます");
+});
+
+it("PC の前で許可した端末には、前に聞かずにつないだときの日時を残さない", async () => {
+  const noted = () => host.querySelectorAll("[data-desk-joined]").length;
+  await first();
+  await apply("B");
+  expect(noted()).toBe(1);
+  // 外してから、許可の画面で許可する
+  outside("B");
+  await settle();
+  await apply("B");
+  await allow();
+  expect([joined(), noted()]).toEqual(["AB", 0]);
+  // 前に登録した端末が RUNner を開いたときに聞く画面でも同じ
+  await act(async () => { setDeskAuto(true, pc.view.gen); });
+  await apply("C");
+  expect(noted()).toBe(1);
+  await act(async () => { forgetDesk(id("C")); });
+  await knock("C");
+  await press("[data-desk-request] .phone-primary");
+  await settle();
+  expect([joined(), noted()]).toEqual(["ABC", 0]);
 });
 
 it("選ぶ所の文は、だれの端末か・知らせること・外すとどうなるかを言う", async () => {

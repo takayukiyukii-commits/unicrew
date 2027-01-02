@@ -55,7 +55,7 @@ export function InspectionReport(props: ReportProps) {
       <div className="uci-diagnostics">
         <p>HTTP　{record.ok ? record.status ?? unknown : unknown}</p>
         <p>{ja ? "コンソール" : "Console"}　{messages ?
-          (ja ? "エラー " + messages.errors + " / 警告 " + messages.warnings :
+          (ja ? `エラー ${messages.errors} / 警告 ${messages.warnings}` :
             messages.errors + " errors / " + messages.warnings + " warnings") : unknown}</p>
         <p>{ja ? "通信" : "Network"}　{network ? (ja ? "全" + network.requests + "件 / 応答なし " + network.failed :
           network.requests + " requests / no response " + network.failed) +

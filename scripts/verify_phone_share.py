@@ -192,7 +192,7 @@ def verify(browser, folder, theme, lang, width, zoom=1):
         expect(panel.locator("[data-phone-qr] rect")).to_have_attribute("fill","white")
         capture(4,"connecting")
         page.evaluate("window.ready=true;beat()")
-        expect(status).to_have_text("スマホから使えます" if lang=="ja" else "Ready on your phone")
+        expect(status).to_have_text("スマホからつなげます" if lang=="ja" else "Ready to connect from your phone")
         capture(5,"ready")
         panel.locator("[data-phone-copy]").click()
         assert page.evaluate("window.copied")==address

@@ -212,8 +212,6 @@ export interface UniProduct {
 export const UNI_PRODUCTS: UniProduct[] = [
   // Services
   { id: "unicore", name: "UNICORE", category: "service", tagline: "Member sites & LMS", taglineJa: "会員サイト・教材販売・コース運営の本体", url: "https://unilinks.uni-core.jp", status: "live" }, // 🚨 uni-core.jp は hub へ308転送される（2026-08-28 実測）ため本体を直指定
-  { id: "unidesk", name: "UNIDESK", category: "service", tagline: "Personal desk & social hub", taglineJa: "個人の作業デスク＋ソーシャル機能（家族・カップル・友人モード）", url: "https://desk.uni-core.jp", status: "live" },
-  { id: "unicarte", name: "UNICARTE", category: "service", tagline: "Coaching & client management", taglineJa: "コーチング・クライアント管理・カルテ記録", url: "https://carte.uni-core.jp", status: "coming-soon" },
   { id: "unihub", name: "UNIHUB", category: "service", tagline: "Team chat for tiny teams", taglineJa: "少人数チーム向けのチャット（Slack 代替・人数課金なし）", url: "https://hub.uni-core.jp", status: "live" },
   { id: "unistep", name: "UNISTEP", category: "service", tagline: "LINE-first marketing automation", taglineJa: "LINE 公式アカウントのステップ配信・自動応答・友だち管理", url: "https://step.uni-core.jp", status: "live" },
   { id: "unibase", name: "UNIBASE", category: "service", tagline: "All-in-one growth toolkit", taglineJa: "5カテゴリ16機能をひとまとめにした成長支援ハブ", url: "https://base.uni-core.jp", status: "coming-soon" },
@@ -239,7 +237,6 @@ export const UNI_PRODUCTS: UniProduct[] = [
   // 🚨 MCP エンドポイント・発行 URL の正本は lib/uni-mcp-endpoints.ts（一括接続が使う方）。
   //    どちらかだけ直すと UI 表示と接続導線がズレる。直すときは必ず両方を照合すること。
   { id: "unicore-mcp", name: "UNICORE MCP", category: "mcp", tagline: "Member-site automation from any AI (10 tools)", taglineJa: "AI から UNICORE の会員・受講状況・教材を操作する MCP（ツール10個）", url: "https://unilinks.uni-core.jp/admin/api-keys", status: "live" },
-  { id: "unidesk-mcp", name: "UNIDESK MCP", category: "mcp", tagline: "Desk + social actions from any AI (44 tools)", taglineJa: "UNIDESK のメモ・タスク・予定を AI から操作する MCP（ツール44個）", url: "https://desk.uni-core.jp/api-keys", status: "live" },
   { id: "unihub-mcp", name: "UNIHUB MCP", category: "mcp", tagline: "Team chat actions from any AI (8 tools)", taglineJa: "UNIHUB のチャンネル投稿・検索・タスクを AI から操作する MCP（ツール8個）", url: "https://hub.uni-core.jp/app/settings/api-keys", status: "live" },
   { id: "unistep-mcp", name: "UNISTEP MCP", category: "mcp", tagline: "LINE step delivery from any AI (13 tools)", taglineJa: "UNISTEP の LINE 配信・シナリオを AI から制御する MCP（ツール13個）", url: "https://step.uni-core.jp/api-keys", status: "live" },
   { id: "unipost-mcp", name: "UNIPOST MCP", category: "mcp", tagline: "X scheduling from any AI (8 tools)", taglineJa: "UNIPOST の X 予約投稿・投稿管理を AI から行う MCP（ツール8個）", url: "https://post.uni-core.jp/api-keys", status: "live" },
@@ -247,7 +244,6 @@ export const UNI_PRODUCTS: UniProduct[] = [
   { id: "unireach-mcp", name: "UNIREACH MCP", category: "mcp", tagline: "IG/Threads DM ops from any AI (19 tools)", taglineJa: "UNIREACH の DM 送信・シナリオ・Threads 予約を AI から行う MCP（ツール19個）", url: "https://reach.uni-core.jp/api-keys", status: "live" },
   { id: "unipin-mcp", name: "UNIPIN MCP", category: "mcp", tagline: "Bookmark search from any AI", taglineJa: "UNIPIN のブックマーク検索を AI から呼べる MCP", url: null, status: "coming-soon" },
   { id: "uniscan-mcp", name: "UNISCAN MCP", category: "mcp", tagline: "Persona research from any AI", taglineJa: "UNISCAN のペルソナ・市場調査を AI から実行する MCP", url: null, status: "coming-soon" },
-  { id: "unicarte-mcp", name: "UNICARTE MCP", category: "mcp", tagline: "Coaching ops from any AI", taglineJa: "UNICARTE のコーチング業務操作を AI から行う MCP", url: null, status: "coming-soon" },
   { id: "unisign-mcp", name: "UNISIGN MCP", category: "mcp", tagline: "E-signing from any AI", taglineJa: "UNISIGN の電子契約処理を AI から呼べる MCP", url: null, status: "coming-soon" },
 
   // Claude Skills (curated UNI-specific)

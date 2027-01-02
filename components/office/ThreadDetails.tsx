@@ -29,6 +29,7 @@ import type { Office, OfficeRun, Staff } from "@/lib/office/types";
 import { placeCard } from "@/lib/office/card-place";
 import { keepDetailsCard, useDetailsCardClosed } from "@/lib/office/details-card";
 import { ago } from "@/lib/office/github-inbox";
+import { openInquiries } from "@/lib/office/inquiries";
 import { ChatButton } from "./ChatHint";
 import type { ChatNavigation } from "./ChatHeader";
 import { UsagePopup } from "./UsagePopup";
@@ -472,7 +473,7 @@ function Contents({visit, office, offices, run, member, settings, navigation, op
         })}</> : <Row icon={MessagesSquare} onClick={()=>go("threads")}>{t("family.title")}</Row>;
       case "tasks": return <>
         {!hidden.has("assignments") && <Row icon={Activity} onClick={()=>go("assignments")} end={<>{count(working.length)}{arrow}</>}>{t("threadInfo.active")}</Row>}
-        {!hidden.has("inbox") && <Row icon={Inbox} onClick={()=>go("inbox")} end={<>{count(run.inbox.filter(q=>q.reply===null).length,true)}{arrow}</>}>{t("threadInfo.waiting")}</Row>}</>;
+        {!hidden.has("inbox") && <Row icon={Inbox} onClick={()=>go("inbox")} end={<>{count(openInquiries(run),true)}{arrow}</>}>{t("threadInfo.waiting")}</Row>}</>;
       case "usage": return <UsagePopup office={office} run={run} spent={settings.usageSpent === true} codexInWsl={!!codexPlaceFor("codex",settings.codexWsl)}>
         <Gauge size={16} aria-hidden/><span className="details-label">{t("threadInfo.usage")}</span>
         <span className="details-end">{t("threadInfo.tokens",{n:totalTokens(run.usage).toLocaleString()})}{arrow}</span></UsagePopup>;

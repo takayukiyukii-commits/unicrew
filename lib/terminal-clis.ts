@@ -46,7 +46,7 @@ export const TERMINAL_CLIS: TerminalCli[] = [
   { id: "grok", label: "Grok CLI", program: "grok" },
   { id: "opencode", label: "OpenCode", program: "opencode" },
   { id: "qwen", label: "Qwen Code", program: "qwen" },
-  { id: "kimi", label: "Kimi CLI", program: "kimi" },
+  { id: "kimi", label: "Kimi Code CLI", program: "kimi" },
   { id: "goose", label: "Goose", program: "goose", args: ["session"] },
   { id: "antigravity", label: "Antigravity CLI", program: "agy" },
   {

@@ -307,10 +307,10 @@ export async function pathExists(path: string, literalDirectory = false): Promis
   }
 }
 
-export async function readTextFile(path: string, preferLiteral = false): Promise<string> {
+export async function readTextFile(path: string): Promise<string> {
   if (!isTauri()) throw new Error("readTextFile は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
-  return invoke<string>("read_text_file", { path, preferLiteral });
+  return invoke<string>("read_text_file", { path });
 }
 
 /** 右欄の読み込みには作業フォルダーを必ず渡す。別窓は選んだファイルだけを開く。 */
@@ -1723,8 +1723,9 @@ export async function phoneFilesFolder(chat:string):Promise<string|null> {
   if (!isTauri()) return null;
   return (await loadInvoke())<string|null>("phone_files_folder",{chat});
 }
-export async function phoneFilesDrop(chat:string):Promise<void> {
-  if (isTauri()) await (await loadInvoke())("phone_files_drop",{chat});
+/** 会話に届いた資料を消す。返すのは、ほかのアプリが開いていてまだ消せない資料の名前。 */
+export async function phoneFilesDrop(chat:string):Promise<string[]> {
+  return isTauri() ? (await loadInvoke())<string[]>("phone_files_drop",{chat}) : [];
 }
 
 export async function cliProfiles(request:CliChange):Promise<CliEntry[]> {
@@ -2076,6 +2077,10 @@ export interface AddonItem {
   author: string | null;
   /** 説明ページ（plugin.json の homepage / repository）。無ければ null。 */
   homepage: string | null;
+  /** プロジェクト用に入れたプラグインの、そのプロジェクトの場所 */
+  project?: string | null;
+  /** 0.15.0 までに「無効」にしたが、止まっていない MCP */
+  still_on?: boolean;
 }
 
 export async function listClaudePlugins(): Promise<AddonItem[]> {
@@ -2200,10 +2205,11 @@ export async function graphifyUpdate(workspace: string): Promise<string> {
   return invoke<string>("graphify_update", { workspace });
 }
 
-export async function addClaudeMcp(req: McpAddRequest): Promise<void> {
+/** 返すのは、動く状態か。前に無効にした名前なら、無効のまま登録して false。 */
+export async function addClaudeMcp(req: McpAddRequest): Promise<boolean> {
   if (!isTauri()) throw new Error("MCP 追加は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
-  await invoke("add_claude_mcp", { req });
+  return invoke<boolean>("add_claude_mcp", { req });
 }
 
 export async function removeClaudeMcp(name: string): Promise<void> {
@@ -2232,10 +2238,11 @@ export async function uninstallCodexPlugin(id: string): Promise<string> {
   return invoke<string>("uninstall_codex_plugin", { id });
 }
 
-export async function uninstallClaudePlugin(id: string): Promise<string> {
+/** 一覧で選んだ1件だけを消す（同じプラグインを、ほかのプロジェクトにも入れていることがある）。 */
+export async function uninstallClaudePlugin({ id, scope, project }: AddonItem): Promise<string> {
   if (!isTauri()) throw new Error("プラグイン削除は Tauri 環境のみ対応");
   const invoke = await loadInvoke();
-  return invoke<string>("uninstall_claude_plugin", { id });
+  return invoke<string>("uninstall_claude_plugin", { id, scope, project: project ?? null });
 }
 
 export async function addClaudeMarketplace(

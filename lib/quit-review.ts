@@ -2,6 +2,7 @@
  * アプリを止める前の確認。終了キー・通知領域の終了・更新の入れ替えが、同じ判定と同じ窓を使う。
  */
 import { pendingEdits, savingEdits } from "./office/file-edits";
+import { hasReviewDrafts } from "./office/github-actions";
 import { recording } from "./page-recording";
 import { nativeRisks, type QuitRisk } from "./quit-shortcut";
 import { isTauri, quitRisks } from "./tauri";
@@ -11,8 +12,8 @@ type Translate = (key: string, vars?: Record<string, string | number>) => string
 /** この窓の中だけで分かるもの（書きかけ・保存前の変更・録画・確認待ち）。 */
 export function localReview(): { risks: QuitRisk[]; saving: boolean } {
   const risks: QuitRisk[] = [];
-  if (document.querySelector("[data-quit-draft]")) risks.push("draft");
-  // 右の欄の書きかけは、欄を閉じた後も残るので画面の印では分からない。
+  // 右の欄と GitHub の画面の書きかけは、閉じた後も残るので画面の印では分からない。
+  if (document.querySelector("[data-quit-draft]") || hasReviewDrafts()) risks.push("draft");
   if (document.querySelector("[data-quit-edits]") || pendingEdits().length) risks.push("edits");
   if (document.querySelector("[data-quit-work]")) risks.push("agent");
   const phase = recording.read().phase;

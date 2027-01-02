@@ -8,6 +8,7 @@ import { useTranslation } from "@/lib/i18n";
 import { INKS, MAX_MARKS, TOOLS, keyboardPoint, markAt, paintImage, startStroke, within,
   type Drawing, type Ink, type Mark, type Point, type Size, type Tool } from "@/lib/documents/annotation";
 import { imageBlob, imageDimensions } from "@/lib/documents/image";
+import type { ImageMarks } from "@/lib/office/file-edits";
 import { ChatHint } from "../office/ChatHint";
 
 const tools = { draw: PenLine, arrow: ArrowUpRight, line: Minus, region: SquareDashed };
@@ -21,8 +22,12 @@ function InkPath({ item }: { item: Mark }) {
   </g>;
 }
 
-export function ImagePreview({ file, bytes, onDirty }: {
+export function ImagePreview({ file, bytes, onDirty, kept, onMarks }: {
   file: string; bytes: ArrayBuffer; onDirty: (value: boolean) => void;
+  /** 前に開いたときの、保存前の書き込み。 */
+  kept?: ImageMarks;
+  /** 保存前の書き込みが変わった。無くなったら undefined。 */
+  onMarks?: (marks?: ImageMarks) => void;
 }) {
   const { t, locale } = useTranslation();
   const [src, setSrc] = useState("");
@@ -32,22 +37,24 @@ export function ImagePreview({ file, bytes, onDirty }: {
   const image = useRef<HTMLImageElement>(null);
   const [view, setView] = useState<Size>();
   const [zoom, setZoom] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!!kept);
   const [tool, setTool] = useState<Tool>("draw");
   const [ink, setInk] = useState<Ink>("red");
-  const [marks, setMarks] = useState<Mark[]>([]);
+  const [marks, setMarks] = useState<Mark[]>(kept?.marks ?? []);
   const [removed, setRemoved] = useState<Mark[]>([]);
-  const [saved, setSaved] = useState<Mark[]>([]);
+  const [saved, setSaved] = useState<Mark[]>(kept?.saved ?? []);
   const [ghost, setGhost] = useState<Mark | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const draft = useRef<(Drawing & { pointer: number | null }) | null>(null);
   const help = useId();
-  const dirty = !!ghost || marks.length !== saved.length || marks.some((mark, i) => mark !== saved[i]);
+  const unsaved = marks.length !== saved.length || marks.some((mark, i) => mark !== saved[i]);
+  const dirty = !!ghost || unsaved;
 
   useLayoutEffect(() => { onDirty(dirty || busy); }, [onDirty, dirty, busy]);
   useLayoutEffect(() => () => onDirty(false), [onDirty]);
+  useLayoutEffect(() => { onMarks?.(unsaved ? { marks, saved } : undefined); }, [onMarks, unsaved, marks, saved]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };

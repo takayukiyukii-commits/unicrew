@@ -117,12 +117,8 @@ fn ordinary(path: &Path, dir: bool) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
+    if crate::composer_reference::link(&meta) {
+        return false;
     }
     if dir {
         meta.is_dir()

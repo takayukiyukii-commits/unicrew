@@ -14,7 +14,7 @@ vi.mock("@/lib/tauri", () => ({
     disk.onRename();
   },
   fsDelete: async (path: string) => { disk.files.delete(path); },
-  fileTail: async (path: string) => !disk.stuck && disk.files.has(path) ? { text: disk.files.get(path)!, size: 0, modified_ms: 0 } : null,
+  fileTail: async (path: string) => !disk.stuck && disk.files.has(path) ? { text: disk.files.get(path)!, size: 0, modified_ms: 2_000 } : null,
 }));
 
 beforeEach(() => {
@@ -56,6 +56,22 @@ it("前の版が送り待ちに残した題に鍵らしい文字があれば、�
   expect(sent[0].title).toMatch(/^(入力の内容を伏せた作業|Action with private input)$/);
   expect(disk.files.get(box + "u3_c.json")).not.toContain("SYNTHETIC");
   expect(disk.files.get(box + "u3_c.json")).toContain("呼びました");
+});
+
+it("仕上げたゴールのメモも、長さで切る前の全体で確かめてから置く。前の回に置けずに残っていた分も同じ（値は作り物）", async () => {
+  const q = await queue();
+  const folder = "D:/work/0123abcd";
+  const note = JSON.stringify({ summary: `${"あ".repeat(q.DONE_SUMMARY_MAX - 6)}sk-proj-SYNTHETIC0001` });
+  const take = () => q.takeDoneNote(folder, "0123abcd", { at: 1_000, size: 0, mark: "", folder }, () => false, "run.log");
+  disk.files.set(folder + "/run.log", "");
+  disk.files.set(`${folder}/${q.DONE_NOTE_NAME}`, note);
+  const first = await take() as { id: string };
+  disk.files.set(folder + "/.unicrew-done.taking", "u9_left");
+  disk.files.set(folder + "/.unicrew-done.taking-u9_left.json", note);
+  expect(await take()).toMatchObject({ id: "u9_left" });
+  for (const id of [first.id, "u9_left"]) expect(JSON.parse(disk.files.get(`${box}${id}.json`)!)).toEqual({
+    kind: "goal_done", goal_key: "0123abcd", summary: expect.stringMatching(/^(報告の文に、鍵や|This report is hidden)/),
+  });
 });
 
 it("置き場が分からなくても、オフにしたら捨てる（あとでオンにして置き場が見えても送らない）", async () => {

@@ -37,10 +37,15 @@ vi.mock("@/components/WorktreeSettings", () => ({ WorktreeSettings: () => null }
 vi.mock("@/components/Diagnostics", () => ({ Diagnostics: () => null }));
 vi.mock("@/components/AndroidPreview", () => ({ androidAvailable: () => false, AndroidSettings: () => null }));
 const keys = vi.hoisted(() => ({ getApiKeyState: vi.fn(), getOpenAiApiKeyState: vi.fn(), setApiKey: vi.fn(), setOpenAiApiKey: vi.fn() }));
+const ask = vi.hoisted(() => vi.fn(async (_body: string) => true));
+vi.mock("@/lib/ask-user", () => ({ askUser: ask }));
 vi.mock("@/lib/tauri", async (original) => ({ ...(await original<typeof import("@/lib/tauri")>()), isTauri: () => false, ...keys }));
 
 import { SettingsModal } from "@/components/SettingsModal";
+import { draftPrefix } from "@/lib/draft-storage";
 import { setLocale } from "@/lib/i18n";
+import { saveChanges, updateSettings } from "@/lib/settings-store";
+import { loadSettings } from "@/lib/storage";
 import type { AppSettings } from "@/lib/types";
 import type { UnicrewUpdate } from "@/lib/use-unicrew-update";
 
@@ -50,8 +55,8 @@ let host: HTMLDivElement;
 let root: Root;
 const save = vi.fn((_next: AppSettings) => true);
 const guard = vi.fn();
-const open = async () => {
-  await act(async () => root.render(<SettingsModal open appUpdate={appUpdate} settings={settings} onClose={() => {}} onSave={save} onOpenAiGuard={guard} />));
+const open = async (value = settings) => {
+  await act(async () => root.render(<SettingsModal open appUpdate={appUpdate} settings={value} onClose={() => {}} onSave={save} onOpenAiGuard={guard} />));
 };
 const find = <T extends HTMLElement>(id: string) => host.querySelector<T>(`[data-testid="setting-${id}"]`)!;
 const type = async (value: string) => act(async () => {
@@ -121,6 +126,23 @@ it("設定から以前の点検履歴を開ける。節を変えた後に一覧�
   expect(host.textContent).not.toContain(previous.url);
   expect(host.textContent).not.toContain("確認して消す");
   expect(localStorage.getItem(key)).toEqual(JSON.stringify([previous]));
+});
+
+it("設定をまとめて戻しても、保存してある書きかけは消えず、次に開いたときにも残る", async () => {
+  updateSettings({ notifyOnDone: true, rememberDrafts: true });
+  const saved = loadSettings();
+  const drafts = ["one", "two"].map((id) => draftPrefix + JSON.stringify([id, "lead"]));
+  for (const key of drafts) localStorage.setItem(key, key + "の書きかけ");
+  save.mockImplementationOnce((next) => saveChanges(saved, next).ok);
+  await open(saved);
+  const all = [...host.querySelectorAll("button")].find((button) => button.textContent === "表示中の項目をすべて戻す")!;
+  const hint = all.parentElement!.textContent;
+  await act(async () => all.click());
+  expect(drafts.map((key) => localStorage.getItem(key))).toEqual(drafts.map((key) => key + "の書きかけ"));
+  expect(loadSettings().rememberDrafts).toBe(true);
+  expect(loadSettings().notifyOnDone).toBeUndefined();
+  expect(ask.mock.calls).toEqual([["次の設定を既定に戻しますか？\n終わったら知らせる"]]);
+  expect(hint).toContain("「書きかけの文を次回も開く」、保存した鍵、会話は変わりません");
 });
 
 it("前のチャットの設定は画面に出さず、オン・オフはトグルとして読み上げる", async () => {

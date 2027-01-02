@@ -1,12 +1,13 @@
 //! スマホの RUNner から届いた資料の置き場。この PC の中だけに置き、会話ごとに分ける。
 //! 中継と UNIHUB のサーバーには残らない。30日たった物と、合計の上限を超えた分は、古い物から中身を消す。
 //! 名前は、中身の無いファイルとして残す。同じ名前の新しい資料が、前の依頼の「（添付：名前）」を指してしまわないように。
+//! 会話を消したときは、置き場ごと消す。ほかのアプリが開いていて消せない物は、消せるまで確かめ直す。
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tauri::Manager;
 
@@ -22,8 +23,11 @@ const KEEP_BYTES: u64 = 500 * 1024 * 1024;
 const DRAFT_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_DRAFTS: usize = 64;
 const DRAFTS: &str = "_new";
-/// 起動している間に、期限の過ぎた物を見直す間隔。
+/// 消した会話の番号。資料を消し終えるまで、空のファイルで控える。
+const GONE: &str = "_gone";
+/// 起動している間に、期限の過ぎた物を見直す間隔と、消せなかった資料を確かめ直す間隔。
 const TIDY_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const AGAIN: Duration = Duration::from_secs(60);
 
 /// 送っている途中か、会話へ渡した資料。
 struct Draft {
@@ -57,7 +61,7 @@ fn valid_id(id: &str) -> bool {
 
 /// 会話の番号。そのままフォルダの名前にするので、区切りや点を通さない。
 fn valid_chat(chat: &str) -> bool {
-    !chat.is_empty() && chat.len() <= 80 && chat != DRAFTS && chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !chat.is_empty() && chat.len() <= 80 && chat != DRAFTS && chat != GONE && chat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// 文の向きを変える文字や、見えない文字。名前を別の物に見せかけられるので外す。
@@ -172,6 +176,7 @@ impl PhoneFiles {
         }
         let folder = root.join(chat);
         fs::create_dir_all(&folder).map_err(|_| "failed")?;
+        let _ = fs::remove_file(root.join(GONE).join(chat)); // 資料が届いた会話は、消した会話ではない
         let mut kept = Vec::new();
         for id in ids {
             let draft = drafts.get_mut(id).ok_or("files")?;
@@ -243,14 +248,49 @@ fn tidy(root: &Path, now: SystemTime, kept: &[PathBuf]) {
     }
 }
 
+/// 会話の置き場を消し、消せずに残った資料の名前を返す。
+/// 先に番号を控えるので、消せなくても、途中でアプリを閉じても、次に確かめたときに続きを消せる。
+fn discard(root: &Path, chat: &str) -> Vec<String> {
+    let (folder, marks) = (root.join(chat), root.join(GONE));
+    if folder.symlink_metadata().is_ok() {
+        let _ = fs::create_dir_all(&marks).and_then(|_| File::create(marks.join(chat)));
+    }
+    if fs::remove_dir_all(&folder).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+        return fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    }
+    let _ = fs::remove_file(marks.join(chat));
+    let _ = fs::remove_dir(marks); // 空の時だけ消える
+    Vec::new()
+}
+
+/// 控えてある会話の資料を、もう一度消す。残りが無ければ true。
+fn clear_gone(root: &Path) -> bool {
+    let chats: Vec<_> = fs::read_dir(root.join(GONE)).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect();
+    chats.iter().filter(|chat| valid_chat(chat)).fold(true, |done, chat| discard(root, chat).is_empty() && done)
+}
+
+/// 消し残しが無くなるまで、確かめ直す。動くのは同時に1本だけ。
+fn keep_clearing(root: PathBuf) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if !RUNNING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            while !clear_gone(&root) {
+                std::thread::sleep(AGAIN);
+            }
+            RUNNING.store(false, Ordering::Release);
+        });
+    }
+}
+
 pub fn root(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_local_data_dir().ok().map(|dir| dir.join("phone-files"))
 }
 
-/// 起動のときと、起動したままの間は数時間ごとに、期限の過ぎた物を片付ける。
+/// 起動のときと、起動したままの間は数時間ごとに、期限の過ぎた物と、消した会話の残りを片付ける。
 pub fn keep_tidy(app: &tauri::AppHandle) {
     let (Some(root), files) = (root(app), app.state::<Arc<PhoneFiles>>().inner().clone()) else { return };
     std::thread::spawn(move || loop {
+        keep_clearing(root.clone());
         sweep(&mut files.0.lock().unwrap_or_else(|e| e.into_inner()), &root, SystemTime::now(), &[]);
         std::thread::sleep(TIDY_EVERY);
     });
@@ -298,17 +338,20 @@ pub async fn phone_files_folder(window: tauri::WebviewWindow, chat: String) -> R
     quietly(move || folder(&root, &chat).map(|path| path.to_string_lossy().into_owned())).await
 }
 
-/// 会話を消したときに、その会話に届いた資料も消す。
+/// 会話を消したときに、その会話に届いた資料も消す。返すのは、ほかのアプリが開いていてまだ消せない資料の名前。
 #[tauri::command]
-pub async fn phone_files_drop(window: tauri::WebviewWindow, chat: String) -> Result<(), String> {
+pub async fn phone_files_drop(window: tauri::WebviewWindow, chat: String) -> Result<Vec<String>, String> {
     let root = owned(&window)?;
     if !valid_chat(&chat) {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    quietly(move || match fs::remove_dir_all(root.join(chat)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("failed".to_string()),
-        _ => Ok(()),
-    }).await?
+    quietly(move || {
+        let left = discard(&root, &chat);
+        if !left.is_empty() {
+            keep_clearing(root);
+        }
+        left
+    }).await
 }
 
 #[cfg(test)]

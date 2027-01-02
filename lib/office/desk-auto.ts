@@ -70,3 +70,8 @@ export function noteJoined(host: string, device: string, at = Date.now()) {
   const value = load(host);
   if (value) save({ ...value, joined: { ...value.joined, [device]: at } });
 }
+/** PC の前で許可した端末。前に聞かずにつないだときの時刻が残っていると、今回も聞かなかったように見えるので消す。 */
+export function noteAllowed(host: string, device: string) {
+  const value = load(host);
+  if (value?.joined[device]) save({ ...value, joined: Object.fromEntries(Object.entries(value.joined).filter(([id]) => id !== device)) });
+}

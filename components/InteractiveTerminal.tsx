@@ -73,7 +73,8 @@ import {
   classifyClaudeTitle,
   looksLikeWaiting,
 } from "@/lib/claude-title";
-import { isAwaitingChoice, showsChoiceMenu, showsNumberedAsk } from "@/lib/terminal-model";
+import { awaitsAnswer, mayPressEnter } from "@/lib/terminal-model";
+import { registerScreen } from "@/lib/terminal-screen";
 import { showsDefaultEffortBadge } from "@/lib/terminal-effort";
 import {
   parseShellEvents,
@@ -755,6 +756,7 @@ export function InteractiveTerminal({
     let io: IntersectionObserver | undefined;
     let linkProvider: { dispose(): void } | undefined;
     let unPasteGuard: (() => void) | undefined;
+    let unScreen: (() => void) | undefined;
     // 見えない文字の確認を出している間は、ターミナルに打った文字を待たせる（貼り付けより先に届いて順番が入れ替わらないように）
     // 見えない文字の確認を出している間は、貼り付けと打った文字を1本の列に並べ、来た順に送る。
     // 確認が閉じた貼り付けから順に流し、まだ閉じていない貼り付けの後ろは待たせる
@@ -1025,23 +1027,40 @@ export function InteractiveTerminal({
         idleRecheck = setTimeout(() => {
           idleRecheck = null;
           if (disposed) return;
-          if (!titleTracker.isWorking() && !showsChoiceMenu(readScreen())) onClaudeIdleRef.current?.();
+          if (!titleTracker.isWorking() && !asking()) onClaudeIdleRef.current?.();
         }, 3000);
       };
       let titleSeenSent = false;
       let settleTimer: ReturnType<typeof setTimeout> | null = null;
-      const readScreen = (): string => {
+      /** いま見えている画面。細いペインで折り返した行は、つないで1行にする。toCursor＝打っている行まで */
+      const readScreen = (toCursor = false): string => {
         try {
           const b = term.buffer.active;
-          const lines: string[] = [];
-          for (let i = Math.max(0, b.length - term.rows); i < b.length; i++) {
-            lines.push(b.getLine(i)?.translateToString(true) ?? "");
+          let text = "";
+          let first = Math.max(0, b.length - term.rows);
+          // いま打っている行が長く、頭が画面の上へ流れていれば、その頭から読む（50行まで）。ほかの行は、見えている所だけを読む
+          let line = b.baseY + b.cursorY;
+          while (line > first && b.getLine(line)?.isWrapped) line--;
+          if (line === first) for (let n = 0; n < 50 && first > 0 && b.getLine(first)?.isWrapped; n++) first--;
+          for (let i = first; i < (toCursor ? b.baseY + b.cursorY + 1 : b.length); i++) {
+            const row = b.getLine(i);
+            text += (i === first || row?.isWrapped ? "" : "\n") + (row?.translateToString(true) ?? "");
           }
-          return lines.join("\n");
+          return text;
         } catch {
           return "";
         }
       };
+      /** 送った文字を上の帯へ写す（画面を読むのではなく、送った文字を正本にする）。パスワードなどの答えは写さない */
+      const cliOf = () => cliIdRef.current ?? (kind === "shell" ? "shell" : "claude");
+      const pinInput = (d: string) => {
+        const screen = /[\r\n]/.test(d) ? readScreen(true) : "";
+        const shell = cliOf() === "shell";
+        setEcho((prev) => feedInput(prev, d, screen, shell));
+      };
+      // 一斉送信などが、送る直前にこの画面を見る（確認の答えを待っている端末へ Enter を送らない）
+      if (paneKey) unScreen = registerScreen(paneKey, { read: () => readScreen(), typed: () => readScreen(true), drawn: () => new Promise((done) => term!.write("", done)) });
+      const asking = () => awaitsAnswer(readScreen(), cliOf());
       term.onTitleChange((title: string) => {
         const wasWorking = titleTracker.isWorking();
         titleTracker.feed(title, Date.now());
@@ -1057,7 +1076,7 @@ export function InteractiveTerminal({
           if (disposed) return;
           const worked = titleTracker.settle(Date.now());
           // 確認待ち（許可の選択肢が出ている）は「作業中」側に数える（設計 R10）。手が空いたときだけ知らせる
-          if (!titleTracker.isWorking() && !showsChoiceMenu(readScreen())) onClaudeIdleRef.current?.();
+          if (!titleTracker.isWorking() && !asking()) onClaudeIdleRef.current?.();
           if (worked === null) return;
           // 止まった後も出力が続くか少し見る（確認待ちは「●」の点滅で出力が続く）
           const before = outputCountRef.current;
@@ -1069,7 +1088,7 @@ export function InteractiveTerminal({
             const blinks = outputCountRef.current - before;
             onClaudeStopRef.current?.({
               workedMs: worked,
-              waiting: looksLikeWaiting(blinks) || isAwaitingChoice(readScreen()),
+              waiting: looksLikeWaiting(blinks) || asking(),
               instruction,
             });
           }, CLAUDE_BLINK_WINDOW_MS);
@@ -1491,8 +1510,7 @@ export function InteractiveTerminal({
                   }
                 })();
                 if (!bracketed && kind === "claude" && normalized.includes("\r")) {
-                  // onData を経由しない経路なので、ここでも写し取る
-                  setEcho((prev) => feedInput(prev, normalized));
+                  pinInput(normalized); // onData を経由しない経路なので、ここでも写し取る
                   void ptyWriteText(id, "\x1b[200~" + normalized + "\x1b[201~");
                 } else {
                   pasteNow(pasted);
@@ -1517,7 +1535,10 @@ export function InteractiveTerminal({
         // 🚨 起動直後に書き込むと、シェルが端末を初期化する前で入力が捨てられる
         //    ことがある。最初の出力（＝プロンプトが出た合図）を見てから少し待って流す。
         if (pendingInputRef.current && inputTimerRef.current === undefined) {
-          inputTimerRef.current = setTimeout(() => {
+          inputTimerRef.current = setTimeout(async () => {
+            // 起動したシェルが先に何かを聞いていたら流さない（文と Enter が、その答えになってしまう）
+            await new Promise<void>((done) => term.write("", done));
+            if (asking()) cancelPendingTask();
             inputTimerRef.current = undefined;
             const text = pendingInputRef.current;
             pendingInputRef.current = undefined; // 1 回きり
@@ -1765,8 +1786,8 @@ export function InteractiveTerminal({
       };
       const handleData = (d: string) => {
         recheckIdleSoon();
-        // 許可の確認が出ている間は「送信」を Enter に変えない（選択中の「はい」を押してしまう）
-        if (isVoiceSendArmed() && d && !d.startsWith("\x1b") && !/[\r\n]/.test(d) && !isAwaitingChoice(readScreen())) {
+        // 確認が出ている間は「送信」を Enter に変えない（選択中の答えを押してしまう）
+        if (isVoiceSendArmed() && d && !d.startsWith("\x1b") && !/[\r\n]/.test(d) && mayPressEnter(readScreen(), cliOf())) {
           const cut = cutVoiceSend(voiceTail, d);
           if (cut.send) {
             voiceTail = "";
@@ -1774,7 +1795,7 @@ export function InteractiveTerminal({
             const out = "\x7f".repeat(cut.backspaces) + cut.forward + "\r";
             void ptyWriteText(id, out);
             countSent(out);
-            setEcho((prev) => feedInput(prev, out));
+            pinInput(out);
             setTuiThumbTop(TUI_THUMB_MAX_TOP);
             try {
               onWorkInputRef.current?.();
@@ -1794,8 +1815,7 @@ export function InteractiveTerminal({
         } catch {
           /* noop */
         }
-        // 送った指示を写し取る（画面を読むのではなく、送った文字を正本にする）
-        setEcho((prev) => feedInput(prev, d));
+        pinInput(d);
         // 文字入力・Enter で claude(TUI) は自動的に最下部へ戻るため、
         // 推定つまみも最下部へ同期する（ESC始まりの制御列は除外）。
         if (d && !d.startsWith("\x1b")) setTuiThumbTop(TUI_THUMB_MAX_TOP);
@@ -1808,7 +1828,7 @@ export function InteractiveTerminal({
       term.onData((d: string) => {
         const voice = spoken(d);
         if (voice) armVoiceSend(); // 話している間は、聞き取りと下の守りを切らさない
-        if (voice && showsNumberedAsk(readScreen())) {
+        if (voice && asking()) {
           voiceTail = "";
           const to = currentPttTarget();
           const target = (to?.id === `pane:${paneKey}` && to.label) || tRef.current("ptt.target.terminal");
@@ -2001,6 +2021,7 @@ export function InteractiveTerminal({
       } catch {
         /* noop */
       }
+      unScreen?.();
       if (fitTimer !== undefined) clearTimeout(fitTimer);
       if (inputTimerRef.current !== undefined) {
         clearTimeout(inputTimerRef.current);

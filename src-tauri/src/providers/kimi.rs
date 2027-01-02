@@ -9,7 +9,7 @@
 //! server。docs: <https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/reference/kimi-acp.md>、
 //! 2026-12-16 確認）。Zed / JetBrains 等の ACP-compatible エディタからも同経路で動かせる。
 //!
-//! 認証は Kimi CLI 側が OAuth で扱う（`kimi login` で完了 → CLI が自前で credentials を保存）。
+//! 認証は Kimi Code CLI 側が OAuth で扱う（`kimi login` で完了 → CLI が自前で credentials を保存）。
 //! UNICREW 側は env 注入もキー管理も持たない。
 //!
 //! インストールは公式のスクリプト（https://code.kimi.ai/kimi-code/ の install.ps1 / install.sh）。

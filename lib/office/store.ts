@@ -756,7 +756,7 @@ function serializeRun(run: OfficeRun) {
     // ACP では道具の名前に引数が入ることがあるので、名前も鍵らしければ残さない。
     return { ...p, toolName: maskStoredToolName(p.toolName), text: "", complete: undefined, private: undefined };
   });
-  return JSON.stringify({ ...run, log:markPaused(run), staff, permissions, unsentNote: undefined, unsentAsked: undefined });
+  return JSON.stringify({ ...run, log:markPaused(run), staff, permissions, unsentNote: undefined, unsentAsked: undefined, inquiries: undefined });
 }
 
 /** 新しい会話の履歴を先に保存する。元の会話の保存先や照合先は切り替えない。 */

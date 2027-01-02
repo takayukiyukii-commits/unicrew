@@ -139,7 +139,7 @@ export function tagLabel(tag: string, lang: "ja" | "en" = "ja"): string {
     fx: "fx",
     opencode: "OpenCode",
     qwen: "Qwen Code",
-    kimi: "Kimi CLI",
+    kimi: "Kimi Code CLI",
     goose: "Goose",
     agy: "Antigravity",
     terminal: lang === "ja" ? "ターミナル" : "Terminal",

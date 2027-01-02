@@ -99,6 +99,16 @@ describe("返事待ちの間に別の仕事を受ける", () => {
     expect(w.run.staff[w.a.id].status).toBe("working");
   });
 
+  it("返事を待つ間に受けた仕事も、行を分けて書いた鍵（作り物）があれば、題を伏せる印を付ける", () => {
+    const w = world();
+    w.reply(w.lead.id, ask(agentAddress(w.a), "見出し案を3つ"));
+    w.boss("テスト環境を確認して。\nAPIキー\nabc12345");
+    w.reply(w.lead.id, `${ask(agentAddress(w.b), "確認して")}\n[[新規]]`);
+    expect(w.run.usage.title).toContain("テスト環境");
+    expect(w.run.usage.titlePrivate).toBe(true);
+    expect(w.run.jobs![0].titlePrivate).toBe(false);
+  });
+
   it("「A を直して」は新しい仕事にしない：取りまとめ役が [[対象:1]] を選べば、A の続きとして扱う", () => {
     const w = world();
     w.reply(w.lead.id, ask(agentAddress(w.a), "見出し案を3つ"));

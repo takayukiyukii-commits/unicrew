@@ -134,7 +134,8 @@ describe("頼んだ時刻", () => {
     expect(send({ t: "boss", text: "続けて", at: 30 })).toBe(10);
     expect(send({ t: "inquiry", text: "お客さんの相談", at: 40 })).toBe(10);
     const id = o.staff.find((s) => s.lead)!.id;
-    // 手が空いて、預かっていた分をまとめて渡した
-    expect(send(ev(id, { kind: "result", subtype: "success" }, 50))).toBe(40);
+    // 手が空くと、預かっていた指示を渡す。相談は、その次の番に1件だけで渡す
+    expect(send(ev(id, { kind: "result", subtype: "success" }, 50))).toBe(30);
+    expect(send(ev(id, { kind: "result", subtype: "success" }, 60))).toBe(40);
   });
 });

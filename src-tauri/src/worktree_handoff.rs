@@ -238,14 +238,7 @@ pub(super) fn destinations(top: &Path, files: &[String], additions: &[String]) -
             path.push(part);
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) => {
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::fs::MetadataExt;
-                        if meta.file_attributes() & 0x400 != 0 {
-                            return false;
-                        }
-                    }
-                    if meta.is_symlink() || canonical(&path).as_ref() != Ok(&path) {
+                    if crate::composer_reference::link(&meta) || canonical(&path).as_ref() != Ok(&path) {
                         return false;
                     }
                     if parts.peek().is_some() {

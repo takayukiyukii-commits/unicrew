@@ -299,7 +299,8 @@ export const SETTINGS: readonly SettingDef[] = [
   // 17 プライバシーと合言葉
   { id: "measurements", section: "privacy", labelKey: "settingsItem.measurements", icon: "ChartColumn", keywords: ["集計", "利用時間", "起動", "計測", "OpenTelemetry", "OTLP", "metrics", "session time"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   { id: "telemetry", section: "privacy", labelKey: "settingsItem.telemetry", icon: "RadioTower", keywords: ["匿名", "anonymous", "起動情報", "usage", "送信", "telemetry", "プライバシー", "privacy"], scope: "device", store: { kind: "local", key: "unicrew.sendAnonymousUsage" }, bulkResettable: false },
-  { id: "rememberDrafts", section: "privacy", labelKey: "settingsItem.rememberDrafts", icon: "FilePenLine", keywords: ["下書き", "書きかけ", "再起動", "draft", "remember"], scope: "device", store: { kind: "app", key: "rememberDrafts" }, defaultValue: undefined, bulkResettable: true },
+  // 切ると保存してある書きかけも消えるので、まとめて戻す中には入れない
+  { id: "rememberDrafts", section: "privacy", labelKey: "settingsItem.rememberDrafts", icon: "FilePenLine", keywords: ["下書き", "書きかけ", "再起動", "draft", "remember"], scope: "device", store: { kind: "app", key: "rememberDrafts" }, defaultValue: undefined, bulkResettable: false },
   { id: "recordDoneWork", section: "privacy", labelKey: "settingsItem.recordDoneWork", icon: "ClipboardCheck", keywords: ["RUNner", "ランナー", "UNIHUB", "済んだ仕事", "終えた仕事", "finished", "done", "送信", "プライバシー", "privacy"], scope: "device", store: { kind: "app", key: "recordDoneWork" }, defaultValue: undefined, bulkResettable: true },
   { id: "apiKey", section: "privacy", labelKey: "settingsItem.apiKey", icon: "KeyRound", keywords: ["合言葉", "api key", "apiキー", "鍵", "key", "パスワード", "音声", "voice", "Anthropic"], scope: "device", store: { kind: "none" }, bulkResettable: false },
   // 18 動作と保存

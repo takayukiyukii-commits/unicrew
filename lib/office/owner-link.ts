@@ -1,6 +1,6 @@
 import { DeskBridge, deskCode, type DeskAsk } from "../remote/desk/bridge";
 import type { DeskSource } from "./desk/source";
-import { autoJoins, checkAutoJoin, forgetAutoJoin, noteJoined, offersAutoJoin, resetAutoJoin, setAutoJoin } from "./desk-auto";
+import { autoJoins, checkAutoJoin, forgetAutoJoin, noteAllowed, noteJoined, offersAutoJoin, resetAutoJoin, setAutoJoin } from "./desk-auto";
 import { notify } from "../notices";
 import { showToast } from "../toast";
 import { isTauri } from "../tauri";
@@ -136,6 +136,7 @@ async function tellJoined(host:string,device:string){
 export function allowDesk(scope:string,device:string,control:boolean,last:boolean){
   if(!ui.share?.desk||ui.share.id!==scope)return;
   deskBridge?.enroll(device,control);
+  if(ui.profile?.host)noteAllowed(ui.profile.host,device);
   if(last&&ui.open)deskAllowed();
 }
 function deskAllowed(){
@@ -375,6 +376,7 @@ async function startRelay(started:Sharing,now:number){
           opened=!ui.open;
           set({deskAsk,open:true});
         }else if(ui.deskAsk){
+          if(result==="allowed"&&ui.profile?.host)noteAllowed(ui.profile.host,ui.deskAsk.device);
           set({deskAsk:undefined,...(opened?{open:false}:{})});
           opened=false;
           if(result==="allowed")deskAllowed();

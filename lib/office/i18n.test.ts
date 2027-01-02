@@ -156,7 +156,7 @@ describe("sample language", () => {
     expect(approval.approval).toEqual({ title: "Finished work (version 1)", body: "The work is ready for your review.", file: "C:/test/index.html" });
     expect(parseLeadDirectives(send("差し戻し")).approval?.title).toBe("Finished work (version 2)");
     expect(parseLeadDirectives(send("は OK です")).done).toBe(true);
-    expect(parseLeadDirectives(send("お客さんからの相談")).reply).toContain("Thank you for your inquiry");
+    expect(parseLeadDirectives(send("お客さんからの相談")).replies[0]).toContain("Thank you for your inquiry");
     f.office.staff = [f.office.staff[0]];
     expect(parseLeadDirectives(send("Start")).plain).toContain("continue with this task");
     demo.dispose();

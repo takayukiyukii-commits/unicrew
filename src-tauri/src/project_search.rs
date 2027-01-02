@@ -1,6 +1,10 @@
 //! T3 Code 64fe9a63 project.ts と WorkspaceSearchIndex.ts の検索条件・件数を参照。
 //! 手元の作業場所だけを検索する。Git に渡すのは固定の一覧取得だけ。検索語は引数にしない。
-use super::{composer_reference::link, side_review::relative, worktree_handoff::limited};
+use super::{
+    composer_reference::{link, online_only},
+    side_review::relative,
+    worktree_handoff::limited,
+};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -221,7 +225,8 @@ impl Search {
         Ok(true)
     }
 
-    fn checked_path(&self, file: &str, limit_size: bool) -> Option<PathBuf> {
+    /// reading＝中身を読む前に調べる。大きすぎる物と、読むとダウンロードが始まる物を除く。
+    fn checked_path(&self, file: &str, reading: bool) -> Option<PathBuf> {
         let mut path = self.folder.clone();
         let mut parts = file.split('/').peekable();
         while let Some(part) = parts.next() {
@@ -231,7 +236,8 @@ impl Search {
                 return None;
             }
             if parts.peek().is_none()
-                && (!meta.is_file() || (limit_size && meta.len() > FILE_LIMIT))
+                && (!meta.is_file()
+                    || (reading && (meta.len() > FILE_LIMIT || online_only(&meta))))
             {
                 return None;
             }

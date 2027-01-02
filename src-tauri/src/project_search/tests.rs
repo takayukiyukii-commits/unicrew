@@ -110,6 +110,33 @@ async fn plain_folder_limits_hidden_files_binary_nested_repos_and_links() {
     }
 }
 
+// OneDrive の「オンラインのみ」のファイルは、探しただけでダウンロードを始めない。名前からは見つかる。
+#[cfg(windows)]
+#[tokio::test]
+async fn files_kept_online_are_found_by_name_but_never_opened_by_a_text_search() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE};
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["手元.md", "オンラインのみ.md"] {
+        fs::write(tmp.path().join(name), "proposal").unwrap();
+    }
+    let online = tmp.path().join("オンラインのみ.md");
+    let wide: Vec<u16> = online.as_os_str().encode_wide().chain([0]).collect();
+    assert_ne!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) },
+        0
+    );
+    let found = scan(tmp.path(), literal("proposal")).await;
+    let paths: Vec<_> = found.matches.iter().map(|hit| hit.path.as_str()).collect();
+    assert_eq!(paths, ["手元.md"]);
+    assert_eq!((found.searched, found.skipped), (1, 1));
+    let folder = tmp.path().to_string_lossy().into_owned();
+    let named = names(folder, "オンライン".into(), Arc::default())
+        .await
+        .unwrap();
+    assert_eq!(named.paths, ["オンラインのみ.md"]);
+}
+
 #[tokio::test]
 async fn literal_whitespace_case_word_regex_and_invalid_fallback() {
     let tmp = tempfile::tempdir().unwrap();

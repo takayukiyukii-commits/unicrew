@@ -17,6 +17,7 @@ pub mod observability;
 mod attention;
 mod agent_session;
 mod model_catalog;
+mod claude_addons;
 mod claude_details;
 mod tool_switches;
 mod mcp_names;
@@ -266,7 +267,7 @@ async fn read_image_as_data_url(path: String) -> Result<String, String> {
 //    ~/.claude.json の mcpServers は次回起動時に自動で拾われる。
 //  - 4種を統一スキーマで扱い、フロントの 1 コンポーネントで描画できるようにする。
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct AddonItem {
     pub id: String,
     pub name: String,
@@ -282,6 +283,12 @@ pub struct AddonItem {
     pub author: Option<String>,
     /// 説明ページ（plugin.json の homepage / repository）。UIの「くわしく」リンク用。
     pub homepage: Option<String>,
+    /// プロジェクト用に入れたプラグインの、そのプロジェクトの場所
+    #[serde(default)]
+    pub project: Option<String>,
+    /// 0.15.0 までに「無効」にしたが、止まっていない MCP
+    #[serde(default)]
+    pub still_on: bool,
 }
 
 fn home_dir() -> Result<std::path::PathBuf, String> {
@@ -317,7 +324,15 @@ fn percent_decode_utf8(input: &str) -> String {
     }
 }
 
+/// 読む・開く・在るかを見るときの場所。%XX が入った名前の物が本当に在れば、それを使う。
+/// 無いときだけ、%XX を文字に戻した名前（古い記録や、AI が書いたリンクの形）とみなす。
+/// 🚨 消す・名前を変える・作る・書くときは、渡された名前のまま（`user_path(path, false)`）にする。
+///    読み替えると、同じフォルダにある別のファイルを消したり、書き換えたりする。
 fn expand_user_path(input: &str) -> std::path::PathBuf {
+    let literal = user_path(input, false);
+    if !input.contains('%') || std::fs::symlink_metadata(&literal).is_ok() {
+        return literal;
+    }
     user_path(input, true)
 }
 
@@ -426,9 +441,11 @@ fn list_claude_plugins() -> Result<Vec<AddonItem>, String> {
                             kind: "plugin".into(),
                             source: "claude".into(),
                             path,
-                            category: None,
-                            author: None,
-                            homepage: None,
+                            project: entry
+                                .get("projectPath")
+                                .and_then(|s| s.as_str())
+                                .map(|s| s.to_string()),
+                            ..Default::default()
                         });
                     }
                 }
@@ -498,6 +515,7 @@ fn collect_skills_from(dir: &std::path::Path, scope: &str, source: &str) -> Vec<
             category: Some("skill".into()),
             author: None,
             homepage: None,
+            ..Default::default()
         });
     }
     out
@@ -516,69 +534,22 @@ fn list_claude_skills(workspace: Option<String>) -> Result<Vec<AddonItem>, Strin
 
 #[tauri::command]
 fn list_claude_mcp() -> Result<Vec<AddonItem>, String> {
-    let home = home_dir()?;
-    let claude_json_path = home.join(".claude.json");
-    let v = match read_json_file(&claude_json_path) {
-        Some(v) => v,
-        None => return Ok(Vec::new()),
-    };
-    let servers = match v.get("mcpServers").and_then(|s| s.as_object()) {
-        Some(s) => s,
-        None => return Ok(Vec::new()),
-    };
-    let enabled_list: Vec<String> = v
-        .get("enabledMcpjsonServers")
-        .and_then(|x| x.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let disabled_list: Vec<String> = v
-        .get("disabledMcpjsonServers")
-        .and_then(|x| x.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut out: Vec<AddonItem> = Vec::new();
-    for (name, cfg) in servers {
-        let kind_str = cfg
-            .get("type")
-            .and_then(|s| s.as_str())
-            .unwrap_or("stdio")
-            .to_string();
-        let cmd = cfg
-            .get("command")
-            .and_then(|s| s.as_str())
-            .or_else(|| cfg.get("url").and_then(|s| s.as_str()))
-            .unwrap_or("")
-            .to_string();
-        let enabled = if !enabled_list.is_empty() {
-            enabled_list.iter().any(|x| x == name)
-        } else {
-            !disabled_list.iter().any(|x| x == name)
-        };
-        out.push(AddonItem {
-            id: name.clone(),
-            name: name.clone(),
-            namespace: Some(kind_str),
-            version: None,
-            enabled,
+    Ok(claude_addons::servers(&home_dir()?)?
+        .into_iter()
+        .map(|server| AddonItem {
+            id: server.name.clone(),
+            name: server.name,
+            namespace: Some(server.kind),
+            enabled: server.on,
             scope: "user".into(),
-            description: Some(cmd),
+            description: Some(server.target),
             kind: "mcp".into(),
             source: "claude".into(),
-            path: None,
             category: Some("mcp".into()),
-            author: None,
-            homepage: None,
-        });
-    }
-    Ok(out)
+            still_on: server.still_on,
+            ..Default::default()
+        })
+        .collect())
 }
 
 fn read_codex_config() -> Option<toml::Value> {
@@ -619,6 +590,7 @@ fn list_codex_plugins() -> Result<Vec<AddonItem>, String> {
                 category: None,
                 author: None,
                 homepage: None,
+                ..Default::default()
             });
         }
     }
@@ -640,93 +612,15 @@ pub struct McpAddRequest {
     pub headers: Option<HashMap<String, String>>,
 }
 
-/// ~/.claude.json の `mcpServers` に新規 MCP サーバーを追加（同名は上書き）。
+/// ~/.claude.json の `mcpServers` に新規 MCP サーバーを追加（同名は上書き）。返すのは、動く状態か。
 #[tauri::command]
-fn add_claude_mcp(req: McpAddRequest) -> Result<(), String> {
-    let home = home_dir()?;
-    let path = home.join(".claude.json");
-    let mut v: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
-        Err(_) => serde_json::json!({}),
-    };
-    if !v.is_object() {
-        v = serde_json::json!({});
-    }
-    let obj = v.as_object_mut().unwrap();
-    if !obj.contains_key("mcpServers")
-        || !obj.get("mcpServers").map(|x| x.is_object()).unwrap_or(false)
-    {
-        obj.insert("mcpServers".into(), serde_json::json!({}));
-    }
-    let servers = obj.get_mut("mcpServers").unwrap().as_object_mut().unwrap();
-    let mut entry = serde_json::Map::new();
-    match req.kind.as_str() {
-        "stdio" => {
-            let cmd = req
-                .command
-                .ok_or_else(|| "stdio タイプには command が必要です".to_string())?;
-            entry.insert("type".into(), serde_json::Value::String("stdio".into()));
-            entry.insert("command".into(), serde_json::Value::String(cmd));
-            if let Some(args) = req.args {
-                entry.insert(
-                    "args".into(),
-                    serde_json::Value::Array(
-                        args.into_iter().map(serde_json::Value::String).collect(),
-                    ),
-                );
-            }
-        }
-        "sse" | "http" => {
-            let url = req
-                .url
-                .ok_or_else(|| "sse/http タイプには url が必要です".to_string())?;
-            entry.insert("type".into(), serde_json::Value::String(req.kind.clone()));
-            entry.insert("url".into(), serde_json::Value::String(url));
-        }
-        _ => return Err(format!("未対応の MCP タイプ: {}", req.kind)),
-    }
-    if let Some(env) = req.env {
-        let mut env_obj = serde_json::Map::new();
-        for (k, val) in env {
-            env_obj.insert(k, serde_json::Value::String(val));
-        }
-        entry.insert("env".into(), serde_json::Value::Object(env_obj));
-    }
-    if let Some(headers) = req.headers {
-        let mut h = serde_json::Map::new();
-        for (k, val) in headers {
-            h.insert(k, serde_json::Value::String(val));
-        }
-        entry.insert("headers".into(), serde_json::Value::Object(h));
-    }
-    servers.insert(req.name, serde_json::Value::Object(entry));
-    let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    write_json_atomic(&path, &pretty)?;
-    Ok(())
+fn add_claude_mcp(req: McpAddRequest) -> Result<bool, String> {
+    claude_addons::add_server(&home_dir()?, req)
 }
 
 #[tauri::command]
 fn remove_claude_mcp(name: String) -> Result<(), String> {
-    let home = home_dir()?;
-    let path = home.join(".claude.json");
-    let mut v: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
-        Err(_) => return Ok(()),
-    };
-    if let Some(obj) = v.as_object_mut() {
-        if let Some(servers) = obj.get_mut("mcpServers").and_then(|x| x.as_object_mut()) {
-            servers.remove(&name);
-        }
-        // 各種 enabled/disabled リストからも除去
-        for key in ["enabledMcpjsonServers", "disabledMcpjsonServers"] {
-            if let Some(arr) = obj.get_mut(key).and_then(|x| x.as_array_mut()) {
-                arr.retain(|x| x.as_str() != Some(&name));
-            }
-        }
-    }
-    let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    write_json_atomic(&path, &pretty)?;
-    Ok(())
+    claude_addons::remove_server(&home_dir()?, &name)
 }
 
 // ---------- Codex MCP 1-click ----------
@@ -771,6 +665,7 @@ fn list_codex_mcp() -> Result<Vec<AddonItem>, String> {
                 category: None,
                 author: None,
                 homepage: None,
+                ..Default::default()
             });
         }
     }
@@ -913,6 +808,8 @@ fn toggle_codex_mcp(name: String, enabled: bool) -> Result<(), String> {
 
 /// JSON を atomic に書き込む（監査R2）。同一ディレクトリの一時ファイルへ全量書き→
 /// flush→rename で置換する。書き込み途中失敗で既存ファイルが空/半端になるのを防ぐ。
+/// 置き換えは OS の1回の操作で行う（Windows の rename も、あるファイルを置き換える）。
+/// 先に元のファイルを消すことはしない。置き換えに失敗したとき、両方なくなるため。
 fn write_json_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = path
@@ -926,15 +823,18 @@ fn write_json_atomic(path: &std::path::Path, contents: &str) -> Result<(), Strin
         f.flush().map_err(|e| e.to_string())?;
         let _ = f.sync_all();
     }
-    // Windows は既存ファイルがあると rename が失敗するため、成功優先で置換する
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                e.to_string()
-            })
+    // ほかのアプリが一瞬つかんでいるときは、少し待ってやり直す
+    let mut waits = [20, 60, 150].into_iter();
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => match waits.next() {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                None => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.to_string());
+                }
+            },
         }
     }
 }
@@ -1039,11 +939,20 @@ fn validate_github_repo(repo: &str) -> Result<(), String> {
 /// 念のため出力の失敗マーカー「✘」も補助判定に使う（成功出力には出ない）。
 /// ※当初「exit=0 で偽成功」と観測したのは `| head` 越しに測った誤り（head の
 ///   終了コードを拾っていた）。
-async fn run_claude_plugin_cmd(subcommand: &str, id: &str) -> Result<String, String> {
+async fn run_claude_plugin_cmd(
+    subcommand: &str,
+    id: &str,
+    at: Option<(&str, Option<&str>)>,
+) -> Result<String, String> {
     let mut cmd = build_silent_command("claude");
-    cmd.arg("plugin")
-        .arg(subcommand)
-        .arg(id)
+    cmd.arg("plugin").arg(subcommand).arg(id);
+    if let Some((scope, project)) = at {
+        cmd.arg("--scope").arg(scope);
+        if let Some(folder) = project {
+            cmd.current_dir(folder);
+        }
+    }
+    cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1107,7 +1016,7 @@ async fn run_claude_marketplace_update(marketplace_id: &str) -> Result<String, S
 async fn install_claude_plugin(id: String) -> Result<String, String> {
     let id_trim = id.trim();
     validate_plugin_id(id_trim)?;
-    match run_claude_plugin_cmd("install", id_trim).await {
+    match run_claude_plugin_cmd("install", id_trim, None).await {
         Ok(out) => Ok(out),
         Err(first_err) => {
             // 大小文字差に強くする（監査MED 2026-08-28）
@@ -1119,7 +1028,7 @@ async fn install_claude_plugin(id: String) -> Result<String, String> {
                         // update の失敗は握りつぶさず、最終エラーに併記する（監査MED）。
                         // 「更新して再試行したが無かった」と「更新自体に失敗した」は別の病気。
                         let update_result = run_claude_marketplace_update(mp).await;
-                        return run_claude_plugin_cmd("install", id_trim).await.map_err(|e| {
+                        return run_claude_plugin_cmd("install", id_trim, None).await.map_err(|e| {
                             match &update_result {
                                 Ok(_) => format!(
                                     "{}
@@ -1143,17 +1052,31 @@ async fn install_claude_plugin(id: String) -> Result<String, String> {
 
 /// claude CLI 経由でプラグインをアンインストール。
 /// 失敗時は installed_plugins.json を直接編集してフォールバック削除。
+/// 同じプラグインを2つ以上のプロジェクトに入れられるので、押された行の範囲と場所（一覧で返した値）だけを消す。
 #[tauri::command]
-async fn uninstall_claude_plugin(id: String) -> Result<String, String> {
+async fn uninstall_claude_plugin(
+    id: String,
+    scope: String,
+    project: Option<String>,
+) -> Result<String, String> {
     let id_trim = id.trim().to_string();
     validate_plugin_id(&id_trim)?;
+    if !matches!(
+        (scope.as_str(), &project),
+        ("user", None) | ("project" | "local", Some(_))
+    ) {
+        return Err(ui_lang::tr(
+            "このプラグインは、この画面からは削除できません。",
+            "This plug-in can't be removed from this screen.",
+        ));
+    }
     // 本物のサブコマンド `claude plugin uninstall` を使う（2026-08-28 根治。
     // 旧 `--print "/plugin uninstall"` はモデルへの文章になるだけで実行されず、
     // exit=0 の偽成功で early return し、フォールバック削除にも到達しなかった）。
     // 監査R3: CLI 失敗の原因（起動失敗/exit/stderr）を保持し、フォールバックも
     // 失敗したときのエラーに併記する（"claude 不在" 等の本当の原因を失わない）。
     let cli_reason: String;
-    match run_claude_plugin_cmd("uninstall", &id_trim).await {
+    match run_claude_plugin_cmd("uninstall", &id_trim, Some((&scope, project.as_deref()))).await {
         Ok(stdout) => return Ok(stdout),
         Err(e) => {
             cli_reason = e;
@@ -1172,22 +1095,13 @@ async fn uninstall_claude_plugin(id: String) -> Result<String, String> {
             path.display()
         ));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let mut removed = false;
-    if let Some(plugins) = v.get_mut("plugins").and_then(|x| x.as_object_mut()) {
-        if plugins.remove(&id_trim).is_some() {
-            removed = true;
-        }
-    }
+    let removed = claude_addons::drop_plugin(&path, &id_trim, &scope, project.as_deref())?;
     if !removed {
         return Err(format!(
             "アンインストールに失敗しました。{}／プラグイン '{}' は installed_plugins.json にも見つかりませんでした",
             cli_reason, id_trim
         ));
     }
-    let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    write_json_atomic(&path, &pretty)?;
     Ok(format!(
         "プラグイン '{}' を installed_plugins.json から削除しました（CLI 経由は不可だったためファイル直編集）",
         id_trim
@@ -1357,66 +1271,10 @@ fn chrono_now_iso() -> String {
     )
 }
 
-/// ~/.claude.json の `disabledMcpjsonServers` 配列を編集して MCP の有効/無効を切替。
-/// `enabledMcpjsonServers`（明示有効化リスト）が存在する場合はそちらも整合させる。
+/// Claude の MCP を止める・動かす（仕組みは claude_addons.rs）。
 #[tauri::command]
 fn toggle_claude_mcp(name: String, enabled: bool) -> Result<(), String> {
-    let home = home_dir()?;
-    let path = home.join(".claude.json");
-    let mut v: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
-        Err(_) => serde_json::json!({}),
-    };
-    if !v.is_object() {
-        v = serde_json::json!({});
-    }
-    let obj = v.as_object_mut().unwrap();
-
-    fn ensure_array<'a>(
-        obj: &'a mut serde_json::Map<String, serde_json::Value>,
-        key: &str,
-    ) -> &'a mut Vec<serde_json::Value> {
-        if !obj.contains_key(key) || !obj.get(key).map(|x| x.is_array()).unwrap_or(false) {
-            obj.insert(key.to_string(), serde_json::json!([]));
-        }
-        obj.get_mut(key).unwrap().as_array_mut().unwrap()
-    }
-
-    let disabled = ensure_array(obj, "disabledMcpjsonServers");
-    let already_disabled = disabled.iter().any(|x| x.as_str() == Some(&name));
-    if enabled {
-        if already_disabled {
-            disabled.retain(|x| x.as_str() != Some(&name));
-        }
-    } else if !already_disabled {
-        disabled.push(serde_json::Value::String(name.clone()));
-    }
-
-    // enabledMcpjsonServers が登場している場合は、そちら基準のホワイトリスト動作なので
-    // 名前を含める／除外する。存在しなければ作らない（既存の挙動を尊重）。
-    if obj
-        .get("enabledMcpjsonServers")
-        .map(|x| x.is_array())
-        .unwrap_or(false)
-    {
-        let enabled_list = obj
-            .get_mut("enabledMcpjsonServers")
-            .unwrap()
-            .as_array_mut()
-            .unwrap();
-        let already_enabled = enabled_list.iter().any(|x| x.as_str() == Some(&name));
-        if enabled {
-            if !already_enabled {
-                enabled_list.push(serde_json::Value::String(name.clone()));
-            }
-        } else if already_enabled {
-            enabled_list.retain(|x| x.as_str() != Some(&name));
-        }
-    }
-
-    let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    write_json_atomic(&path, &pretty)?;
-    Ok(())
+    claude_addons::set_server(&home_dir()?, &name, enabled)
 }
 
 /// `~/.claude/plugins/marketplaces/<id>/` を walk し、各 marketplace 内の
@@ -1680,6 +1538,7 @@ fn parse_marketplace_json(
                     .and_then(|s| s.as_str())
                     .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
                     .map(|s| s.to_string()),
+                ..Default::default()
             });
         }
         // 1 個見つかれば終わり
@@ -1922,6 +1781,7 @@ fn parse_plugin_json(
         category,
         author,
         homepage,
+        ..Default::default()
     })
 }
 
@@ -2572,7 +2432,7 @@ async fn apply_addon_update(
             validate_plugin_id(id_trim)?;
             // 本物のサブコマンド `claude plugin update`（2026-08-28 根治。
             // 旧 --print 経由は実行されない偽成功だった）。反映には再起動が要る。
-            run_claude_plugin_cmd("update", id_trim).await
+            run_claude_plugin_cmd("update", id_trim, None).await
         }
         "skill" | "codex_marketplace" => {
             // skill / codex marketplace どちらも git ディレクトリのフォルダ更新で同じ動作。
@@ -4966,36 +4826,41 @@ async fn agent_stop(
 // ---------- Lightweight FS helpers (workspace-scoped is enforced by the Agent SDK cwd) ----------
 
 #[tauri::command]
-async fn read_text_file(path: String, prefer_literal: Option<bool>) -> Result<String, String> {
-    // 見本を開くときは、名前の一部に %20 などがある実ファイルを優先。
-    // その名前が存在しないときだけ、旧記録にある文字の変換を試す。
-    if prefer_literal == Some(true) && path.contains('%') {
-        let original = user_path(&path, false);
-        match tokio::fs::read_to_string(original).await {
-            Ok(text) => return Ok(text),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.to_string()),
-        }
-    }
-    let p = expand_user_path(&path);
-    tokio::fs::read_to_string(&p)
+async fn read_text_file(path: String) -> Result<String, String> {
+    tokio::fs::read_to_string(expand_user_path(&path))
         .await
         .map_err(|e| e.to_string())
 }
 
+/// 名前に %XX が入ったファイルと、それを文字に戻した名前のファイルが並んでいても、選んだほうだけを扱う。
 #[cfg(test)]
 #[tokio::test]
-async fn preview_text_prefers_real_name_before_decoding() {
+async fn names_with_percent_codes_are_kept_as_they_are() {
     let dir = tempfile::tempdir().unwrap();
     let path = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+    let has = |s: &str| dir.path().join(s).exists();
+    // 片方しか無いときは、読むときだけ読み替える（古い記録・AI が書いたリンク）
     std::fs::write(path("見本 .html"), "space").unwrap();
-    let open = || read_text_file(path("見本%20.html"), Some(true));
-    assert_eq!(open().await.unwrap(), "space");
-    std::fs::write(path("見本%20.html"), "percent").unwrap();
-    assert_eq!(open().await.unwrap(), "percent");
-    assert_eq!(read_text_file(path("見本%20.html"), None).await.unwrap(), "space");
+    assert_eq!(read_text_file(path("見本%20.html")).await.unwrap(), "space");
+    assert!(path_exists(path("見本%20.html"), None).await.unwrap());
+    assert!(fs_rename(path("見本%20.html"), "別名.html".into()).await.is_err());
+    assert!(fs_delete(path("見本%20.html")).await.is_err());
+    write_text_file(path("見本%20.html"), "percent".into()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(path("見本 .html")).unwrap(), "space");
+    // 両方あるときは、選んだほう
+    assert_eq!(read_text_file(path("見本%20.html")).await.unwrap(), "percent");
     std::fs::write(path("見本%20.html"), [255u8]).unwrap();
-    assert!(open().await.is_err());
+    assert!(read_text_file(path("見本%20.html")).await.is_err(), "読めないときに、別のファイルを出さない");
+    assert!(fs_rename(path("見本%20.html"), "別名%20.html".into()).await.is_ok());
+    assert!(has("見本 .html") && has("別名%20.html") && !has("見本%20.html"));
+    // フォルダも同じ
+    for name in ["資料%20", "資料 x"] {
+        std::fs::create_dir(path(name)).unwrap();
+    }
+    fs_create_file(path("資料%20"), "a.txt".into()).await.unwrap();
+    fs_create_dir(path("資料%20"), "中".into()).await.unwrap();
+    assert!(has("資料%20/a.txt") && has("資料%20/中"));
+    assert_eq!(list_directory(path("資料%20")).await.unwrap().len(), 2);
 }
 
 #[derive(Debug, Serialize)]
@@ -5328,7 +5193,7 @@ async fn close_editor_window(window: tauri::WebviewWindow) -> Result<(), String>
 
 #[tauri::command]
 async fn write_text_file(path: String, contents: String) -> Result<(), String> {
-    let p = expand_user_path(&path);
+    let p = user_path(&path, false);
     tokio::fs::write(&p, contents)
         .await
         .map_err(|e| e.to_string())
@@ -5380,7 +5245,7 @@ fn validate_entry_name(name: &str) -> Result<&str, String> {
 
 #[tauri::command]
 async fn fs_rename(path: String, new_name: String) -> Result<String, String> {
-    let src = expand_user_path(&path);
+    let src = user_path(&path, false);
     let name = validate_entry_name(&new_name)?.to_string();
     let parent = src
         .parent()
@@ -5398,7 +5263,7 @@ async fn fs_rename(path: String, new_name: String) -> Result<String, String> {
 /// OS のゴミ箱へ移動（完全削除はしない）
 #[tauri::command]
 async fn fs_delete(path: String) -> Result<(), String> {
-    let p = expand_user_path(&path);
+    let p = user_path(&path, false);
     tauri::async_runtime::spawn_blocking(move || trash::delete(&p).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
@@ -5406,7 +5271,7 @@ async fn fs_delete(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn fs_create_file(dir: String, name: String) -> Result<String, String> {
-    let d = expand_user_path(&dir);
+    let d = user_path(&dir, false);
     let name = validate_entry_name(&name)?.to_string();
     let target = d.join(&name);
     if target.exists() {
@@ -5420,7 +5285,7 @@ async fn fs_create_file(dir: String, name: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn fs_create_dir(dir: String, name: String) -> Result<String, String> {
-    let d = expand_user_path(&dir);
+    let d = user_path(&dir, false);
     let name = validate_entry_name(&name)?.to_string();
     let target = d.join(&name);
     if target.exists() {
@@ -7401,7 +7266,7 @@ mod plugin_input_validation_tests {
         let path = dir.join("known.json");
         write_json_atomic(&path, "{\"a\":1}").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}");
-        // 既存があっても上書きできる（Windows の rename 失敗フォールバック確認）
+        // 既存があっても上書きできる
         write_json_atomic(&path, "{\"b\":2}").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"b\":2}");
         // .tmp が残っていない

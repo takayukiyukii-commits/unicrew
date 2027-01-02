@@ -266,7 +266,7 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
   const signalWarning=useSignals(state.keptOffline||!profile?.limits?.outside||(!profile.direct&&!share?.tail)?undefined:profile,open);
   const relayOwner=useRelayOwner(share?.relay?share.id:undefined);
   const pending=(share?.relay?relayOwner.view?.enrollments.length??0:0)+Number(!!state.deskAsk);
-  const status=pending?t("devices.phoneWaiting"):share?t(share.relay?phoneStatusKey(state):retrying?"devices.reconnect":
+  const status=pending?t("devices.phoneWaiting"):share?t(share.relay?phoneStatusKey(state,relayOwner.view?.devices?.length):retrying?"devices.reconnect":
     profile?.phase==="live"?"devices.live":"devices.starting"):notice||(resuming?resumeLabel:signalWarning?t("signals.warning"):!profile?error:undefined);
   const tone=pending?"waiting":!share?resuming&&!notice?"starting":status?"notice":"idle":share.relay?state.relayReady?"ready":"starting":
     !retrying&&profile?.phase==="live"?"ready":"starting";
@@ -329,7 +329,7 @@ export function DevicesPanel({header}:{header?:HTMLElement|null}={}){
               <button type="button" className="phone-button phone-primary" disabled={!!busy} onClick={()=>void shareDesk()}>
                 <Smartphone size={16}/>{getLocale()==="en"?"Use these conversations in RUNner":"RUNnerでも同じ会話を使う"}</button>
             </section>}
-          {share?.desk&&<p role="status">{getLocale()==="en"?"On your phone, open UNIHUB in Safari or Chrome and choose RUNner. Sharing stays on when you switch conversations on this PC.":"スマホの Safari か Chrome で UNIHUB を開き、RUNner を選んでください。PCで別の会話に移っても共有は続きます。"}</p>}
+          {share?.desk&&<p role="status">{getLocale()==="en"?"On your phone, open UNIHUB in Safari or Chrome and choose RUNner. If RUNner is already open there, it updates within about 20 seconds. Sharing stays on when you switch conversations on this PC.":"スマホの Safari か Chrome で UNIHUB を開き、RUNner を選んでください。RUNner をもう開いているときは、20秒ほどで切り替わります。PCで別の会話に移っても共有は続きます。"}</p>}
           {connected&&share?.relay&&<RelayOwner compact view={relayOwner.view} reload={relayOwner.reload}/>}
           {busy&&!share&&busy!=="programInfo"&&<p role="status">{t("devices.working")}</p>}
           {notice&&<p data-owner-notice="" role="status" className="phone-notice"><Bell size={17} aria-hidden/>{notice}</p>}

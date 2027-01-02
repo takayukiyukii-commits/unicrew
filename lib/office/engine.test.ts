@@ -5,7 +5,7 @@ import { beforeDoing, boardOf, emptyRun, reconcileRun, step, waitingForBoss } fr
 import { findStaffByAddress, leadSystemPrompt, memberSystemPrompt, parseLeadDirectives } from "./protocol";
 import { repairRun } from "./store";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
-import type { Office, OfficeAgentEvent, OfficeEffect, OfficeRun } from "./types";
+import type { Office, OfficeAgentEvent, OfficeEffect, OfficeInput, OfficeRun } from "./types";
 
 function office(): Office {
   return buildOffice({ template: OFFICE_TEMPLATES.find((t) => t.id === "site")!, name: "試験の会社", workspace: "D:/work", now: 1000 });
@@ -353,6 +353,21 @@ describe("RUNner に「済んだタスク」として書き込む合図", () => 
     const all = r.effects.filter((e) => e.t === "runner_done").map((e) => (e as { title: string }).title);
     expect(all.at(-1)).toBe("入力の内容を伏せた作業");
     expect(all.every((x) => !x.includes("Bearer"))).toBe(true);
+  });
+
+  // 値はすべて作り物
+  it.each([
+    "次のテスト環境を確認して。\nAPIキー\nabc12345",
+    "管理画面に入って直して。\n\n| 項目 | 値 |\n|---|---|\n| パスワード | BlueMoon! |",
+    "次のテスト環境を確認して。\r\nパスワード\r\n\r\nbluemoonriver",
+  ])("行を分けて書いた鍵も、改行を詰める前の文で見つけて題に出さない（すぐ始めた仕事・預けた仕事）：%s", (said) => {
+    const o = office();
+    const lead = o.staff.find((s) => s.lead)!;
+    const titles = (inputs: OfficeInput[]) => drive(o, emptyRun(o), inputs).effects.flatMap((e) => (e.t === "runner_done" ? [e.title] : []));
+    expect(titles([{ t: "boss", text: said, at: 10 }, ...say(lead.id, "済みました。\n[[完了]]", 20)])).toEqual(["入力の内容を伏せた作業"]);
+    expect(titles([{ t: "boss", text: "一つ目", at: 10 }, { t: "boss", text: said, at: 15 }, ...say(lead.id, "[[完了]]", 20), ...say(lead.id, "済みました。\n[[完了]]", 30)]).at(-1)).toBe("入力の内容を伏せた作業");
+    // 改行や、Web から写した空白が入っていても、鍵の無い指示の題は今までどおり
+    expect(titles([{ t: "boss", text: "パスワードの画面を\u00a0直して。\n\n- 見出し\n- 説明の文", at: 10 }, ...say(lead.id, "済みました。\n[[完了]]", 20)])).toEqual(["パスワードの画面を 直して。 - 見出し - 説明の文"]);
   });
 
   it("預けた指示で始めた仕事の題は、その仕事のあとに預けた別の指示では伏せない", () => {

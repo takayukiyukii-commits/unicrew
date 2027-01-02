@@ -1,6 +1,6 @@
 [package]
 name = "unicrew"
-version = "0.15.0"
+version = "0.15.1"
 description = "UNICREW - AIを動かすことに特化したマルチAIデスクトップ。"
 authors = ["uniLinks / ZUBOLAND"]
 edition = "2021"
@@ -73,7 +73,7 @@ rustls-native-certs = "0.8"
 # 業界標準 ACP（Agent Client Protocol）— Zed 主導のオープンプロトコル。
 # Goose / OpenCode / Codex-acp / Kiro 等の ACP 対応 agent と型付き JSON-RPC で通信する。
 # Sprint 1（2026-05-13）追加。providers/acp_transport.rs と providers/goose.rs から使用。
-agent-client-protocol = { version = "0.11", features = ["unstable_session_usage"] }
+agent-client-protocol = { version = "0.13", features = ["unstable_session_usage"] }
 
 # 対話モード PTY（VSCode 統合ターミナルと同じく本物の対話 CLI を擬似端末で動かす）。
 # ハイブリッド方針 B の土台。providers/ とは独立。

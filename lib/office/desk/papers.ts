@@ -1,4 +1,5 @@
 import { getLocale } from "../../i18n";
+import { notify } from "../../notices";
 import { FILE_NAME, type Why } from "../../remote/desk/contract";
 import { phoneFilePut, phoneFilesDrop, phoneFilesFolder, phoneFilesPlace } from "../../tauri";
 import { officeT } from "../i18n";
@@ -61,10 +62,12 @@ export async function paperFolder(chat: string): Promise<string | undefined> {
   return folders.get(chat);
 }
 
+/** 会話と一緒に、届いた資料も消す。ほかのアプリが開いている物は、閉じたあとで Rust が消すので、残っていることだけ知らせる。 */
 export async function dropPapers(chat: string) {
   folders.delete(chat);
   try {
-    await phoneFilesDrop(chat);
+    const left = await phoneFilesDrop(chat);
+    if (left.length) notify({ kind: "warning", body: officeT(left.length === 1 ? "papers.left" : "papers.leftMany", getLocale(), { name: left[0], n: left.length }) });
   } catch {
     console.warn("消した会話に届いていた資料を消せませんでした。期限が来たときに消します");
   }

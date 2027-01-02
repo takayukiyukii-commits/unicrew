@@ -33,7 +33,7 @@ UNICREW は、AI に仕事を頼む **チャット**（起動時の画面）と�
 
 **ターミナルと RUNner**
 
-- **ターミナル** — 1ページ6分割×4ページで CLI を操作します。選択した文字は「AI に渡す」でチャットに送れます。ペインで開けるAI＝Claude / Codex / Gemini CLI / Grok CLI / OpenCode / Qwen Code / Kimi CLI / Goose / Antigravity CLI / Muse Code（Windows では Muse Code (Windows) と Muse Code (WSL) から選択）/ Pi / fx（Windows は WSL）/ Cursor Agent（Windows を除く）。ペインの見出しの AI の名前を押すと、そのペインの中で別の AI に切り替えられます（同じ場所で開き直し、いまの会話は終わります。作業フォルダはそのペインで最後に分かっているフォルダを使い（シェル統合を入れていないと cd の移動は追えません）、無くなっていればいつもの作業フォルダで開きます。ターミナルで開く OpenCode は、OpenCode 自身の設定のまま動きます）
+- **ターミナル** — 1ページ6分割×4ページで CLI を操作します。選択した文字は「AI に渡す」でチャットに送れます。ペインで開けるAI＝Claude / Codex / Gemini CLI / Grok CLI / OpenCode / Qwen Code / Kimi Code CLI / Goose / Antigravity CLI / Muse Code（Windows では Muse Code (Windows) と Muse Code (WSL) から選択）/ Pi / fx（Windows は WSL）/ Cursor Agent（Windows を除く）。ペインの見出しの AI の名前を押すと、そのペインの中で別の AI に切り替えられます（同じ場所で開き直し、いまの会話は終わります。作業フォルダはそのペインで最後に分かっているフォルダを使い（シェル統合を入れていないと cd の移動は追えません）、無くなっていればいつもの作業フォルダで開きます。ターミナルで開く OpenCode は、OpenCode 自身の設定のまま動きます）
 - **RUNner連動** — このPCにあるRUNnerの記録を読み、仕事の進み具合をサイドバーの「RUNner」に流します。そこから［止める］と［追加の指示］を出せます。仕事が終わったあとは「この仕事に入る」で、同じAIとの会話の続きをターミナルで開けます。［承認依頼を確認］を押すと、アプリ内にご本人専用のRUNner画面が開きます。
 - **自分の端末につなぐ（受付の開始前）**　PC の会話を、スマホや別の PC から続ける機能です。いまは一部の方だけで試していて、受付は始めていません。受付を始めるまで、ほかの方は UNICREW から UNIHUB にサインインできません。手元の機能は、サインインしなくても使えます。スマホや PC のブラウザから始める会話は、PC で決めた「自動で進める度合い」で始まります。端末では、それより確認の多い度合いに変えて始めることもできます
 - **報告を見せる（受付の開始前）**　招待した相手に、選んだ報告と受け入れたコメントを見せる機能です。上の受付が始まってから使えます。招待された人は会話全体を読んだり、PC や AI を操作したりできません
@@ -120,7 +120,7 @@ Tauri + Next.js / React
 
 ### 配布バイナリ
 
-Windows は[最新版](https://github.com/takayukiyukii-commits/unicrew/releases/latest)、Mac と Linux は [0.12.4](https://github.com/takayukiyukii-commits/unicrew/releases/tag/v0.12.4) のファイルをダウンロードして、インストールしてください。0.15.0 は Windows だけに出しています。
+Windows は[最新版](https://github.com/takayukiyukii-commits/unicrew/releases/latest)、Mac と Linux は [0.12.4](https://github.com/takayukiyukii-commits/unicrew/releases/tag/v0.12.4) のファイルをダウンロードして、インストールしてください。0.15.1 は Windows だけに出しています。
 
 | OS | ファイル |
 |---|---|
@@ -297,7 +297,7 @@ Codex は任意です。使う場合は設定で導入・ログインを確認�
 - 配布物に付いている **minisign 署名（`.sig`）を検証してから**適用します。署名が合わないものは適用されません
 - Windows 版は Authenticode 署名済みの実行ファイルに対して更新署名を作っているため、
   **手元で差し替えたビルドでは更新が通りません**（正規の配布物だけが更新される設計です）
-- Mac と Linux の 0.12.4 で［アップデートを確認］を押すと、「更新の確認に失敗しました（ネットワークをご確認ください）」と出ます。0.15.0 に Mac と Linux のファイルが無いためで、故障ではありません。0.12.4 をそのままお使いください。
+- Mac と Linux の 0.12.4 で［アップデートを確認］を押すと、「更新の確認に失敗しました（ネットワークをご確認ください）」と出ます。0.15.1 に Mac と Linux のファイルが無いためで、故障ではありません。0.12.4 をそのままお使いください。
 
 ## データはどこに保存されるか
 
@@ -403,20 +403,20 @@ PC の中で完結させたいときは、OpenCode がこの PC の Ollama に�
 
 ### 商標について
 
-UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / xAI / Anysphere, Inc. / Meta Platforms, Inc. / Block, Inc. / sst / Zed Industries / AWS Inc. / Earendil / Ollama / GitHub, Inc. とは無関係の独立したクライアントアプリ**です。
+UNICREW は **Anthropic, PBC / OpenAI, Inc. / Google LLC / Alibaba / Moonshot AI / SpaceXSI（旧 xAI） / Anysphere, Inc. / Meta Platforms, Inc. / LF Projects, LLC / Anomaly / Zed Industries / AWS Inc. / Earendil / Ollama / GitHub, Inc. とは無関係の独立したクライアントアプリ**です。
 
 - Claude / Anthropic は Anthropic, PBC の商標です。
 - ChatGPT / Codex / GPT / Whisper は OpenAI, Inc. の商標です。
 - Gemini / Antigravity は Google LLC の製品・商標です。
 - Qwen は Alibaba Group の商標です。
 - Kimi / Moonshot は Moonshot AI の商標です。
-- Grok は xAI の製品です。
-- Cursor は Anysphere, Inc. の製品です。
+- Grok / Grok Build は SpaceXSI（旧 xAI）の製品です。
+- Cursor は Anysphere, Inc.（SpaceX の傘下）の製品です。
 - Muse Code は Meta Platforms, Inc. の製品です。
 - Ollama は Ollama の OSS プロジェクトです。
 - GitHub は GitHub, Inc. の商標です。
-- Goose は Block, Inc. の OSS プロジェクトです。
-- OpenCode は sst の OSS プロジェクトです。
+- Goose は Agentic AI Foundation（Linux Foundation）の OSS プロジェクトです。
+- OpenCode は Anomaly の OSS プロジェクトです。
 - Codex-ACP は Zed Industries, Inc. の OSS プロジェクトです。
 - Kiro は AWS / kirodotdev の製品です。
 - Pi は Earendil の製品です。
@@ -441,7 +441,7 @@ AI とモデルを選ぶ所、設定の「AI の接続とモデル」、契約�
 AIから動かせるマーケティングの道具。UNICREW の「ファイル」→「UNI 製品 MCP 一括接続…」から
 まとめて登録すると、UNICREW 上の AI にこれらの操作を任せられます。
 
-[UNIHUB](https://hub.uni-core.jp) ／ [UNIPOST](https://post.uni-core.jp) ／ [UNISTEP](https://step.uni-core.jp) ／ [UNIREACH](https://reach.uni-core.jp) ／ [UNICORE](https://unilinks.uni-core.jp) ／ [UNIDESK](https://desk.uni-core.jp)
+[UNIHUB](https://hub.uni-core.jp) ／ [UNIPOST](https://post.uni-core.jp) ／ [UNISTEP](https://step.uni-core.jp) ／ [UNIREACH](https://reach.uni-core.jp) ／ [UNICORE](https://unilinks.uni-core.jp)
 
 ---
 

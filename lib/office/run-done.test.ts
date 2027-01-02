@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { TASK_UNSENT_MAX, takeDroppedTasks, acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, pendingDoneBases, DONE_WAIT_MS } from "./run-done";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { getLocale, setLocale } from "../i18n";
+import { DONE_SUMMARY_MAX, TASK_UNSENT_MAX, takeDroppedTasks, acceptDoneNote, enterMark, folderId, taskQueueUnsaved, runStartedSince, loadTaskQueue, markTaskSent, queueTaskDone, loadEntered, markEntered, DONE_HOWTO_NAME, DONE_NOTE_NAME, doneHowto, doneHowtoArgs, donePath, doneResults, goalDoneBody, parseDoneNote, runBaseOf, settleDone, taskDoneBody, trackDone, pendingDoneBases, DONE_WAIT_MS } from "./run-done";
 import { resumeCommand } from "./run-resume";
 
 const CL = "6f1c2a9e-1b2c-4d3e-8f90-0a1b2c3d4e5f";
@@ -25,6 +26,43 @@ describe("UNICREW だけで終わった仕事を RUNner に書き込む（run-do
     expect(queued.title).toMatch(/^(入力の内容を伏せた作業|Action with private input)$/);
     expect(queued.summary).toBe("呼びました");
     expect(new TextEncoder().encode(goalDoneBody("1a2b3c4d", "あ".repeat(5000))!).length).toBeLessThanOrEqual(8192);
+  });
+
+  it("報告に鍵らしい文字があれば、RUNner へ渡す文の全体を伏せる（値は作り物）", () => {
+    const locale = getLocale();
+    onTestFinished(() => setLocale(locale));
+    setLocale("ja");
+    const key = "sk-proj-SYNTHETIC0001";
+    const hidden = "報告の文に、鍵やパスワードらしい文字があったため、内容を伏せました。";
+    const report = `設定を直しました。\nAPI_KEY=${key} を入れました。`;
+    // 長さで切ると鍵の頭だけが残る報告も、切る前の全体で確かめる。
+    const long = `${"あ".repeat(DONE_SUMMARY_MAX - 6)}${key}`;
+    for (const said of [report, long, "パスワード：himitsu-0001", "-----BEGIN PRIVATE KEY-----\nabc",
+      // AI の報告は、見出しを太字・コード・表にし、鍵の名前を日本語で書く
+      "**パスワード**：himitsu", "- **Password**: himitsu", "APIキー：himitsu", "ＡＰＩ キー： himitsu", "`API_KEY` = himitsu", "**アクセスキー（初回だけ）**: himitsu",
+      "| 項目 | 値 |\n|---|---|\n| パスワード | himitsu-0001 |", "| 項目 | 値 |\n|---|---|\n| パスワード | Himitsu! |", "| 項目 | 説明 | 値 |\n|---|---|---|\n| **APIキー** | 本番用 | `himitsuhimitsu` |", "### パスワード\n\n```\nhimitsu-0001\n```", "ID は admin、初期パスワードは「himitsu-0001」です。", "トークンを himitsu-0001 に変えました。", "暗証番号は 1234 です。",
+      "本番の鍵 sk_live_Himitsu00010001 を入れました。",
+    ]) {
+      for (const body of [taskDoneBody("設定を直して", said, 0)!, goalDoneBody("1a2b3c4d", said)!]) {
+        expect(JSON.parse(body).summary, said).toBe(hidden);
+        expect(body).not.toMatch(/sk-pro|himitsu|BEGIN|1234 /i);
+      }
+    }
+    for (const [n, title] of ["管理画面のパスワードは himitsu-0001 です。入って直して", "次を確認して。\nAPIキー\nhimitsu0001"].entries()) {
+      expect(JSON.parse(taskDoneBody(title, "直しました", 0)!).title).toBe("入力の内容を伏せた作業");
+      // 送り待ちとして PC に残す題も、伏せてから残す（改行を詰めた後では見つからなくなるため）
+      expect(queueTaskDone(`office8:${n}`, `u8_title${n}`, title, "直しました", 10_000)).toBe(true);
+      expect(loadTaskQueue(10_001).find((x) => x.key === `office8:${n}`)!.title).toBe("入力の内容を伏せた作業");
+      markTaskSent(`office8:${n}`, 10_001);
+    }
+    // 送り待ちとして PC に残す文も、伏せてから残す。
+    expect(queueTaskDone("office9:1", "u9_secret", "設定を直して", report, 10_000)).toBe(true);
+    expect(loadTaskQueue(10_001).find((x) => x.key === "office9:1")!.summary).toBe(hidden);
+    expect(localStorage.getItem("unicrew.run.taskdone.v2")).not.toContain(key);
+    markTaskSent("office9:1", 10_001);
+    // 鍵の話をしているだけの報告は、そのまま渡す。
+    for (const plain of ["API キーの入れ方の説明を、設定の画面に足しました。👨‍💻", "**パスワードの変更**：画面を直しました。パスワードは8文字以上にしました。", "トークンは `localStorage` に残します。トークンの数を 12,000 から減らしました。", "設定 → プライバシーと合言葉 →「送る」で切れます。\n| token | string |\n| パスワード | 必須 |", "API キーは設定の画面で入れます。hf_hub_download の使い方も書きました。"])
+      expect(JSON.parse(taskDoneBody("説明を足して", plain, 0)!).summary).toBe(plain);
   });
 
   it("AI のメモ：summary が無い・JSON でない物は送らない", () => {

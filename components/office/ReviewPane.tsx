@@ -55,7 +55,7 @@ type ReviewProps = {
 export function ReviewPane(props: ReviewProps) {
   const { request, onBack } = props;
   if (!props.memo && request.comparison === "document" && documentType(request.file)) {
-    return <DocumentPanel file={request.file} workspace={request.workspace} onBack={onBack} />;
+    return <DocumentPanel request={request} onBack={onBack} />;
   }
   return <LineReview {...props} />;
 }

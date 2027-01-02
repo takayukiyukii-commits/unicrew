@@ -59,12 +59,14 @@ import { VoiceInputButton } from "./VoiceInputButton";
 import {
   TERMINAL_MODEL_CHOICES,
   appendTail,
+  awaitsAnswer,
   isAwaitingChoice,
-  sequenceFor,
+  modelCommand,
   splitModelTargets,
   type TerminalModelChoice,
   showsNumberedAsk,
 } from "@/lib/terminal-model";
+import { screenNow, waitUntilDrawn, watchTyping } from "@/lib/terminal-screen";
 import {
   effortLevelsFor,
   supportsEffort,
@@ -192,6 +194,15 @@ export interface WorkDoneDetail {
   /** 最後に送った指示 */
   instruction: string | null;
 }
+
+const paneKeys = (panes: Pane[]) => panes.map((pn) => pn.key).join();
+
+/** 本人に見えている部品か（ターミナルごと隠した・ほかの画面が重なっているときは違う） */
+const isOnTop = (el: HTMLElement | null) => {
+  if (!el) return false;
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return el.contains(el.ownerDocument.elementFromPoint(left + width / 2, top + height / 2));
+};
 
 const newKey = (prefix: string) =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -510,6 +521,8 @@ export function TerminalPanes({
 
   // ── 一斉送信（同じ指示を複数の AI へ同時に投げて見比べる）──────────
   const [broadcastOpen, setBroadcastOpen] = useState(false);
+  /** ボタンで開いたときだけ、すぐ書けるように欄を選ぶ（担当のページから戻って出直したときは、打っている端末から奪わない） */
+  const broadcastFocus = useRef(false);
   const [broadcastText, setBroadcastText] = useState("");
   /**
    * 送信対象から**外した**ペイン（既定は全部が対象）。
@@ -517,7 +530,14 @@ export function TerminalPanes({
    * 自動で対象へ入る＝「増やしたのに届かない」という分かりにくい事故を防げる。
    */
   const [broadcastOff, setBroadcastOff] = useState<Record<string, boolean>>({});
+  const broadcastTextRef = useRef(broadcastText);
+  broadcastTextRef.current = broadcastText;
   const [broadcastBusy, setBroadcastBusy] = useState(false);
+  /** いまの文がもう届いたペイン。確認待ちで残した端末にだけ、答えたあとに送り直せるように覚える（文を変えたら忘れる） */
+  const [broadcastDone, setBroadcastDone] = useState<string[]>([]);
+  /** もう一度送るときの案内と、そのときの並びと送り先。どちらかが変わると、文の番号や「そこにだけ届く」が合わなくなるので出さない */
+  const [broadcastNote, setBroadcastNote] = useState<{ order: string; to: string; text: string }>();
+  const broadcastBar = useRef<HTMLDivElement>(null);
 
   // ── 作業の終わりの見分け（ペインごと。出力の止まり方で判断する）──────────
   const detectorsRef = useRef<Map<string, WorkDetector>>(new Map());
@@ -533,6 +553,8 @@ export function TerminalPanes({
   const resumePendingRef = useRef<Set<string>>(new Set());
   // ペインの中の CLI が終わった回数（押して話す：押してから送るまでに CLI が終わって開き直されたら、新しい相手へは届けない・監査 2026-12-05 第1回）
   const ptyGenRef = useRef<Map<string, number>>(new Map());
+  /** ペインごとの、いま送っている文（終わると次を送る） */
+  const typingRef = useRef<Map<string, Promise<unknown>>>(new Map());
   /**
    * タイトルで終わりを取れるペイン（Claude Code）。ここに入ったペインは
    * 出力量による推測（WorkDetector）では鳴らさない＝誤報を出さない
@@ -592,18 +614,66 @@ export function TerminalPanes({
     return () => clearInterval(timer);
   }, []);
 
+  // ── 文を入れて Enter を押す（一斉送信・モデルの一括切替・押して話す・前の会話の選び直しで同じ道）──
+  /** 確認の答えを待っている端末か。まだ画面の無いペインは、出力の末尾の記録で見る */
+  const waitsForAnswer = useCallback((key: string): boolean => {
+    const screen = screenNow(key);
+    const tail = tailsRef.current.get(key) ?? "";
+    if (screen === null) return isAwaitingChoice(tail) || showsNumberedAsk(tail);
+    const pane = pagesRef.current.flatMap((page) => page.panes).find((pn) => pn.key === key);
+    return awaitsAnswer(screen, pane?.cliId ?? pane?.kind);
+  }, []);
+  /**
+   * 確認が出ている端末には、文も Enter も入れない（選択中の「はい」を、読まないまま押してしまう）。
+   * 文と Enter は分け、文が相手の入力欄に出切ってから押す。続けて届いた Enter は、Claude も Codex も改行として扱い、
+   * 文が入力欄に残ったまま始まらない（0.2秒は、出切った直後の Enter も改行にする Codex のため）。
+   * 同じペインへは1つずつ送る（文と Enter の間に、ほかの操作の文が入らないように）。
+   * 戻り値：sent＝送った／typed＝文だけ入れた（入れるだけの指定・入れた直後に確認が出た）／waiting＝確認待ちなので何も入れていない／
+   * changed＝待つ間に CLI が終わった・開き直された（mark は、頼んだ時の世代）。まだ開いていないペインでは例外になる
+   */
+  const typeLine = useCallback((key: string, line: string,
+    { enter = true, mark = ptyGenRef.current.get(key) ?? 0, gone }: { enter?: boolean; mark?: number; gone?: () => boolean } = {}) => {
+    /** いま入れない訳。画面を読み切れないときも、確認が隠れているかもしれないので入れない */
+    const held = async () => {
+      const drawn = await waitUntilDrawn(key);
+      if (mark !== (ptyGenRef.current.get(key) ?? 0) || gone?.()) return "changed";
+      return drawn && !waitsForAnswer(key) ? null : "waiting";
+    };
+    const send = async () => {
+      const before = await held();
+      if (before) return before;
+      // 起動待ちのタスクが残っていたら取り消す（送る文と混ざって動かないように）
+      cancelPtyTask(ptyIdForPane(key));
+      const shown = watchTyping(key, line);
+      await ptyWriteText(ptyIdForPane(key), line);
+      if (!enter) return "typed";
+      await shown();
+      await new Promise((r) => setTimeout(r, 200));
+      const after = await held();
+      if (after) return after === "waiting" ? "typed" : after;
+      await ptyWriteText(ptyIdForPane(key), "\r");
+      return "sent";
+    };
+    const turn = (typingRef.current.get(key) ?? Promise.resolve()).then(send);
+    typingRef.current.set(key, turn.catch(() => undefined));
+    return turn;
+  }, [waitsForAnswer]);
+  /** 並べた端末へまとめて送る。closed＝まだ開いていない・送る間に終わった */
+  const typeToAll = useCallback((panes: readonly Pane[], line: string) => Promise.all(panes.map((pn) =>
+    typeLine(pn.key, line).then((r) => (r === "changed" ? "closed" as const : r), () => "closed" as const))), [typeLine]);
+
   // ── 音声入力の入力先＝マイクを押したペイン ────────────────────────────
   /** そのペインの端末へフォーカスを当てる（各ペインのヘッダーのマイクから呼ぶ）。 */
-  const focusPaneForVoice = (key: string): PttFocus => {
+  const focusPaneForVoice = useCallback((key: string): PttFocus => {
     // 話した「1」が答えになるので、確認が出ている間は開かない
-    if (showsNumberedAsk(tailsRef.current.get(key) ?? "")) return "waiting";
+    if (waitsForAnswer(key)) return "waiting";
     const ta = document.querySelector<HTMLTextAreaElement>(
       `[data-pane-key="${CSS.escape(key)}"] textarea.xterm-helper-textarea`,
     );
     if (!ta) return false;
     ta.focus();
     return document.activeElement === ta;
-  };
+  }, [waitsForAnswer]);
 
   // ── モデル一括切替（並べた Claude Code へ同じ /model を流す）──────────
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -774,11 +844,15 @@ export function TerminalPanes({
    * 🚨 対象は**アクティブページに限る**。裏ページまで送ると、見ていない
    * ターミナルに勝手に指示が流れて気づけない（24 セッション持てるため）。
    */
-  const broadcastTargets = (
-    pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? []
-  ).filter((pn) => !broadcastOff[pn.key] && !pn.run);
+  const broadcastPanes = pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? [];
+  /** done＝いまの文がもう届いたペイン */
+  const broadcastTo = (done: string[]) => broadcastPanes.filter((pn) => !broadcastOff[pn.key] && !done.includes(pn.key) && !pn.run);
+  const broadcastTargets = broadcastTo(broadcastDone);
+  /** 送っている処理が、送り終わったときの送り先を読む（送っている間に変えられるため） */
+  const broadcastToNow = useRef(broadcastTo);
+  broadcastToNow.current = broadcastTo;
 
-  /** 選んだペインへ同じ文字列を送る（末尾に Enter を付ける）。 */
+  /** 選んだペインへ同じ文を送る。確認の答えを待っている端末には送らず、どれかを知らせて文を残す。 */
   const sendBroadcast = useCallback(async () => {
     let text = broadcastText.trim();
     if (!text || broadcastBusy || activeOwner) return;
@@ -790,33 +864,40 @@ export function TerminalPanes({
       if (choice === "strip") text = stripHiddenChars(text).trim();
       if (!text) return;
     }
-    const targets = (
-      pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? []
-    ).filter((pn) => !broadcastOff[pn.key] && !pn.run);
+    const panes = pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? [];
+    const targets = panes.filter((pn) => !broadcastOff[pn.key] && !broadcastDone.includes(pn.key) && !pn.run);
     if (targets.length === 0) return;
-    // 先のペインへの書き込みを待つ間にも、後のペインで別のタスクを始めない。
-    for (const pn of targets) cancelPtyTask(ptyIdForPane(pn.key));
     setBroadcastBusy(true);
-    let ok = 0;
-    let ng = 0;
-    for (const pn of targets) {
-      try {
-        // まだ一度も表示していないペインは PTY が開いていない＝失敗する。
-        // 黙って落とさず、件数として出す。
-        await ptyWriteText(ptyIdForPane(pn.key), text + "\r");
-        ok++;
-      } catch {
-        ng++;
-      }
-    }
-    setBroadcastBusy(false);
+    // 送っている間に次の文を打ち始めても消さないように、欄は先に空ける
     setBroadcastText("");
-    showToast(
-      ng === 0
-        ? t("terminal.broadcastSent", { n: ok })
-        : t("terminal.broadcastSentPartial", { n: ok, ng }),
-      ng === 0 ? "info" : "error",
-    );
+    setBroadcastNote(undefined);
+    // まだ一度も表示していないペインは PTY が開いていない＝失敗する。黙って落とさず、件数として出す。
+    const results = await typeToAll(targets, text);
+    setBroadcastBusy(false);
+    const of = (result: (typeof results)[number]) => targets.filter((_, i) => results[i] === result);
+    // 送っている間にページを切り替えていたら、文を戻さない（欄はいまのページへ送る欄なので、別の端末に届いてしまう）
+    const moved = activePageIdRef.current !== resolvedActiveId;
+    // 番号は、送ったページのいまの並びで言う（送っている間に閉じたターミナルは言わない）
+    const order = (pagesRef.current.find((pg) => pg.id === resolvedActiveId)?.panes ?? []).map((pn) => pn.key);
+    const here = (list: typeof targets) => list.filter((pn) => order.includes(pn.key));
+    const numbers = (list: typeof targets) => list.map((pn) => order.indexOf(pn.key) + 1).join(", ");
+    const [waiting, typed, ok, ng] = [here(of("waiting")), here(of("typed")), of("sent").length, of("closed").length];
+    const again = waiting.length > 0 && !moved && broadcastTextRef.current === "";
+    const done = again ? [...broadcastDone, ...targets.filter((pn) => !waiting.includes(pn)).map((pn) => pn.key)] : [];
+    if (again) setBroadcastText(text);
+    setBroadcastDone(done);
+    // もう一度押すと、送らなかったターミナルにだけ届くか（送っている間に、送り先を変えていることがある）
+    const to = paneKeys(waiting);
+    const only = again && paneKeys(broadcastToNow.current(done)) === to;
+    const result = (next: string) => [
+      ng > 0 ? t("terminal.broadcastSentPartial", { n: ok, ng }) : ok > 0 ? t("terminal.broadcastSent", { n: ok }) : "",
+      waiting.length > 0 ? t("terminal.broadcastWaiting", { n: waiting.length, panes: numbers(waiting) }) + next : "",
+      typed.length > 0 ? t("terminal.broadcastTyped", { panes: numbers(typed) }) : "",
+      moved && waiting.length + typed.length > 0 ? t("terminal.broadcastMoved") : "",
+    ].filter(Boolean);
+    // もう一度押してもらう案内は、欄の下にだけ出す（右下だと送信のボタンに重なり、送り先を変えても消えない）。欄が見えていなければ、送っていないことだけを右下にも出す
+    if (only) setBroadcastNote({ order: order.join(), to, text: result(t("terminal.broadcastAgain")).join(" ") });
+    if (!only || !isOnTop(broadcastBar.current)) showToast(result(moved || again ? "" : t("terminal.broadcastNotKept")).join("\n"), ok === targets.length ? "info" : "error");
   }, [
     broadcastText,
     broadcastBusy,
@@ -824,6 +905,8 @@ export function TerminalPanes({
     pages,
     resolvedActiveId,
     broadcastOff,
+    broadcastDone,
+    typeToAll,
     t,
   ]);
 
@@ -835,64 +918,42 @@ export function TerminalPanes({
   /**
    * 表示中ページの Claude Code 全部へ `/model <別名>` を流す。
    * 🚨 対象は一斉送信と同じく**アクティブページに限る**（見ていないターミナルを変えない）。
-   * 文字と Enter は分けて送る（lib/terminal-model.ts の sequenceFor 参照）。
+   * 確認の答えを待っている端末には送らない（typeLine）。
    */
   const switchAllModels = useCallback(
     async (model: TerminalModelChoice) => {
       if (modelBusy) return;
-      const { targets, skipped } = splitModelTargets(
-        pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? [],
-      );
+      const panes = pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? [];
+      const { targets, skipped } = splitModelTargets(panes);
       setModelMenuOpen(false);
       if (targets.length === 0) {
         showToast(t("terminal.modelSwitchNoTarget"), "error");
         return;
       }
-      // 許可の確認画面が出ているペインは外す（Enter が「はい」を押してしまう）
-      const waiting = targets.filter((pn) =>
-        isAwaitingChoice(tailsRef.current.get(pn.key) ?? ""),
-      );
-      const sendTo = targets.filter((pn) => !waiting.includes(pn));
-      if (sendTo.length === 0) {
-        showToast(t("terminal.modelSwitchAllWaiting", { n: waiting.length }), "error");
+      setModelBusy(true);
+      const line = modelCommand(model);
+      // ペイン同士は並列に送る（6枚を順に待つと遅い）。まだ一度も表示していないペインは PTY が開いていない
+      const results = await typeToAll(targets, line);
+      setModelBusy(false);
+      const ok = results.filter((r) => r === "sent").length;
+      const ng = results.filter((r) => r === "closed").length;
+      const waiting = results.filter((r) => r === "waiting").length;
+      const typed = targets.filter((_, i) => results[i] === "typed").map((pn) => panes.indexOf(pn) + 1);
+      if (waiting === results.length) {
+        showToast(t("terminal.modelSwitchAllWaiting", { n: waiting }), "error");
         return;
       }
-      setModelBusy(true);
-      const parts = sequenceFor(model);
-      // ペイン同士は並列に送る（6枚を順に待つと遅い）。1ペインの中は順番を守る
-      const results = await Promise.all(
-        sendTo.map(async (pn) => {
-          try {
-            for (let i = 0; i < parts.length; i++) {
-              if (i > 0) await new Promise((r) => setTimeout(r, 150));
-              await ptyWriteText(ptyIdForPane(pn.key), parts[i]);
-            }
-            return true;
-          } catch {
-            // まだ一度も表示していないペインは PTY が開いていない
-            return false;
-          }
-        }),
-      );
-      setModelBusy(false);
-      const ok = results.filter(Boolean).length;
-      const ng = results.length - ok;
-      const base =
-        ng === 0
-          ? t("terminal.modelSwitched", { n: ok, model })
-          : t("terminal.modelSwitchedPartial", { n: ok, ng, model });
-      const extras = [
-        skipped > 0 ? t("terminal.modelSwitchSkipped", { n: skipped }) : "",
-        waiting.length > 0
-          ? t("terminal.modelSwitchWaiting", { n: waiting.length })
-          : "",
-      ].filter(Boolean);
       showToast(
-        extras.length > 0 ? `${base} ${extras.join(" ")}` : base,
-        ng === 0 && waiting.length === 0 ? "info" : "error",
+        [
+          ng > 0 ? t("terminal.modelSwitchedPartial", { n: ok, ng, model }) : ok > 0 ? t("terminal.modelSwitched", { n: ok, model }) : "",
+          skipped > 0 ? t("terminal.modelSwitchSkipped", { n: skipped }) : "",
+          waiting > 0 ? t("terminal.modelSwitchWaiting", { n: waiting }) : "",
+          typed.length > 0 ? t("terminal.broadcastTyped", { panes: typed.join(", ") }) : "",
+        ].filter(Boolean).join(" "),
+        ok === results.length ? "info" : "error",
       );
     },
-    [modelBusy, pages, resolvedActiveId, t],
+    [modelBusy, pages, resolvedActiveId, t, typeToAll],
   );
 
   /**
@@ -1202,23 +1263,13 @@ export function TerminalPanes({
         `pane:${key}`,
         "terminal",
         async (text, send, mark) => {
-          const gen = () => ptyGenRef.current.get(key) ?? 0;
-          if (mark !== undefined && mark !== gen()) return "changed";
-          // AI が許可の確認（はい／いいえ）を待っている＝文字も Enter も入れない（Enter が「はい」を押してしまう・利用者のふりの回 F2）
-          if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "waiting";
           const line = oneLine(text);
-          if (!line) return false;
           try {
-            // 起動待ちのタスクが残っていたら取り消す（話した言葉と混ざって動かないように）
-            cancelPtyTask(ptyIdForPane(key));
-            await ptyWriteText(ptyIdForPane(key), line);
-            if (!send || plainShell) return "inserted";
-            await new Promise((r) => setTimeout(r, 120));
-            // 待っている間に CLI が終わって開き直された＝新しい相手へ Enter を送らない
-            if (mark !== undefined && mark !== gen()) return "changed";
-            // 待っている間に許可の確認が出た＝Enter は押さない（入れただけで止める・監査 ptt-r6）
-            if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) return "inserted";
-            await ptyWriteText(ptyIdForPane(key), "\r");
+            if (!line) return mark !== undefined && mark !== (ptyGenRef.current.get(key) ?? 0) ? "changed" : waitsForAnswer(key) ? "waiting" : false;
+            // 待っている間に CLI が終わって開き直された＝新しい相手へは入れない・Enter も送らない（mark はマイクを押した時の世代）
+            const result = await typeLine(key, line, { enter: send && !plainShell, mark: mark as number | undefined });
+            if (result === "typed") return "inserted";
+            if (result !== "sent") return result;
             try { bumpSendCount(window.localStorage); } catch { /* 数えられなくても困らない */ }
             return true;
           } catch {
@@ -1237,7 +1288,7 @@ export function TerminalPanes({
       );
     });
     return () => offs.forEach((off) => off());
-  }, [paneKeysSig, t]);
+  }, [paneKeysSig, t, typeLine, waitsForAnswer, focusPaneForVoice]);
   useEffect(() => {
     return onResumePane((req) => {
       // 担当の端末を会話に並べている途中でも、通常のページへ移ってから開く
@@ -1348,6 +1399,8 @@ export function TerminalPanes({
           // 同じペインで待っている間にもう一度押されても、2回入れない
           if (resumePendingRef.current.has(key)) return;
           resumePendingRef.current.add(key);
+          // 待つ間に端末が終わった・開き直されたら入れない（立ち上がりきる前の新しい端末に届いてしまう）
+          const mark = ptyGenRef.current.get(key) ?? 0;
           const pg = pages.find((p) => p.panes.some((pn) => pn.key === key));
           if (pg) {
             setActivePageId(pg.id);
@@ -1361,14 +1414,13 @@ export function TerminalPanes({
                 if (!resumePendingRef.current.has(key)) return;
                 if (seenAt === null && tailsRef.current.has(key)) seenAt = Date.now();
                 if (seenAt !== null && Date.now() - seenAt >= 2000) {
-                  // 🚨 確認画面（許可の選択肢）が出ているときに Enter を送ると、それを許可してしまう。送らずに止める
-                  if (isAwaitingChoice(tailsRef.current.get(key) ?? "")) {
-                    showToast(t("crashResume.pickBusy"), "error");
-                    return;
-                  }
                   try {
-                    await ptyWriteText(ptyIdForPane(key), "/resume\r");
-                    guards.dismissCrashKey(key);
+                    const result = await typeLine(key, "/resume", { mark, gone: () => !resumePendingRef.current.has(key) });
+                    // 確認が出ているときは送らずに止める（Enter がその確認に答えてしまう）
+                    if (result === "sent") guards.dismissCrashKey(key);
+                    else if (result === "typed") showToast(t("terminal.broadcastTyped", { panes: paneNumberOf(paneLabelsRef.current.get(key)) ?? "" }), "error");
+                    else if (result === "waiting") showToast(t("crashResume.pickBusy"), "error");
+                    else if (resumePendingRef.current.has(key)) showToast(t("crashResume.pickFailed"), "error");
                     return;
                   } catch {
                     /* まだ開いていない。少し待って試す */
@@ -1649,7 +1701,10 @@ export function TerminalPanes({
           1 && (
           <button
             type="button"
-            onClick={() => setBroadcastOpen((v) => !v)}
+            onClick={() => {
+              broadcastFocus.current = !broadcastOpen;
+              setBroadcastOpen(!broadcastOpen);
+            }}
             className={`p-1 rounded transition ${
               broadcastOpen
                 ? "bg-[var(--color-accent)] text-white"
@@ -2174,12 +2229,21 @@ export function TerminalPanes({
 
       {/* 一斉送信バー。ここに打った文字は、押すまでどのターミナルにも届かない。 */}
       {broadcastOpen && !activeOwner && (
-        <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5">
+        <div ref={broadcastBar} className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5">
           <div className="flex items-center gap-2">
             <Megaphone size={13} className="shrink-0 text-[var(--color-muted)]" />
             <input
+              ref={(el) => {
+                if (!el || !broadcastFocus.current) return;
+                broadcastFocus.current = false;
+                el.focus();
+              }}
               value={broadcastText}
-              onChange={(e) => setBroadcastText(e.target.value)}
+              onChange={(e) => {
+                setBroadcastText(e.target.value);
+                setBroadcastDone([]);
+                setBroadcastNote(undefined);
+              }}
               onKeyDown={(e) => {
                 // 変換を決める Enter では送らない
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -2208,12 +2272,10 @@ export function TerminalPanes({
               {t("terminal.broadcastSend", { n: broadcastTargets.length })}
             </button>
           </div>
-          {/* 送り先の選択。押すと対象から外れる（既定は全部が対象）。 */}
+          {/* 送り先の選択。押すと対象から外れる（既定は全部が対象。いまの文がもう届いた端末は外れて見える）。 */}
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            {(
-              pages.find((pg) => pg.id === resolvedActiveId)?.panes ?? []
-            ).map((pn, i) => {
-              const on = !broadcastOff[pn.key];
+            {broadcastPanes.map((pn, i) => {
+              const on = !broadcastOff[pn.key] && !broadcastDone.includes(pn.key);
               const cli =
                 pn.cliId && pn.cliId !== "claude"
                   ? terminalCliById(pn.cliId)
@@ -2227,9 +2289,10 @@ export function TerminalPanes({
                 <button
                   key={pn.key}
                   type="button"
-                  onClick={() =>
-                    setBroadcastOff((prev) => ({ ...prev, [pn.key]: on }))
-                  }
+                  onClick={() => {
+                    setBroadcastOff((prev) => ({ ...prev, [pn.key]: on }));
+                    setBroadcastDone((prev) => prev.filter((key) => key !== pn.key));
+                  }}
                   aria-pressed={on}
                   className={`rounded-full border px-2 py-0.5 text-[10.5px] transition ${
                     on
@@ -2242,6 +2305,9 @@ export function TerminalPanes({
                 </button>
               );
             })}
+            {broadcastNote?.order === paneKeys(broadcastPanes) && broadcastNote.to === paneKeys(broadcastTargets) && (
+              <p role="alert" data-broadcast-note="" className="min-w-[14rem] flex-1 px-1 text-[11px] leading-[1.45] text-red-700">{broadcastNote.text}</p>
+            )}
           </div>
         </div>
       )}

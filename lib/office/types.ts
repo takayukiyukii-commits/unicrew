@@ -345,6 +345,8 @@ export interface OfficeRun {
   notices: Notice[];
   /** 相談の受け箱（新しいものが先） */
   inbox: Inquiry[];
+  /** 下書きを待っている相談と、それを扱った番（lib/office/inquiries.ts）。その場だけの記録で、保存しない */
+  inquiries?: import("./inquiries").InquiryLink[];
   /** OK が出た時刻（社員が喜ぶ動きのきっかけ）。無ければ 0 */
   cheerAt: number;
   usage: JobUsage;
@@ -538,6 +540,8 @@ export interface LeadTurn {
 
 /** 次の番の予定。choices があれば、取りまとめ役に対象の仕事を選んでもらう。 */
 export interface TurnPlan {
+  /** 前の番の続きとして、アプリが送る知らせの番（宛先の聞き直し・仕事の付け替えなど） */
+  follows?: true;
   choices?: string[];
   title?: string;
   titlePrivate?: boolean;

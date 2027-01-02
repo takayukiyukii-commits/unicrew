@@ -1,11 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { targetOf, sameTarget } from "../routine-target";
+import { agentAddress } from "./agents";
 import { emptyRun, step } from "./engine";
 import { attachWorktree, handoffNeighbors, handoffPair, moveConversation, relocatedRun } from "./handoff";
-import { groupProjects } from "./projects";
+import { jobViews } from "./job-view";
+import { confirmStopped } from "./jobs";
+import { canSeparate, groupProjects } from "./projects";
 import { buildOffice, OFFICE_TEMPLATES } from "./templates";
-import type { Office } from "./types";
+import type { Office, OfficeInput } from "./types";
 
 const work: Office = {
   ...buildOffice({ template: OFFICE_TEMPLATES[0], name: "文書", workspace: "D:/jobs/one/docs", now: 1 }),
@@ -107,5 +110,70 @@ describe("会話と変更を別々に渡す", () => {
     const done = step(reply, office, { t: "agent", staffId: lead, ev: { kind: "result", subtype: "success", usage: {}, cost_usd: 0 }, at: 16 });
     expect(done.run.staff[lead].status).toBe("done");
     expect(done.effects.some((e) => e.t === "preview")).toBe(false);
+  });
+});
+
+describe("止めた仕事の、受け取っていた報告", () => {
+  // 2人に頼み、1人の報告が届いたところで全体を止めた会話。
+  function halted() {
+    const office = buildOffice({ template: OFFICE_TEMPLATES.find((t) => t.id === "site")!, name: "試験", workspace: "D:/work", now: 1 });
+    const boss = office.staff.find((s) => s.lead)!;
+    const [a, b] = office.staff.filter((s) => !s.lead);
+    const given: string[] = [];
+    let run = emptyRun(office);
+    let at = 1000;
+    const send = (input: OfficeInput) => {
+      const r = step(run, office, input, "ja");
+      run = r.run;
+      for (const e of r.effects) if (e.t === "send" && e.staffId === boss.id) given.push([e.before, e.text, e.after].join(""));
+    };
+    const reply = (staffId: string, text: string) => {
+      send({ t: "agent", staffId, ev: { kind: "assistant_text", text }, at: at += 10 });
+      send({ t: "agent", staffId, ev: { kind: "result", subtype: "success", usage: { input_tokens: 5, output_tokens: 2 } }, at: at += 10 });
+    };
+    const ask = (staff: typeof a, text: string) => `[[依頼:${agentAddress(staff)}]]\n${text}\n[[/依頼]]`;
+    send({ t: "boss", text: "トップページの見出しと本文を考えて", at: at += 10, parallel: true });
+    reply(boss.id, `${ask(a, "見出し案")}\n${ask(b, "本文案")}`);
+    reply(a.id, "見出しの報告：案1・案2・案3");
+    send({ t: "stop", at: at += 10 });
+    for (const id of run.stopping ?? []) run = confirmStopped(run, id);
+    return {
+      office, boss,
+      get run() { return run; },
+      /** 続きを頼み、取りまとめ役が前の仕事を選んだときに、取りまとめ役へ渡る文 */
+      resume() {
+        given.length = 0;
+        send({ t: "boss", text: "さっきの続きを進めて", at: at += 10, parallel: true });
+        reply(boss.id, "続きを進めます。[[対象:1]]");
+        return given.join("\n");
+      },
+      move(keep: boolean) {
+        send({ t: "suspend", at: at += 10 });
+        run = relocatedRun(run, keep);
+      },
+    };
+  }
+
+  it("止めただけなら残り、続きを頼むと渡る（元からの動き）", () => {
+    const w = halted();
+    expect(w.run.log.some((m) => m.text.includes("受け取っていた報告は残しています"))).toBe(true);
+    expect(w.resume()).toContain("案1・案2・案3");
+  });
+
+  it.each([["ブランチ・作業場所の切り替え", false], ["フォルダの選び直し", true]])("%sのあとも残り、続きを頼むと渡る", (_name, keep) => {
+    const w = halted();
+    expect(canSeparate(w.run)).toBe(true);
+    w.move(keep);
+    expect(w.run.reports).toHaveLength(1);
+    expect(jobViews(w.run, w.office).map((job) => [job.state, job.reports])).toEqual([["stopped", 1]]);
+    expect(w.run.staff[w.boss.id].started).toBe(false);
+    expect(w.resume()).toContain("案1・案2・案3");
+  });
+
+  it("止めた仕事の物でない報告は、次の場所の仕事に混ぜない", () => {
+    const run = emptyRun(work);
+    run.jobs = [{ id: "halted", staff: [], at: 1, state: "stopped" }, { id: "open", staff: [lead], at: 2 }];
+    run.reports = ["halted", "open", undefined].map((job) => ({ staffId: lead, text: job ?? "番号なし", files: [], failed: false, ...(job ? { job } : {}) }));
+    expect(relocatedRun(run).reports.map((r) => r.text)).toEqual(["halted"]);
   });
 });

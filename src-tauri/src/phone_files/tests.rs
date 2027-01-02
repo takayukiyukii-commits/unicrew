@@ -194,6 +194,61 @@ fn a_lost_file_can_be_sent_again() {
     assert_eq!(files.place(dir.path(), "next", &ids(&[A])), Ok(vec!["a.txt".into()]));
 }
 
+/// ほかのアプリが開いていて消せない資料は、名前を返して番号を控え、閉じたあとで消す。ほかの会話の資料には触らない。
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_goes_once_it_is_closed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let root = dir.path();
+    for (id, chat, name) in [(A, "gone", "見積書.pdf"), (B, "other", "写真.jpg")] {
+        files.put(root, id, name, 1, 0, b"1").unwrap();
+        files.place(root, chat, &ids(&[id])).unwrap();
+    }
+    fs::write(root.join("gone/メモ.txt"), b"2").unwrap();
+    let open = || OpenOptions::new().read(true).share_mode(1).open(root.join("gone/見積書.pdf")).unwrap();
+    let used = open();
+    assert_eq!(discard(root, "gone"), ["見積書.pdf"], "開いていない資料は、すぐに消える");
+    assert!(!clear_gone(root), "まだ開いている");
+    tidy(root, SystemTime::now(), &[]);
+    assert!(root.join(GONE).join("gone").exists(), "期限の片付けは、番号の控えを消さない");
+    drop(used);
+    // アプリを開き直したあとと同じ。頼りにするのは、置き場に残した番号だけ
+    assert!(clear_gone(root));
+    assert!(!root.join("gone").exists() && !root.join(GONE).exists());
+    assert_eq!(read(root, "other", "写真.jpg"), b"1");
+}
+
+/// 消している途中で閉じても、次に開いたときに続きを消す。消した印の無い会話と、置き場の外には触らない。
+#[test]
+fn an_unfinished_removal_is_finished_later() {
+    let (dir, files) = (tempfile::tempdir().unwrap(), PhoneFiles::default());
+    let root = dir.path().join("phone-files");
+    let make = |chat: &str| {
+        fs::create_dir_all(root.join(chat)).unwrap();
+        fs::write(root.join(chat).join("a.txt"), b"1").unwrap();
+    };
+    for chat in ["half", "kept", "../outside"] {
+        make(chat);
+    }
+    assert_eq!(discard(&root, "none"), Vec::<String>::new());
+    assert!(!root.join(GONE).exists(), "資料の無い会話は、番号を控えない");
+    assert!(clear_gone(&root));
+    fs::create_dir_all(root.join(GONE)).unwrap();
+    for mark in ["half", "already-empty", "bad name", DRAFTS] {
+        fs::write(root.join(GONE).join(mark), b"").unwrap();
+    }
+    assert!(clear_gone(&root));
+    assert!(!root.join("half").exists() && !root.join(GONE).join("half").exists() && !root.join(GONE).join("already-empty").exists());
+    assert!(root.join("kept/a.txt").exists() && root.join("../outside/a.txt").exists());
+    // 控えた番号の会話に新しく資料が届いたら、その会話は生きている
+    fs::write(root.join(GONE).join("kept"), b"").unwrap();
+    files.put(&root, A, "b.txt", 1, 0, b"2").unwrap();
+    files.place(&root, "kept", &ids(&[A])).unwrap();
+    assert!(clear_gone(&root) && root.join("kept/b.txt").exists());
+    assert_eq!(files.place(&root, GONE, &ids(&[A])), Err("bad"));
+}
+
 #[test]
 fn finds_the_chat_of_a_session() {
     assert_eq!(chat_of("office.abc-1.claude.9f"), Some("abc-1"));
